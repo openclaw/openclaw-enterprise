@@ -16,7 +16,7 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import {
@@ -115,7 +115,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),
@@ -2598,7 +2598,7 @@ test(
         // Only the failed lookup saw the advanced clock. The next pass can
         // still deliver the committed version without exchanging the grant.
         const priorIssues = issued;
-        assert.equal((await service.maintainOAuthSources(10)).deliveryFailed, false);
+        assert.equal((await service.maintainAccessTokenSources(10)).deliveryFailed, false);
         assert.equal(issued, priorIssues);
         assert.equal(readRefreshSecret()?.tokens[linearSource.id]?.version, await currentVersion());
         const versionAfterV1 = readRefreshSecret()?.resourceVersion;
@@ -2741,7 +2741,7 @@ test(
           const delivered = readRefreshSecret(both);
           assert.equal(delivered?.tokens[linearSource.id]?.version, await currentVersion());
           const retry = await startOwner(peer.drivers);
-          assert.equal((await retry.maintainOAuthSources(10)).deliveryFailed, true);
+          assert.equal((await retry.maintainAccessTokenSources(10)).deliveryFailed, true);
           assert.equal(issued, before + 1);
           assert.deepEqual(readRefreshSecret(both), delivered);
           assert.deepEqual(
@@ -2828,7 +2828,7 @@ test(
           201,
           box.app,
         );
-        assert.equal((await recovered.maintainOAuthSources(10)).deliveryFailed, false);
+        assert.equal((await recovered.maintainAccessTokenSources(10)).deliveryFailed, false);
         assert.equal(issued, before + 1);
         assert.equal((await schedule())?.due, false);
         const refreshAfterRestore = readRefreshSecret();
@@ -2854,7 +2854,7 @@ test(
         const due = Date.now() + (rotatedLifetimeSec - 9 * 60) * 1_000;
         const clock = subtest.mock.method(Date, "now", () => due);
         try {
-          assert.equal((await recovered.maintainOAuthSources(10)).deliveryFailed, true);
+          assert.equal((await recovered.maintainAccessTokenSources(10)).deliveryFailed, true);
           assert.equal(issued, beforeDue + 1);
         } finally {
           clock.mock.restore();

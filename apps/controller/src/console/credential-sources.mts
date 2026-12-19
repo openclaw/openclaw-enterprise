@@ -6,6 +6,7 @@ import {
 } from "./credential-source-metadata.mjs";
 import { button, element, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
 import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
+import { templateChoiceLabel } from "./connection-templates.mjs";
 import { isOAuthTemplate } from "./credential-consent.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -37,6 +38,7 @@ type InventorySource =
     };
 const sourceTypeLabel = new Map<string, string>([
   ["static", "Static"],
+  ["gcp-workload-identity", "Google workload identity"],
   ["oauth2-refresh-token", "OAuth refresh token"],
   ["github-app-installation", "GitHub App installation"],
 ]);
@@ -57,6 +59,9 @@ function sourceOrigin(source: InventorySource) {
   }
   if (source.oauthConsentKind === "builtin_codex") {
     return "Codex OAuth";
+  }
+  if (source.serviceAccountEmail) {
+    return source.serviceAccountEmail;
   }
   if (source.connectionTemplateId) {
     return `Template: ${source.connectionTemplateId}`;
@@ -121,7 +126,7 @@ function usableTemplates(value: unknown, namespaceId: string): ConnectionTemplat
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (!["static", "oauth"].includes(String(current.mode))) {
+    if (!["static", "oauth", "gcp-workload-identity"].includes(String(current.mode))) {
       return [];
     }
     if (
@@ -470,9 +475,14 @@ export function renderCredentialSources(context: Context) {
     templateDiscoveryFailed = false,
   ) {
     const { current, cancel } = modal;
-    const { choice, form, submit, details, result, reset, showStatic, createStaticSource } =
-      createSourceForm(context, modal, {
-        templates,
+    const { choice, form, submit, details, result, reset, showSourceFields } = createSourceForm(
+      context,
+      modal,
+      {
+        templates: templates.map((template) => ({
+          id: template.id,
+          displayName: templateChoiceLabel(template, templates, true),
+        })),
         templateDiscoveryFailed,
         onBusy(busy) {
           pending = busy;
@@ -506,7 +516,8 @@ export function renderCredentialSources(context: Context) {
           toolbar.after(notice);
           setUnavailable(create, true, notice);
         },
-      });
+      },
+    );
     let submitSelection: (() => Promise<void>) | undefined;
     const selectedTemplate = () =>
       templates.find((template) => `template:${template.id}` === choice.value);
@@ -565,12 +576,12 @@ export function renderCredentialSources(context: Context) {
         renderCodexLogin();
         return;
       }
-      if (!template || template.current.mode === "static") {
-        showStatic(template?.id);
-        submitSelection = () => createStaticSource(template?.id);
+      const mode = template?.current.mode ?? "static";
+      if (mode === "static" || mode === "gcp-workload-identity") {
+        submitSelection = showSourceFields(mode, template?.id);
         return;
       }
-      if (!isOAuthTemplate(template)) {
+      if (!template || !isOAuthTemplate(template)) {
         return;
       }
       submitSelection = prepareOAuthSource(context, template, {

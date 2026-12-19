@@ -1,15 +1,14 @@
 # Connection templates and OAuth clients
 
-Installation administrators manage Static and OAuth Templates for an Installation
-or Namespace under **Credentials → Connection templates**.
+Installation administrators manage Templates under **Credentials → Connection templates**.
 
 [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-can offer multiple Installation-wide Static or manual OAuth Templates.
+can offer multiple Installation-wide Templates: Static, manual OAuth or
+[Google workload identity](../guides/console/google-workload-identity.md).
 Each must approve the inference `POST`, not discovery’s `GET`.
 
 For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
-with the provider and register a compatible Client in OCC. At sign-in, select
-an Installation Client or one in the current Namespace.
+and register a compatible Client. At sign-in, select an Installation or Namespace Client.
 
 ## Register a client
 
@@ -80,13 +79,15 @@ Plugin examples are available only from
 
 **Template availability** defaults to the current readable Namespace, if any.
 Choose **Installation-wide** to share across Namespaces.
-**Authentication method** sets `mode`: **Static Template** (`static`) or **OAuth**
-(`oauth`). You cannot change availability or `mode` after creation.
+**Authentication method** sets `mode`: **Static Template** (`static`),
+**Google workload identity** (`gcp-workload-identity`) or **OAuth** (`oauth`).
+You cannot change availability or `mode` after creation.
 
-Select **Static Template** for a credential an operator supplies and replaces.
+Select **Static Template** for a key or **Google workload identity** for
+service account impersonation. Neither requires a Client.
 Under **API destinations**, enter each host, port and path once. Select the
 allowed HTTP methods. Enter other uppercase methods separated by commas.
-A terminal `/**` includes the subtree. Static Templates need no Client.
+A terminal `/**` includes the subtree.
 
 New Installations have no Google Template. The
 [Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
@@ -115,7 +116,7 @@ There is no scope-count limit. The Source records the actual grant. Shared
 Templates require an exact scope match at sign-in. Refresh cannot add scopes.
 
 Send `POST /connection-templates` with `displayName` and `mode`. Include
-`destinations` for static keys and manual OAuth. OCC derives them for MCP.
+`destinations` for static keys, Google workload identity and manual OAuth. OCC derives them for MCP.
 For example:
 
 ```json
@@ -130,7 +131,7 @@ For example:
 
 Choose `mode`:
 
-- `static`: Specify 1–128 requests across all destinations. Each destination
+- `static` or `gcp-workload-identity`: Specify 1–128 requests across all destinations. Each destination
   needs a DNS host or private IPv4 address, port, absolute path and nonempty
   `methods` list. Each method counts as one request. OCC rejects dot segments,
   query strings and wildcards other than a terminal `/**`. Approved paths allow
@@ -261,8 +262,11 @@ Connect through the API in three steps.
    with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
    supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
-   Unfiltered results can include Static Templates. For OAuth, choose a Template
-   with `current.oauthMetadata.redirectUri`.
+   The selected TokenService Driver lists the Source types it can register in
+   `sourceRegistrationTypes`. Without a TokenService, enrollment returns no choices.
+   Unfiltered results can include Static Templates. Only Installation administrators
+   using OCC TokenService see Google workload identity Templates here.
+   For OAuth, choose a Template with `current.oauthMetadata.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
    `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. Send `current.version` as

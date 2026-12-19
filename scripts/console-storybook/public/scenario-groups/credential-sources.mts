@@ -170,7 +170,76 @@ const connectWorkspace = [
     value: "ccr_00000000-0000-4000-8000-000000000010",
   },
 ] as const;
+const vertexId = "cs_00000000-0000-4000-8000-000000000031";
+export const previewWorkloadIdentity = {
+  id: vertexId,
+  namespaceId,
+  name: "Research Vertex",
+  type: "gcp-workload-identity",
+  state: "ready",
+  ref: { kind: "credential_source", namespaceId, id: vertexId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  serviceAccountEmail: "vertex@example.iam.gserviceaccount.com",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000031",
+} satisfies CredentialSourceResponse["data"];
+const reportsReaderId = "cs_00000000-0000-4000-8000-000000000023";
+export const previewReportsReader = {
+  ...previewWorkloadIdentity,
+  id: reportsReaderId,
+  ref: { kind: "credential_source", namespaceId, id: reportsReaderId },
+  name: "Reports reader",
+  serviceAccountEmail: "reports@example.iam.gserviceaccount.com",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000023",
+  directCapable: true,
+} satisfies CredentialSourceResponse["data"];
+export const vertexBaseUrl = new URL(
+  "https://us-central1-aiplatform.googleapis.com/v1/projects/example/locations/us-central1/endpoints/openapi",
+);
+export const vertexDestination = {
+  host: vertexBaseUrl.hostname,
+  port: 443,
+  path: vertexBaseUrl.pathname + "/chat/completions",
+};
+const vertexAccountId = "cs_00000000-0000-4000-8000-000000000032";
+const cloudScope = ["https://www.googleapis.com/auth/cloud-platform"];
+export const previewVertexAccount = {
+  ...previewResearchAccount,
+  id: vertexAccountId,
+  ref: { ...previewResearchAccount.ref, id: vertexAccountId },
+  name: "Vertex account",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000032",
+  consent: {
+    ...previewResearchAccount.consent,
+    issuer: "https://accounts.google.com",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    oauthClientId: "ccr_00000000-0000-4000-8000-000000000032",
+    clientId: "vertex-demo",
+    requestedScopes: cloudScope,
+    grantedScopes: cloudScope,
+    destinations: [{ ...vertexDestination, methods: ["POST"] }],
+  },
+} satisfies OAuthSource;
+
 export const credentialSourceScenarios = {
+  credentialsWorkloadIdentity: {
+    group: "Pages/Credentials",
+    name: "Google workload identity",
+    path,
+    oauthCatalog: "model-providers",
+    initialCredentialSources: [],
+    description:
+      "An Installation administrator connects the Research service account. Google token issuance is simulated.",
+    actions: [
+      click("Create Credential Source"),
+      {
+        selector: "#credential-source-choice",
+        value: "template:" + previewWorkloadIdentity.connectionTemplateId,
+      },
+    ],
+    steps: [
+      "Enter Research Vertex and vertex@example.iam.gserviceaccount.com. Select Create Source. Check that the new Source shows the target account and asks for no key.",
+    ],
+  },
   credentialsSourceInventory: {
     group: "Pages/Credentials",
     name: "Credentials",

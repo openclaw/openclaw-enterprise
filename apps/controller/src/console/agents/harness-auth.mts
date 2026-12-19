@@ -8,13 +8,15 @@ import type {
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
 import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
-import { providerEnrollmentTemplates, providerTemplateLabel } from "../model-providers.mjs";
+import { templateChoiceLabel } from "../connection-templates.mjs";
+import { providerEnrollmentTemplates } from "../model-providers.mjs";
 import { isOAuthTemplate, type OAuthTemplate } from "../credential-consent.mjs";
 import { describeFailure } from "./list.mjs";
 import {
   createFailure,
   createSourceDialog,
   prepareOAuthSource,
+  type SourceEnrollmentTemplate,
 } from "../credential-source-dialog.mjs";
 import {
   readCredentialSourceMetadata,
@@ -187,6 +189,9 @@ export const modelCredentialSourceSelection = {
       if (source.type === "static") {
         return source.name + " · API key";
       }
+      if (source.type === "gcp-workload-identity") {
+        return source.name + " · Google workload identity";
+      }
       if (source.type === "oauth2-refresh-token") {
         return source.name + " · OAuth";
       }
@@ -202,6 +207,7 @@ export const modelCredentialSourceSelection = {
         source.connectionTemplateId !== undefined &&
         purpose.connectionTemplateIds.includes(source.connectionTemplateId) &&
         (source.type === "static" ||
+          source.type === "gcp-workload-identity" ||
           (source.type === "oauth2-refresh-token" &&
             source.oauthConsentKind === "connection_template" &&
             !source.reconnectRequired))
@@ -278,7 +284,7 @@ export async function addProviderCredential(
   context: AgentAccessContext,
   provider: ModelProviderView,
   picker: { control: HTMLSelectElement; selectCreated(source: CredentialSourceSummary): void },
-  createKey: (templateId: string) => void,
+  createSource: (template: SourceEnrollmentTemplate) => void,
 ) {
   const anchor = picker.control;
   let attempt: AbortController | null = null;
@@ -312,7 +318,7 @@ export async function addProviderCredential(
         statusBlock(
           "warning",
           null,
-          "No matching Connection Template is available. Ask an administrator to check the provider.",
+          "No matching Connection Template is available to you for enrollment. Choose an existing credential or ask an Installation administrator to check this provider’s templates.",
         ),
       );
     } else if (templates.length === 1) {
@@ -323,7 +329,7 @@ export async function addProviderCredential(
           "div",
           { className: "stack" },
           element("p", {}, "Choose a Connection Template."),
-          ...templates.map((t) => button(providerTemplateLabel(t, templates), () => enroll(t))),
+          ...templates.map((t) => button(templateChoiceLabel(t, templates), () => enroll(t))),
         ),
       );
     }
@@ -348,9 +354,10 @@ export async function addProviderCredential(
   }
 
   function enroll(selected: ConnectionTemplate) {
-    if (selected.current.mode === "static") {
+    const { mode } = selected.current;
+    if (mode === "static" || mode === "gcp-workload-identity") {
       dialog.close();
-      createKey(selected.id);
+      createSource({ id: selected.id, displayName: selected.displayName, mode });
     } else if (isOAuthTemplate(selected)) {
       connectAccount(selected);
     }
@@ -582,8 +589,8 @@ export function createHarnessAuthFields(
     deliveryHint: "Save authentication and deploy a new version to apply it.",
     enrollmentAllowed: canEnroll,
     ...(provider && {
-      onAddNew(createKey) {
-        void addProviderCredential(context, provider, sourcePicker, createKey);
+      onAddNew(createSource) {
+        void addProviderCredential(context, provider, sourcePicker, createSource);
       },
     }),
     enrollmentPreset: () =>

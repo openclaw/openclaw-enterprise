@@ -167,6 +167,31 @@ export const connectionTemplateScenarios = {
     description:
       "Choose one or more HTTP methods per host, port and path. A static key needs no OAuth client.",
   },
+  credentialsWorkloadIdentityTemplate: {
+    group: "Pages/Credentials",
+    name: "Create Google workload identity template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      ...openTemplate,
+      { selector: "#connection-template-authentication", value: "gcp-workload-identity" },
+    ],
+    description:
+      "Approve the requests for a Google service account. Select the account separately in Credentials.",
+    steps: [
+      "Choose POST and PUT on one destination. Save, then reopen the template. Both methods remain selected.",
+    ],
+  },
+  credentialsOpenShellWorkloadIdentity: {
+    group: "Pages/Credentials",
+    name: "OpenShell TokenService enrollment",
+    path: "/console/credentials",
+    oauthCatalog: "configured-openshell",
+    actions: [click("Create Credential Source")],
+    description:
+      "OpenShell TokenService cannot issue a Google workload identity token. The administrator can still enroll a static key.",
+    steps: ["Check the Template list. Research inference API is available but Vertex AI is not."],
+  },
   credentialsStaticTemplateEdit: {
     group: "Pages/Credentials",
     name: "Edit Static Template",
@@ -381,6 +406,10 @@ export const connectionTemplateScenarios = {
     name: "Namespace member",
     path: "/console/credentials",
     readOnlyPermissionSummary: true,
+    oauthCatalog: "model-providers",
+    steps: [
+      "Select Create Credential Source. Vertex sign-in is available, but the Google workload identity template is not.",
+    ],
     description:
       "A Namespace member can open Credentials. Only Installation administrators see Connection templates and Credential clients.",
   },
@@ -523,6 +552,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog?:
       | "empty"
       | "ready"
+      | "model-providers"
       | "missing-origin"
       | "manual-shared"
       | "mcp-without-iss"
