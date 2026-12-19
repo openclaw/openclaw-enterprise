@@ -23,13 +23,13 @@ export function embeddedModelSourceAuth(
     : undefined;
 }
 
-/** Startup credentials go to the shared Embedded Pod or the Dedicated Harness reader. */
+/** Startup credentials go to the shared Embedded Pod or the Dedicated Codex or Pi Harness. */
 export function startupModelSourceAuth(
   harness: Pick<RevisionHarnessDescriptor, "id" | "mode"> | undefined,
   auth: HarnessAuthSnapshot | undefined,
 ) {
   if (
-    harness?.id === "codex" &&
+    (harness?.id === "codex" || harness?.id === "pi") &&
     harness.mode === "dedicated" &&
     auth?.method === "credential_source" &&
     auth.startup

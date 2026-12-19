@@ -1,0 +1,19 @@
+# The Dedicated Pi packages install at image build time, never in a running Pod.
+# Wait seven days before accepting registry releases, including locked versions.
+minimumReleaseAge: 10080
+minimumReleaseAgeStrict: true
+minimumReleaseAgeIgnoreMissingTime: false
+# OpenClaw scans the acpx plugin directory; keep a flat node_modules tree.
+nodeLinker: hoisted
+# The runtime image is Linux with glibc on either architecture.
+supportedArchitectures:
+  os: [linux]
+  cpu: [x64, arm64]
+  libc: [glibc]
+# TODO(dedicated-pi-acpx-version): @openclaw/acpx 2026.12.8 is the newest release
+# past the release-age wait. Move to the version that matches the pinned OpenClaw
+# source (deploy/runtime/openclaw-source.json) once that release is old enough.
+# acpx's Claude and Codex adapters pull native binaries Dedicated Pi never starts.
+ignoredOptionalDependencies:
+  - "@anthropic-ai/claude-agent-sdk-*"
+  - "@openai/codex-*"

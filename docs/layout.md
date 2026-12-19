@@ -152,6 +152,7 @@ The quickstart’s shared operator-session helpers, Agent onboarding, cluster in
 | `deploy/helm/openclaw-execution/`                        | Execution-cluster access roles and authenticated Harness routing infrastructure.                 |
 | `deploy/runtime/`, `deploy/logging/`, `deploy/examples/` | Runtime packaging, logging configuration, and deployment examples.                               |
 | `deploy/runtime/managed-runtime-audit/`                  | OCE Gateway plugin that sends runtime observations to the private audit listener.                |
+| `deploy/runtime/pi-harness/`                             | Pinned Pi, `pi-acp` and acpx packages and the Gateway relay for Dedicated Pi.                    |
 | `deploy/presets/`                                        | Installable Agent Preset requests; see [standard Codex](guides/topics/standard-codex-preset.md). |
 | `Dockerfile`, `compose*.yaml`                            | Controller image and local stack definitions or overlays.                                        |
 | `migrations/`, `drizzle.config.ts`                       | Database migrations and Drizzle tooling configuration.                                           |

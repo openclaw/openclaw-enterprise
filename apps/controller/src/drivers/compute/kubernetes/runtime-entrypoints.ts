@@ -5505,6 +5505,11 @@ function agentWithNodeEntrypoint(
   mountedHookDirectory = false,
   role: "combined" | "file-node" | "codex" = "combined",
   seedWorkspace = false,
+  // The Harness child's name in logs. The defaults keep existing Codex launch bytes.
+  harness: { readonly label: string; readonly component: string } = {
+    label: "Codex",
+    component: "codex-wrapper",
+  },
 ): string {
   const hookStorageImport = mountedHookDirectory
     ? '\nconst hookStorageFs = require("node:fs");'
@@ -5916,7 +5921,7 @@ ${
 }${
     includeCodex
       ? String.raw`  {
-    name: "Codex",
+    name: ${JSON.stringify(harness.label)},
     args: ${JSON.stringify(["-e", ...childArguments])},
     env: codexEnv,
     prepare: prepareHookDirectory,
@@ -5975,7 +5980,7 @@ function start(slot) {
   child.on("error", (error) => {
     try {
       const codes = ["ENOENT", "EACCES", "ENOMEM", "E2BIG", "EMFILE", "ENFILE"];
-      console.error(JSON.stringify({ event: "runtime.process_error", component: slot.name === "Codex" ? "codex-wrapper" : "workspace-node", code: codes.includes(error?.code) ? error.code : "OTHER" }));
+      console.error(JSON.stringify({ event: "runtime.process_error", component: slot.name === ${JSON.stringify(harness.label)} ? ${JSON.stringify(harness.component)} : "workspace-node", code: codes.includes(error?.code) ? error.code : "OTHER" }));
     } catch {
       // A diagnostic failure cannot change the existing start-error recovery.
     }
@@ -5991,7 +5996,7 @@ function start(slot) {
       }
       console.error(JSON.stringify({
         event: "runtime.process_exit",
-        component: slot.name === "Codex" ? "codex-wrapper" : "workspace-node",
+        component: slot.name === ${JSON.stringify(harness.label)} ? ${JSON.stringify(harness.component)} : "workspace-node",
         exitCode: Number.isInteger(code) && code >= 0 && code <= 255 ? code : null,
         signal: observedSignal,
         stopping,
@@ -6125,6 +6130,175 @@ function compactWorkspaceNodeLaunch(child: string, seedWorkspace = false): strin
     compactWorkspaceChildren.set(program, args);
   }
   return agentWithNodeEntrypoint(args, false, "combined", seedWorkspace);
+}
+
+/** The pinned Dedicated Pi packages in the runtime image (deploy/runtime/pi-harness). */
+export const PI_HARNESS_ROOT = "/opt/oce/pi-harness";
+/** The acpx `pi` command on a Dedicated Pi Gateway. */
+export const PI_RELAY_PATH = `${PI_HARNESS_ROOT}/relay.mjs`;
+/** The acpx plugin that only Dedicated Pi Gateways load. */
+export const PI_ACPX_PLUGIN_PATH = `${PI_HARNESS_ROOT}/node_modules/@openclaw/acpx`;
+/** Pi's custom provider id. A built-in id such as "openai" would ignore models.json. */
+export const PI_MODEL_PROVIDER = "compatible";
+
+// The Dedicated Pi Harness child. pi-acp speaks ACP on stdio only, so this process
+// accepts the Gateway relay's WebSocket on APP_SERVER_PORT with the same capability
+// token check as the Codex app-server (SHA-256 of the Bearer token, constant-time
+// compare) and runs one pi-acp per connection in the Agent workspace.
+const PI_LISTENER_ENTRYPOINT = String.raw`
+const { createHash, timingSafeEqual } = require("node:crypto");
+const { mkdirSync, writeFileSync } = require("node:fs");
+const { createServer } = require("node:http");
+const { spawn } = require("node:child_process");
+const { join } = require("node:path");
+const { WebSocketServer, createWebSocketStream } = require(${JSON.stringify(`${PI_HARNESS_ROOT}/node_modules/ws`)});
+
+${pluginRuntimeHelpers(false, false, false, false, true)}
+${startupPhaseHelper("agent")}
+
+let listening = false;
+startPluginRuntimeStatusServer(() => listening);
+
+function requiredEnvironment(name) {
+  const value = process.env[name];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error("Dedicated Pi requires " + name + ".");
+  }
+  return value;
+}
+const workspaceDirectory = requiredEnvironment("OPENCLAW_WORKSPACE_DIR");
+const agentDirectory = requiredEnvironment("PI_CODING_AGENT_DIR");
+const sessionDirectory = requiredEnvironment("PI_SESSION_DIR");
+const port = Number(requiredEnvironment("APP_SERVER_PORT"));
+const baseUrl = requiredEnvironment("PI_MODEL_BASE_URL");
+const api = requiredEnvironment("PI_MODEL_API");
+const modelIds = JSON.parse(requiredEnvironment("PI_MODEL_IDS"));
+requiredEnvironment("OPENAI_API_KEY");
+if (!Array.isArray(modelIds) || modelIds.length === 0 ||
+    modelIds.some((id) => typeof id !== "string" || id.length === 0)) {
+  throw new Error("Dedicated Pi model IDs are invalid.");
+}
+if (pluginRuntimeStatusPort() !== undefined) {
+  process.env.APP_SERVER_TOKEN = derivePluginAppServerToken(pluginStatusReport.startupId);
+  publishPluginRuntimeStatus({ phase: "ready", successfulPluginIds: [], failures: [] });
+}
+const digest = createHash("sha256").update(requiredEnvironment("APP_SERVER_TOKEN")).digest();
+
+// Pi reads its provider from models.json and resolves "$OPENAI_API_KEY" from its own
+// environment, so the key value never lands on disk. Project trust stays off: a
+// repository's .pi extensions, settings and MCP servers must not run unreviewed.
+mkdirSync(agentDirectory, { recursive: true, mode: 0o700 });
+mkdirSync(workspaceDirectory, { recursive: true });
+writeFileSync(join(agentDirectory, "models.json"), JSON.stringify({
+  providers: {
+    ${PI_MODEL_PROVIDER}: { baseUrl, api, apiKey: "$OPENAI_API_KEY", models: modelIds.map((id) => ({ id })) },
+  },
+}, null, 2) + "\n", { mode: 0o600 });
+writeFileSync(join(agentDirectory, "settings.json"), JSON.stringify({
+  defaultProvider: ${JSON.stringify(PI_MODEL_PROVIDER)},
+  defaultModel: modelIds[0],
+  defaultProjectTrust: "never",
+  sessionDir: sessionDirectory,
+}, null, 2) + "\n", { mode: 0o600 });
+
+const childEnvironment = {
+  ...process.env,
+  PATH: ${JSON.stringify(`${PI_HARNESS_ROOT}/node_modules/.bin:`)} + (process.env.PATH ?? ""),
+  PI_OFFLINE: "1",
+  PI_SKIP_VERSION_CHECK: "1",
+};
+delete childEnvironment.APP_SERVER_TOKEN;
+delete childEnvironment.APP_TOKEN_SHA;
+
+function authorized(request) {
+  const header = request.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const presented = createHash("sha256").update(header.slice("Bearer ".length)).digest();
+  return timingSafeEqual(presented, digest);
+}
+
+const children = new Set();
+function stopChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
+}
+
+const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+sockets.on("connection", (socket) => {
+  const child = spawn("pi-acp", [], {
+    cwd: workspaceDirectory,
+    env: childEnvironment,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  children.add(child);
+  // Stop pi-acp when the Gateway relay vanishes without closing its connection.
+  let answered = true;
+  socket.on("pong", () => { answered = true; });
+  const heartbeat = setInterval(() => {
+    if (!answered) {
+      socket.terminate();
+      return;
+    }
+    answered = false;
+    socket.ping();
+  }, 10_000);
+  socket.on("close", () => clearInterval(heartbeat));
+  const stream = createWebSocketStream(socket);
+  stream.on("error", () => stopChild(child));
+  stream.on("close", () => stopChild(child));
+  child.stdin.on("error", () => {});
+  stream.pipe(child.stdin);
+  child.stdout.pipe(stream);
+  child.on("error", (error) => {
+    console.error("pi-acp failed to start: " + (error.code || "error"));
+    socket.terminate();
+  });
+  child.on("exit", () => {
+    children.delete(child);
+    socket.close();
+  });
+});
+
+const server = createServer((_request, response) => {
+  response.writeHead(426, { connection: "close" });
+  response.end();
+});
+server.on("upgrade", (request, connection, head) => {
+  if (!authorized(request)) {
+    connection.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+    return;
+  }
+  sockets.handleUpgrade(request, connection, head, (socket) => sockets.emit("connection", socket, request));
+});
+server.listen(port, "0.0.0.0", () => {
+  listening = true;
+  publishRuntimeReady();
+  logStartupPhase("native-spawn", startupPhaseOrigin);
+});
+
+function stop() {
+  server.close();
+  for (const child of children) stopChild(child);
+  setTimeout(() => process.exit(0), 6_000).unref();
+  if (children.size === 0) process.exit(0);
+}
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+`;
+
+/** The Dedicated Pi Harness program: the Pi listener, beside the workspace node when one is enrolled. */
+export function piLaunchEntrypoint(withNode: boolean): string {
+  if (!withNode) {
+    return PI_LISTENER_ENTRYPOINT;
+  }
+  return agentWithNodeEntrypoint(
+    compactNodeChildArguments(PI_LISTENER_ENTRYPOINT),
+    false,
+    "combined",
+    true,
+    { label: "Pi", component: "pi-listener" },
+  );
 }
 
 export interface CodexSettings {

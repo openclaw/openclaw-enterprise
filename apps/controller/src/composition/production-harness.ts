@@ -14,6 +14,12 @@ export const PRODUCTION_HARNESS_DESCRIPTOR: HarnessDescriptor = Object.freeze({
   version: "1.0.0",
 });
 
+/** Dedicated Pi runs pi-acp in the Harness Pod behind the gateway's acpx plugin. */
+export const PI_HARNESS_DESCRIPTOR: HarnessDescriptor = Object.freeze({
+  id: "pi",
+  version: "1.0.0",
+});
+
 export function resolveApprovedHarness(
   harnessId: string,
   executionMode: HarnessExecutionMode,
@@ -21,6 +27,7 @@ export function resolveApprovedHarness(
   return match(openClawProgram({ id: harnessId, mode: executionMode }))
     .with("gateway", "native-worker", () => DEVELOPMENT_HARNESS_DESCRIPTOR)
     .with("codex-app-server", () => PRODUCTION_HARNESS_DESCRIPTOR)
+    .with("pi-acp", () => PI_HARNESS_DESCRIPTOR)
     .with(undefined, () => undefined)
     .exhaustive();
 }

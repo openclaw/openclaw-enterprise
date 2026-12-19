@@ -318,15 +318,31 @@ export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtu
         "a runtime id that no Harness implements",
         {
           agents: {
-            defaults: { model: "openai/gpt-4.1", models: runtime("openai/gpt-4.1", "pi") },
+            defaults: { model: "openai/gpt-4.1", models: runtime("openai/gpt-4.1", "hermes") },
           },
         },
         runtimeIdUnsupported(defaultPolicy),
       ],
       [
         "a provider runtime id that no Harness implements",
-        { ...runtimeSelected, models: { providers: { openai: { agentRuntime: { id: "pi" } } } } },
+        {
+          ...runtimeSelected,
+          models: { providers: { openai: { agentRuntime: { id: "hermes" } } } },
+        },
         runtimeIdUnsupported("models.providers.openai"),
+      ],
+      // Dedicated Pi reads only the Installation's OpenAI-compatible provider.
+      [
+        "a Pi runtime outside the openai provider",
+        {
+          agents: {
+            defaults: {
+              model: "anthropic/claude-sonnet-4",
+              models: runtime("anthropic/claude-sonnet-4", "pi"),
+            },
+          },
+        },
+        `Configuration setting agents.defaults.models["anthropic/claude-sonnet-4"].agentRuntime.id selects pi for a model outside the openai provider: select an openai/<model> model, or set it to openclaw.`,
       ],
       // Each policy names one runtime, so no single model conflicts: the primary and its fallback
       // together select two Harnesses.
