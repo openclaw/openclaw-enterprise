@@ -1,7 +1,7 @@
 ---
 created: 2026-10-10
-updated: 2026-12-15
-last_updated_session: authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44
+updated: 2026-12-16
+last_updated_session: authoring-run/82b55d19-103f-4c0e-9932-d3b5ac160cce
 ---
 
 # CLI Agent metadata browsing flow
@@ -80,6 +80,8 @@ endpoints.
 ### 2. Mark the active version in version history
 
 Version history pages hold summaries, newest first (`--limit`, `--cursor`).
+The CLI reads zero-padded digits as decimal before checking the page size.
+`--limit 0100` requests 100 revisions. The CLI rejects `0101` before sending a request.
 The CLI rejects an empty `--cursor` before it sends a request. If you omit
 `--cursor`, the CLI requests the first page.
 `revisionSummaryFromRow` in `packages/occ/src/state/postgres-state.ts` keeps the
@@ -188,6 +190,8 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:13: Document decimal page sizes with leading zeros. (authoring-run/82b55d19-103f-4c0e-9932-d3b5ac160cce - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-15 11:55: Show when the CLI writes the selection notice and when it returns without printing status. (authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44 - fb0ce1468eebf45dfa82b4d4f2e23bc74e8a466c)
 

@@ -19,6 +19,8 @@ func TestAgentLogsFollowRepeatsTheAcceptedTail(t *testing.T) {
 		extra                  []string
 	}{
 		{name: "default tail", tail: "200", extra: []string{"--source", "gateway"}},
+		{name: "zero-padded maximum", tail: "1000", extra: []string{"--source", "gateway", "--tail", "01000"}},
+		{name: "zero-padded eight", tail: "8", extra: []string{"--source", "gateway", "--tail", "08"}},
 		{name: "explicit tail", tail: "50", pod: "gw-0", level: "warn", extra: []string{"--source", "gateway", "--tail", "50", "--pod", "gw-0", "--level", "warn"}},
 		{name: "sandbox tail", tail: "20", extra: []string{"--source", "sandbox", "--tail", "20"}},
 	} {

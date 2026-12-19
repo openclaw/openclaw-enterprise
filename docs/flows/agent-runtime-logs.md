@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/82b55d19-103f-4c0e-9932-d3b5ac160cce"
 ---
 
 # Agent runtime logs flow
@@ -236,8 +236,8 @@ number representations.
 
 See the [CLI reference](../reference/cli.md#runtime-status-and-logs) for flags,
 polling and `Retry-After` (`internal/occclient/transport.go:apiError`).
-A cursor poll keeps the initial `tailLines`; timing stays cursor-owned, so the
-poll does not send `sinceSeconds` again or widen the tail.
+The CLI reads zero-padded digits as decimal, so `--tail 01000` sets `tailLines` to 1000.
+Cursor polls keep that count and omit `sinceSeconds` because the cursor sets the start time.
 If OCC rejects a cursor, `runAgentLogs` writes a notice to stderr before
 it clears the cursor. A failed write stops both text and JSON output before
 a new view can repeat earlier lines.
@@ -275,6 +275,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:13: Explain how the CLI reads zero-padded line counts. (authoring-run/82b55d19-103f-4c0e-9932-d3b5ac160cce - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
