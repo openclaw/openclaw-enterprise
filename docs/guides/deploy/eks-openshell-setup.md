@@ -162,15 +162,18 @@ For a new installation, the EKS template uses `API_CIDRS` for Helm
 `cluster.cidrs`. If you use an installation profile, set
 `controlPlane.clusterCidrs` to the same list.
 
-For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
-`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
-the deployed values and any existing protected `values.yaml` in separate
+For an installed release, [check the live release](production-installation-changes.md#check-the-live-release)
+first. Compare `API_CIDRS` with `cluster.cidrs` from
+`helm get values oce --revision N --output yaml`, using the deployed revision
+number for `N`. Save those values and your local `values.yaml` in separate
 owner-only files.
-Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
-copy to the [`helm upgrade` step](production-installation-changes.md) for
-your release, namespace and context with the installed chart and unchanged
-images. This change needs no Installation Secret or checksum edit. Helm
-still runs the chart's upgrade hooks.
+
+If the addresses differ, schedule maintenance. Change only `cluster.cidrs`
+in a copy of the full deployed values. [Check the proposed images](production-installation-changes.md#check-the-proposed-images)
+with that copy. Use the same copy, installed chart, release, namespace and
+context for the [`helm upgrade` step](production-installation-changes.md#apply-the-installation-change).
+Skip the Installation Secret and checksum edits. Helm still runs the chart's
+upgrade hooks.
 
 After Helm succeeds, verify the live NetworkPolicies. Save the values you
 applied as `<installationDirectory>/values.yaml`, owned by the upgrade
