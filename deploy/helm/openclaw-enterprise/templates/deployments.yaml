@@ -2,6 +2,7 @@
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
 {{- $provider := (default dict .Values.googleWorkloadIdentity).provider }}
+{{- $auditExport := default dict .Values.controlPlaneAudit.otlpExport }}
 {{- range $component := list "api" "worker" }}
 {{- $google := and (eq $component "api") $provider }}
 {{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
@@ -333,6 +334,22 @@ spec:
         - name: worker-readiness
           emptyDir:
             sizeLimit: 1Mi
+        {{- if $auditExport.enabled }}
+        - name: audit-otlp
+          projected:
+            defaultMode: 288 # 0440: root and the Pod filesystem group only.
+            sources:
+              - secret:
+                  name: {{ $auditExport.tokenSecretName | quote }}
+                  items:
+                    - {key: {{ $auditExport.tokenSecretKey | quote }}, path: token}
+              {{- if $auditExport.caSecretName }}
+              - secret:
+                  name: {{ $auditExport.caSecretName | quote }}
+                  items:
+                    - {key: {{ $auditExport.caSecretKey | quote }}, path: ca.crt}
+              {{- end }}
+        {{- end }}
         {{- end }}
       {{- if $oidcCa }}
       initContainers:
@@ -591,6 +608,18 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.maxAttempts" "value" $.Values.worker.maxAttempts) | quote }}
             - name: OCC_WORKER_CONVERGENCE_TIMEOUT_MS
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
+            {{- if $auditExport.enabled }}
+            - name: OCC_AUDIT_OTLP_ENDPOINT
+              value: {{ $auditExport.endpoint | quote }}
+            - name: OCC_AUDIT_OTLP_CERT_SHA256
+              value: {{ $auditExport.certSha256 | quote }}
+            - name: OCC_AUDIT_OTLP_TOKEN_FILE
+              value: {{ include "openclaw.auditOtlpDir" $ }}/token
+            {{- if $auditExport.caSecretName }}
+            - name: OCC_AUDIT_OTLP_CA_FILE
+              value: {{ include "openclaw.auditOtlpDir" $ }}/ca.crt
+            {{- end }}
+            {{- end }}
             {{- end }}
           volumeMounts:
             {{- if $google }}
@@ -722,6 +751,11 @@ spec:
             {{- else }}
             - name: worker-readiness
               mountPath: /run/openclaw-worker
+            {{- if $auditExport.enabled }}
+            - name: audit-otlp
+              mountPath: {{ include "openclaw.auditOtlpDir" $ }}
+              readOnly: true
+            {{- end }}
             {{- end }}
           {{- if or (eq $component "api") $.Values.metrics.enabled }}
           ports:

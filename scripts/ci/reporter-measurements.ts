@@ -202,6 +202,33 @@ function safeMeasurement(value: unknown): object | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
+  if (value.kind === "production-audit-export") {
+    // Passing files discard ordinary diagnostics. Retain only correlation hashes,
+    // fixed phases and bounded observations, never receiver or Kubernetes output.
+    const { kind, stage, status, eventHash, workerHash, receipts, generation, queued } = value;
+    if (
+      Object.keys(value).length !== 8 ||
+      !isChoice(stage, [
+        "fresh-install",
+        "rotation",
+        "disabled",
+        "resumed",
+        "denied",
+        "post-upgrade",
+        "granted",
+      ]) ||
+      status !== 200 ||
+      !isHash(eventHash) ||
+      !isHash(workerHash) ||
+      !isCount(receipts) ||
+      receipts > 8 ||
+      !(generation === null || isChoice(generation, [1, 2])) ||
+      typeof queued !== "boolean"
+    ) {
+      return undefined;
+    }
+    return { kind, stage, status, eventHash, workerHash, receipts, generation, queued };
+  }
   if (value.kind === "production-migration-phase") {
     return safeStageMeasurement(
       value,

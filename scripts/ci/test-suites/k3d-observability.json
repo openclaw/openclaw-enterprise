@@ -42,10 +42,15 @@
       "path": "tests/integration/production-observability-k3d.test.ts",
       "expectedTests": [
         "Helm defaults expose private OCC metrics and operational logs through real collection",
+        "Helm-installed Agent audit export enforces direct grants, rotates tokens and resumes after opt-out",
         "worker observer retains two real restartable-init worker exits"
       ],
       "ownership": {
-        "scenario": "observability/read-controller-logs"
+        "cases": {
+          "Helm defaults expose private OCC metrics and operational logs through real collection": "observability/read-controller-logs",
+          "Helm-installed Agent audit export enforces direct grants, rotates tokens and resumes after opt-out": "observability/trace-audit",
+          "worker observer retains two real restartable-init worker exits": "observability/read-controller-logs"
+        }
       }
     },
     {

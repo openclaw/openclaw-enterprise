@@ -193,6 +193,62 @@ true
 {{- $argo.phase -}}
 {{- end -}}
 {{- end -}}
+{{- define "openclaw.auditOtlpDir" -}}/etc/openclaw/audit-otlp{{- end -}}
+
+{{- /* Check the production receiver form before Worker startup. Never print the supplied URL. */ -}}
+{{- define "openclaw.validateAuditOtlpExport" -}}
+{{- $export := .Values.controlPlaneAudit.otlpExport -}}
+{{- if not .Values.controlPlaneAudit.enabled -}}{{- fail "controlPlaneAudit.otlpExport.enabled requires controlPlaneAudit.enabled: true" -}}{{- end -}}
+{{- $endpoint := default "" $export.endpoint -}}
+{{- $label := "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?" -}}
+{{- if not (regexMatch (printf "^https://%s(?:[.]%s)+(?::[1-9][0-9]{0,4})?/v1/logs$" $label $label) $endpoint) -}}
+{{- fail "controlPlaneAudit.otlpExport.endpoint must be https://<lowercase DNS host>[:port]/v1/logs" -}}
+{{- end -}}
+{{- $authority := splitList ":" (trimSuffix "/v1/logs" (trimPrefix "https://" $endpoint)) -}}
+{{- $host := first $authority -}}
+{{- /* Helm cannot validate IDNA. Exclude the reserved prefix at DNS label boundaries only. */ -}}
+{{- if regexMatch "(^|[.])xn--" $host -}}
+{{- fail "controlPlaneAudit.otlpExport.endpoint requires plain ASCII DNS labels without the xn-- prefix" -}}
+{{- end -}}
+{{- /* The worker's URL parser treats a numeric or hexadecimal final label as IPv4 syntax. */ -}}
+{{- if or (gt (len $host) 253) (hasSuffix ".localhost" $host) (regexMatch "[.]([0-9]+|0x[0-9a-f]*)$" $host) -}}
+{{- fail "controlPlaneAudit.otlpExport.endpoint requires a DNS host, not an IP address or localhost" -}}
+{{- end -}}
+{{- if and (eq (len $authority) 2) (or (eq (last $authority) "443") (gt (atoi (last $authority)) 65535)) -}}
+{{- fail "controlPlaneAudit.otlpExport.endpoint must omit port 443 and use a port from 1 to 65535" -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{64}$" (default "" $export.certSha256)) -}}{{- fail "controlPlaneAudit.otlpExport.certSha256 requires 64 lowercase hexadecimal digits" -}}{{- end -}}
+{{- if or (not $export.tokenSecretName) (not $export.tokenSecretKey) -}}{{- fail "controlPlaneAudit.otlpExport requires tokenSecretName and tokenSecretKey" -}}{{- end -}}
+{{- include "openclaw.validateSecretKey" (dict "label" "controlPlaneAudit.otlpExport.tokenSecretKey" "value" $export.tokenSecretKey) -}}
+{{- if or (hasKey $export "caSecretName") (hasKey $export "caSecretKey") -}}
+{{- if or (not $export.caSecretName) (not $export.caSecretKey) -}}{{- fail "controlPlaneAudit.otlpExport.caSecretName and caSecretKey must be set together" -}}{{- end -}}
+{{- include "openclaw.validateSecretKey" (dict "label" "controlPlaneAudit.otlpExport.caSecretKey" "value" $export.caSecretKey) -}}
+{{- end -}}
+
+{{- /* The role table omits bootstrap on upgrades and the OpenShell connection files.
+      Protect retained credentials without changing unrelated releases. */ -}}
+{{- $openshell := .Values.backend.openshell -}}
+{{- $private := list (toString $openshell.oidcSecretName) -}}
+{{- with (default dict .Values.bootstrap).credentials -}}{{- $private = append $private .secretName -}}{{- end -}}
+{{- if or (has $export.tokenSecretName $private) (eq $export.tokenSecretName (toString $openshell.caSecretName)) -}}
+{{- fail "controlPlaneAudit.otlpExport.tokenSecretName must name a dedicated Secret, not a bootstrap or OpenShell Secret" -}}
+{{- end -}}
+{{- if and $export.caSecretName (has $export.caSecretName $private) -}}
+{{- fail "controlPlaneAudit.otlpExport.caSecretName must not reference bootstrap or OpenShell credentials" -}}
+{{- end -}}
+
+{{- /* An overlapping operator-selected directory can hide a projected file. */ -}}
+{{- $mounts := dict -}}
+{{- if .Values.database.caSecretName -}}{{- $_ := set $mounts "database.caMountPath" .Values.database.caMountPath -}}{{- end -}}
+{{- if $openshell.oidcSecretName -}}{{- $_ := set $mounts "backend.openshell.oidcFilePath" (dir $openshell.oidcFilePath) -}}{{- end -}}
+{{- if $openshell.caSecretName -}}{{- $_ := set $mounts "backend.openshell.caFilePath" (dir $openshell.caFilePath) -}}{{- end -}}
+{{- $dir := printf "%s/" (include "openclaw.auditOtlpDir" .) -}}
+{{- range $name, $path := $mounts -}}
+{{- $other := printf "%s/" (include "openclaw.runtimeMountDestination" $path | trimSuffix "/") -}}
+{{- if or (hasPrefix $dir $other) (hasPrefix $other $dir) -}}{{- fail (printf "%s must not overlap the controlPlaneAudit.otlpExport mount" $name) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "openclaw.validate" -}}
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled -}}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . -}}
@@ -211,6 +267,15 @@ true
 {{- if not (kindIs "bool" .Values.backend.openshell.operatorWorkerOnly) -}}{{- fail "backend.openshell.operatorWorkerOnly must be a boolean" -}}{{- end -}}
 {{- if and .Values.backend.openshell.operatorWorkerOnly (not .Values.backend.openshell.operatorSecretName) -}}{{- fail "backend.openshell.operatorWorkerOnly requires backend.openshell.operatorSecretName" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- $auditExport := default dict .Values.controlPlaneAudit.otlpExport -}}
+{{- if and (hasKey .Values.controlPlaneAudit "otlpExport") (or (not (kindIs "map" $auditExport)) (not (kindIs "bool" $auditExport.enabled))) -}}
+{{- fail "controlPlaneAudit.otlpExport.enabled must be a boolean" -}}
+{{- end -}}
+{{- if $auditExport.enabled -}}
+{{- include "openclaw.validateAuditOtlpExport" . -}}
+{{- else if omit $auditExport "enabled" -}}
+{{- fail "Remove the Collector settings or set controlPlaneAudit.otlpExport.enabled: true" -}}
+{{- end -}}
 {{- if or (not (kindIs "map" .Values.vaultPrivateStore)) (not (kindIs "bool" .Values.vaultPrivateStore.enabled)) -}}{{- fail "vaultPrivateStore.enabled must be a boolean" -}}{{- end -}}
 {{- if .Values.vaultPrivateStore.enabled -}}
 {{- include "openclaw.requireString" (dict "label" "vaultPrivateStore.audience" "value" .Values.vaultPrivateStore.audience) -}}
@@ -863,6 +928,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if .Values.logging.collector.enabled -}}
 {{- range $key := list "configSecretName" "envSecretName" -}}{{- $roles = append $roles (list (printf "logging.collector.%s" $key) (index $.Values.logging.collector $key)) -}}{{- end -}}
+{{- end -}}
+{{- if $auditExport.enabled -}}
+{{- $roles = append $roles (list "controlPlaneAudit.otlpExport.tokenSecretName" $auditExport.tokenSecretName) -}}
+{{- $roles = append $roles (list "controlPlaneAudit.otlpExport.caSecretName" $auditExport.caSecretName "ca") -}}
 {{- end -}}
 {{- $holders := dict -}}
 {{- $groups := dict -}}
