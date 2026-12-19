@@ -14,18 +14,22 @@ For startup delivery, API keys use the Installation-configured provider destinat
 
 ## Native model requests
 
+Review the [Credential Proxy limits](../drivers/credential-proxy.md#limits)
+before deployment. OpenShell can inject a credential on a matching plaintext
+HTTP request, even on port 443.
+
 ### OpenAI API key
 
-On OpenShell, a Dedicated Agent uses the preset’s exact requests with no saved
-network grant and no Installation ceiling entry. OCC renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
-a custom OpenClaw runtime needs no extra step. A saved exact rule for the host
-loses that port; a saved wildcard rule covering it blocks deployment.
+On OpenShell and [managed stock Box](../drivers/strands-box.md#use-a-managed-openai-source),
+the preset approves exact model requests for every process in the Sandbox.
+No saved network grant or Installation ceiling entry is required.
+OCC [restricts the protected port](../sandbox-policies.md#managed-requests)
+in the compiled policy. The saved addition stays unchanged. Remove a wildcard
+addition that covers the protected host and port before deploying.
 
-For the static OpenAI API-key preset, the temporary transport exception covers
-`POST api.openai.com:443/v1/responses`. Dedicated Codex with standalone web
-search also permits `POST api.openai.com:443/v1/alpha/search`.
-A matching plaintext request can receive the API key until native substitution
-enforces HTTPS.
+The static OpenAI API-key preset permits
+`POST api.openai.com:443/v1/responses`. On OpenShell, Dedicated Codex with standalone
+web search also permits `POST api.openai.com:443/v1/alpha/search`.
 
 ### Custom OpenAI-compatible endpoints
 
@@ -34,16 +38,15 @@ a Dedicated Codex or Dedicated OpenClaw Agent at a custom OpenAI-compatible
 HTTPS endpoint. The Template must be Installation-wide or belong to the
 Agent's Namespace.
 
-Use a DNS name, including a Kubernetes Service name, or a private IPv4
-address in dotted decimal form (RFC 1918). Both Harnesses use the HTTPS port
-specified in the URL, or 443 if you omit it. The Static Template must approve
-that host and port. See [private endpoint checks](../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
+Use a DNS name or private IPv4 address in dotted decimal form (RFC 1918).
+Both Harnesses use the HTTPS port in the URL or 443 if you omit it. The
+Static Template must approve that host and port. The [cluster exclusions](../drivers/kubernetes-compute/configuration.md#network)
+still apply, including to an exact name that resolves to a protected Service IP.
+See [private endpoint checks](../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
-The [native transport limits](../credential-sources.md#implementation-status)
-apply to Template-backed Sources. If any process in the Sandbox sends a matching
-plaintext request, the Proxy may inject the key even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
-proposes requiring TLS by default. The exception remains until OCE ships and
-verifies that enforcement on credentialed routes.
+OpenShell can also inject the key on a matching plaintext request to a
+custom port. The HTTPS setting selects the model client’s transport. It does
+not constrain other Sandbox processes.
 
 At deployment, OCC appends `/responses` or `/chat/completions` to the configured
 base path, depending on the protocol. For example, a Responses base URL ending in
@@ -66,9 +69,11 @@ Without a saved provider, the Harness selects the endpoint as follows.
 
 ### Codex PAT
 
-The native Proxy has a temporary transport exception for manually enrolled and
-ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
-HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-plugin-requests) under the same transport exception.
+The manually enrolled and ServiceAccount-issued PAT profiles define seven
+model and account requests for every Sandbox process. The Installation ceiling
+does not restrict them. An enabled hosted plugin adds
+[selected requests](../drivers/codex-plugin.md#hosted-plugin-requests).
+The same [plaintext risk](../drivers/credential-proxy.md#limits) applies to each request.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |
@@ -82,9 +87,7 @@ HTTP request on port 443. Every process in the Sandbox can use the seven model a
 
 OpenShell also matches `HEAD` on the fixed `GET` routes above. Hosted plugin reads explicitly deny `HEAD`.
 
-Remove the exception once OpenShell enforces HTTPS during substitution and a
-native test verifies that a matching plaintext request cannot receive the PAT.
-OpenShell already [reports the transport scheme to middleware](https://github.com/ai-openshell/openshell/pull/4397).
+OpenShell [reports the transport scheme to middleware](https://github.com/ai-openshell/openshell/pull/4397). This alone cannot enforce HTTPS at substitution.
 
 ## Register a source
 

@@ -78,7 +78,7 @@ export async function probePackagedCodex(
     "openclaw-codex-read-only-paths.patch": provenance.openclawBridgePatchSha256,
     "openclaw-codex-full-access-profile.patch": historicalCodex
       ? "7c95a5a3727bd4c73bb9ccf3022eb4b33d182cd7f6b761dc93ecfe08ef08e27a"
-      : "dd689c8b85a2ac6a86cb1cfb4673acc74a9cc47e5cad1364a82dcca0d2daaf96",
+      : "ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2",
     ...(historicalCodex
       ? {
           "openclaw-google-worker-placeholder.patch":
@@ -94,13 +94,13 @@ export async function probePackagedCodex(
         }
       : {
           "stock-codex-0.164.0-dependency-pin.patch":
-            "326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40",
+            "d841a2acb2501b17eaeb3241dc05f89c7dd74c518bb6370f9fa0ea14df0baa9a",
           "openclaw-planned-completion.patch":
-            "4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef",
+            "ca51b94d2c259cb78492c6f379675a564a6efd7f9dd6a19b52c1d482a95247d2",
           "openclaw-http-chat-input.patch":
-            "5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154",
+            "d281f5796e06e19393b8f5b81ded203a23b2db7c504760f09c480b2ce02add29",
           "openclaw-node-setup-renewal.patch":
-            "662edc22137d8d67360de9c9e4bc28e16138269d45c07cd8d5c336572df738f3",
+            "d333da824bf07ff32653d09f10c8ce41e3d66b5239740b16b359076040ac017f",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);

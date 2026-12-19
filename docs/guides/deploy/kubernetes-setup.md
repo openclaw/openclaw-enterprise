@@ -58,6 +58,7 @@ kubectl --kubeconfig "$KUBECONFIG" --context "$CONTEXT" get storageclass "$STORA
 | `ENVOY_IMAGE`                            | Qualified immutable proxy image.                                        |
 | `ADMIN_EMAIL`                            | Owner’s email.                                                          |
 | `DATABASE_CIDRS`, `API_CIDRS`            | Approved IPv4 JSON arrays, including API Service VIP and endpoint /32s. |
+| `CHANNEL_EXCLUDED_CIDRS`                 | JSON array of Pod, Service and node CIDRs, including public node IPs.   |
 
 Use Codex 0.164.0. [Recover an existing OpenShell Gateway](eks-openshell-setup.md#openshell-gateway-upgrade-recovery) if needed.
 

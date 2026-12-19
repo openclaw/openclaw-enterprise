@@ -107,13 +107,24 @@ export function registerOpenShellAdmissionCases() {
         HOME: process.env.HOME,
         NODE_COMPILE_CACHE: cache.path,
       };
-      const file = join(repositoryRoot, `tests/integration/openshell-${workflow}-real.test.ts`);
+      const path = `tests/integration/openshell-${workflow}-real.test.ts`;
+      const file = join(repositoryRoot, path);
+      const registration = readSelectedOpenShellLane("openshell").files.find(
+        (entry) => entry.path === path,
+      );
+      assert.ok(registration?.expectedTests.length);
       const discovery = spawnSync(process.execPath, ["--test", file], {
         env: baseEnv,
         encoding: "utf8",
       });
       assert.equal(discovery.status, 0, discovery.stdout + discovery.stderr);
-      assert.match(discovery.stdout, /skipped 1/u);
+      assert.match(
+        discovery.stdout,
+        new RegExp(`skipped ${registration.expectedTests.length}\\b`, "u"),
+      );
+      for (const name of registration.expectedTests) {
+        assert.ok(discovery.stdout.includes(name), name);
+      }
       for (const enabled of ["", "1"]) {
         // Partial configuration also imports the real shared parser. It must not
         // echo a malformed private endpoint before prerequisite diagnostics run.
@@ -434,10 +445,12 @@ export function registerOpenShellAdmissionCases() {
       await writeFile(
         join(root, file.path),
         `import assert from "node:assert/strict"; import test from "node:test";
-    test(${JSON.stringify(file.expectedTests[0])}, () => {
-      assert.equal(process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL, ${JSON.stringify(endpoint)});
-      assert.equal(process.env.OPENAI_API_KEY, "synthetic-provider-key");
-    });`,
+    for (const name of ${JSON.stringify(file.expectedTests)}) {
+      test(name, () => {
+        assert.equal(process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL, ${JSON.stringify(endpoint)});
+        assert.equal(process.env.OPENAI_API_KEY, "synthetic-provider-key");
+      });
+    }`,
       );
       const env = Object.fromEntries(
         [...lane.requiredEnv, ...file.requiredEnv].map((name) => [name, "synthetic-prerequisite"]),
@@ -454,7 +467,10 @@ export function registerOpenShellAdmissionCases() {
       );
       assert.equal(result.status, 0, result.stderr);
       const receipt = await readSummary(resultsPath);
-      assert.equal(jsonObjects(receipt.files[0]?.tests)[0]?.status, "passed");
+      assert.partialDeepStrictEqual(receipt, {
+        status: "passed",
+        counts: { passed: file.expectedTests.length, failed: 0, skipped: 0 },
+      });
     });
   }
 

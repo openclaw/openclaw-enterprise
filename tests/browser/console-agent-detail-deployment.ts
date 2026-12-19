@@ -8,7 +8,6 @@ import type {
   PluginFieldCatalog,
   PluginFieldsOptions,
 } from "/console/agents/plugin-fields.mjs";
-import type { SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
   OpenClawController,
@@ -27,7 +26,6 @@ import {
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
@@ -2417,12 +2415,10 @@ test("Agent detail preserves admitted revision history while draft edits change 
 async function createNativeModelConsoleFixture(
   t: TestContext,
   name: string,
-  grants: readonly SandboxNetworkGrant[],
   deliveryUnavailable?: () => boolean,
 ) {
   const installation = {
     ...buildSandboxInstallation(),
-    sandboxNetworkPolicyCeiling: [...grants],
     runtime: { nativeWorkerSupport: "custom-image" },
   };
   const core = new FakeSecretCoreV1Api();
@@ -2470,18 +2466,9 @@ async function createNativeModelConsoleFixture(
 }
 
 test("Agent detail saves plugin changes for the next revision without changing admitted revisions", async (t) => {
-  const grant = {
-    id: "codex-plugin-model",
-    binary: OPEN_SHELL_CODEX_BINARIES[0],
-    host: "chatgpt.com",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const identityGrant = { ...grant, id: "codex-plugin-identity", host: "auth.openai.com" };
-  const grants = [grant, identityGrant];
   const { fixture, namespace, state } = await createNativeModelConsoleFixture(
     t,
     "Plugin revision editing",
-    grants,
   );
   const pluginDriver = new CodexPluginDriver();
   assert.ok(fixture.controller instanceof OpenClawController);
@@ -2519,21 +2506,6 @@ test("Agent detail saves plugin changes for the next revision without changing a
     permissions: { credential_source: ["operate"] },
     resource: { kind: "credential_source", id: sourceId },
   });
-  const networking = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  assert.equal(
-    (await fixture.request("PATCH", `${networking}/editing`, { body: { enabled: true } })).status,
-    200,
-  );
-  const currentPolicy = await fixture.request("GET", networking);
-  assert.equal(currentPolicy.status, 200);
-  assert.equal(
-    (
-      await fixture.request("PUT", networking, {
-        body: { expectedVersion: currentPolicy.data.policy.version, additions: grants },
-      })
-    ).status,
-    200,
-  );
   const originalFetch = globalThis.fetch;
   const hosted = (name: string, displayName: string) => ({
     id: `plugin_browser_${name}`,
@@ -3312,17 +3284,10 @@ test("Dedicated OpenClaw credentials and plugins do not offer Codex-only control
 // Real Console, HTTP, IAM, and Compute admission; runtime observations use the existing wire
 // fixture. This proves submission and refusal/recovery, not a model turn or live cluster.
 test("Harness controls submit the latest request directly and recover from destination refusal", async (t) => {
-  const grant = {
-    id: "codex-inference",
-    binary: OPEN_SHELL_CODEX_BINARIES[0],
-    host: "api.openai.com",
-    ports: [{ from: 443, to: 443 }],
-  };
   let deliveryUnavailable = false;
   const { fixture, namespace } = await createNativeModelConsoleFixture(
     t,
     "Native model route",
-    [grant],
     () => deliveryUnavailable,
   );
   const base = `/namespaces/${namespace.id}`;
@@ -3370,17 +3335,6 @@ test("Harness controls submit the latest request directly and recover from desti
   const modelProvider = { baseUrl: "https://api.openai.com/v1" };
   const { page } = await newPage(t, fixture);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const networking = path + "/sandbox-policy/networking";
-  const editing = await fixture.request("PATCH", networking + "/editing", {
-    body: { enabled: true },
-  });
-  assert.equal(editing.status, 200, JSON.stringify(editing.body));
-  const policy = await fixture.request("GET", networking);
-  assert.equal(policy.status, 200, JSON.stringify(policy.body));
-  const saved = await fixture.request("PUT", networking, {
-    body: { expectedVersion: policy.data.policy.version, additions: [grant] },
-  });
-  assert.equal(saved.status, 200, JSON.stringify(saved.body));
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   await page.getByText("Use the Installation default at deployment.", { exact: true }).waitFor();

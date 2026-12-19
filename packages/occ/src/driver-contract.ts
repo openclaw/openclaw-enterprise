@@ -4,6 +4,7 @@ import type {
   Driver,
   DriverCapability,
   SandboxFacet,
+  SourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
   DRIVER_CAPABILITIES,
@@ -11,6 +12,13 @@ import {
   SANDBOX_FACETS,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
+
+const SOURCE_REGISTRATION_TYPES = {
+  static: true,
+  "oauth2-refresh-token": true,
+  "github-app-installation": true,
+  "gcp-workload-identity": true,
+} satisfies Record<SourceRegistrationInput["type"], true>;
 
 const COMPUTE_LIFECYCLE_PHASES = [
   "beforeWorkloadStart",
@@ -91,6 +99,10 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
         candidate.recoverClientSecret === undefined) ||
         (typeof candidate.prepareClientSecret === "function" &&
           typeof candidate.recoverClientSecret === "function")) &&
+      Array.isArray(candidate.sourceRegistrationTypes) &&
+      candidate.sourceRegistrationTypes.every(
+        (type) => typeof type === "string" && Object.hasOwn(SOURCE_REGISTRATION_TYPES, type),
+      ) &&
       validClientScopes(candidate.clientScopes)
     );
   }
@@ -162,6 +174,12 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     return (
       (candidate.harnessId === "openclaw" || candidate.harnessId === "codex") &&
       typeof candidate.listCatalog === "function"
+    );
+  }
+  if (driver.capability === "platform") {
+    return (
+      typeof candidate.enableRouting === "function" &&
+      typeof candidate.prepareRevision === "function"
     );
   }
   if (driver.capability === "channel") {
@@ -238,7 +256,9 @@ function sandboxPolicyContract(candidate: Record<string, unknown>): boolean {
   }
   const support = policy as Record<string, unknown>;
   return (
-    ["wildcards", "portRanges", "live"].every((key) => typeof support[key] === "boolean") &&
+    ["wildcards", "portRanges", "live", "distinguishesExecutable"].every(
+      (key) => typeof support[key] === "boolean",
+    ) &&
     typeof candidate.admitNetworkPolicy === "function" &&
     (support.live !== true ||
       (typeof candidate.observeNetworkPolicy === "function" &&

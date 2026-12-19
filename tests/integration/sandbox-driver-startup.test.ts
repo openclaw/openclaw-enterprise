@@ -1,6 +1,7 @@
 import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-startup-cases.ts";
 import {
   stagedManagedMcpPolicy,
+  verifyWorkspaceMcpRoutes,
   verifyStagedHarnessActivation,
   verifyPluginDirectReader,
   verifyManagedGraphWithdrawal,
@@ -52,6 +53,11 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
     verifyStagedModelPolicyObservation(t, "preset-route"),
   );
 });
+
+test(
+  "OpenShell compiles separate Google Workspace MCP routes for one shared Source",
+  verifyWorkspaceMcpRoutes,
+);
 
 test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {
   await t.test("bundled release", async () => {

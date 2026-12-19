@@ -6,6 +6,7 @@ const scenarioPresets = {
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
   "sandbox-github-actions": ["Codex"],
+  "sandbox-network-policy": ["Codex"],
   "namespace-lifecycle": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
   "scratch-volume": ["Codex"],
@@ -21,6 +22,7 @@ const scenarioPresets = {
   "git-write": ["Codex"],
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
+  teams: ["Codex"],
   "gateway-startup-credentials": ["Codex"],
   "vault-gateway-startup-credentials": ["Codex"],
 };
@@ -28,6 +30,8 @@ const scenarioPresets = {
 // Include explicit targets without adding them to the default selection.
 export const qaSelectors = [
   ...Object.keys(scenarioPresets),
+  "platform-driver",
+  "platform-driver-openshell",
   "openshift-restricted-v2",
   "scim-staging",
 ];
@@ -37,6 +41,52 @@ export const qaSelectors = [
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
   const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  if (input === "platform-driver" || input === "platform-driver-openshell") {
+    assert.equal(installation, "kubernetes");
+    assert.equal(env.OCC_TEST_QA_PRESET, "Codex");
+    const managed = input === "platform-driver-openshell";
+    return {
+      platformDriver: true,
+      managed,
+      installations: [installation],
+      presets: ["Codex"],
+      scenarios: [input],
+      cells: [
+        {
+          cell: managed ? "kubernetes/Codex/OpenShell" : "kubernetes/Codex",
+          installation,
+          preset: "Codex",
+          scenarios: [input],
+          unselected: [],
+          notApplicable: [],
+        },
+      ],
+      exclusions: [],
+      scope: "partial:selected",
+      requiredEnv: [
+        "OCC_TEST_DATABASE_URL",
+        "OCC_TEST_KUBERNETES_KUBECONFIG",
+        "OCC_TEST_KUBERNETES_CONTEXT",
+        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+        "OCC_TEST_GATEWAY_CA_CERT_PATH",
+        "OCC_TEST_GATEWAY_CA_KEY_PATH",
+        "OPENAI_API_KEY",
+        "OCC_TEST_OPENAI_MODEL",
+        ...(managed
+          ? [
+              "OPENCLAW_ENTERPRISE_CI_STATE",
+              "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+              "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
+              "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+              "OCC_TEST_OPENSHELL_HELM",
+              "OCC_TEST_OPENSHELL_HELM_CHART",
+              "OCC_TEST_OPENSHELL_MODEL_BASE_URL",
+            ]
+          : ["OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE"]),
+      ],
+    };
+  }
   if (input === "openshift-restricted-v2") {
     assert.equal(installation, "openshift", "select the disposable OpenShift target explicitly");
     const preset = env.OCC_TEST_QA_PRESET;
@@ -123,6 +173,7 @@ export function selectQaMatrix(env = process.env) {
         "openshell-optional-plugin-withdrawal",
         "openshell-token-service-agent",
         "sandbox-github-actions",
+        "sandbox-network-policy",
         "codex-search-config",
         "harness-overrides",
       ].includes(name),
@@ -160,10 +211,11 @@ export function selectQaMatrix(env = process.env) {
     assert.equal(preset, "OpenClaw", "oidc-agent-chat requires the OpenClaw preset");
   }
   const sandboxGithubActions = scenarios.includes("sandbox-github-actions");
-  if (sandboxGithubActions) {
-    assert.equal(scenarios.length, 1, "sandbox-github-actions requires an exclusive selection");
-    assert.equal(installation, "kubernetes", "sandbox-github-actions requires Kubernetes");
-    assert.equal(preset, "Codex", "sandbox-github-actions requires dedicated Codex");
+  const sandboxNetworkPolicy = scenarios.includes("sandbox-network-policy");
+  if (sandboxGithubActions || sandboxNetworkPolicy) {
+    assert.equal(scenarios.length, 1, "Prepared Sandbox checks require an exclusive selection");
+    assert.equal(installation, "kubernetes", "Prepared Sandbox checks require Kubernetes");
+    assert.equal(preset, "Codex", "Prepared Sandbox checks require dedicated Codex");
   }
   const tokenServiceAgent = scenarios.includes("openshell-token-service-agent");
   if (tokenServiceAgent) {
@@ -184,7 +236,9 @@ export function selectQaMatrix(env = process.env) {
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
     (scenario !== "agent-audit" || installation === "compose") &&
-    (!["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(scenario) ||
+    (!["teams", "gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(
+      scenario,
+    ) ||
       installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(
@@ -195,60 +249,37 @@ export function selectQaMatrix(env = process.env) {
       `${name} is not applicable to selected QA installations and presets`,
     );
   }
+  // Standalone workflows run their own prepared fixtures, outside the regular cells.
+  const standalone = new Set([
+    "native-restart",
+    "channel-egress-upgrade",
+    "openshell-template-resources",
+    "namespace-lifecycle",
+    "scratch-volume",
+    "openshell-linear-read",
+    "harness-overrides",
+    "oidc-agent-chat",
+    "openshell-optional-plugin-withdrawal",
+    "openshell-token-service-agent",
+    "sandbox-github-actions",
+    "sandbox-network-policy",
+  ]);
   const cells = installations.flatMap((value) =>
     presets.map((name) => ({
       cell: `${value}/${name}`,
       installation: value,
       preset: name,
       scenarios: scenarios.filter(
-        (scenario) =>
-          ![
-            "native-restart",
-            "channel-egress-upgrade",
-            "openshell-template-resources",
-            "namespace-lifecycle",
-            "scratch-volume",
-            "openshell-linear-read",
-            "harness-overrides",
-            "oidc-agent-chat",
-            "openshell-optional-plugin-withdrawal",
-            "openshell-token-service-agent",
-            "sandbox-github-actions",
-          ].includes(scenario) && applies(scenario, value, name),
+        (scenario) => !standalone.has(scenario) && applies(scenario, value, name),
       ),
       unselected: allScenarios.filter(
         (scenario) =>
-          ![
-            "native-restart",
-            "channel-egress-upgrade",
-            "openshell-template-resources",
-            "namespace-lifecycle",
-            "scratch-volume",
-            "openshell-linear-read",
-            "harness-overrides",
-            "oidc-agent-chat",
-            "openshell-optional-plugin-withdrawal",
-            "openshell-token-service-agent",
-            "sandbox-github-actions",
-          ].includes(scenario) &&
+          !standalone.has(scenario) &&
           applies(scenario, value, name) &&
           !scenarios.includes(scenario),
       ),
       notApplicable: allScenarios.filter(
-        (scenario) =>
-          ![
-            "native-restart",
-            "channel-egress-upgrade",
-            "openshell-template-resources",
-            "namespace-lifecycle",
-            "scratch-volume",
-            "openshell-linear-read",
-            "harness-overrides",
-            "oidc-agent-chat",
-            "openshell-optional-plugin-withdrawal",
-            "openshell-token-service-agent",
-            "sandbox-github-actions",
-          ].includes(scenario) && !applies(scenario, value, name),
+        (scenario) => !standalone.has(scenario) && !applies(scenario, value, name),
       ),
     })),
   );
@@ -273,6 +304,9 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (sandboxNetworkPolicy) {
+    requiredEnv.push("OCC_TEST_SANDBOX_NETWORK_INPUT_FILE", "OCC_TEST_QA_SANDBOX_DRIVER");
+  }
   if (sandboxGithubActions) {
     requiredEnv.push("OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE");
   }
@@ -503,6 +537,7 @@ export function selectQaMatrix(env = process.env) {
     optionalPluginWithdrawal,
     tokenServiceAgent,
     sandboxGithubActions,
+    sandboxNetworkPolicy,
     templateResources,
     cells,
     scenarios,
@@ -523,6 +558,12 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.sandboxNetworkPolicy) {
+    assert.ok(
+      ["openshell", "strands-box"].includes(env.OCC_TEST_QA_SANDBOX_DRIVER),
+      "Select openshell or strands-box for Sandbox networking",
+    );
   }
   if (selection.openshiftAdmission) {
     assert.equal(

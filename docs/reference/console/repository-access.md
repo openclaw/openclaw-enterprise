@@ -52,8 +52,7 @@ draft does not deploy it.
 
 To add [native Git](../sandbox-policies.md#source-backed-native-git) to an
 existing Dedicated Agent, save the GitHub App Client and access for each
-approved repository. A [separately saved repository policy](../sandbox-policies.md#separately-saved-repository-grants)
-is read-only and blocks native Git deployment, even if the list is empty.
+approved repository.
 Complete **Stop** for an active managed revision, then deploy.
 OCC uses or creates the Source during deployment.
 
