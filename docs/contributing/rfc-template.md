@@ -157,8 +157,10 @@ source or contracts and distinguish proposed behavior from existing behavior.]
 
 ### Driver contracts
 
-- [Public interface, configuration, or required-behavior change; source link.
-  Distinguish Driver contract changes from internal adapter changes.]
+[Document each addition, change, or removal using the
+[Driver contract requirements](rfcs.md#document-driver-contract-changes).
+Include exact signatures and complete input/output declarations in this RFC or
+a linked companion; link authoritative definitions for unchanged types.]
 
 ## Simplifications
 
