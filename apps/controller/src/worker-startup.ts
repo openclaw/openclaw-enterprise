@@ -110,10 +110,6 @@ async function rejectSharedMarkers(readinessPath: string, livenessPath: string, 
 
 // Probe a sibling so readiness cannot appear before queue health (finding 2311).
 async function probeReadinessPath(readinessPath: string, livenessPath: string | undefined) {
-  // Preserve existing shared markers: a Windows short name need not alias the suffixed name.
-  if (livenessPath !== undefined) {
-    await rejectSharedMarkers(readinessPath, livenessPath);
-  }
   const suffix = `.${randomBytes(4).toString("hex")}`;
   const probe = readinessPath + suffix;
   try {
@@ -212,9 +208,9 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         throw markerRefusal(name);
       }
     }
-    // Reject a shared file before clearing either marker or writing liveness.
-    if (readinessPath !== undefined) {
-      await probeReadinessPath(readinessPath, livenessPath);
+    // A Windows short name may alias the marker but not its suffixed probe.
+    if (readinessPath !== undefined && livenessPath !== undefined) {
+      await rejectSharedMarkers(readinessPath, livenessPath);
     }
     cleanupReadinessPath = readinessPath;
     for (const [name, marker] of markers) {
@@ -228,6 +224,10 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
           throw markerRefusal(name, error);
         }
       }
+    }
+    // Reclaim distinct stale markers before allocating the temporary probe.
+    if (readinessPath !== undefined) {
+      await probeReadinessPath(readinessPath, livenessPath);
     }
     // Startup (Installation and IAM load, Compute preflight) counts against the liveness
     // bound, and an unwritable path fails here rather than as a restart loop later.
