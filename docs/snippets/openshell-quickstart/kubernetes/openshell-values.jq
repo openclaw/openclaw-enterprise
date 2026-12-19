@@ -87,13 +87,6 @@
     "openshell.gateway": {
       "enable_gateway_service_routing": true,
       "mutation_admission_limit_per_caller": 5000
-    },
-    "openshell.drivers.kubernetes": {
-      "allowed_pod_labels": [
-        "openclaw.dev/*",
-        "app.kubernetes.io/name",
-        "app.kubernetes.io/managed-by"
-      ]
     }
   }
 }

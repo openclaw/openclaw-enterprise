@@ -3,6 +3,7 @@ import type {
   ComputeAgentBinding,
   HarnessLaunchDescription,
   HarnessWorkloadRequirements,
+  Namespace,
   RevisionHarnessDescriptor,
   SandboxDriver,
   SandboxHarnessContext,
@@ -207,6 +208,15 @@ export class ManagedOpenShellHarnessRuntime<Workload> extends SandboxHarnessRunt
 
   async deleteAgent(binding: ComputeAgentBinding, signal: AbortSignal): Promise<void> {
     await this.managedSandbox.deleteAgent(binding, signal);
+  }
+
+  /** Compute refuses a replacement before it admits the serving workload's stop. */
+  async assertWorkloadReplaceable(context: {
+    readonly namespace: Readonly<Namespace>;
+    readonly signal: AbortSignal;
+    readonly revision: Readonly<AgentRevision>;
+  }): Promise<void> {
+    await this.managedSandbox.assertWorkloadReplaceable(context);
   }
 }
 

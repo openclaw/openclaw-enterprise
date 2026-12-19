@@ -21,7 +21,10 @@ import {
   InstallationSchema,
   WorkspaceFileResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { managedHarnessPodSelector } from "./openshell-kubernetes-real.mjs";
+import {
+  managedHarnessPodSelector,
+  podsOwnedByManagedSandbox,
+} from "./openshell-kubernetes-real.mjs";
 import { runOwnerFirstAgent } from "./openshell-owner-first-agent.ts";
 import { launchTrustingBrowser, preflightTrustingBrowser } from "./trusted-chromium.ts";
 
@@ -369,19 +372,16 @@ export async function verifyOpenShellOwnerPasswordSession({
   assert.ok(instructions.content.trim(), "fresh workspace has its real bootstrap instructions");
   const { stdout: pods } = await execute(
     "kubectl",
-    [
-      ...kubectl,
-      "get",
-      "pod",
-      "-A",
-      "-l",
-      managedHarnessPodSelector(namespaceId, agent.id),
-      "-o",
-      "json",
-    ],
+    [...kubectl, "get", "pod", "-A", "-l", managedHarnessPodSelector(), "-o", "json"],
     { env: environment },
   );
-  const pod = selectReadyAgentPod(JSON.parse(pods));
+  // The workload Pod carries only gateway boundary labels; its deterministic Sandbox
+  // owner binds it to this Agent.
+  const podList = JSON.parse(pods);
+  const pod = selectReadyAgentPod({
+    ...podList,
+    items: podsOwnedByManagedSandbox(podList.items, agent.id),
+  });
   await execute(
     "kubectl",
     [

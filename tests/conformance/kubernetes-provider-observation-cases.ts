@@ -1064,40 +1064,6 @@ export function checkProviderProjectedLabels(
   }
 }
 
-// The pinned OpenShell gateway's allowed_pod_labels check, ported from NVIDIA/OpenShell
-// bdb956f2cd65a635f1294fccf1d138d263bf650f crates/openshell-driver-kubernetes/src/config.rs
-// (pod_metadata_key_allowed): an entry is an exact key or `<domain>/*`, and the openshell.ai
-// and agents.x-k8s.io domains (and their subdomains) are never admitted.
-function openShellPodLabelAllowed(allowlist: readonly string[], key: string) {
-  const domain = key.includes("/") ? key.slice(0, key.indexOf("/")) : undefined;
-  if (
-    domain !== undefined &&
-    ["openshell.ai", "agents.x-k8s.io"].some(
-      (reserved) => domain === reserved || domain.endsWith(`.${reserved}`),
-    )
-  ) {
-    return false;
-  }
-  return allowlist.some((entry) =>
-    entry.endsWith("/*") ? domain === entry.slice(0, -2) : entry === key,
-  );
-}
-
-export function checkOpenShellHarnessLabelAdmission(
-  requirements: unknown,
-  allowlist: readonly string[],
-) {
-  const labels = resourceLabels(
-    resourceRecord(requirements, "Harness requirements").labels,
-    "Harness labels",
-  );
-  // The OpenShell Sandbox Driver forwards these labels as CreateSandbox template.labels. A key
-  // the gateway does not admit fails every create, as app.kubernetes.io/managed-by once did.
-  const refused = Object.keys(labels).filter((key) => !openShellPodLabelAllowed(allowlist, key));
-  assert.deepEqual(refused, []);
-  assert.ok(Object.keys(labels).includes("app.kubernetes.io/managed-by"));
-}
-
 type ProviderReadinessFixture = {
   readonly labels: unknown;
   pod(name: string, ready?: string): unknown;
