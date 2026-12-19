@@ -4,8 +4,11 @@ Create a Namespace to separate a team's Agents, Secrets, and access rules.
 Sign in with a provisioned account that has Namespace `create` permission in
 the Installation. No model credentials are needed.
 
-1. Open **Namespaces** in the sidebar and select **Create Namespace**. Creation
-   is available even when you have no readable Namespaces; the API checks your
+1. Open **Namespaces** in the sidebar and select **Create Namespace**. When you
+   can read a Namespace, the Console asks the API whether the Installation
+   allows you to create Namespaces and shows **Create Namespace** unavailable
+   with that guidance if it does not. Without a readable Namespace there is no
+   answer to ask, so the action stays available and the API checks your
    permission when you submit. If you do not administer the Installation, it is
    a secondary action: creating a Namespace then needs a role that grants it.
 2. Enter a name unique within this Installation, then select **Create Namespace**.
@@ -32,8 +35,9 @@ A name conflict preserves the input: choose another name and submit again.
 Deleted Namespaces reserve their names. A permission denial disables
 resubmission. Ask an Installation administrator to check your Namespace
 `create` permission. If you administer the Installation, check IAM Restrictions.
-After you close the form,
-**Create Namespace** stays disabled until you select **Refresh** or reload the page.
+After you close the form, **Create Namespace** stays disabled until you select
+**Refresh** or reload the page, which asks the API again whether you may
+create Namespaces.
 
 While creation is pending, the form cannot be dismissed. If the response is
 interrupted or unconfirmed, submission stays disabled. Select **Check

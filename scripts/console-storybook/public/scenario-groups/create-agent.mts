@@ -2975,7 +2975,7 @@ export const createAgentProvisioningScenarios = {
         suffix: "/permissions",
         data: {
           agents: { create: false },
-          installation: { administer: false },
+          installation: { administer: false, createNamespace: false },
         },
       },
     ],

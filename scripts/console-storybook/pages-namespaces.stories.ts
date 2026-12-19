@@ -15,6 +15,7 @@ export const CreateRequired = { ...story("namespaceCreateRequired") };
 export const CreateInvalidName = { ...story("namespaceCreateInvalidName") };
 export const CreateConflict = { ...story("namespaceCreateConflict") };
 export const CreateDenied = { ...story("namespaceCreateDenied") };
+export const CreateUnavailable = { ...story("namespaceCreateUnavailable") };
 export const CreateRefused = { ...story("namespaceCreateRefused") };
 export const CreatePending = { ...story("namespaceCreatePending") };
 export const CreateUnknown = { ...story("namespaceCreateUnknown") };

@@ -188,7 +188,7 @@ test("an appointed administrator without Namespace action grants gets neutral ac
   });
   assert.equal(permissions.status, 200);
   assert.deepEqual(permissions.data, {
-    installation: { administer: true },
+    installation: { administer: true, createNamespace: false },
     agents: { create: false },
     publishPlugins: false,
     delete: false,

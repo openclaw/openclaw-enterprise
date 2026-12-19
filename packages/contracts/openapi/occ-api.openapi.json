@@ -57086,7 +57086,7 @@
                       "data": {
                         "agents": { "create": true },
                         "delete": true,
-                        "installation": { "administer": true },
+                        "installation": { "administer": true, "createNamespace": true },
                         "publishPlugins": true
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
@@ -57120,9 +57120,13 @@
                             "administer": {
                               "description": "Whether the selected IAM Driver allows Installation administer now, which Installation-wide operations such as listing Backends need. The check targets the Installation, not this Namespace. Advisory only: a later authorization decision can still prevent the operation.",
                               "type": "boolean"
+                            },
+                            "createNamespace": {
+                              "description": "Whether the selected IAM Driver allows creation of Namespaces in this Installation now. The check targets the Installation, not this Namespace. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent creation.",
+                              "type": "boolean"
                             }
                           },
-                          "required": ["administer"],
+                          "required": ["administer", "createNamespace"],
                           "type": "object"
                         },
                         "publishPlugins": {

@@ -56,20 +56,22 @@ async function getNamespaceCallerPermissions({
   Static<typeof NamespaceCallerPermissionsResponse>["data"]
 > {
   await controller.getNamespace(actorId, namespaceId);
-  // Targets match Namespace deletion, operationTarget() for creation, and
-  // requireInstallationAdmin. The console reads this answer
-  // instead of an Installation-only read, which the API audits when it is refused.
-  const [namespaceDelete, agentCreate, installationAdminister, publishPlugins] = await Promise.all([
-    callerMay(actorId, "delete", { kind: "namespace", id: namespaceId, namespaceId }),
-    callerMay(actorId, "create", { kind: "agent", id: namespaceId, namespaceId }),
-    callerMay(actorId, "administer", { kind: "installation", id: installationId }),
-    callerMay(actorId, "publish_plugins", { kind: "namespace", id: namespaceId, namespaceId }),
-  ]);
+  // Targets match Namespace deletion and Agent creation, operationTarget() for Namespace
+  // creation, and requireInstallationAdmin. The console reads this answer instead of an
+  // Installation-only read, which the API audits when it is refused.
+  const [namespaceDelete, agentCreate, installationAdminister, publishPlugins, namespaceCreate] =
+    await Promise.all([
+      callerMay(actorId, "delete", { kind: "namespace", id: namespaceId, namespaceId }),
+      callerMay(actorId, "create", { kind: "agent", id: namespaceId, namespaceId }),
+      callerMay(actorId, "administer", { kind: "installation", id: installationId }),
+      callerMay(actorId, "publish_plugins", { kind: "namespace", id: namespaceId, namespaceId }),
+      callerMay(actorId, "create", { kind: "namespace", id: installationId }),
+    ]);
   return {
     publishPlugins,
     delete: namespaceDelete,
     agents: { create: agentCreate },
-    installation: { administer: installationAdminister },
+    installation: { administer: installationAdminister, createNamespace: namespaceCreate },
   };
 }
 

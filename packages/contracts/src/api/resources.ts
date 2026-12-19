@@ -1282,6 +1282,10 @@ export const NamespaceCallerPermissionsResponse = Type.Object(
               description:
                 "Whether the selected IAM Driver allows Installation administer now, which Installation-wide operations such as listing Backends need. The check targets the Installation, not this Namespace. Advisory only: a later authorization decision can still prevent the operation.",
             }),
+            createNamespace: Type.Boolean({
+              description:
+                "Whether the selected IAM Driver allows creation of Namespaces in this Installation now. The check targets the Installation, not this Namespace. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent creation.",
+            }),
           },
           { additionalProperties: false },
         ),

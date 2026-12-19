@@ -62,16 +62,23 @@ export function namespaceNameProblem(value: string) {
   return "";
 }
 
-// The session owner whose Namespace creation the API refused (403) since this page loaded. The
-// API has no advisory Installation permission answer, so a refusal is the only exact sign that
-// creation is not allowed (finding 2059). The page's Refresh, or a browser reload, offers
-// creation again: after an administrator grants access, nothing else would (finding 2083).
+// The session owner whose Namespace creation the API refused (403) since this page loaded. A
+// refusal is the exact sign that creation is not allowed (finding 2059). The page's Refresh, or a
+// browser reload, offers creation again: after an administrator grants access, nothing else would
+// (finding 2083).
 let createRefusedFor: string | null = null;
 
 export function renderNamespaces(
   context: NamespacePageContext & {
     operatorId: string;
     installationAdmin: boolean | null;
+    /**
+     * The Namespace permission answer's installation.createNamespace. Advisory only: `false`
+     * means the selected IAM Driver does not currently allow creating Namespaces, so the page
+     * does not invite it; `null` (no readable Namespace, or no answer) keeps the offer, because
+     * a refusal is then the only exact sign (finding 2059).
+     */
+    namespaceCreate: boolean | null;
     fromRefresh: boolean;
     searchQuery: string;
     reload(): Promise<void>;
@@ -87,7 +94,11 @@ export function renderNamespaces(
   }
   const collection = element("div");
   const outcome = element("div", { className: "namespace-deletion-outcome", tabindex: "-1" });
-  const refused = createRefusedFor !== null && createRefusedFor === context.operatorId;
+  // A refusal this session is exact; the permission answer's known "no" is advisory but is the
+  // IAM Driver's own decision, so the page does not invite the attempt either (finding 2059).
+  const refused =
+    (createRefusedFor !== null && createRefusedFor === context.operatorId) ||
+    context.namespaceCreate === false;
   // A person who does not administer the Installation may still hold a Namespace create grant,
   // so Create Namespace stays available to them, but not as the page's filled primary action or
   // the empty list's invitation (finding 2059). An unknown answer keeps both.
@@ -109,9 +120,9 @@ export function renderNamespaces(
     element("h2", {}, NO_READABLE_NAMESPACES),
     emptyText,
   );
-  // The API refused this person's creation: the control says so instead of offering another
-  // attempt that it would refuse again. It stays in the Tab order, described by the refusal (class
-  // of finding 2899).
+  // Creation is not allowed for this person, by the permission answer or by the API's refusal:
+  // the control says so instead of offering another attempt that would be refused. It stays in
+  // the Tab order, described by the refusal (class of finding 2899).
   function showRefused() {
     create.classList.remove("button", "button--primary");
     collection.before(refusal);

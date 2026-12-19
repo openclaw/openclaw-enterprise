@@ -122,6 +122,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
     passwordRecoveryOnly?: boolean;
     namespaceDeleteDenied?: boolean;
     namespaceDeleteRestricted?: boolean;
+    namespaceCreateRestricted?: boolean;
     observabilityDenied?: boolean;
     serviceAccountsEmpty?: boolean;
     repositoryDescriptionsPending?: boolean;
@@ -1305,6 +1306,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
               !scenario.readOnlyPermissionSummary &&
               !scenario.observabilityDenied &&
               !scenario.namespaceDeleteDenied,
+            createNamespace:
+              !scenario.readOnlyPermissionSummary &&
+              !scenario.observabilityDenied &&
+              !scenario.namespaceCreateRestricted,
           },
         });
       }
