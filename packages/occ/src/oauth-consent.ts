@@ -4,6 +4,8 @@ import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-opera
 import {
   ConnectionTemplateValidationError,
   isOAuthScopeToken,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   type AuditEvent,
   type ConnectionTemplate,
   type IAMDriver,
@@ -202,6 +204,8 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const visible = templates.filter(
         ({ namespaceId: scope, current }) =>
           (scope === undefined || scope === namespaceId) &&
+          // TODO: Offer signing Templates when Source enrollment accepts a signing Client.
+          !isJwtBearerTemplate(current) &&
           sourceRegistrationTypes.includes(
             current.mode === "oauth" ? "oauth2-refresh-token" : current.mode,
           ),
@@ -245,8 +249,10 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode !== "oauth") {
-        throw new ResourceStateConflictError("Choose an OAuth Template to use an OAuth client.");
+      if (!isAuthorizationCodeTemplate(template.current)) {
+        throw new ResourceStateConflictError(
+          "Choose an authorization code Template to connect an account.",
+        );
       }
       const version = template.current;
       const owner = deps.selectedTokenServiceDriver();
@@ -282,8 +288,10 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode !== "oauth") {
-        throw new ResourceStateConflictError("Choose an OAuth Template to start consent.");
+      if (!isAuthorizationCodeTemplate(version)) {
+        throw new ResourceStateConflictError(
+          "Only authorization code Templates can start OAuth consent.",
+        );
       }
       // The picker checked the displayed endpoints. Pin that decision under the Template lock.
       if (

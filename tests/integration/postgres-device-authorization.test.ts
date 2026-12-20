@@ -197,6 +197,7 @@ test(
       displayName: "Shared state OAuth",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer: consentIssuer,
         authorizationUrl: `${consentIssuer}/authorize`,

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-18"
-last_updated_session: "authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60"
+updated: "2026-12-19"
+last_updated_session: "authoring-run/9b5bc6e9-7d69-4fc1-a195-5e526bf415c8"
 ---
 
 # Credential source lifecycle flow
@@ -72,35 +72,34 @@ before importing profiles or changing Providers.
 
 Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
-For confidential OAuth and GitHub Apps, [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
-checks Workspace and Secret IDs. OCC locks the Client through publication and
-records the Secret ID. Worker removes orphans without reading values. Possible
-late writes retain reservations until cleanup or confirmed Workspace removal.
+`apps/controller/src/connections/jwt-bearer-issuer.ts:issueJwtBearerToken`
+verifies replacement [JWT Bearer](../reference/credential-sources/jwt-bearer.md)
+keys at the approved token URL before switching.
 
-For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
-checks scope, method, issuer and token URL. Both Drivers accept Installation
-or Namespace public Clients. [Source metadata](../reference/credential-sources.md#read-and-list-sources)
-pins the Client and Template version.
-[Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
+[Client registration and cleanup](connection-templates.md#2-register-and-maintain-a-credential-client)
+protect secrets for confidential OAuth, JWT Bearer and GitHub App Clients.
+[OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
+checks Workspace and Secret IDs without reading orphaned keys.
 
-Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts)
-account, consent and scopes. [OpenShell enrollment](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
-commits Provider identity, then [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
-Workspace, Provider and Client before enabling [Gateway renewal](../reference/credential-sources/openshell.md#oauth-accounts)
-with the saved URL and MCP resource.
+[Browser consent](connection-templates.md#3-authorize-the-account-in-the-browser)
+pins the Client and Template version. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant)
+if unconfigured. Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts)
+account, consent and scopes. [OpenShell](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
+records Provider identity, then [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
+Workspace, Provider and Client before [Gateway renewal](../reference/credential-sources/openshell.md#oauth-accounts).
 
 `packages/occ/src/oauth-consent.ts:publishOAuthSource` rechecks session and authority,
-then atomically records consent, grants creator access and publishes `ready`.
-Browser consent grants exact Source access. Device login uses its configured role.
-Failed registrations remain unusable but removable.
+then atomically saves consent, grants creator access to this Source and publishes
+`ready`. Failed registrations remain unusable but removable.
 
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`
 
-OCC binds login to actor, Namespace, optional Agent and TokenService, then claims the PostgreSQL session before polling. After exchange, OCC checks Agent and Source permissions, session version, expiry and TokenService ownership before storage. Expired logins cannot publish; closing a completed session keeps the Source available.
-
-See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
+OCC binds login to actor, Namespace, optional Agent and TokenService, then claims
+the PostgreSQL session before polling. Publication requires Agent and Source
+permissions, current session version, unexpired login and TokenService ownership.
+Closing a completed session preserves the Source. Device login uses its configured role.
 
 <a id="3-bind-and-admit-an-agent-revision"></a>
 
@@ -111,12 +110,12 @@ See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 OCC locks `harnessAuth.sourceId` and checks readiness, owner, Namespace and permissions for the caller and Agent.
 
 [`selectedModelProvider`](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-checks that the provider lists the Source’s Template and that this Template approves the inference POST.
-OAuth consent must match the request, issuer and token URL.
+requires a listed Template that approves the inference POST.
+Browser consent must match the request, issuer and token URL.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
 uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a separate Source. OCC checks Template mode, DNS names, port 443, explicit methods, environment collisions and public route conflicts. [Plugins](agent-plugins.md) get only matching requests. Manual OAuth requires active consent.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a separate Source. OCC checks Template mode, DNS names, port 443, explicit methods, environment collisions and public route conflicts. [Plugins](agent-plugins.md) get only matching requests. Browser OAuth requires active consent.
 
 OCC separates [credential headers](../reference/drivers/credential-proxy.md#properties)
 from [network grants](agent-sandbox-policy.md#1-admit-and-persist-desired-additions).
@@ -179,7 +178,8 @@ On Stop, Compute deletes the Sandbox and keeps the target until Proxy confirms r
 
 `packages/occ/src/agent-credential-withdrawal.ts:withdrawAgentCredentialSource`, `apps/controller/src/worker.ts:processCredentialWithdrawal`, `apps/controller/src/drivers/compute/kubernetes/index.ts:withdrawCredentialSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:removeDeployment`
 
-OCC checks `agent:operate`, records pending withdrawal and queues work. Reconciliation can see the request while holding the Agent claim. After release, the withdrawal Worker can claim the Agent and recheck the requester.
+OCC checks `agent:operate`, records pending withdrawal and queues work.
+After reconciliation releases the Agent claim, the Worker claims it and rechecks the requester.
 
 On OpenShell, [withdrawal](../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts) preserves independent grants and rejects overlaps. Only withdrawal accepts an older literal Plugin read without its `HEAD` denial; if kept, Sandbox adds the denial. Proxy detaches the binding from its recorded target and confirms a `REVOKED` receipt or Sandbox absence; unconfirmed removal stays pending (`DEPENDENCY_UNAVAILABLE`).
 
@@ -190,9 +190,14 @@ keeps withdrawal pending even after Proxy detach. Compute must confirm removal.
 Before clearing the active revision, the Worker locks the Namespace and Agent
 and settles requests that arrived during Stop.
 
-Worker omits optional Plugin, repository and direct bindings confirmed `revoked` before preparation. Maintenance of remaining non-repository routes can continue unless the repository is `retiring`. A pending or confirmed withdrawal for a Source in `preparedSourceIds` blocks the next Worker handoff (`DependencyUnavailableError`). Refusal does not confirm removal. Missing required models or failed readiness also block activation. OpenShell Proxy waits until loaded policy and Provider fingerprint agree.
+Before preparation, the Worker skips revoked optional Plugin, repository and direct bindings.
+A pending or confirmed withdrawal for a Source in `preparedSourceIds` blocks
+handoff (`DependencyUnavailableError`). Refusal does not confirm removal.
+Non-repository maintenance can continue unless the repository is `retiring`.
+Activation requires the model, readiness and matching OpenShell policy and Provider fingerprint.
 
-With OCC custody, OpenShell Proxy retires copies and profiles after the last detach; with OpenShell custody, the authoritative Provider and profile remain in the Workspace. TokenService retains the Source credential; already-sent requests can complete. See the [same-name detach limit](../reference/credential-sources.md#implementation-status).
+Withdrawal preserves custody and cannot recall requests.
+See the [same-name detach limit](../reference/credential-sources.md#implementation-status).
 
 <a id="2-update-a-source"></a>
 <a id="5-retire-a-source"></a>
@@ -271,7 +276,11 @@ After [standard Source enrollment](../guides/deploy/credential-lifecycle.md#enro
 
 ## Debugging and Verification
 
-[OpenShell](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) tests Fastify withdrawal during reconciliation. Activation waits, the withdrawal Worker detaches the Provider after claim release, and later maintenance keeps the model route. [Box](../../tests/integration/postgres-staged-strands-github-admission.test.ts) tests repository downgrades, refusal audits, authority loss before both POSTs and after material send, and rollback before either write. These PostgreSQL fixtures use controlled transports. [Worker tests](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) cover PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
+PostgreSQL tests use controlled transports:
+
+- [OpenShell](../../tests/integration/postgres-staged-agent-credential-binding.test.ts): withdrawal delays activation until claim release and detach. Maintenance preserves the model route.
+- [Box](../../tests/integration/postgres-staged-strands-github-admission.test.ts): repository downgrades, refusal audits, authority loss before both POSTs and after sending material, and rollback before either write.
+- [Worker](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts): PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
 
 Retry audit and `credential.resolution_failed` or `credential.delivery_failed` logs identify Namespace, Source, request and error code without credentials or backend errors.
 
@@ -289,6 +298,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-19 01:10: Describe signing key verification. (authoring-run/9b5bc6e9-7d69-4fc1-a195-5e526bf415c8 - 44ff54c46712b3cc24c8433443273515e0aa49f0)
 - 2026-12-18 23:55: Trace enrollment and refresh status. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
 - 2026-12-18 23:26: Trace Google API and Plugin credentials. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-18 21:31: Trace JWT exchange and renewal. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)

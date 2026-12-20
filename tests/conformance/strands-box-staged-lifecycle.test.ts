@@ -3385,6 +3385,7 @@ async function createBoxRenewalAuthorizerFixture(
         version: 1,
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "manual",
           issuer: "https://auth.linear.example",
           authorizationUrl: "https://auth.linear.example/authorize",

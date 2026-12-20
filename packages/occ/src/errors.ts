@@ -428,7 +428,8 @@ export type TokenServiceSourceInputReason =
   | "client_secret_invalid"
   | "client_endpoints_invalid"
   | "repository_token_invalid"
-  | "repository_source_unsupported";
+  | "repository_source_unsupported"
+  | "jwt_bearer_unsupported";
 
 /** A submitted source field failed validation by the selected TokenService. */
 export class TokenServiceSourceInputError extends ScopeViolationError {

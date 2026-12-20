@@ -35,7 +35,7 @@ function validClientScopes(value: unknown): boolean {
     scopes !== undefined &&
     Object.entries(scopes).every(([purpose, supported]) => {
       if (
-        !["oauth2-public", "oauth2", "github-app"].includes(purpose) ||
+        !["oauth2-public", "oauth2", "github-app", "oauth2-signing"].includes(purpose) ||
         !Array.isArray(supported)
       ) {
         return false;

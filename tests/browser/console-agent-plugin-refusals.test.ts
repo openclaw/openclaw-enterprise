@@ -441,6 +441,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
     current: {
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "mcp_discovery",
         issuer: text(slot.issuers[0]),
         configured: true,

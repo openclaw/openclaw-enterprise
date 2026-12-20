@@ -46,7 +46,8 @@ export async function driverOperation<T>(
           error.reason === "client_secret_invalid" ||
           error.reason === "client_endpoints_invalid" ||
           error.reason === "repository_token_invalid" ||
-          error.reason === "repository_source_unsupported"
+          error.reason === "repository_source_unsupported" ||
+          error.reason === "jwt_bearer_unsupported"
             ? error.reason
             : undefined;
         throw new TokenServiceSourceInputError(

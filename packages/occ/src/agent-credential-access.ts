@@ -8,6 +8,7 @@ import {
 import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
+  isAuthorizationCodeTemplate,
   isDirectTemplateDnsHost,
   isStandardHttpMethod,
   normalizeOpenClawConfigEnvironmentKey,
@@ -79,7 +80,7 @@ function directTemplateDestinations(
       "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
     );
   }
-  if (template.mode === "oauth" && !template.oauthMetadata.configured) {
+  if (isAuthorizationCodeTemplate(template) && !template.oauthMetadata.configured) {
     throw new ResourceStateConflictError(
       "Direct OAuth Credential Sources require a configured manual Connection Template.",
     );
@@ -471,7 +472,7 @@ export function createAgentCredentialAccess({
       return { template };
     }
     if (
-      current.mode !== "oauth" ||
+      !isAuthorizationCodeTemplate(current) ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
@@ -620,7 +621,7 @@ export function createAgentCredentialAccess({
       "Plugin",
     );
     const { current } = template;
-    if (current.mode !== "oauth" || current.oauthMetadata.setup !== "mcp_discovery") {
+    if (!isAuthorizationCodeTemplate(current) || current.oauthMetadata.setup !== "mcp_discovery") {
       return current;
     }
     const { oauthMetadata } = current;

@@ -120,6 +120,7 @@ test(
     const { app, adminAccount, controller, pool, state } = f.context;
     const destinations = [{ host: "api.scope.test", port: 443, path: "/resource" }];
     const settings = {
+      grantType: "authorization_code",
       setup: "manual",
       issuer: localIssuer,
       authorizationUrl: controlled.authorizationUrl,
@@ -723,6 +724,7 @@ test(
     const manualConfig = {
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer,
         authorizationUrl: `${issuer}/protocol/openid-connect/auth`,
@@ -848,7 +850,13 @@ test(
     const mcpConfig = {
       displayName: "Scope selection",
       mode: "oauth",
-      oauthMetadata: { setup: "mcp_discovery", issuer, serverUrl, scopes: ["openid", "profile"] },
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        issuer,
+        serverUrl,
+        scopes: ["openid", "profile"],
+      },
     };
     const mcp = await inject("POST", "/connection-templates", { ...mcpConfig, namespaceId });
     assert.equal(mcp.statusCode, 201, mcp.body);

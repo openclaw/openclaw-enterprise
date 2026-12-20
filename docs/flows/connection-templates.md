@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: "2026-12-18"
-last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
+updated: "2026-12-19"
+last_updated_session: "authoring-run/3b6b9e1d-db42-46ee-ad6b-bf59bc59c0a3"
 ---
 
 # How OCC saves a connection template
@@ -64,13 +64,16 @@ the bundled plugin, not imported JSON. For [Google Workspace](../../apps/control
 it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
-OCC stores immutable `mode` on the Template. Versions hold destinations and OAuth settings, if applicable.
+OCC fixes the Template's `mode` and OAuth grant type at creation.
+Versions store destinations and OAuth settings. JWT Bearer saves the token URL,
+audience, subject mode, scope placement and scopes without a callback or consent.
+
 For static keys and Google workload identity,
 `packages/occ/src/state/postgres-connection-templates.ts:insertVersion` stores
-explicit methods per request. `explicitVersionFromRow` groups them by host, port
-and path. Reordering and renaming preserve the version. [Audit delivery](audit-ledger.md) follows commit.
+one request per method. `explicitVersionFromRow` groups methods by host, port
+and path. Renaming or reordering preserves the version. [Audit delivery](audit-ledger.md) follows commit.
 
-Manual OAuth uses administrator-supplied HTTPS endpoints.
+Manual browser OAuth uses administrator-supplied HTTPS endpoints.
 **Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
 The editor omits `methods` for unchecked destinations and recommends
 GitHub App Repository Access for `github.com` and `api.github.com`.
@@ -91,7 +94,7 @@ Otherwise it hashes the exact issuer, authorization URL and token URL into a
 distinct path. OCC rejects collisions between different endpoint combinations.
 
 `apps/controller/src/http/connection-templates.ts:withConnectionCallback`
-returns `current.oauthMetadata.redirectUri` for configured OAuth versions with a public
+returns `current.oauthMetadata.redirectUri` for configured browser OAuth versions with a public
 origin. For **Setup required**, review and save the Template. For
 **Public origin required**, configure the origin. Check uncertain saves in the catalog.
 
@@ -104,35 +107,44 @@ origin. For **Setup required**, review and save the Template. For
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
-`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. The cleanup reservation survives later failures. A rotation request observation can arrive even if rotation fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
+HTTP handlers call `createCredentialClient` and `rotateCredentialClient` with audit events.
+Both reject calls inside `OpenClawController.transact`, including inherited transactions, before private writes.
+A rotation request event does not prove success. `deleteCredentialClient` can run
+in a transaction because the Worker handles cleanup.
 
-OCC saves each Client's scope and allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients and GitHub Apps, OCC reserves the Client ID, TokenService instance and any external store ID before writing private material. OCC locks the reservation, requests one write and commits the receipt with publication. Listings omit private references. Rotation and retirement use the original object.
+OCC saves the Client scope and approved HTTPS token URLs. Public OAuth Clients
+need only metadata. For secrets, OCC reserves the Client ID, TokenService instance
+and external store ID if applicable. OCC locks the reservation, requests one write and
+publishes the Client with the receipt. Listings omit private references.
+Rotation and retirement use the original object.
 
-The OCC Driver derives the address without a receipt. The OpenShell Driver checks each write response and records the Secret ID at registration.
+The OCC Driver derives the address. OpenShell verifies each write response
+and records the Secret ID at registration.
 
 Confidential OAuth code exchange and refresh use the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
 current signing key.
 
 `packages/occ/src/credential-client-cleanup.ts:createCredentialClientCleanup`
-handles unpublished reservations and retired Clients separately. A pending consent,
-Agent repository selection or Source can prevent retirement. After a failed
-registration, OCC can release a reservation if it knows the write never started.
-Otherwise the Worker retries cleanup at the reserved address. When a Driver
-finds an orphan, OCC commits its immutable ID on the hidden row before deletion.
-The Worker can then verify absence after a lost delete response. For a Driver
-that returns receipts, OCC keeps the reservation while an unseen write could
-still complete.
+distinguishes failed registrations from retirements. Pending consent, an Agent
+repository selection or a Source can block retirement.
+
+After registration fails, OCC can release the reservation if no write started.
+Otherwise the Worker retries cleanup at the reserved address. OCC records
+each orphan's immutable ID before deletion so the Worker can verify removal
+after a lost reply. With receipts, OCC retains reservations for possible late writes.
 
 During authorized Namespace deletion,
 `packages/occ/src/namespace-operations.ts:checkNamespaceDeletion` can transfer
-an unreferenced failed registration with a known store to teardown. This locks
-out publication and regular cleanup. In
-`packages/occ/src/namespace-lifecycle.ts:reconcileNamespaceLifecycle`, the Driver
-checks for orphans before participant cleanup. OCC releases the reservation only
-after the Driver confirms removal of the original store.
+unreferenced failed registrations with known stores to teardown, blocking
+publication and normal cleanup.
+`packages/occ/src/namespace-lifecycle.ts:reconcileNamespaceLifecycle` checks
+for orphans before participant cleanup. OCC waits for confirmed store removal
+before releasing the reservation.
 
-OCC stages a cleanup observation when scheduling a retry or deleting the registration. If the Worker cannot confirm removal, OCC schedules a retry after 60 seconds and records `failure`. Deleting the registration records `success`. Both `openclaw.credential_clients.cleanup` events identify the Client by `credentialClientId`. The actor is unresolved because the hidden registration does not identify the requester.
+OCC records `openclaw.credential_clients.cleanup` with `credentialClientId`:
+`failure` schedules another attempt in 60 seconds; `success` confirms deletion.
+Hidden registrations lack requester identity, so the actor remains unresolved.
 
 ### 3. Authorize the account in the browser
 
@@ -262,6 +274,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-19 01:10: Distinguish service accounts from browser consent. (authoring-run/3b6b9e1d-db42-46ee-ad6b-bf59bc59c0a3 - 44ff54c46712b3cc24c8433443273515e0aa49f0)
 - 2026-12-18 23:26: Store mode on the Template. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-18 22:48: Share explicit methods between static and Google workload identity Templates. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
 
