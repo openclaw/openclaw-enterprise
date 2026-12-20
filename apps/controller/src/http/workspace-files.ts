@@ -275,6 +275,23 @@ export function createWorkspaceFileHandlers(
           "The workspace file was written, but its final audit outcome could not be persisted.",
         );
       }
+      // The write succeeded: record its name, never its content, so the next initialization
+      // of replaced workspace storage refuses instead of silently reseeding stock files.
+      try {
+        await withWorkspaceFileRequestSignal(
+          signal,
+          controller.recordWorkspaceLiveWrite(agent.namespaceId, agent.id, filename),
+          () =>
+            new ControllerWorkspaceFileUnknownOutcomeError(
+              "The workspace file was written, but recording its name exceeded the OCC request deadline.",
+            ),
+        );
+      } catch (error) {
+        if (error instanceof ControllerWorkspaceFileUnknownOutcomeError) {
+          throw failure(503, "UNKNOWN_OUTCOME", error.message);
+        }
+        throw dependencyUnavailable();
+      }
       reply.send({
         data: { name: filename, size: Buffer.byteLength(writeBody.content, "utf8") },
         meta: { requestId: request.id },

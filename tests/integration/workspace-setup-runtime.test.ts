@@ -234,6 +234,33 @@ test("workspace completion verification uses the Sandbox runtime path and retain
   failed(f.execute(verify, "", { OPENCLAW_WORKSPACE_DIR: sandboxWorkspace }), 1);
 });
 
+test("workspace setup refuses replaced storage missing a recorded live write", (t) => {
+  const f = fixture(t);
+  // A verification delivery carries only recorded names: never submitted files, completion,
+  // unknown names, an empty list, or duplicates.
+  for (const setup of [
+    { ...identity, completed: false, files: { "USER.md": "profile" }, liveWrites: ["USER.md"] },
+    { ...identity, completed: true, liveWrites: ["USER.md"] },
+    { ...identity, completed: false, liveWrites: ["NOTES.md"] },
+    { ...identity, completed: false, liveWrites: [] },
+    { ...identity, completed: false, liveWrites: ["USER.md", "USER.md"] },
+  ]) {
+    failed(f.run(setup));
+  }
+  // A workspace without its marker and without the file OCC watched being written there is
+  // replaced storage. Refuse before seeding, so nothing recreates stock files over the loss.
+  failed(f.run({ ...identity, completed: false, liveWrites: ["USER.md"] }));
+  assert.equal(existsSync(f.workspace), false);
+  // A matching marker means intact storage: an in-place deletion of the recorded file does
+  // not refuse, and no seeding replays while the marker survives.
+  mkdirSync(f.workspace, { mode: 0o700 });
+  writeFileSync(join(f.workspace, ".oce-workspace-setup.json"), JSON.stringify(identity), {
+    mode: 0o600,
+  });
+  passed(f.run({ ...identity, completed: false, liveWrites: ["USER.md"] }));
+  assert.equal(existsSync(join(f.workspace, "USER.md")), false);
+});
+
 test("workspace setup preserves edits when retrying a marked workspace with older defaults", (t) => {
   const f = fixture(t);
   mkdirSync(f.workspace, { mode: 0o700 });
@@ -353,6 +380,27 @@ test(
     failed(f.run({ ...identity, completed: false, files: { "USER.md": "\uFFFD" } }));
     assert.deepEqual(readFileSync(profile), damaged);
     assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), false);
+  },
+);
+
+test(
+  "native workspace setup keeps a recorded live write and refuses the storage that lost it",
+  native,
+  (t) => {
+    const f = fixture(t);
+    const setup = { ...identity, completed: false, liveWrites: ["USER.md"] };
+    mkdirSync(f.workspace, { mode: 0o700 });
+    writeFileSync(join(f.workspace, "USER.md"), "live API edit", { mode: 0o600 });
+    // Intact storage: initialization seeds stock files, keeps the recorded live write, and
+    // records the marker that later starts verify.
+    passed(f.run(setup));
+    assert.equal(readFileSync(join(f.workspace, "USER.md"), "utf8"), "live API edit");
+    assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), true);
+    // Replaced storage loses the marker and the recorded file together: the next
+    // initialization refuses instead of recreating stock files over the loss.
+    rmSync(f.workspace, { recursive: true, force: true });
+    failed(f.run(setup));
+    assert.equal(existsSync(f.workspace), false);
   },
 );
 

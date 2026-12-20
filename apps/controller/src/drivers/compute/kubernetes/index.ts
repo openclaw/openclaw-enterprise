@@ -4,6 +4,7 @@ import type { PlatformSnapshot } from "@openclaw-enterprise/contracts";
 import {
   bindingUsesHeader,
   injectionRequestMatch,
+  isLiveWriteVerification,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
@@ -15094,18 +15095,23 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (this.options.runtime === undefined) {
       throw new ConfigurationFailure("Workspace setup requires durable native runtime storage.");
     }
-    if (revision.sandboxDriverId !== undefined) {
-      this.validateWorkspaceSetup(
-        revision.harness,
-        revision.configuration,
-        revision.sandboxDriverId,
-      );
-    } else {
-      requireWorkspaceSetupConfiguration(
-        revision.configuration,
-        kubernetesSetupWorkspaces(revision.harness.mode),
-        preparationSettingError,
-      );
+    if (!isLiveWriteVerification(setup)) {
+      // Only a delivery with initial files carries the setup contract: the main-only roster
+      // and a mounted workspace. A verification-only delivery rechecks an Agent that never
+      // promised that contract, so its configuration stays admitted as it was saved.
+      if (revision.sandboxDriverId !== undefined) {
+        this.validateWorkspaceSetup(
+          revision.harness,
+          revision.configuration,
+          revision.sandboxDriverId,
+        );
+      } else {
+        requireWorkspaceSetupConfiguration(
+          revision.configuration,
+          kubernetesSetupWorkspaces(revision.harness.mode),
+          preparationSettingError,
+        );
+      }
     }
     return setup;
   }
@@ -15154,7 +15160,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const payload = {
         ...identity,
         completed: completed || setup.completed,
-        ...(completed || setup.completed ? {} : { files: setup.files }),
+        ...(completed || setup.completed
+          ? {}
+          : {
+              files: setup.files,
+              liveWrites:
+                setup.liveWrites === undefined || setup.liveWrites.length === 0
+                  ? undefined
+                  : setup.liveWrites,
+            }),
       };
       const manifest = this.manifest("v1", "Secret", name, ownership, namespace);
       const body = {

@@ -235,3 +235,44 @@ test(
     assert.deepEqual(await fixture.readSetup(agent), initial);
   },
 );
+
+test(
+  "worker delivers a live-write verification setup to a dedicated Agent without initial files",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await setup(t);
+    const agent = await fixture.agent({});
+    assert.equal(await fixture.readSetup(agent), undefined);
+    const recorded = await fixture.state.transact((unit) =>
+      unit.workspaceLiveWrites.record(fixture.namespace.id, agent.id, "AGENTS.md"),
+    );
+    const revision = await fixture.deploy(agent);
+    const deliveries: (Readonly<WorkspaceSetup> | undefined)[] = [];
+    await fixture.start({
+      ...fixture.compute,
+      supportsWorkspaceSetup: true,
+      activationOrder: "beforeCommit",
+      async preflight() {},
+      async prepareRevision(candidate, context) {
+        deliveries.push(structuredClone(context?.workspaceSetup));
+        return fixture.compute.prepareRevision(candidate);
+      },
+      async activateRevision() {},
+    });
+    await fixture.work(revision);
+    const verification = deliveries[0];
+    assert.ok(verification);
+    assert.equal(verification.namespaceId, fixture.namespace.id);
+    assert.equal(verification.agentId, agent.id);
+    assert.equal(verification.id, recorded.id);
+    assert.equal(verification.completed, false);
+    assert.equal(verification.files, undefined);
+    assert.deepEqual(verification.liveWrites, ["AGENTS.md"]);
+    // No workspace setup record exists to complete, so every deployment redelivers the same
+    // verification identity: its completion marker stays valid across revisions.
+    const replacement = await fixture.deploy(agent);
+    await fixture.work(replacement);
+    assert.deepEqual(deliveries.at(-1), verification);
+    assert.equal(await fixture.readSetup(agent), undefined);
+  },
+);

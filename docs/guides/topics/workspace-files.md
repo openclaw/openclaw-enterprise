@@ -72,6 +72,10 @@ not put credentials in these files. Use a
 - **The request is rejected:** check that the file has one of the four supported
   names. For a load, check Agent `read` permission. For a save, check Agent
   `operate` permission and the text size.
+- **A deployment reports the workspace setup was refused:** the Agent's
+  workspace storage was replaced and a file saved through **Workspace files**
+  is gone with it. Restore the storage (or its backup) or recreate the Agent.
+  The refusal prevents a silent reset of saved files to their defaults.
 
 For automation, the [workspace file API](../../reference/agents.md#workspace-files)
 documents the paths, limits, and errors.

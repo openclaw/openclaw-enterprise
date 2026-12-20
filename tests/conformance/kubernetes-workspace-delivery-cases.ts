@@ -236,6 +236,20 @@ export function checkSandboxWorkspaceSetupRefusals() {
     sandboxed,
   );
   assert.equal(driver["workspaceSetupForRevision"](revision, context), context.workspaceSetup);
+  // A verification-only delivery rechecks an Agent that never promised the setup roster or
+  // workspace contract, so both validation refusals are skipped for it.
+  const verification = {
+    ...context.workspaceSetup,
+    files: undefined,
+    liveWrites: ["AGENTS.md"] as const,
+  };
+  assert.equal(
+    driver["workspaceSetupForRevision"](
+      { ...revision, configuration: forced, sandboxDriverId: "sandbox-provider" },
+      { ...context, workspaceSetup: verification },
+    ),
+    verification,
+  );
   const refusal = new ConfigurationHarnessError("Provider workspace configuration is invalid.");
   const sandboxDriver: SandboxDriver = {
     id: "sandbox-provider",
@@ -272,4 +286,32 @@ export function checkSandboxWorkspaceSetupRefusals() {
       ),
     (error) => error === refusal,
   );
+}
+
+export async function checkWorkspaceLiveWriteDelivery() {
+  const fixture = workspaceSetupFixture(false);
+  const liveWrites = ["AGENTS.md"] as const;
+  const context = {
+    ...fixture.context,
+    workspaceSetup: {
+      id: "live-writes-private",
+      namespaceId: fixture.context.workspaceSetup.namespaceId,
+      agentId: fixture.revision.agentId,
+      completed: false,
+      liveWrites,
+    },
+  };
+  await fixture.driver.prepareRevision(fixture.revision, context);
+  const secret = [...fixture.objects.values()].find(
+    ({ kind, metadata }) => kind === "Secret" && metadata.name.startsWith("workspace-setup-"),
+  );
+  const setupPayload = secret?.data?.["setup.json"];
+  assert.ok(setupPayload);
+  assert.deepEqual(JSON.parse(Buffer.from(setupPayload, "base64").toString("utf8")), {
+    id: "live-writes-private",
+    namespaceId: context.workspaceSetup.namespaceId,
+    agentId: fixture.revision.agentId,
+    completed: false,
+    liveWrites,
+  });
 }

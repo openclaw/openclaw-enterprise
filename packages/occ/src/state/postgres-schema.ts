@@ -495,6 +495,31 @@ export const workspaceSetups = occSchema.table(
   ],
 );
 
+export const workspaceLiveWrites = occSchema.table(
+  "workspace_live_writes",
+  {
+    id: text("id").primaryKey(),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    names: jsonb("names").$type<readonly string[]>().notNull(),
+  },
+  (table) => [
+    unique("workspace_live_writes_agent_unique").on(table.namespaceId, table.agentId),
+    check("workspace_live_writes_id_length", sql`char_length(${table.id}) BETWEEN 1 AND 200`),
+    check(
+      "workspace_live_writes_names_valid",
+      sql`jsonb_typeof(${table.names}) = 'array' AND jsonb_array_length(${table.names}) BETWEEN 1 AND 4 AND ${table.names} <@ '["AGENTS.md","SOUL.md","IDENTITY.md","USER.md"]'::jsonb`,
+    ),
+    foreignKey({
+      name: "workspace_live_writes_agent_owner",
+      columns: [table.namespaceId, table.agentId],
+      foreignColumns: [agents.namespaceId, agents.id],
+    })
+      .onUpdate("restrict")
+      .onDelete("cascade"),
+  ],
+);
+
 export const credentialSources = occSchema.table(
   "credential_sources",
   {

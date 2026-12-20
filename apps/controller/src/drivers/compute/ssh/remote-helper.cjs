@@ -7,6 +7,8 @@ const { setTimeout: delay } = require("node:timers/promises");
 
 class OwnershipFailure extends Error {}
 class ConfigurationFailure extends Error {}
+// The workspace setup runner exited 2: no retry can change the outcome.
+class SetupRefusedFailure extends Error {}
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const temporary = (path) => `${path}.pending-${process.pid}-${randomBytes(8).toString("hex")}`;
@@ -557,15 +559,26 @@ function launchEnvironment(input) {
 // Like Kubernetes and Docker Compute (workspaceSetupMainEntry), the one roster key may name
 // main in any letter case: OpenClaw normalizes Agent ids.
 function workspaceDirectory(input, agentDir) {
+  const setup = input.workspaceSetup;
+  // A verification-only delivery carries recorded live-write names without submitted files or
+  // completion, so the Agent never promised the setup roster; keep its saved roster and still
+  // require the resolved workspace to stay inside this Agent's durable directories below.
+  const verification =
+    setup !== undefined &&
+    Array.isArray(setup.liveWrites) &&
+    setup.liveWrites.length > 0 &&
+    setup.files === undefined &&
+    setup.completed !== true;
   const agents = input.revision.configuration.agents ?? {};
   const { entries } = agents;
   const record = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
   const ids = record(entries) ? Object.keys(entries) : undefined;
   const main = ids?.length === 1 ? entries[ids[0]] : undefined;
   if (
-    (entries !== undefined &&
+    !verification &&
+    ((entries !== undefined &&
       (ids?.length !== 1 || ids[0].trim().toLowerCase() !== "main" || !record(main))) ||
-    agents.list !== undefined
+      agents.list !== undefined)
   ) {
     throw new ConfigurationFailure("Workspace setup supports only the native main Agent.");
   }
@@ -653,7 +666,12 @@ async function initializeWorkspace(input, agentDir, owner) {
         child = undefined;
         // Runtime diagnostics and output may include documents or config. Never forward them.
         if (error) {
-          reject(new Error("Workspace initialization failed."));
+          reject(
+            // Exit 2 is the setup runner's refusal, which every retry repeats.
+            error.code === 2
+              ? new SetupRefusedFailure("Workspace setup refused the workspace.")
+              : new Error("Workspace initialization failed."),
+          );
         } else {
           resolve();
         }
@@ -1092,6 +1110,9 @@ Promise.resolve()
     let message = "SSH host operation failed or timed out.";
     if (error instanceof OwnershipFailure) {
       failure = "ownership";
+      message = error.message;
+    } else if (error instanceof SetupRefusedFailure) {
+      failure = "workspace-setup-refused";
       message = error.message;
     } else if (error instanceof ConfigurationFailure) {
       failure = "configuration";

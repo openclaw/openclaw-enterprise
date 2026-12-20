@@ -419,6 +419,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 158 && completedCount > 158) {
     return "preJwtBearerTemplates";
   }
+  if (count === 159 && completedCount > 159) {
+    return "preWorkspaceLiveWrites";
+  }
   if (count === completedCount) {
     return "completed";
   }

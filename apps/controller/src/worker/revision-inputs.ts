@@ -15,6 +15,7 @@ import {
   type InspectedPluginPackage,
   type ResolvedHarnessAuth,
   type SecretBindings,
+  type WorkspaceSetup,
 } from "@openclaw-enterprise/contracts";
 import {
   DependencyUnavailableError,
@@ -286,6 +287,30 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     if (workspaceSetup !== undefined && compute.supportsWorkspaceSetup !== true) {
       return refuseRevisionInputs("WORKSPACE_SETUP_UNSUPPORTED");
     }
+    // An Agent without initial files never promised the setup roster or workspace contract, so
+    // its recorded live writes ride a verification-only delivery: no files, the Agent's own
+    // durable storage, and a refusal when a recorded file is missing because storage was
+    // replaced. Setup-capable Drivers only; other Drivers cannot verify the record.
+    let liveWriteSetup: WorkspaceSetup | undefined;
+    if (
+      workspaceSetup === undefined &&
+      revision.harness.mode === "dedicated" &&
+      compute.supportsWorkspaceSetup === true
+    ) {
+      const liveWrites = await state.read((view) =>
+        view.workspaceLiveWrites.find(revision.namespaceId, revision.agentId),
+      );
+      if (liveWrites !== undefined && liveWrites.names.length > 0) {
+        liveWriteSetup = {
+          id: liveWrites.id,
+          namespaceId: revision.namespaceId,
+          agentId: revision.agentId,
+          completed: false,
+          liveWrites: liveWrites.names,
+        };
+      }
+    }
+    const delivery = workspaceSetup ?? liveWriteSetup;
     const imported = Object.values(revision.plugins?.importedReleases ?? {});
     let importedMaterial:
       Promise<Readonly<Record<string, InspectedPluginPackage>> | undefined> | undefined;
@@ -306,7 +331,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
             })),
         }),
         harnessAuth: model.harnessAuth,
-        ...(workspaceSetup === undefined ? {} : { workspaceSetup }),
+        ...(delivery === undefined ? {} : { workspaceSetup: delivery }),
       },
     };
   }

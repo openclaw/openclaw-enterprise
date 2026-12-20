@@ -158,6 +158,31 @@ async function exerciseSetup(store: PlatformStateStore, reopened = store) {
     );
   }
   assert.ok(withoutSetup);
+  // A live API write records file names only, per Agent, and never setup content. The record
+  // keeps one stable identity so a verification delivery's marker stays valid across writes.
+  const liveWrite = await store.transact((state) =>
+    state.workspaceLiveWrites.record(namespace.id, withoutSetup.id, "USER.md"),
+  );
+  assert.equal(liveWrite.namespaceId, namespace.id);
+  assert.equal(liveWrite.agentId, withoutSetup.id);
+  assert.deepEqual(liveWrite.names, ["USER.md"]);
+  const repeated = await store.transact((state) =>
+    state.workspaceLiveWrites.record(namespace.id, withoutSetup.id, "USER.md"),
+  );
+  assert.equal(repeated.id, liveWrite.id);
+  assert.deepEqual(repeated.names, ["USER.md"]);
+  const grown = await store.transact((state) =>
+    state.workspaceLiveWrites.record(namespace.id, withoutSetup.id, "SOUL.md"),
+  );
+  assert.equal(grown.id, liveWrite.id);
+  assert.deepEqual([...grown.names].sort(), ["SOUL.md", "USER.md"]);
+  assert.equal(JSON.stringify(grown).includes("private setup"), false);
+  assert.equal(
+    await store.transact((state) =>
+      state.workspaceLiveWrites.delete(otherNamespace.id, withoutSetup.id),
+    ),
+    false,
+  );
   const before = await reopened.read((state) => state.agents.listAgents(namespace.id));
   for (const bad of [
     null,
@@ -242,9 +267,16 @@ async function exerciseSetup(store: PlatformStateStore, reopened = store) {
     name: "Delete pending",
     initialWorkspaceFiles: { "USER.md": "delete me" },
   });
+  await store.transact((state) =>
+    state.workspaceLiveWrites.record(namespace.id, pending.id, "AGENTS.md"),
+  );
   await controller.deleteAgent("creator", namespace.id, pending.id);
   assert.equal(
     await reopened.read((state) => state.workspaceSetups.find(namespace.id, pending.id)),
+    undefined,
+  );
+  assert.equal(
+    await reopened.read((state) => state.workspaceLiveWrites.find(namespace.id, pending.id)),
     undefined,
   );
   return { setup, completed, namespace, otherNamespace, agent, withoutSetup };

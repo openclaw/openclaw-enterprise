@@ -354,6 +354,7 @@ import {
   checkSandboxWorkspaceSetupRefusals,
   checkWorkspaceInitializerRetryEvidence,
   checkWorkspaceInitializerTimestamps,
+  checkWorkspaceLiveWriteDelivery,
   checkWorkspaceSetupInputRefusals,
 } from "./kubernetes-workspace-delivery-cases.ts";
 import {
@@ -9644,6 +9645,11 @@ test(
 test(
   "Kubernetes refuses initial workspace files for a Sandbox without an initializer before the path rule",
   checkSandboxWorkspaceSetupRefusals,
+);
+
+test(
+  "Kubernetes delivers recorded live-write names as a verification-only setup payload",
+  checkWorkspaceLiveWriteDelivery,
 );
 
 // Finding 1144: a `Main` roster entry is OpenClaw's main Agent, so embedded setup writes to

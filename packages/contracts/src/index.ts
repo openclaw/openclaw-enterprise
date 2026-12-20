@@ -1993,8 +1993,17 @@ export {
   WORKSPACE_SETUP_REFUSED,
 } from "./runtime-failure.ts";
 
-export type { InitialWorkspaceFiles, WorkspaceSetup } from "./workspace-setup.ts";
-export { normalizeInitialWorkspaceFiles, normalizeWorkspaceDefaultsId } from "./workspace-setup.ts";
+export type {
+  InitialWorkspaceFileName,
+  InitialWorkspaceFiles,
+  WorkspaceLiveWrites,
+  WorkspaceSetup,
+} from "./workspace-setup.ts";
+export {
+  isLiveWriteVerification,
+  normalizeInitialWorkspaceFiles,
+  normalizeWorkspaceDefaultsId,
+} from "./workspace-setup.ts";
 export {
   WORKSPACE_DEFAULTS,
   WORKSPACE_DEFAULTS_ID,

@@ -1,4 +1,8 @@
-import { assertExecutionReleaseAllowed } from "@openclaw-enterprise/contracts";
+import {
+  assertExecutionReleaseAllowed,
+  isLiveWriteVerification,
+} from "@openclaw-enterprise/contracts";
+import { WORKSPACE_SETUP_REFUSED_EXIT_STATUS } from "../workspace-setup-runtime.ts";
 import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import type {
@@ -28,6 +32,7 @@ import {
   configurationSettingMessage,
   gatewayPasswordRequirement,
   keyedSettingPath,
+  SandboxWorkspaceSetupRefusedError,
 } from "@openclaw-enterprise/occ";
 import {
   HARNESS_WORKSPACE,
@@ -714,7 +719,7 @@ export class DockerComputeDriver implements ComputeDriver {
       throw new ConfigurationFailure("AgentRevision Configuration ownership is invalid.");
     }
     dockerGatewayConfigurationDocument(revision.configuration);
-    if (context?.workspaceSetup !== undefined) {
+    if (context?.workspaceSetup !== undefined && !isLiveWriteVerification(context.workspaceSetup)) {
       this.validateWorkspaceSetup(revision.harness, revision.configuration);
     } else if (revision.harness.mode === "dedicated") {
       managedGatewayConfiguration(
@@ -743,12 +748,30 @@ export class DockerComputeDriver implements ComputeDriver {
     let agentCreated: string | undefined;
     let gatewayCreated: string | undefined;
     try {
-      if (
-        context?.workspaceSetup !== undefined &&
-        !(await this.initializeWorkspace(prepared, context.workspaceSetup))
-      ) {
-        // Setup is still running: the worker rechecks within the deployment's deadline.
-        return result;
+      if (context?.workspaceSetup !== undefined) {
+        let setupDone: boolean;
+        try {
+          setupDone = await this.initializeWorkspace(prepared, context.workspaceSetup);
+        } catch (error) {
+          if (!(error instanceof SandboxWorkspaceSetupRefusedError)) {
+            throw error;
+          }
+          // Every retry would refuse the same workspace, so hold the deployment with the
+          // named code the Kubernetes initializer reports (finding 1708).
+          return {
+            ...result,
+            runtimeFailure: {
+              component: prepared.harness.mode === "embedded" ? "gateway" : "agent",
+              check: "workspace-setup",
+              code: "WORKSPACE_SETUP_REFUSED",
+              checkedAt: new Date().toISOString(),
+            },
+          };
+        }
+        if (!setupDone) {
+          // Setup is still running: the worker rechecks within the deployment's deadline.
+          return result;
+        }
       }
       const launch = await this.lifecycle.beforeWorkloadStart(prepared);
       launchPrepared = true;
@@ -1065,6 +1088,10 @@ ${WORKSPACE_SETUP_RUNTIME}`,
         }
         if (inspected.State?.Running === false) {
           exited = true;
+          if (inspected.State.ExitCode === WORKSPACE_SETUP_REFUSED_EXIT_STATUS) {
+            // No retry can change a refusal; report it with the named code below.
+            throw new SandboxWorkspaceSetupRefusedError("Docker workspace setup refused.");
+          }
           if (inspected.State.ExitCode !== 0) {
             throw new Error("Workspace initialization failed.");
           }

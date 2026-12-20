@@ -127,6 +127,7 @@ export function createAgentTermination(dependencies: TerminationDependencies) {
       await cancelProvisioningForAgent(state, principalId, agent, "delete");
       // Deletion ends delivery ownership immediately, including never-deployed Agents.
       await state.workspaceSetups.delete(namespace.id, agent.id);
+      await state.workspaceLiveWrites.delete(namespace.id, agent.id);
       // Keep in-flight teardown idempotent. The original caller can explicitly
       // retry terminal work after repairing the dependency or permission failure.
       // Another authorized caller can take over only once the initiating actor

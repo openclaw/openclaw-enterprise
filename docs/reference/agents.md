@@ -236,6 +236,8 @@ First deployment applies them once; pending inputs have no read/update API. See
 
 `GET` and `PUT` on `/namespaces/:namespaceId/agents/:agentId/workspace/files/:name`
 read (Agent `read`) or replace (Agent `operate`) one file in the live workspace.
+Each confirmed write records its file name so initialization of replaced
+workspace storage refuses instead of silently reseeding.
 See [live file access](agents/workspace-files.md#live-file-access).
 
 ## HTTP chat

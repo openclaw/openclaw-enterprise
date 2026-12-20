@@ -179,14 +179,19 @@ function main() {
   if (Buffer.byteLength(raw) > 400000) fail();
   const setup = JSON.parse(raw);
   if (!setup || Array.isArray(setup) || typeof setup !== "object" ||
-      Object.keys(setup).some((key) => !["id", "namespaceId", "agentId", "defaultsId", "files", "completed"].includes(key)) ||
+      Object.keys(setup).some((key) => !["id", "namespaceId", "agentId", "defaultsId", "files", "completed", "liveWrites"].includes(key)) ||
       [setup.id, setup.namespaceId, setup.agentId].some((value) => typeof value !== "string" || value.length === 0 || value.length > 256 || !value.isWellFormed()) ||
       typeof setup.completed !== "boolean" ||
       (setup.defaultsId !== undefined && (typeof setup.defaultsId !== "string" || !/^[a-f0-9]{64}$/.test(setup.defaultsId)))) fail();
+  const liveWrites = setup.liveWrites ?? [];
+  if (!Array.isArray(liveWrites) || liveWrites.length === 0 && setup.liveWrites !== undefined ||
+      liveWrites.some((name) => !names.includes(name)) ||
+      new Set(liveWrites).size !== liveWrites.length ||
+      (liveWrites.length > 0 && (setup.completed || setup.files !== undefined))) fail();
   const files = setup.files ?? {};
   if (!files || typeof files !== "object" || Array.isArray(files) ||
       (setup.completed && setup.files !== undefined) ||
-      (!setup.completed && Object.keys(files).length === 0) ||
+      (!setup.completed && Object.keys(files).length === 0 && liveWrites.length === 0) ||
       Object.entries(files).some(([name, value]) => !names.includes(name) || typeof value !== "string" ||
         !value.isWellFormed() || value.includes("\0") || Buffer.byteLength(value) > 16384)) fail();
   const workspace = process.env.OPENCLAW_WORKSPACE_DIR;
@@ -202,6 +207,13 @@ function main() {
     if (JSON.stringify(saved) !== JSON.stringify(identity)) fail();
   } else {
     if (setup.completed) fail();${verifyExistingGuard}
+    // A recorded live write proves this workspace held an API-written file. Without the
+    // completion marker, an absent recorded file means the storage was replaced: refuse
+    // instead of reseeding defaults over the loss. A file the Agent deleted in place keeps
+    // the marker, so this refusal means storage replacement, not an ordinary edit.
+    for (const name of liveWrites) {
+      if (inspect(path.join(workspace, name)) === undefined) fail();
+    }
     const executable = fs.realpathSync(process.env.OPENCLAW_EXECUTABLE ?? "/app/openclaw.mjs");
     let packageRoot = path.dirname(executable);
     let manifest;

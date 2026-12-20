@@ -18,7 +18,9 @@ import type {
   PluginDriver,
   PluginDriverIdentity,
   RepositoryAccess,
+  InitialWorkspaceFileName,
   SandboxPolicy,
+  WorkspaceLiveWrites,
   WorkspaceSetup,
 } from "@openclaw-enterprise/contracts";
 
@@ -33,6 +35,24 @@ export interface WorkspaceSetupRepository extends WorkspaceSetupReadRepository {
     agentId: string,
     id: string,
   ): Promise<Readonly<WorkspaceSetup> | undefined>;
+  delete(namespaceId: string, agentId: string): Promise<boolean>;
+}
+
+/**
+ * Names of files an authorized live API write delivered, without content. `record` creates the
+ * Agent's row with a stable identity on the first write and adds each new name once; the row is
+ * removed with its Agent.
+ */
+export interface WorkspaceLiveWriteReadRepository {
+  find(namespaceId: string, agentId: string): Promise<Readonly<WorkspaceLiveWrites> | undefined>;
+}
+
+export interface WorkspaceLiveWriteRepository extends WorkspaceLiveWriteReadRepository {
+  record(
+    namespaceId: string,
+    agentId: string,
+    name: InitialWorkspaceFileName,
+  ): Promise<Readonly<WorkspaceLiveWrites>>;
   delete(namespaceId: string, agentId: string): Promise<boolean>;
 }
 

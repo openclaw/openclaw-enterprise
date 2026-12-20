@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import type {
   Agent,
   AgentCredentialSourceBinding,
   AgentMetadata,
   AgentRead,
+  InitialWorkspaceFileName,
   PluginDriverIdentity,
   SandboxPolicy,
+  WorkspaceLiveWrites,
   WorkspaceSetup,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -18,6 +21,7 @@ import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   AgentRepository,
   SandboxPolicyRepository,
+  WorkspaceLiveWriteRepository,
   WorkspaceSetupRepository,
 } from "../ports/agents.ts";
 import type { ConfigurationRepository } from "../ports/configurations.ts";
@@ -219,6 +223,7 @@ export interface PostgresAgentRepositories {
   readonly agents: AgentRepository;
   readonly sandboxPolicies: SandboxPolicyRepository;
   readonly workspaceSetups: WorkspaceSetupRepository;
+  readonly workspaceLiveWrites: WorkspaceLiveWriteRepository;
 }
 
 export function postgresAgentRepositories(
@@ -293,6 +298,48 @@ export function postgresAgentRepositories(
       decodeQueryRows(
         await client.query(
           "DELETE FROM occ.workspace_setups WHERE namespace_id = $1 AND agent_id = $2 RETURNING id",
+          [namespaceId, agentId],
+        ),
+      ).length > 0,
+  };
+
+  const liveWritesFromRow = (row: PostgresRow): Readonly<WorkspaceLiveWrites> =>
+    immutableCopy({
+      id: row.id as string,
+      namespaceId: row.namespace_id as string,
+      agentId: row.agent_id as string,
+      names: row.names as readonly InitialWorkspaceFileName[],
+    });
+
+  const workspaceLiveWrites: WorkspaceLiveWriteRepository = {
+    find: async (namespaceId, agentId) => {
+      const row = decodeQueryRows(
+        await client.query(
+          "SELECT id, namespace_id, agent_id, names FROM occ.workspace_live_writes WHERE namespace_id = $1 AND agent_id = $2",
+          [namespaceId, agentId],
+        ),
+      )[0];
+      return row === undefined ? undefined : liveWritesFromRow(row);
+    },
+    record: async (namespaceId, agentId, name: InitialWorkspaceFileName) => {
+      const row = decodeQueryRows(
+        await client.query(
+          `INSERT INTO occ.workspace_live_writes (id, namespace_id, agent_id, names)
+           VALUES ($1, $2, $3, jsonb_build_array($4::text))
+           ON CONFLICT (namespace_id, agent_id) DO UPDATE SET names = (
+             SELECT jsonb_agg(DISTINCT value ORDER BY value)
+             FROM jsonb_array_elements(occ.workspace_live_writes.names || jsonb_build_array($4::text)) AS value
+           )
+           RETURNING id, namespace_id, agent_id, names`,
+          [randomUUID(), namespaceId, agentId, name],
+        ),
+      )[0];
+      return liveWritesFromRow(row!);
+    },
+    delete: async (namespaceId, agentId) =>
+      decodeQueryRows(
+        await client.query(
+          "DELETE FROM occ.workspace_live_writes WHERE namespace_id = $1 AND agent_id = $2 RETURNING id",
           [namespaceId, agentId],
         ),
       ).length > 0,
@@ -721,5 +768,6 @@ export function postgresAgentRepositories(
     agents,
     sandboxPolicies,
     workspaceSetups,
+    workspaceLiveWrites,
   };
 }
