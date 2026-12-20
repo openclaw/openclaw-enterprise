@@ -1423,6 +1423,7 @@
               "flows/platform-console/observability-link",
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
+              "flows/agent-configuration-review",
               "flows/agent-configuration-schema",
               "flows/local-password-authentication",
               "flows/scim-provisioning",

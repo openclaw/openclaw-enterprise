@@ -93,25 +93,22 @@ Retains an immutable [imported plugin release](../agent-plugins.md#current-suppo
 ### `agent_revisions`
 
 Stores numbered, immutable Agent revisions. [Retired protected revisions](../agents.md#unreadable-saved-settings) retain metadata only.
-For new revisions, `admitted_spec` records the selected Sources and any
-[staged credential deployment](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `id`
 - `namespace_id`
 - `agent_id`
 - `platform` (private frozen registration inputs)
 - `revision_number`
-- `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
+- `development` ([opt-in](../agents/deployment.md#development-mode))
 - `backend_id`
 - `gateway_managed_mode`
 - `network_proxy_url`
 - `network_proxy_credential_source_id`, `network_proxy_token_service_instance_id`
-- `network_proxy_admission`: immutable Compute admission for the selected endpoint.
-- `first_deployment_digest`: nullable SHA-256 intent digest, permitted only on revision 1;
-  binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
-  Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
-  metadata, separate from `admitted_spec` and public revision responses.
-- `admitted_spec` (current revisions include optional `harness.modelProviderId`, requested `harness.overrides` and resolved `harness.configuration`)
+- `network_proxy_admission` (Compute admission for the selected endpoint)
+- `first_deployment_digest`: private, optional SHA-256 [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
+  digest for revision 1 only. Binds Installation, actor, Namespace, Agent, key, reviewed Configuration tuple and normalized Harness overrides.
+- `authored_configuration`, `source_names` (saved inputs and Source names by ID for [configuration review](../agents/deployment.md#configuration-review); absent together on older revisions)
+- `admitted_spec` (selected Sources, any [staged deployment](../credential-sources/protected-inference.md#execution-admission-cutoff), optional `harness.modelProviderId`, requested `harness.overrides` and resolved `harness.configuration`)
 - `admitted_at`
 
 ### `workspace_setups`

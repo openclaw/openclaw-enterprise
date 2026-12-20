@@ -15,6 +15,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "../errors.ts";
+import type { RevisionReviewSnapshot } from "../ports/agent-reads.ts";
 import type { AgentRepository, AgentRevisionRepository } from "../ports/agents.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import {
@@ -385,6 +386,25 @@ export function postgresRevisions(
       const row = await findRevisionRow(namespaceId, agentId, revisionId);
       return row === undefined ? undefined : revisionForBrowsingFromRow(row);
     },
+    findRevisionReview: async (namespaceId, agentId, revisionId) => {
+      const row = decodeQueryRows(
+        await client.query(
+          `SELECT r.authored_configuration, r.source_names
+           FROM occ.agent_revisions r
+           JOIN occ.namespaces n ON n.id = r.namespace_id AND n.deleted_at IS NULL
+           WHERE r.namespace_id = $1 AND r.agent_id = $2 AND r.id = $3
+             AND r.authored_configuration IS NOT NULL ${runtimeFilter}`,
+          [namespaceId, agentId, revisionId],
+        ),
+      )[0];
+      return row === undefined
+        ? undefined
+        : immutableCopy({
+            authoredConfiguration:
+              row.authored_configuration as RevisionReviewSnapshot["authoredConfiguration"],
+            sourceNames: row.source_names as RevisionReviewSnapshot["sourceNames"],
+          });
+    },
     listRevisions: async (namespaceId, agentId) =>
       Object.freeze(
         (await listRevisionRows(namespaceId, agentId))
@@ -505,8 +525,10 @@ export function postgresRevisions(
         ...(found.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),
       });
     },
-    createRevision: async (input, firstDeploymentDigest, selected, revisionSelections) => {
+    createRevision: async (input, firstDeploymentDigest, selected, revisionSelections, review) => {
       const revision = immutableCopy(input);
+      const authoredConfiguration = JSON.stringify(review?.authoredConfiguration) ?? null;
+      const sourceNames = JSON.stringify(review?.sourceNames) ?? null;
       await requireInitialized();
       const credentialIssue = revisionCredentialSnapshotIssue(revision);
       if (credentialIssue !== undefined) {
@@ -635,8 +657,9 @@ export function postgresRevisions(
       const admitted = await client.query(
         `INSERT INTO occ.agent_revisions
            (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
-            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development, platform)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13, $14::jsonb)
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development, platform,
+            authored_configuration, source_names)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16::jsonb)
            RETURNING admitted_at`,
         [
           revision.id,
@@ -684,6 +707,8 @@ export function postgresRevisions(
           revision.networkProxyTokenServiceInstanceId ?? null,
           revision.development,
           JSON.stringify(revision.platform ?? []),
+          authoredConfiguration,
+          sourceNames,
         ],
       );
       const [stamped] = decodeQueryRows(admitted);

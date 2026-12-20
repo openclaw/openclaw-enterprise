@@ -304,6 +304,7 @@ export function createAgentDeploymentOperations(
   const {
     admitAgentDeployment,
     validateProvisioningModel,
+    reviewAgentConfiguration,
     reviewCredentialNetwork,
     checkLiveCredentialNetwork,
   } = createAgentDeploymentAdmission(dependencies);
@@ -319,6 +320,7 @@ export function createAgentDeploymentOperations(
       admitDeployment: admitAgentDeployment,
     }),
     validateProvisioningModel,
+    reviewAgentConfiguration,
     reviewCredentialNetwork,
     checkLiveCredentialNetwork,
   };

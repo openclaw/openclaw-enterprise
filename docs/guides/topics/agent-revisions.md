@@ -119,6 +119,54 @@ The commands below also use `jq`.
    In either case, [verify a model response](../deploy/production-agents.md#verify-production-workloads)
    from the selected revision.
 
+## Review before deployment with the HTTP API
+
+An administrator can change a Connection Template without editing your Agent.
+Use the HTTP API to check which requests could receive a credential, then
+deploy only if the result still matches.
+
+1. Read the saved draft and, for comparison, the previous Agent revision.
+   You need [read access](../../reference/cheatsheets/permissions.md) to each.
+
+   ```http
+   GET /namespaces/:namespaceId/agents/:agentId?view=configuration
+   GET /namespaces/:namespaceId/agents/:agentId/revisions/:revisionId?view=configuration
+   ```
+
+   An older revision without a review snapshot returns `409`. Omit the query
+   to inspect its ordinary details.
+
+2. Compare `data.configuration` (your inputs) with `data.resolvedConfiguration`
+   (OCC's result). If `status` is `unavailable`, check `reason`. Draft review
+   requires `harnessAuth.method` to be `runtime` or `credential_source`.
+   OCC cannot review drafts that select repository access or Platform Drivers,
+   or require hosted account discovery. An unavailable draft has no review ID.
+
+   When `status` is `resolved`, compare `networkAccessPolicy.allowed` with
+   each binding's `injectionPolicy.allowedRequests` in `credentialBindings`.
+   A network rule alone does not authorize credential use. The review shows
+   deployment rules, not all Driver defaults or
+   [live policy changes](../../reference/sandbox-policies.md#desired-and-applied-versions).
+
+3. The draft uses [default deployment options](../../reference/agents/deployment.md#configuration-review).
+   If you need development mode or a Harness override, this review does
+   not cover that deployment. Otherwise, copy the draft's `data.reviewId`
+   into the request body. If you cannot read
+   the referenced Configuration, OCC omits `configuration.values`,
+   `configuration.secretBindings`, `resolvedConfiguration.native` and the review ID.
+   It also hides the resolved Harness settings.
+
+   ```http
+   POST /namespaces/:namespaceId/agents/:agentId/deploy
+   Content-Type: application/json
+
+   {"expectedReviewId":"<draft-review-id>"}
+   ```
+
+   If OCC reports a stale review, repeat the comparison. Omitting
+   `expectedReviewId` skips the comparison. On `202`, save `data.id` and
+   [check deployment status](../../reference/agents.md#deployment-status).
+
 ## Choose a Harness destination
 
 Open **Harness destination** to omit, retain or enter a provider override.

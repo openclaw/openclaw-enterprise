@@ -4,6 +4,8 @@ import type { AgentRevision } from "@openclaw-enterprise/contracts";
 import type { AuthorizationSnapshot, ControllerAuthority } from "./controller-authority.ts";
 
 export interface DeployAgentInput {
+  /** When supplied, admit only the configuration the caller reviewed. */
+  readonly expectedReviewId?: string | undefined;
   readonly development?: boolean | undefined;
   readonly harnessOverrides?: Readonly<Record<string, unknown>> | undefined;
   readonly namespaceId: string;

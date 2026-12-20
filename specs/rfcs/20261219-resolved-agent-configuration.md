@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
@@ -251,6 +251,6 @@ controlled Inventory service. Give the administrator the permissions above.
 Start by showing whether the Drivers can enforce the requested policies
 exactly. If not, save the draft and explain what blocks deployment. Add
 alternatives only when OCC can identify and validate the extra permissions.
-A separate implementation plan will cover API and storage changes, Driver
-qualification and verification against AC-1 through AC-4. None of these
-outcomes has been verified by this RFC.
+The [implementation plan](../plans/20261219-resolved-agent-configuration.md)
+tracks the first API and storage changes. These do not establish the full
+outcomes in AC-1 through AC-4.

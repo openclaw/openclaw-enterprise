@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { AgentConfigurationReviewResponse } from "../../packages/contracts/src/index.ts";
 import {
   OpenClawController,
   pluginNetworkAuthorityRetained,
 } from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
+import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
+import {
+  FakeSecretCoreV1Api,
+  useInstallationSecretDriver,
+} from "../helpers/kubernetes-secret-core.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 import {
@@ -56,7 +61,7 @@ test(
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       backends: runtime.installation.backend,
     });
-    for (const capability of ["iam", "configuration", "secret"] as const) {
+    for (const capability of ["iam", "configuration"] as const) {
       const driver = fixture.controller.selectedDriver(capability);
       controller.registerDriver(driver);
       controller.selectDriver(capability, driver.id);
@@ -64,11 +69,8 @@ test(
     controller.registerDriver(runtime.computeDriver);
     controller.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(controller, runtime);
-    await installTokenServiceDriver(
-      controller,
-      { ...runtime, secretDriver: controller.selectedDriver("secret") },
-      state,
-    );
+    const { core: privateStore, driver: secretDriver } = useInstallationSecretDriver(controller);
+    await installTokenServiceDriver(controller, { ...runtime, secretDriver }, state);
     const app = fixture.createApp(controller);
     const request = async (
       method: string,
@@ -81,12 +83,14 @@ test(
       return result.json().data;
     };
     const root = `/namespaces/${namespace.id}`;
+    const values = createHarnessConfiguration("codex", "gpt-4.1");
     const configuration = await request(
       "POST",
       `${root}/configurations`,
-      { kind: "agent", values: createHarnessConfiguration("codex", "gpt-4.1") },
+      { kind: "agent", values },
       201,
     );
+    const modelSecret = randomUUID();
     const model = await request(
       "POST",
       `${root}/credential-sources`,
@@ -94,7 +98,7 @@ test(
         name: "Model",
         type: "static",
         config: { provider_preset: "openai" },
-        secret: randomUUID(),
+        secret: modelSecret,
       },
       201,
     );
@@ -127,9 +131,9 @@ test(
       { ...catalog, id: "alternate", ports: [alternate] },
       wildcard,
     ]);
-    const templateFor = (host: string) => ({
+    const templateFor = (host: string, path = "/items") => ({
       mode: "static",
-      destinations: [{ methods: ["GET"], host, port: 443, path: "/items" }],
+      destinations: [{ methods: ["GET"], host, port: 443, path }],
     });
     const template = await request(
       "POST",
@@ -141,6 +145,7 @@ test(
       },
       201,
     );
+    const catalogSecret = randomUUID();
     const source = await request(
       "POST",
       `${root}/credential-sources`,
@@ -148,7 +153,7 @@ test(
         name: "Catalog",
         type: "static",
         connectionTemplateId: template.id,
-        secret: randomUUID(),
+        secret: catalogSecret,
       },
       201,
     );
@@ -180,6 +185,24 @@ test(
         credentialSources: attached ? [modelSelection, selection] : [modelSelection],
       });
     await editDraft(true);
+    const response = createFixtureResponse(app.getSchemas());
+    const review = async (path = agentPath) => {
+      const reads = privateStore.reads;
+      const runtimeReads = core.reads;
+      const result = await fixture.inject("GET", `${path}?view=configuration`, undefined, app);
+      // Review uses Source metadata only, even when it describes an injection rule.
+      assert.equal(privateStore.reads, reads);
+      assert.equal(core.reads, runtimeReads);
+      for (const value of [modelSecret, catalogSecret, "tokenServiceInstanceId", "secretRef"]) {
+        assert.equal(result.body.includes(value), false);
+      }
+      return response(
+        { status: result.statusCode, body: result.json() },
+        200,
+        AgentConfigurationReviewResponse,
+        "review Agent configuration",
+      ).data;
+    };
     // The base Sandbox fits. The selected Template adds enough inspected
     // endpoints to exceed OpenShell's serialized policy limit on deployment.
     await request("PATCH", `/connection-templates/${template.id}`, {
@@ -191,14 +214,28 @@ test(
         path: "/items",
       })),
     });
+    // The Driver must check the rendered policy size during review, before admission.
+    const oversized = await review();
+    assert.equal(oversized.resolvedConfiguration.status, "unavailable");
+    assert.match(oversized.resolvedConfiguration.reason, /262144 bytes/);
+    assert.equal(oversized.reviewId, undefined);
     const tooLarge = await fixture.inject("POST", `${agentPath}/deploy`, {}, app);
     assert.equal(tooLarge.statusCode, 409);
     assert.match(tooLarge.json().error.message, /262144 bytes/);
-    assert.deepEqual(
-      await state.read((view) => view.revisions.listRevisionMetadata(namespace.id, agent.id)),
-      [],
+    // A Template can name port 8443, but the Agent's existing direct binding requires 443.
+    await request("PATCH", `/connection-templates/${template.id}`, {
+      mode: "static",
+      destinations: [{ methods: ["GET"], host: catalog.host, port: 8443, path: "/items" }],
+    });
+    const unsupported = await review();
+    assert.equal(unsupported.resolvedConfiguration.status, "unavailable");
+    assert.ok(unsupported.resolvedConfiguration.reason);
+    assert.equal(unsupported.reviewId, undefined);
+    await request(
+      "PATCH",
+      `/connection-templates/${template.id}`,
+      templateFor(catalog.host, "/previous"),
     );
-    await request("PATCH", `/connection-templates/${template.id}`, templateFor(catalog.host));
     // Only 443 has a public-only ceiling. Its managed GET must coexist
     // with the independent exact grant on 8443 under the same saved ID.
     await request("PATCH", `${policy}/editing`, { enabled: true });
@@ -206,12 +243,61 @@ test(
       expectedVersion: 1,
       additions: [{ ...catalog, ports: [...catalog.ports, alternate] }],
     });
-    const deployment = await request("POST", `${agentPath}/deploy`, {}, 202);
+    // A Template edit changes the permitted path without changing any authored Agent setting.
+    const prior = await review();
+    assert.ok(prior.reviewId);
+    await request("PATCH", `/connection-templates/${template.id}`, templateFor(catalog.host));
+    const reviewed = await review();
+    assert.ok(reviewed.reviewId);
+    assert.equal(reviewed.agentId, agent.id);
+    assert.notEqual(reviewed.reviewId, prior.reviewId);
+    assert.deepEqual(reviewed.configuration, prior.configuration);
+    assert.deepEqual(reviewed.configuration.values, values);
+    assert.deepEqual(reviewed.configuration.networkAdditions, initial.additions);
+    const resolved = reviewed.resolvedConfiguration;
+    assert.equal(resolved.status, "resolved");
+    assert.partialDeepStrictEqual(resolved.native, {
+      agents: {
+        defaults: { workspace: "/sandbox/oce/workspace" },
+        entries: { main: { identity: { name: agent.name } } },
+      },
+    });
+    // Neither review nor the stale deploy may provision runtime Secrets or queue a revision.
+    const revisionWork = async () =>
+      (
+        await fixture.pool.query(
+          "SELECT revision_id, state FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND revision_id IS NOT NULL",
+          [namespace.id, agent.id],
+        )
+      ).rows;
+    await request("POST", `${agentPath}/deploy`, { expectedReviewId: prior.reviewId }, 409);
+    assert.equal(core.secrets.size, 0);
+    assert.deepEqual(
+      await state.read((view) => view.revisions.listRevisionMetadata(namespace.id, agent.id)),
+      [],
+    );
+    assert.deepEqual(await revisionWork(), []);
+    const deployment = await request(
+      "POST",
+      `${agentPath}/deploy`,
+      { expectedReviewId: reviewed.reviewId },
+      202,
+    );
+    assert.deepEqual(await revisionWork(), [{ revision_id: deployment.id, state: "queued" }]);
+    assert.ok(core.secrets.size > 0);
     // Select the admitted revision so the API can request withdrawal.
     // An edit during withdrawal must leave this revision unchanged.
     const active = await state.transact(async (unit) => {
       const stored = await unit.revisions.findRevision(namespace.id, agent.id, deployment.id);
       assert.ok(stored?.credentialDeployment);
+      // Execution snapshots cross the Driver boundary, unlike the inputs saved for review.
+      assert.equal("authoredConfiguration" in stored, false);
+      assert.equal("sourceNames" in stored, false);
+      assert.deepEqual(resolved.native, stored.configuration);
+      assert.deepEqual(
+        resolved.networkAccessPolicy,
+        stored.credentialDeployment.networkAccessPolicy,
+      );
       // A model and a direct binding need no Plugin approval. Dropping the
       // entire Plugin snapshot must not leave an unrelated public GET usable.
       assert.equal(stored.plugins, undefined);
@@ -258,6 +344,16 @@ test(
           presentation: { header: "authorization" },
         },
       ]);
+      assert.deepEqual(
+        resolved.credentialBindings.find(({ sourceId }) => sourceId === source.id),
+        {
+          bindingRef: direct.bindingRef,
+          sourceId: source.id,
+          sourceName: source.name,
+          projection: { environment: selection.environment },
+          injectionPolicy: direct.injectionPolicy,
+        },
+      );
       const selected = await unit.agents.compareAndSetActiveRevision(
         namespace.id,
         agent.id,
@@ -304,10 +400,12 @@ test(
     );
     await request("PUT", policy, conflict, 409);
     // Losing Source read keeps the denial but hides why that destination is protected.
-    await fixture.pool.query(
-      "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id,effect) VALUES ($1,$2,'read','credential_source',$3,'deny')",
-      [`restriction-${randomUUID()}`, namespace.id, source.id],
-    );
+    const denyRead = (kind: string, id: string) =>
+      fixture.pool.query(
+        "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id,effect) VALUES ($1,$2,'read',$3,$4,'deny')",
+        [`restriction-${randomUUID()}`, namespace.id, kind, id],
+      );
+    await denyRead("credential_source", source.id);
     const redacted = await request("POST", `${policy}/validate`, conflict);
     assert.deepEqual(redacted.error.details, [
       {
@@ -317,6 +415,39 @@ test(
       },
     ]);
     assert.deepEqual((await request("GET", policy, undefined)).policy, saved);
+    // Agent readers can inspect the bound Source, not read it independently.
+    // The draft follows the edited Template; the revision still describes the original route.
+    await request("GET", `${root}/credential-sources/${source.id}`, undefined, 403);
+    const current = await review();
+    assert.equal(current.resolvedConfiguration.status, "resolved");
+    assert.partialDeepStrictEqual(current.resolvedConfiguration.credentialBindings, [
+      {
+        sourceName: source.name,
+        injectionPolicy: { allowedRequests: [{ host: "api.billing.example.org" }] },
+      },
+    ]);
+    const revisionPath = `${agentPath}/revisions/${active.id}`;
+    const historical = await review(revisionPath);
+    assert.equal(historical.revisionId, active.id);
+    assert.deepEqual(historical.configuration, reviewed.configuration);
+    assert.deepEqual(historical.resolvedConfiguration, resolved);
+    // A draft reader without Configuration read sees the policies but neither native
+    // document nor the review ID. Access to the exact revision is independent.
+    await denyRead("configuration", configuration.id);
+    const limited = await review();
+    assert.equal(limited.configuration.values, undefined);
+    assert.equal(limited.reviewId, undefined);
+    assert.equal(limited.resolvedConfiguration.status, "resolved");
+    assert.equal(limited.resolvedConfiguration.native, undefined);
+    assert.deepEqual(
+      limited.resolvedConfiguration.credentialBindings,
+      current.resolvedConfiguration.credentialBindings,
+    );
+    await denyRead("agent", agent.id);
+    await request("GET", `${agentPath}?view=configuration`, undefined, 403);
+    assert.deepEqual(await review(revisionPath), historical);
+    await denyRead("agent_revision", active.id);
+    await request("GET", `${revisionPath}?view=configuration`, undefined, 403);
     assert.deepEqual(
       await state.read((view) => view.revisions.findRevision(namespace.id, agent.id, active.id)),
       active,

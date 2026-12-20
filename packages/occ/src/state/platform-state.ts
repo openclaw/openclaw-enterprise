@@ -74,7 +74,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
 import type { GitHubRepositoryChange, GitHubRepositoryLimit } from "@openclaw-enterprise/contracts";
-import type { PredecessorReplacement } from "../ports/agent-reads.ts";
+import type { PredecessorReplacement, RevisionReviewSnapshot } from "../ports/agent-reads.ts";
 import type {
   CredentialClientRepository,
   StoredCredentialClient,
@@ -799,6 +799,22 @@ export function revisionCredentialSnapshotIssue(revision: RevisionCredentialSnap
   return undefined;
 }
 
+function validRevisionReviewSnapshot(
+  revision: AgentRevision,
+  review: RevisionReviewSnapshot,
+): boolean {
+  const { authoredConfiguration, sourceNames } = review;
+  return (
+    authoredConfiguration?.configurationId === revision.configurationId &&
+    authoredConfiguration.configurationGeneration === revision.configurationGeneration &&
+    authoredConfiguration.executionMode === revision.harness.mode &&
+    authoredConfiguration.gatewayManagedMode === revision.gatewayManagedMode &&
+    asRecord(authoredConfiguration.values) !== undefined &&
+    asRecord(sourceNames) !== undefined &&
+    Object.values(sourceNames).every((name) => typeof name === "string")
+  );
+}
+
 function assertAdmittedAgentRevision(revision: AgentRevision): void {
   const credentialIssue = revisionCredentialSnapshotIssue(revision);
   if (credentialIssue === "execution") {
@@ -953,6 +969,7 @@ interface PlatformSnapshot {
   readonly sandboxPolicies: Map<string, Readonly<SandboxPolicy>>;
   readonly workspaceSetups: Map<string, Readonly<WorkspaceSetup>>;
   readonly revisions: Map<string, readonly Readonly<AgentRevision>[]>;
+  readonly revisionReviews: Map<string, RevisionReviewSnapshot>;
   readonly firstDeploymentDigests: Map<string, string>;
   readonly roles: Map<string, Readonly<Role>>;
   readonly bindings: Map<string, Readonly<AccessBinding>>;
@@ -971,6 +988,10 @@ interface PlatformSnapshot {
 
 function agentKey(namespaceId: string, agentId: string): string {
   return `${namespaceId}\u0000${agentId}`;
+}
+
+function revisionReviewKey(namespaceId: string, agentId: string, revisionId: string): string {
+  return `${agentKey(namespaceId, agentId)}\u0000${revisionId}`;
 }
 
 function operationIdempotencyKey(operation: Readonly<PlatformOperation>): string {
@@ -1103,6 +1124,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     // Revisions are copied on ingress/egress; writes replace frozen history arrays.
     // A separate Map isolates this snapshot's future writes without copying history.
     revisions: new Map(snapshot.revisions),
+    revisionReviews: new Map(snapshot.revisionReviews),
     firstDeploymentDigests: new Map(snapshot.firstDeploymentDigests),
     roles: copyStoredMap(snapshot.roles),
     bindings: copyStoredMap(snapshot.bindings),
@@ -3908,6 +3930,12 @@ function repositories(
     },
     findRevisionForBrowsing: async (namespaceId, agentId, revisionId) =>
       revisions.findRevision(namespaceId, agentId, revisionId),
+    findRevisionReview: async (namespaceId, agentId, revisionId) =>
+      snapshot.namespaces.get(namespaceId)?.deletedAt === undefined
+        ? immutableCopy(
+            snapshot.revisionReviews.get(revisionReviewKey(namespaceId, agentId, revisionId)),
+          )
+        : undefined,
     listRevisionsForBrowsing: async (namespaceId, agentId) =>
       revisions.listRevisions(namespaceId, agentId),
     findRevision: async (namespaceId, agentId, revisionId) => {
@@ -4057,8 +4085,15 @@ function repositories(
         ...(older.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),
       });
     },
-    createRevision: async (input, firstDeploymentDigest, selected, revisionSelections) => {
+    createRevision: async (
+      input,
+      firstDeploymentDigest,
+      selected,
+      revisionSelections,
+      inputReview,
+    ) => {
       const revision = immutableCopy(input);
+      const review = immutableCopy(inputReview);
       const admission = revision.compute?.networkProxyAdmission;
       if (
         (revision.networkProxy === undefined) !== (admission === undefined) ||
@@ -4068,6 +4103,9 @@ function repositories(
       }
       assertInitialized(snapshot);
       assertAdmittedAgentRevision(revision);
+      if (review !== undefined && !validRevisionReviewSnapshot(revision, review)) {
+        throw new ScopeViolationError("The AgentRevision review snapshot is inconsistent.");
+      }
       const owner = await agents.findAgent(revision.namespaceId, revision.agentId);
       if (
         owner === undefined ||
@@ -4155,6 +4193,12 @@ function repositories(
         history.push(saved);
       }
       snapshot.revisions.set(key, Object.freeze(history));
+      if (review !== undefined) {
+        snapshot.revisionReviews.set(
+          revisionReviewKey(saved.namespaceId, saved.agentId, saved.id),
+          review,
+        );
+      }
       return saved;
     },
   };
@@ -4836,6 +4880,7 @@ function finalizeAgentDeletion(
   snapshot.workspaceSetups.delete(key);
   for (const id of revisionIds) {
     snapshot.firstDeploymentDigests.delete(id);
+    snapshot.revisionReviews.delete(revisionReviewKey(namespaceId, agentId, id));
   }
   snapshot.revisions.delete(key);
   snapshot.sandboxPolicies.delete(key);
@@ -4922,6 +4967,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     sandboxPolicies: new Map(),
     workspaceSetups: new Map(),
     revisions: new Map(),
+    revisionReviews: new Map(),
     firstDeploymentDigests: new Map(),
     roles: new Map(),
     bindings: new Map(),
