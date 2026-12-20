@@ -149,16 +149,24 @@ verification. Keep Bootstrap and First Agent opt-in.
     PR runs cannot qualify releases or scheduled coverage.
   - [x] All 280 job and request combinations matched. The 15 shared lane
     calls and 19 installed Skipper steps stayed the same.
-  - [ ] Recheck coverage and cleanup after the fixes.
+  - [x] The [run after the fixes](https://github.com/openclaw/openclaw-enterprise/actions/runs/50681202224)
+    on merge `8aee30bd4` (head `0feeabaf8`) ran all 653 selected files.
+    All 13,627 tests passed without skips. All 37 lanes passed cleanup.
+    The [aggregate](https://github.com/openclaw/openclaw-enterprise/actions/runs/50681202224/job/156407599722) passed.
   - [x] Ran the [non-publishing rehearsal](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877)
     on protected workflow [`786f7fd0f`](https://github.com/openclaw/openclaw-enterprise/commit/786f7fd0fe2ed1f7f4b6933d59f3d0c75d15317e)
     with source [`115d76680`](https://github.com/openclaw/openclaw-enterprise/commit/115d76680166ad53defca3d6b3f9836d19138110).
     The current executor returned 34 of 35 expected results. [Production TUI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155596565397)
     stopped on HTTP 502 while pulling PostgreSQL. Both native runtime smoke
-    jobs failed. Qualification failed. Nothing was published.
+    jobs failed. The amd64 runner lost contact. The arm64 check expected
+    OpenClaw `8ed97a8df`. The image contained `779f305ee`.
+    Qualification failed. Nothing was published.
+  - [x] The new planner matched all 35 lanes and 644 files. On replay, both
+    aggregates rejected the failed job, missing result and 212 missing ownership entries.
+    The [build record](#pr-14-release-rehearsal) lists the image digests.
   - [ ] Before the switch, [verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
-    Compare its results with the new planner and aggregate. Record both
-    commits and image digests. Keep the current executor until the comparison passes.
+    Resolve the manifest and runtime version differences. Repeat the rehearsal.
+    Keep the current executor until qualification passes.
 
 ### 6. Complete the two test workflows
 
@@ -309,6 +317,8 @@ each refresh. Stages 4–6 remain open pending the checks above.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-20 22:21 UTC — Record the 37-lane run and older-source comparison. (authoring-run/3cdc283b-ddb6-476d-a2c2-c002bd659884 - 0feeabaf879dc9a0aeb2f889b433915b433d5097)
 
 - 2026-12-20 21:13 UTC — Record older-source rehearsal results and digests. (authoring-run/d7e94bab-9b6e-4281-9a6d-3123d0c0d727 - 36cb91c06f22ea1a80eb9891572f76ca6fe07263)
 
