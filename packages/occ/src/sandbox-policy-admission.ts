@@ -69,7 +69,11 @@ export function checkedSandboxPolicySnapshot(
       : sandboxPolicyRefused();
   }
   try {
-    // Detach once before inspecting: a Driver may return mutable data or accessors.
+    // Only OCC can attach repository policy. Cloning could discard a non-enumerable key.
+    if (Object.hasOwn(returned, "repositoryNetworkPolicy")) {
+      throw sandboxPolicyRefused();
+    }
+    // Detach once before inspecting values: a Driver may return mutable data or accessors.
     // OCC owns the exact ordered grants; the Driver still owns opaque defaults.
     const snapshot = immutableCopy(returned);
     validateSandboxNetworkGrants(snapshot?.additions);
