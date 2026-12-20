@@ -86,8 +86,8 @@ In **Pages/Credentials**, check these scenarios:
 In **Pages/Create Agent**, check these scenarios:
 
 - **Register a JWT Bearer Source**: choose **Add new credential… → Vertex
-  signing account · JWT Bearer**. Name the Source and select **Reporting
-  service account**. **Create Source** selects it in the draft.
+  signing account · JWT Bearer**. Check the provider URL in the credential
+  hint. Name the Source and select **Reporting service account**. **Create Source** selects it in the draft.
 - **Vertex AI with a JWT Bearer Source**: as a member select **Team inference**
   and **Gemini Flash** without a key or browser sign-in.
 - **Register a Google service account**: under **Model credential**, choose

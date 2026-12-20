@@ -10,7 +10,7 @@ Each must approve the inference `POST`, not discovery’s `GET`.
 For browser OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
 and register a compatible Client. At sign-in, select an Installation or Namespace Client.
 
-Use [JWT Bearer](credential-sources/jwt-bearer.md) for service accounts with a signing key.
+Choose [JWT Bearer](credential-sources/jwt-bearer.md) to exchange a signed JWT for an access token without browser sign-in.
 
 ## Register a client
 

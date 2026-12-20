@@ -299,10 +299,10 @@ test("Credentials opens the unified inventory and lets an Installation administr
   const configuration = editor.getByLabel("OAuth configuration");
   await configuration.selectOption("mcp_discovery");
   assert.equal(await grant.inputValue(), "authorization_code");
-  await grant.selectOption("jwt_bearer");
+  await grant.selectOption({ label: "JWT Bearer" });
   await editor.getByLabel("Audience", { exact: true }).waitFor();
   assert.equal(await configuration.isVisible(), false);
-  await grant.selectOption("authorization_code");
+  await grant.selectOption({ label: "Authorization Code" });
   assert.equal(await configuration.inputValue(), "mcp_discovery");
   const availability = editor.getByLabel("Template availability");
   assert.equal(await availability.inputValue(), namespace.id);

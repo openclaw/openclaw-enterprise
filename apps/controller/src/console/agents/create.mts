@@ -4215,7 +4215,7 @@ function renderAgentForm(
     const provider = providers.selected();
     if (provider) {
       if (template && template.current.mode !== "static") {
-        return `Use this service account for ${provider.displayName} at ${provider.baseUrl}. It stays in Credentials even if you discard this draft.`;
+        return `Use this credential for ${provider.displayName} at ${provider.baseUrl}. It stays in Credentials even if you discard this draft.`;
       }
       return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where the Agent can use this key.`;
     }

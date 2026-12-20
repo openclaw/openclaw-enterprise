@@ -326,7 +326,7 @@
                   },
                   {
                     "page": "reference/credential-sources/jwt-bearer",
-                    "label": "JWT Bearer Service Accounts"
+                    "label": "JWT Bearer Grants"
                   },
                   {
                     "page": "reference/credential-sources/openshell",
