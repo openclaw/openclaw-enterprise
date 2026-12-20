@@ -5,6 +5,7 @@ import pg from "pg";
 import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createControllerWorker, type ControllerWorker } from "../../apps/controller/src/worker.ts";
+import { createRevisionCredentialResolver } from "../../apps/controller/src/worker/revision-inputs.ts";
 import {
   WORKSPACE_DEFAULTS_ID,
   type Agent,
@@ -274,5 +275,64 @@ test(
     await fixture.work(replacement);
     assert.deepEqual(deliveries.at(-1), verification);
     assert.equal(await fixture.readSetup(agent), undefined);
+  },
+);
+
+test(
+  "live-write verification reaches new deployments but never the active revision's maintenance",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await setup(t);
+    const agent = await fixture.agent({});
+    const revision = await fixture.deploy(agent);
+    const deliveries: (Readonly<WorkspaceSetup> | undefined)[] = [];
+    await fixture.start({
+      ...fixture.compute,
+      supportsWorkspaceSetup: true,
+      activationOrder: "beforeCommit",
+      async preflight() {},
+      async prepareRevision(candidate, context) {
+        deliveries.push(structuredClone(context?.workspaceSetup));
+        return fixture.compute.prepareRevision(candidate);
+      },
+      async activateRevision() {},
+    });
+    await fixture.work(revision);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0], undefined);
+
+    // An ordinary save records a live write while the revision is already active.
+    await fixture.state.transact((unit) =>
+      unit.workspaceLiveWrites.record(fixture.namespace.id, agent.id, "AGENTS.md"),
+    );
+
+    // The resolver seam: a reconcile of the ACTIVE revision must not resolve a workspace
+    // setup. The deployment above admitted the revision with no setup (deliveries[0]), so
+    // the maintenance context keeps that exact launch-affecting shape and a running provider
+    // workload still matches its desired-workload comparison on every repair pass.
+    const resolver = createRevisionCredentialResolver({
+      state: fixture.state,
+      compute: { ...fixture.compute, supportsWorkspaceSetup: true },
+      credentialDeliveryRef: undefined,
+      currentTokenServiceInstanceId: () => undefined,
+    });
+    const maintenance = await resolver(revision, "reconcile");
+    assert.ok("context" in maintenance);
+    assert.equal(maintenance.context.workspaceSetup, undefined);
+    const withdrawal = await resolver(revision, "withdraw");
+    assert.ok("context" in withdrawal);
+    assert.equal(withdrawal.context.workspaceSetup, undefined);
+
+    // A NEW deployment after the recorded write carries the verification payload.
+    const replacement = await fixture.deploy(agent);
+    const candidate = await resolver(replacement, "reconcile");
+    assert.ok("context" in candidate);
+    assert.equal(candidate.context.workspaceSetup?.agentId, agent.id);
+    assert.equal(candidate.context.workspaceSetup?.files, undefined);
+    assert.deepEqual(candidate.context.workspaceSetup?.liveWrites, ["AGENTS.md"]);
+    await fixture.work(replacement);
+    const verification = deliveries.at(-1);
+    assert.ok(verification);
+    assert.deepEqual(verification.liveWrites, ["AGENTS.md"]);
   },
 );

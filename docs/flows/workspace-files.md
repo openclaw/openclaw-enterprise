@@ -116,10 +116,12 @@ Matching markers skip replay; incomplete writes revalidate. After recorded
 completion, missing/mismatched markers block startup, preserving edits.
 A dedicated Agent with recorded live API writes and no initial files gets a
 verification-only delivery (`apps/controller/src/worker/revision-inputs.ts`):
-recorded names, no bytes, no roster rule, only with setup-capable Compute.
-runner refuses when a markerless workspace misses a recorded file — replaced
-storage — then seeds and marks like a pending setup. Initializer logs can include
-allowlisted codes such as `EROFS`.
+recorded names, no bytes, no roster rule, with setup-capable Compute, only for
+a not-yet-active revision: the delivery changes the launch command, so
+maintenance keeps the admitted command. Its runner
+refuses when a markerless workspace misses a recorded file — replaced storage —
+then seeds and marks like a pending setup. Initializer logs can include
+codes like `EROFS`.
 Temporary-directory cleanup preserves an earlier setup error.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:safeRuntimeFailureObservation`
@@ -164,7 +166,7 @@ OCC resolves the selected AgentRevision before Compute endpoint resolution. Afte
 Agent with no running version (stopped, never deployed, or still activating)
 gets `409 RESOURCE_CONFLICT` naming the Agent and the next step.
 A confirmed write records its file name — never content — in
-`workspaceLiveWrites` state after its audit, for the next initialization.
+`workspaceLiveWrites` state for the next initialization.
 
 The [live file contract](../reference/agents.md#live-file-access) defines names, `PUT` bodies and size limits.
 The deadline and disconnect signal cover admission and native access.
@@ -206,8 +208,8 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
   deletion (mode `0700`, nonroot initializer).
 - Kubernetes runs `setup --baseline`. When bootstrap is enabled, non-interactive
-  setup seeds missing files with temporary state before either child starts,
-  unless a private or verification delivery owns initialization.
+  setup seeds missing files before either child starts, unless a private or
+  verification delivery owns initialization.
   `admitRevision` selects this step for new OpenShell Codex revisions without
   private setup. Retries preserve stored commands. Failure blocks startup.
   Stop waits for setup. Under `tini`, Codex uses the managed PATH and node
@@ -332,7 +334,7 @@ OCC restart. Root-CA replacement follows the
 [trust rotation requirements](../reference/gateway-routing.md#tls-and-certificate-lifecycle).
 
 Writes audit only the Agent resource, authorization action, outcome, reason
-when present, and file name, and record the name for verification. If a dispatched write has an unknown outcome,
+when present, and file name, recorded for verification. If a dispatched write has an unknown outcome,
 OCC returns `503 UNKNOWN_OUTCOME`, attempts the corresponding audit, and never
 replays it. Cleanup closes the native client.
 
@@ -341,8 +343,8 @@ replays it. Cleanup closes the native client.
 - Check revision/work status, Driver support, native release/defaults
   identity and durable workspace placement. Missing initialized storage needs
   operator recovery, not creation payload replay or completion-marker deletion.
-  A `WORKSPACE_SETUP_REFUSED` deployment for an Agent with recorded live writes
-  is that case: restore storage or recreate the Agent.
+  A `WORKSPACE_SETUP_REFUSED` deployment with recorded live writes
+  means: restore storage or recreate the Agent.
 - For stale `workspaceDefaultsId` (`409 RESOURCE_CONFLICT`), reload and resubmit
   the Console form. Verify the active revision and live content after deployment.
 - First use, retry, and redeploy require
@@ -395,6 +397,6 @@ replays it. Cleanup closes the native client.
 
 - 2026-11-04 09:51: Refresh file-delivered setup without restarting Codex or resetting node identity. (authoring-run/c90ec001-aeb3-4f1d-b60c-04e78883528c - b927adfdaef17693496f076bfedf36afe0fccf7d)
 
-- 2026-12-20: Refuse initialization over lost live writes. (fix-8887-tripwire)
+- 2026-12-20: Verify live writes at initialization. (fix-8887)
 
 [Agent workspace files documentation history](workspace-files/history.md) preserves the older dated entries.

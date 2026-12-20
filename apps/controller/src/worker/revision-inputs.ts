@@ -291,16 +291,26 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     // its recorded live writes ride a verification-only delivery: no files, the Agent's own
     // durable storage, and a refusal when a recorded file is missing because storage was
     // replaced. Setup-capable Drivers only; other Drivers cannot verify the record.
+    // The delivery changes the launch command, so it may enter only through a deployment
+    // boundary: the reconcile of a revision that is not yet the Agent's active revision. A
+    // maintenance pass of the active revision keeps its admitted command, or a running
+    // provider workload fails its desired-workload comparison on every repair.
     let liveWriteSetup: WorkspaceSetup | undefined;
     if (
       workspaceSetup === undefined &&
       revision.harness.mode === "dedicated" &&
       compute.supportsWorkspaceSetup === true
     ) {
-      const liveWrites = await state.read((view) =>
-        view.workspaceLiveWrites.find(revision.namespaceId, revision.agentId),
-      );
-      if (liveWrites !== undefined && liveWrites.names.length > 0) {
+      const { activeRevisionId, liveWrites } = await state.read(async (view) => ({
+        activeRevisionId: (await view.agents.findAgent(revision.namespaceId, revision.agentId))
+          ?.activeRevisionId,
+        liveWrites: await view.workspaceLiveWrites.find(revision.namespaceId, revision.agentId),
+      }));
+      if (
+        activeRevisionId !== revision.id &&
+        liveWrites !== undefined &&
+        liveWrites.names.length > 0
+      ) {
         liveWriteSetup = {
           id: liveWrites.id,
           namespaceId: revision.namespaceId,

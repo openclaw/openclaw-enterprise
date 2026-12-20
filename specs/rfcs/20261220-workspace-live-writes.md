@@ -73,9 +73,14 @@ retries the idempotent write. The row is removed with its Agent.
 on setup-capable Compute and no `workspaceSetups` record exists, it synthesizes a
 verification-only delivery: the existing `WorkspaceSetup` contract gains an
 optional `liveWrites` name list, carried alongside `completed: false` with **no**
-`files`. Kubernetes and Docker skip the setup roster and workspace validation for
-this delivery kind — the Agent never promised that contract — and deliver it
-through the existing Secret, init-container, and Sandbox-exec paths unchanged.
+`files`. The delivery changes the launch command, so it may enter only through a
+deployment boundary: the reconcile of a revision that is not yet the Agent's
+active revision. Maintenance of a running revision keeps its admitted command,
+so a healthy provider workload still matches its desired-workload comparison on
+every repair pass. Kubernetes and Docker skip the setup roster and workspace
+validation for this delivery kind — the Agent never promised that contract — and
+deliver it through the existing Secret, init-container, and Sandbox-exec paths
+unchanged.
 
 **Refuse.** The [workspace setup
 runner](../../apps/controller/src/drivers/compute/workspace-setup-runtime.ts)
@@ -153,8 +158,10 @@ small table — so no infrastructure is added and none is removed.
   run without it skips.
 - **AC-3 — Delivery:** Given a dedicated Agent without initial files and a recorded
   name, the production worker delivers a verification-only setup with a stable
-  identity to setup-capable Compute. Verify with
-  `tests/integration/workspace-setup-worker.test.ts` against PostgreSQL.
+  identity to setup-capable Compute for a revision that is not yet active, and
+  never for a maintenance pass of the active revision, whose launch command keeps
+  its admitted shape. Verify with `tests/integration/workspace-setup-worker.test.ts`
+  against PostgreSQL.
 - **AC-4 — Lifecycle:** Records merge idempotently per Agent and are removed with
   it. Verify with `tests/integration/postgres-workspace-setup.test.ts` on both
   state backends.
@@ -174,7 +181,8 @@ together with this RFC. All five acceptance criteria have passing automated runs
 Kubernetes, SSH, and Docker surface the refusal with the same held
 `WORKSPACE_SETUP_REFUSED` evidence; the SSH roster exemption and exit-2 chain are
 conformance-covered, and Docker's conversion mirrors the lane-covered Kubernetes
-evidence shape. Live OpenShell recreation and the `k3d-openclaw-workspace`
+evidence shape. AC-3's maintenance half is regression-tested at the resolver seam
+that resolves revision inputs for both deployments and maintenance passes. Live OpenShell recreation and the `k3d-openclaw-workspace`
 scenario remain unverified locally and ride CI; the scenario was checked against
 the delivery change by source inspection.
 
