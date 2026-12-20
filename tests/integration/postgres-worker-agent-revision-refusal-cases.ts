@@ -340,7 +340,7 @@ export async function assertWorkspaceNodeSetupExpiredRefusal(
         preparations += 1;
         throw new ActivationFailedError(
           "WORKSPACE_NODE_SETUP_EXPIRED",
-          "The workspace node pairing code expired before the runtime enrolled.",
+          "Workspace node setup expired before the runtime enrolled.",
         );
       },
     },

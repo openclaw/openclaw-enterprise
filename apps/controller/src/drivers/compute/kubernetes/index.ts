@@ -14531,12 +14531,18 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // TODO(workspace-node-enrollment): reconcile a completion missed beyond
       // native status retention before treating this expiry as terminal.
       if (Number(read("expiresAtMs")) <= started) {
+        // The message is the operator's only pointer to the Secret, because the
+        // worker logs it through the prepare-failed diagnostic alone, and that
+        // path drops any message longer than 256 printable characters. A
+        // supported 63-character adopted namespace plus the 40-character hashed
+        // node Secret name leave 152 characters for this text, so keep the
+        // wording compact; the stop-first recovery lives in the deployment
+        // status and the storage reference (#8889).
         throw new ActivationFailedError(
           "WORKSPACE_NODE_SETUP_EXPIRED",
-          `The workspace node pairing code expired before the runtime enrolled. ` +
-            `Stop Agent; wait for shutdown. Delete only node Secret ` +
-            `${namespace.name}/${name}, then redeploy. ` +
-            `Preserve node identity and workspace storage.`,
+          `Workspace node setup expired before the runtime enrolled. ` +
+            `Delete only node Secret ${namespace.name}/${name}, then redeploy; ` +
+            `preserve node identity and workspace storage.`,
         );
       }
       recordWorkspaceNodeObservation("no confirmed device");

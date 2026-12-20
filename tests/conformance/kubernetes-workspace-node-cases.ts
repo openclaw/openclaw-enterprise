@@ -590,6 +590,9 @@ export async function checkExpiredWorkspaceNodeSetupObservationFailure() {
 
 // Readiness cannot renew a setup; an expiry still visible there is a named,
 // permanent failure with an actionable recovery, not a retry loop (#8886).
+// The recovery names the exact Secret, and that pointer must survive the
+// prepare-failed diagnostic's 256-character printable limit even for a
+// supported 63-character adopted namespace (#8889).
 export async function checkExpiredWorkspaceNodeSetupFailsReadiness() {
   const observed: string[] = [];
   const driver = createWorkspaceNodeDriver({
@@ -605,48 +608,78 @@ export async function checkExpiredWorkspaceNodeSetupFailsReadiness() {
     },
   });
   const revision = routedRevision(driver);
+  const name = driver["workspaceNodeName"](revision);
+  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  const expiryFailure = async (namespace: {
+    readonly name: string;
+    readonly plane: "execution";
+  }) => {
+    const secret: WorkspaceNodeSecret = {
+      ...driver["manifest"](
+        "v1",
+        "Secret",
+        name,
+        driver["workspaceNodeOwnership"](revision),
+        namespace,
+      ),
+      type: "Opaque",
+      data: { setupId: encode("setup-a"), setupCode: encode("code-a"), expiresAtMs: encode("1") },
+    };
+    secret.metadata.uid = `readiness-uid-${namespace.name.length}`;
+    secret.metadata.resourceVersion = "3";
+    Object.assign(driver, {
+      apiClients: Promise.resolve({
+        core: {
+          async readNamespacedSecret() {
+            return structuredClone(secret);
+          },
+        },
+      }),
+    });
+    observed.length = 0;
+    const error = await driver["workspaceNodeReady"](revision, namespace).then(
+      () => assert.fail("expected the expired setup to fail readiness"),
+      (rejected: unknown) => rejected,
+    );
+    assert.ok(error instanceof ActivationFailedError, String(error));
+    return error;
+  };
   const namespace = {
     name: kubernetesNamespaceName(revision.namespaceId),
     plane: "execution",
   } as const;
-  const name = driver["workspaceNodeName"](revision);
-  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
-  const secret: WorkspaceNodeSecret = {
-    ...driver["manifest"](
-      "v1",
-      "Secret",
-      name,
-      driver["workspaceNodeOwnership"](revision),
-      namespace,
-    ),
-    type: "Opaque",
-    data: { setupId: encode("setup-a"), setupCode: encode("code-a"), expiresAtMs: encode("1") },
-  };
-  secret.metadata.uid = "readiness-uid";
-  secret.metadata.resourceVersion = "3";
-  Object.assign(driver, {
-    apiClients: Promise.resolve({
-      core: {
-        async readNamespacedSecret() {
-          return structuredClone(secret);
-        },
-      },
-    }),
-  });
-  await assert.rejects(driver["workspaceNodeReady"](revision, namespace), (error) => {
-    assert.ok(error instanceof ActivationFailedError, String(error));
-    assert.equal(error.code, "WORKSPACE_NODE_SETUP_EXPIRED");
-    assert.match(error.message, /pairing code expired before the runtime enrolled/);
-    // The recovery procedure must name the exact Secret to delete.
-    assert.match(error.message, new RegExp(`node Secret ${namespace.name}/${name}`));
-    assert.match(error.message, /Preserve node identity and workspace storage/);
-    // The prepare-failed diagnostic keeps that pointer, so the worker log names
-    // the Secret the operator must remove.
-    const diagnostic = driver.describePrepareRevisionFailure(error);
-    assert.equal(diagnostic.code, "WORKSPACE_NODE_SETUP_EXPIRED");
-    assert.match(diagnostic.message ?? "", new RegExp(`node Secret ${namespace.name}/${name}`));
-    return true;
-  });
+  const failure = await expiryFailure(namespace);
+  assert.equal(failure.code, "WORKSPACE_NODE_SETUP_EXPIRED");
+  assert.match(failure.message, /Workspace node setup expired before the runtime enrolled/);
+  // The recovery procedure must name the exact Secret to delete.
+  assert.match(failure.message, new RegExp(`node Secret ${namespace.name}/${name}`));
+  assert.match(failure.message, /preserve node identity and workspace storage/);
+  // The prepare-failed diagnostic keeps that pointer, so the worker log names
+  // the Secret the operator must remove.
+  const diagnostic = driver.describePrepareRevisionFailure(failure);
+  assert.equal(diagnostic.code, "WORKSPACE_NODE_SETUP_EXPIRED");
+  assert.match(diagnostic.message ?? "", new RegExp(`node Secret ${namespace.name}/${name}`));
+  assert.deepEqual(observed, ["setup-a"]);
+  // A supported maximal adopted namespace must keep the pointer too: the
+  // message is the operator's only identification of the Secret, so it has to
+  // stay within the diagnostic's 256-character printable limit.
+  const longest = {
+    name: "adopted-namespace".padEnd(63, "x"),
+    plane: "execution",
+  } as const;
+  assert.equal(longest.name.length, 63);
+  const longestFailure = await expiryFailure(longest);
+  assert.ok(
+    longestFailure.message.length <= 256,
+    `the expiry message must fit the diagnostic limit: ${longestFailure.message.length}`,
+  );
+  assert.match(longestFailure.message, new RegExp(`node Secret ${longest.name}/${name}`));
+  const longestDiagnostic = driver.describePrepareRevisionFailure(longestFailure);
+  assert.match(
+    longestDiagnostic.message ?? "",
+    new RegExp(`node Secret ${longest.name}/${name}`),
+    "the diagnostic keeps the Secret pointer at the supported namespace maximum",
+  );
   assert.deepEqual(observed, ["setup-a"]);
 }
 
