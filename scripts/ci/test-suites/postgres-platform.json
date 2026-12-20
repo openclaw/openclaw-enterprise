@@ -680,6 +680,7 @@
           "a new dedicated OpenClaw request without a provisioning Sandbox Driver is refused with a 409 naming it": "agent/first-start",
           "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work": "agent/first-start",
           "losing the selected Sandbox before the worker runs leaves provisioning retryable without effects": "agent/first-start",
+          "Agent deletion converges through the worker when the managed Workspace is already gone": "agent/deploy",
           "a permanent refusal after an unfinished Configuration write settles the write and rejects the work": "agent/first-start",
           "a refusal whose Configuration delete fails names the orphaned Configuration, and its retry deletes it": "agent/first-start",
           "the Configuration a refusal could not delete before losing its claim is deleted by the next refusing attempt": "agent/first-start",
