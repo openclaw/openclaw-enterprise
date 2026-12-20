@@ -65,18 +65,7 @@ const GATEWAY_TOOL_BASELINE = {
       "next_check",
       "wake",
     ],
-    process: [
-      "list",
-      "poll",
-      "log",
-      "write",
-      "send-keys",
-      "submit",
-      "paste",
-      "kill",
-      "clear",
-      "remove",
-    ],
+    process: ["list", "poll", "log", "write", "send-keys", "submit", "paste", "kill", "clear"],
     message: [
       "send",
       "broadcast",
@@ -126,9 +115,12 @@ const GATEWAY_TOOL_BASELINE = {
 // grants: the retired action names a capability the pinned runtime no longer has, and
 // refusing the whole saved policy would stop an existing Agent from preparing or starting.
 // Nothing is granted. The wait capability stays unavailable until its replacement is
-// separately reviewed and admitted.
+// separately reviewed and admitted. Upstream also removed the `remove` action of `process`
+// (openclaw/openclaw#230127): `kill` stops a running command and `clear` drops a finished
+// record, both already in the baseline.
 const RETIRED_TOOL_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   subagents: ["wait"],
+  process: ["remove"],
 };
 
 // Tools outside the baseline that the pinned OpenClaw core (src/agents/tools)
@@ -174,7 +166,7 @@ const GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS = [
 
 // Reviewed core, automation and Codex adapter enforcement. Update together
 // with the runtime source pin and archive provenance.
-export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "8ed97a8df5fed1fa52fe6684302fe71728d0d2fe";
+export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "ed3795cdc195b302c0f71f84507b7a76e5e58873";
 
 type SettingError = (setting: string, requirement: string) => Error;
 

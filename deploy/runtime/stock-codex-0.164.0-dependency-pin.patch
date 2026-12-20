@@ -1,5 +1,5 @@
 diff --git a/extensions/codex/package.json b/extensions/codex/package.json
-index b1e899d..bc795a2 100644
+index 56ea678..2c57296 100644
 --- a/extensions/codex/package.json
 +++ b/extensions/codex/package.json
 @@ -8,7 +8,7 @@
@@ -21,7 +21,7 @@ index 6fd3bde..ebd8524 100644
  export const MIN_SUPPORTED_CODEX_APP_SERVER_VERSION = "0.149.0";
  export const MANAGED_CODEX_APP_SERVER_PACKAGE = "@openai/codex";
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 7118c27..95e1f76 100644
+index 4d22779..1df493e 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -172,7 +172,7 @@ overrides:
@@ -33,7 +33,7 @@ index 7118c27..95e1f76 100644
    '@codemirror/commands@6.11.1>@codemirror/view': 6.43.15
    '@codemirror/view@6.43.15>@codemirror/state': 6.7.6
    '@anthropic-ai/sdk': 0.137.0
-@@ -1023,8 +1023,8 @@ importers:
+@@ -1069,8 +1069,8 @@ importers:
    extensions/codex:
      dependencies:
        '@openai/codex':
@@ -44,7 +44,7 @@ index 7118c27..95e1f76 100644
        '@openclaw/fs-safe':
          specifier: 0.28.2
          version: 0.28.2
-@@ -5086,43 +5086,43 @@ packages:
+@@ -5172,43 +5172,43 @@ packages:
      resolution: {integrity: sha512-3zcN5Q3yEmeyxXBzqB6fXPQFzYa2ROsGFSr69W0ArXIAGJqxl/aFECOVPD2kbkYPm0U/EHxFKgclK3UA9WQg5A==}
      engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
  
@@ -102,7 +102,7 @@ index 7118c27..95e1f76 100644
      engines: {node: '>=16'}
      cpu: [x64]
      os: [win32]
-@@ -11108,7 +11108,7 @@ snapshots:
+@@ -11221,7 +11221,7 @@ snapshots:
    '@agentclientprotocol/codex-acp@2.3.0':
      dependencies:
        '@agentclientprotocol/sdk': 2.0.2(zod@4.6.7)
@@ -111,7 +111,7 @@ index 7118c27..95e1f76 100644
        cross-spawn: 7.1.2
        diff: 9.0.0
        open: 11.0.4
-@@ -13220,31 +13220,31 @@ snapshots:
+@@ -13340,31 +13340,31 @@ snapshots:
  
    '@npmcli/redact@5.0.0': {}
  
@@ -155,12 +155,12 @@ index 7118c27..95e1f76 100644
 +  '@openai/codex@0.164.0-win32-x64':
      optional: true
  
-   '@openclaw/crabline@0.2.4':
+   '@openclaw/beam-clean-darwin-arm64@0.3.2':
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index e530e57..6385723 100644
+index da6de37..4246197 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
-@@ -44,7 +44,7 @@ overrides:
+@@ -47,7 +47,7 @@ overrides:
    "chevrotain>lodash-es": 4.18.1
    "@chevrotain/cst-dts-gen>lodash-es": 4.18.1
    "@chevrotain/gast>lodash-es": 4.18.1

@@ -184,7 +184,7 @@ RUN echo 'ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2  /tmp
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
 COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch
-RUN echo 'd841a2acb2501b17eaeb3241dc05f89c7dd74c518bb6370f9fa0ea14df0baa9a  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
+RUN echo '61a709a7ba395e47f509af6ecc04bb8ccd3d1138e24c7dff2203c1ba962ad9a7  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
     && git apply /tmp/stock-codex-0.164.0-dependency-pin.patch
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
@@ -245,12 +245,12 @@ COPY --from=openclaw-source /source/ ./
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo 'd333da824bf07ff32653d09f10c8ce41e3d66b5239740b16b359076040ac017f  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo '6d339b22978abf54d168133afd457112d18e9d9de25b656170635ae0c9f0b099  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.
 COPY deploy/runtime/openclaw-planned-completion.patch /tmp/openclaw-planned-completion.patch
-RUN echo 'ca51b94d2c259cb78492c6f379675a564a6efd7f9dd6a19b52c1d482a95247d2  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
+RUN echo '1972eb347a6e7acaecc098a8ee7299c0eb90eb18c604aec0bc882cbccfff9aa1  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-planned-completion.patch
 
 # Link a single chat-completions input to its server-assigned completion ID.
@@ -324,7 +324,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/agents/tools/gateway.hosted-routing.test.ts \
     src/agents/agent-tools.before-tool-call.params.test.ts \
     src/gateway/worker-environments/live-events.test.ts \
-    src/gateway/worker-environments/worker-exec-approval.test.ts \
+    src/gateway/worker-environments/node-sandbox-backend.integration.test.ts \
     src/plugins/contracts/agent-event-payload.contract.test.ts \
     src/worker/worker-rpc-clients.test.ts src/worker/embedded-agent-live.runtime.test.ts \
     && OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \

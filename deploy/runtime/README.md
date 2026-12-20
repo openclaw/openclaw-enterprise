@@ -74,19 +74,15 @@ to include that provider while keeping the admitted Configuration unchanged.
 See
 [native runtime selection](../../docs/reference/harness-execution.md#native-runtime-selection).
 
+The selected source cannot start a Dedicated OpenClaw turn. Do not deploy this
+image on an Installation that uses Dedicated OpenClaw. See
+[native worker support](../../docs/reference/harness-execution.md#native-worker-support).
+
 Dedicated native OpenClaw requires both required worker placement
 (`cloudWorkers.requiredProfile`) and node-local inference from canonical
 `models.providers` configuration. The node snapshots its model credentials and
 projects each worker's managed workspace from its authorized launch descriptor;
 OCE does not write the retired `nodeHost.workerRuns.nativeInferenceConfig` field.
-
-The selected source includes required placement activation, node-local
-model/workspace projection, and the Codex native-child relay. OCE advertises
-`pinned-runtime` native-worker support, so the Console offers Dedicated OpenClaw
-without a custom-image declaration. When the same node hosts an admitted MCP
-tool, the worker can call its MCP client locally. Tools that require Gateway
-policy hooks continue through the Gateway. Deployment still requires a provisioning
-SandboxDriver with networking, filesystem, and process containment.
 
 The images-runtime-startup lane runs the production Gateway and Harness
 entrypoints and validates their generated configurations with the image's CLI.
@@ -101,7 +97,7 @@ enrollment, containment, workspace access, or model execution.
 | Dedicated Codex CLI (`OPENAI_CODEX_VERSION`)          | `0.164.0`                                                                                                         |
 | Matrix crypto native library                          | `@matrix-org/matrix-sdk-crypto-nodejs` `v0.6.6`, SHA-256 per architecture                                         |
 
-The upstream package version is `2026.12.14`. Identify the custom build by
+The upstream package version is `2026.12.17`. Identify the custom build by
 `/opt/oce/runtime/provenance.json`. It records
 the source commit, archive, patch and lockfile hashes, package manager, plugins,
 architecture, Codex package identity, and SHA-256 of `contents.json`. That file
@@ -196,7 +192,7 @@ instead of GitHub. When an OpenClaw update changes the locked
 `@matrix-org/matrix-sdk-crypto-nodejs` version, update that stage's version, URL and
 both SHA-256 values. Until then the install fails with a "no pinned file" message.
 The [source manifest](openclaw-source.json) selects the commit OCE builds. Its
-[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/Dockerfile)
+[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/ed3795cdc195b302c0f71f84507b7a76e5e58873/Dockerfile)
 keeps plugin dependencies separate when their versions differ from core.
 Plugin chunks emitted directly under `dist` also need package-root resolution.
 The assembly links missing plugin dependencies into that root without replacing

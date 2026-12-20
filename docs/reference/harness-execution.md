@@ -160,7 +160,10 @@ Agent can use. See [Driver selection and configuration discovery](drivers/select
 #### Native worker support
 
 Dedicated native OpenClaw requires enforced worker placement and inference on the
-node. The [bundled image](../../deploy/runtime/README.md) supplies these capabilities.
+node. The [bundled image](../../deploy/runtime/README.md) does not supply inference
+on the node. Its OpenClaw source refuses the required worker profile before it
+allocates a worker, so a Dedicated OpenClaw session cannot start a turn. OCC still
+reports `pinned-runtime` support for this image.
 For a custom image, the operator can declare support in the
 [Installation startup configuration](configuration.md#installation-startup-configuration).
 The API and worker read this setting at startup. On a qualifying Installation,
