@@ -200,8 +200,7 @@ Namespace Configurations and Credential Sources remain. See
 the Agent is gone, the console returns to that Namespace; meanwhile its row shows
 **Deleting**. A deleting Agent keeps **Request deletion again** behind
 confirmation. Failed cleanup can be replenished; queued or running cleanup is
-unchanged. Any caller that holds delete can retry failed cleanup after another
-operator started it; the API rechecks permission and audits the takeover.
+unchanged. Any delete holder can retry another operator's failed cleanup.
 
 Missing access disables a row icon with a reason. Denials remain visible; the
 console never resends either write. After an uncertain result, the action stays
