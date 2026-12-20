@@ -21,6 +21,7 @@ import {
   resources,
   missing,
   waitFor,
+  waitForReadyRevision,
   assertKubernetesFixtureAvailable,
   namespace,
   provisionFixtureAuth,
@@ -358,11 +359,12 @@ test(
       },
     };
     candidate.configuration.gateway.auth = gatewayAuth;
-    await waitFor("discovered Agent gateway and immutable revision to become ready", async () => {
-      const observation = await driver.prepareRevision(candidate, revisionContext(candidate));
-      assert.equal(observation.namespaceId, owner.id);
-      return observation.ready ? observation : undefined;
-    });
+    const observation = await waitForReadyRevision(
+      "discovered Agent gateway and immutable revision to become ready",
+      driver,
+      candidate,
+    );
+    assert.equal(observation.namespaceId, owner.id);
     const gateway = await assertReadyGateway(existingName, agentId, owner.id, candidate);
     const gatewayConfiguration = await resource(
       "configmap",
@@ -549,27 +551,6 @@ test(
   },
 );
 
-function isGatewayVersionConflict(error, name) {
-  if (error?.code !== 409) {
-    return false;
-  }
-  let status = error.body;
-  if (typeof status === "string") {
-    try {
-      status = JSON.parse(status);
-    } catch {
-      return false;
-    }
-  }
-  return (
-    status?.reason === "Conflict" &&
-    status.details?.kind === "deployments" &&
-    status.details.name === name &&
-    typeof status.message === "string" &&
-    status.message.includes(": the object has been modified")
-  );
-}
-
 test(
   "real Kubernetes Compute suppresses unchanged writes, repairs drift and deletion, and rejects delayed Gateway writes and foreign ownership",
   { ...requiresKubernetes, timeout: 360_000 },
@@ -677,20 +658,6 @@ test(
     const ctx = revisionContext(candidate);
     const gatewayDeploymentName = gatewayName(agentId);
 
-    // A Deployment status update can advance resourceVersion between the Driver's
-    // read and write. Run a fresh preparation pass so it checks ownership again.
-    const waitForReady = (description, target, auth = revisionContext(target)) =>
-      waitFor(description, async () => {
-        try {
-          return (await driver.prepareRevision(target, auth)).ready;
-        } catch (error) {
-          if (!isGatewayVersionConflict(error, gatewayName(target.agentId))) {
-            throw error;
-          }
-          return undefined;
-        }
-      });
-
     // 3) The first pass creates the Gateway. Its fields must belong to Compute on later applies.
     await driver.prepareRevision(candidate, ctx);
     const readDeploymentWithManagedFields = async (name) =>
@@ -710,7 +677,12 @@ test(
     const initialGeneration = initialGateway.metadata.generation;
 
     // 4) Wait for real readiness, then verify steady-state prepareRevision sends zero SSA PATCHes.
-    await waitForReady("real Kubernetes Agent workloads to become ready", candidate, ctx);
+    await waitForReadyRevision(
+      "real Kubernetes Agent workloads to become ready",
+      driver,
+      candidate,
+      ctx,
+    );
     const beforeReadyRecheck = ssaPatches.length;
     assert.equal((await driver.prepareRevision(candidate, ctx)).ready, true);
     assert.deepEqual(
@@ -764,7 +736,7 @@ test(
       [],
       "repeat prepareRevision after status-only Deployment resourceVersion bump must send zero SSA PATCHes",
     );
-    await waitForReady("replacement Gateway Pod to become ready", candidate, ctx);
+    await waitForReadyRevision("replacement Gateway Pod to become ready", driver, candidate, ctx);
     await driver.activateRevision(candidate, ctx);
     const beforeRepeatActivate = ssaPatches.length;
     await driver.activateRevision(candidate, ctx);
@@ -843,7 +815,12 @@ test(
       "--wait=true",
     );
     assert.equal(await missing("service", gatewayDeploymentName, tenantNamespace), true);
-    await waitForReady("deleted Gateway Service to be recreated and ready", candidate, ctx);
+    await waitForReadyRevision(
+      "deleted Gateway Service to be recreated and ready",
+      driver,
+      candidate,
+      ctx,
+    );
     assert.equal(await missing("service", gatewayDeploymentName, tenantNamespace), false);
 
     // 9) Foreign ownership on an existing Service is rejected with zero mutating SSA writes.
@@ -905,10 +882,10 @@ test(
         );
       }
     }
-    await waitForReady("first Gateway to become ready for replacement", first);
+    await waitForReadyRevision("first Gateway to become ready for replacement", driver, first);
     const stale = new Map(delayed);
     const successor = revision(driver, readyOwner, replacingAgent, 2);
-    await waitForReady("successor Gateway to become ready", successor);
+    await waitForReadyRevision("successor Gateway to become ready", driver, successor);
     for (const kind of ["Deployment", "Service"]) {
       for (const verb of ["create", "patch"]) {
         const resend = stale.get(`${verb}Namespaced${kind}`);
