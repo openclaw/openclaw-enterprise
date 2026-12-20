@@ -6,6 +6,7 @@ import {
   harnessAuthBindingFromSnapshot,
   normalizeInitialWorkspaceFiles,
   type Agent,
+  type AgentDetailQuery,
   type OpenClawConfigurationDocument,
   type AgentRead,
   type AgentRevisionRead,
@@ -493,12 +494,20 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       setAuditReadTarget,
     }) {
       const agentId = params.agentId!;
-      const agent = await controller.getAgentForBrowsing(context.actorId, namespaceId, agentId);
-      setAuditReadTarget({ kind: "agent", id: agent.id, namespaceId: agent.namespaceId });
-      reply.send({
-        data: clientAgent(agent),
-        meta: { requestId: request.id },
-      });
+      const { view } = request.query as AgentDetailQuery;
+      const data =
+        view === "configuration"
+          ? await controller.reviewAgentConfiguration(
+              context.actorId,
+              namespaceId,
+              agentId,
+              options.resolveHarness,
+            )
+          : clientAgent(
+              await controller.getAgentForBrowsing(context.actorId, namespaceId, agentId),
+            );
+      setAuditReadTarget({ kind: "agent", id: agentId, namespaceId });
+      reply.send({ data, meta: { requestId: request.id } });
     },
     async updateAgent({
       controller,
@@ -697,16 +706,13 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       const agentId = params.agentId!;
       try {
         const body = request.body as DeployAgentInput | undefined;
-        // TODO: Remove this refusal when OCC compares the reviewed settings during admission.
-        if (body && "expectedReviewId" in body) {
-          throw failure(400, "INVALID_REQUEST", "Reviewed deployment is not available yet.");
-        }
         const admitted = await controller.deployAgentWithAuthorization(
           context.actorId,
           {
             namespaceId,
             agentId,
             development: body?.development,
+            expectedReviewId: body?.expectedReviewId,
             harnessOverrides: body?.harnessOverrides,
           },
           options.resolveHarness,
@@ -792,18 +798,26 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       setAuditReadTarget,
     }) {
       const agentId = params.agentId!;
-      const revision = await controller.getRevisionForBrowsing(
-        context.actorId,
-        namespaceId,
-        agentId,
-        params.revisionId as string,
-      );
-      setAuditReadTarget({
-        kind: "agent_revision",
-        id: revision.id,
-        namespaceId: revision.namespaceId,
-      });
-      reply.send({ data: clientRevision(revision), meta: { requestId: request.id } });
+      const revisionId = params.revisionId!;
+      const { view } = request.query as AgentDetailQuery;
+      const data =
+        view === "configuration"
+          ? await controller.reviewAgentRevisionConfiguration(
+              context.actorId,
+              namespaceId,
+              agentId,
+              revisionId,
+            )
+          : clientRevision(
+              await controller.getRevisionForBrowsing(
+                context.actorId,
+                namespaceId,
+                agentId,
+                revisionId,
+              ),
+            );
+      setAuditReadTarget({ kind: "agent_revision", id: revisionId, namespaceId });
+      reply.send({ data, meta: { requestId: request.id } });
     },
     async getAgentDeployment({
       controller,

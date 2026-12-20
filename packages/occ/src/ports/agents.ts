@@ -3,6 +3,7 @@ import type {
   AgentReadRepository,
   AgentRevisionReadRepository,
   PredecessorReplacement,
+  RevisionReviewSnapshot,
 } from "./agent-reads.ts";
 import type {
   Agent,
@@ -133,5 +134,6 @@ export interface AgentRevisionRepository extends AgentRevisionReadRepository {
     firstDeploymentDigest?: string,
     selectedPluginBindings?: readonly SelectedPluginBinding[],
     revisionSelections?: PluginDriver["revisionSelections"],
+    review?: RevisionReviewSnapshot,
   ): Promise<Readonly<AgentRevision>>;
 }

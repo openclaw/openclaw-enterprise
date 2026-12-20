@@ -491,6 +491,8 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       operation.operationId !== "getAgentDeploymentRuntimeLogs" &&
       operation.operationId !== "deleteServiceAccount" &&
       operation.operationId !== "stopAgent" &&
+      operation.operationId !== "getAgent" &&
+      operation.operationId !== "getAgentRevision" &&
       operation.operationId !== "listAgentRevisions" &&
       operation.operationId !== "listAgentAuditEvents" &&
       operation.operationId !== "listDeletedAgents" &&

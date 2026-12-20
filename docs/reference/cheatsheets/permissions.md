@@ -159,6 +159,13 @@ operation was not authorized.`
   each Source submitted for the Harness, a Plugin connection or the Channel proxy. The check creates no resources or grants.
 - [Reading the Agent configuration schema](../api.md#get-namespacesnamespaceidagentsconfigurationschema)
   requires `namespace:read` on the exact Namespace and no other permission.
+- [Configuration review](../agents/deployment.md#configuration-review) requires
+  `agent:read` for the draft or `agent_revision:read` for the saved version.
+  Draft documents, Gateway bindings and the review ID also require
+  `configuration:read`. Readers can inspect binding policies without
+  `credential_source:read`. This grants no permission to use the Source.
+  Resolving an imported Namespace Plugin also requires `namespace:read`.
+  Deploying with `expectedReviewId` also requires `agent:read`.
 - [Create](../api.md#post-namespacesnamespaceidagents), [update](../api.md#patch-namespacesnamespaceidagentsagentid), and
   [deploy an Agent](../api.md#post-namespacesnamespaceidagentsagentiddeploy) also
   require `configuration:read` and `credential_source:operate` on each Source in the

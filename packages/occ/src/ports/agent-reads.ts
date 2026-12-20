@@ -1,5 +1,6 @@
 import type {
   Agent,
+  AgentConfiguration,
   AgentRead,
   AgentRevision,
   AgentRevisionMetadata,
@@ -59,6 +60,12 @@ export interface PredecessorReplacement {
   readonly stoppingAt?: string;
 }
 
+/** Review data is not part of the execution input passed to Drivers. */
+export interface RevisionReviewSnapshot {
+  readonly authoredConfiguration: AgentConfiguration;
+  readonly sourceNames: Readonly<Record<string, string>>;
+}
+
 export interface AgentRevisionReadRepository {
   findFirstDeploymentReceipt(
     namespaceId: string,
@@ -70,6 +77,11 @@ export interface AgentRevisionReadRepository {
     agentId: string,
     revisionId: string,
   ): Promise<Readonly<AgentRevisionRead> | undefined>;
+  findRevisionReview(
+    namespaceId: string,
+    agentId: string,
+    revisionId: string,
+  ): Promise<RevisionReviewSnapshot | undefined>;
   listRevisionsForBrowsing(
     namespaceId: string,
     agentId: string,

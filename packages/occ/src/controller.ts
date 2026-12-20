@@ -1,3 +1,4 @@
+import { revisionConfigurationReview } from "./agent-configuration.ts";
 import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
 import type { GitHubRepositoryUpdate } from "./github-administration.ts";
@@ -421,6 +422,37 @@ export class OpenClawController {
       agentId,
       query,
     );
+  }
+
+  async reviewAgentConfiguration(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    resolveHarness: HarnessResolver,
+  ) {
+    return this.readSnapshot(async () => {
+      const agent = await this.getAgent(principalId, namespaceId, agentId);
+      return this.composition.deploymentRequests.reviewAgentConfiguration(
+        principalId,
+        agent,
+        resolveHarness,
+      );
+    });
+  }
+
+  async reviewAgentRevisionConfiguration(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    revisionId: string,
+  ) {
+    return this.readSnapshot(async () => {
+      const revision = await this.getRevision(principalId, namespaceId, agentId, revisionId);
+      const review = await this.composition.transactions.read((state) =>
+        state.revisions.findRevisionReview(namespaceId, agentId, revisionId),
+      );
+      return revisionConfigurationReview(revision, review);
+    });
   }
 
   async getAgent(

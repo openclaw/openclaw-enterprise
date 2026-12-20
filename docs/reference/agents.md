@@ -23,7 +23,10 @@ Set `platformDrivers` to select [Platform Drivers](drivers/platform.md) by ID. P
 
 An Agent can select a [Gateway channel Network proxy](agents/network-proxy.md) for its next deployment.
 
-Responses include immutable `servicePrincipalId` for
+Use [configuration review](agents/deployment.md#configuration-review) to compare
+the draft with a saved Agent revision before deployment.
+
+Ordinary Agent responses include immutable `servicePrincipalId` for
 [Namespace IAM bindings](authorization.md#manage-namespace-policy). Do not derive
 it from the Agent ID; create/update reject caller-supplied values.
 
@@ -45,7 +48,7 @@ for credential permissions and [authorization](authorization.md) for grants.
 
 ### Unreadable saved settings
 
-Agent list/detail and revision detail GETs omit unreadable saved settings
+Ordinary Agent list/detail and revision detail GETs omit unreadable saved settings
 without defaults, keep readable metadata and siblings, and add
 `configurationReadError` with `code: "SAVED_CONFIGURATION_UNREADABLE"` and the
 affected `field`. Authorization and validation for changes and execution still

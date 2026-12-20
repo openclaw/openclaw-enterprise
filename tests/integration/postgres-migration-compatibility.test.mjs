@@ -262,6 +262,7 @@ test(
         ["prepared_github_attempts", "prepared_github_attempts_expired_check"],
         ["oauth_connection_template_versions", "oauth_template_callback_shape"],
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
+        ["agent_revisions", "agent_revisions_review_snapshot"],
         ["agent_revisions", "agent_revisions_credential_deployment"],
         ["agent_revisions", "agent_revisions_deployment_network_grants_valid"],
         ["agent_revisions", "agent_revisions_repository_policy_version"],
@@ -1687,6 +1688,8 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
+        authored_configuration: null,
+        source_names: null,
         platform: value.platform ?? [],
         development: value.development ?? false,
         admitted_spec: {
@@ -1717,6 +1720,10 @@ async function assertUpgradedRevisionReadable(db) {
     const found = await state.read((view) => view.revisions.findRevision(namespaceId, agentId, id));
     assert.equal(found?.id, id, "findRevision must decode the pre-upgrade revision");
     assert.equal(found.credentialDeployment, undefined);
+    assert.equal(
+      await state.read((view) => view.revisions.findRevisionReview(namespaceId, agentId, id)),
+      undefined,
+    );
     const listed = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
     assert.deepEqual(
       listed.map((revision) => revision.id),
@@ -1933,6 +1940,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRevisionReviewSnapshots"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3994,6 +4002,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRevisionReviewSnapshots"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4466,6 +4475,19 @@ test(
         }
         if (history === "preHumanAuthenticationResults") {
           await assertSignInResultStorage(db.app);
+        }
+        if (history === "preRevisionReviewSnapshots") {
+          // An app-role writer cannot record Source names without the draft they describe.
+          await assert.rejects(
+            db.app.query(
+              `INSERT INTO occ.agent_revisions
+                 (id, namespace_id, agent_id, revision_number, admitted_spec, admitted_at, source_names)
+               SELECT $1, namespace_id, agent_id, revision_number + 1, admitted_spec, now(), $2
+                 FROM occ.agent_revisions`,
+              [`rev_${randomUUID()}`, { [`cs_${randomUUID()}`]: "Inventory" }],
+            ),
+            { code: "23514", constraint: "agent_revisions_review_snapshot" },
+          );
         }
         if (history === "preGitHubDiscovery") {
           // The upgrade gives the existing Installation a review version.
@@ -6846,6 +6868,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRevisionReviewSnapshots"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7098,6 +7121,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRevisionReviewSnapshots"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7801,7 +7825,14 @@ async function prepareProtectedCleanup(db) {
     const {
       rows: [current, retired],
     } = await db.app.query("SELECT * FROM occ.agent_revisions ORDER BY revision_number");
-    assert.deepEqual(current, { ...original, platform: [] });
+    assert.deepEqual(current, {
+      ...original,
+      platform: [],
+      authored_configuration: null,
+      source_names: null,
+    });
+    assert.equal(retired.authored_configuration, null);
+    assert.equal(retired.source_names, null);
     assert.deepEqual(retired.platform, []);
     assert.equal(retired.id, id);
     assert.equal(retired.network_proxy_url, null);
@@ -7953,6 +7984,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRevisionReviewSnapshots"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8206,6 +8238,11 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preRevisionReviewSnapshots") {
+          // Roll back the new columns and their shared check together.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='agent_revisions_review_snapshot') THEN RETURN; END IF;";
         } else if (history === "preGcpWorkloadIdentity") {
           // Fail after the Source constraint to roll back the Template conversion too.
           rollbackEvent = "ddl_command_end";

@@ -416,6 +416,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 157 && completedCount > 157) {
     return "preGcpWorkloadIdentity";
   }
+  if (count === 158 && completedCount > 158) {
+    return "preRevisionReviewSnapshots";
+  }
   if (count === completedCount) {
     return "completed";
   }

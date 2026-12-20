@@ -76,6 +76,21 @@ never enables direct delivery.
 Each deployment defaults to off, including Start after Stop. The Worker checks
 the revision's saved choice before startup and recovery.
 
+## Configuration review
+
+Add `?view=configuration` to an exact Agent or Agent revision GET for an
+[`AgentConfigurationReview`](../../guides/topics/agent-revisions.md#review-before-deployment-with-the-http-api)
+instead of ordinary details. OCC resolves the saved draft on read, with
+development mode off and no Harness overrides. Revision reads use the saved
+inputs and result, including Source names at deployment.
+
+With `expectedReviewId` on `POST …/deploy`, OCC requires Agent `read` in
+addition to deployment permissions. It recomputes the draft's `reviewId`
+and compares it with `expectedReviewId`. A mismatch returns `409` without
+a revision or queued work.
+A match does not prevent duplicate deployments.
+See the [review flow](../../flows/agent-configuration-review.md).
+
 <a id="revisions-and-deployment" class="anchor-alias"></a>
 
 ## Versions and deployment
@@ -90,11 +105,10 @@ Compute identities, Backend and authentication selection. Public revisions
 omit private locators, Backend and workspace metadata. Store only unresolved
 [SecretRefs](../configuration/secrets.md#secret-boundaries) in Configuration.
 
-A selected SandboxDriver's `configureAgent` hook can transform a copy before OCC
-checks and saves it. The revision records that effective document and the unchanged
-source generation. The reusable Configuration remains unchanged. HTTP revisions omit
-the SandboxDriver selection and Agent service principal.
-See [SandboxDriver](../drivers/sandbox.md).
+A [Sandbox Driver](../drivers/sandbox.md) can transform a copy with
+`configureAgent`. OCC saves the effective document and original generation
+without changing the reusable Configuration. Ordinary HTTP revision details
+include the selected `sandboxDriverId`, if any, but omit the Agent service principal.
 
 Deployment saves the Agent `name` as the sole roster entry's `identity.name`,
 under `agents.entries.main` if no roster exists. The native admin UI shows up to

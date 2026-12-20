@@ -118,6 +118,26 @@ interface AgentCredentialAccessDependencies {
   readonly requireTokenServiceOwner: (instanceId: string) => void;
 }
 
+type CredentialSourceResolution =
+  | { readonly kind: "review"; readonly state: PlatformReadView }
+  | {
+      readonly kind: "admission";
+      readonly state: PlatformUnitOfWork;
+      readonly principalId: string;
+    };
+
+type CredentialSourceInputs = [
+  agent: Readonly<Agent>,
+  sandbox: SandboxDriver | undefined,
+  driver: PluginDriver | undefined,
+  harness: RevisionHarnessDescriptor,
+  compute: ComputeDriver,
+  selected: readonly SelectedPluginBinding[],
+  releases?: PluginReleaseMap,
+  modelSource?: Readonly<CredentialSource>,
+  modelTemplate?: ConnectionTemplateVersion,
+];
+
 export function parseAgentCredentialSources(
   value: unknown,
 ): readonly AgentCredentialSourceBinding[] | undefined {
@@ -286,13 +306,20 @@ export function createAgentCredentialAccess({
 
   // Policy edits evaluate the constraints of the Agent's existing selections. This read
   // grants no Source access. Deployment locks the Sources and checks both principals.
-  function networkPolicySources(state: PlatformReadView, agent: Readonly<Agent>) {
+  function networkPolicySources(
+    state: PlatformReadView,
+    agent: Readonly<Agent>,
+    modelSource?: Readonly<CredentialSource>,
+  ) {
     return qualifyAttachedSources(
       state,
       agent.namespaceId,
       agent.credentialSources ?? [],
       agent.harnessAuth,
-      (id) => state.credentialSources.findCredentialSource(agent.namespaceId, id),
+      async (id) =>
+        modelSource?.id === id
+          ? modelSource
+          : state.credentialSources.findCredentialSource(agent.namespaceId, id),
     );
   }
 
@@ -663,7 +690,7 @@ export function createAgentCredentialAccess({
   }
 
   /** Authorize each reported Source and resolve the Template version for this admission. */
-  async function authorizePluginCredentialSources(
+  function authorizePluginCredentialSources(
     state: PlatformReadView,
     principalId: string,
     namespaceId: string,
@@ -671,14 +698,29 @@ export function createAgentCredentialAccess({
     resolveSource: (sourceId: string) => Promise<Readonly<CredentialSource> | undefined>,
     attached: readonly CredentialSource[] = [],
   ) {
+    return resolvePluginCredentialSources(
+      state,
+      namespaceId,
+      bindings,
+      async (sourceId) => {
+        await authorizeSourceOperate(principalId, namespaceId, sourceId);
+        return resolveSource(sourceId);
+      },
+      attached,
+    );
+  }
+
+  async function resolvePluginCredentialSources(
+    state: PlatformReadView,
+    namespaceId: string,
+    bindings: readonly SelectedPluginBinding[],
+    resolveSource: (sourceId: string) => Promise<Readonly<CredentialSource> | undefined>,
+    attached: readonly CredentialSource[],
+  ) {
     const sources = new Map(attached.map((source) => [source.id, source]));
     const templates = new Map<string, ConnectionTemplateVersion>();
     for (const sourceId of pluginSourceIds(bindings)) {
-      let source = sources.get(sourceId);
-      if (source === undefined) {
-        await authorizeSourceOperate(principalId, namespaceId, sourceId);
-        source = await resolveSource(sourceId);
-      }
+      const source = sources.get(sourceId) ?? (await resolveSource(sourceId));
       if (source === undefined) {
         continue;
       }
@@ -688,20 +730,34 @@ export function createAgentCredentialAccess({
     return { sources: [...sources.values()], templates };
   }
 
-  /** Freeze explicit and Plugin-selected Sources after checking the Agent principal's exact grants. */
-  async function admitCredentialSources(
+  /** The caller has authorized reading the Agent. Resolve only its saved, active selections. */
+  function reviewCredentialSources(state: PlatformReadView, ...inputs: CredentialSourceInputs) {
+    return resolveCredentialSources({ kind: "review", state }, inputs);
+  }
+
+  function admitCredentialSources(
     state: PlatformUnitOfWork,
     principalId: string,
-    agent: Readonly<Agent>,
-    sandbox: SandboxDriver | undefined,
-    driver: PluginDriver | undefined,
-    harness: RevisionHarnessDescriptor,
-    compute: ComputeDriver,
-    selected: readonly SelectedPluginBinding[],
-    releases?: PluginReleaseMap,
-    modelSource?: Readonly<CredentialSource>,
-    modelTemplate?: ConnectionTemplateVersion,
+    ...inputs: CredentialSourceInputs
   ) {
+    return resolveCredentialSources({ kind: "admission", state, principalId }, inputs);
+  }
+
+  async function resolveCredentialSources(
+    access: CredentialSourceResolution,
+    [
+      agent,
+      sandbox,
+      driver,
+      harness,
+      compute,
+      selected,
+      releases,
+      modelSource,
+      modelTemplate,
+    ]: CredentialSourceInputs,
+  ) {
+    const { state } = access;
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
     const modelOnly =
@@ -712,28 +768,40 @@ export function createAgentCredentialAccess({
         "Agent credential sources require a selected Sandbox Driver.",
       );
     }
-    const attached =
-      explicit.length === 0
-        ? { sources: [], directBindings: [] }
-        : await authorizeAgentCredentialSources(
-            state,
-            principalId,
+    const loadAttached = () =>
+      access.kind === "review"
+        ? networkPolicySources(state, agent, modelSource)
+        : authorizeAgentCredentialSources(
+            access.state,
+            access.principalId,
             agent.namespaceId,
             explicit,
-            agent.harnessAuth,
+            auth,
             modelSource,
           );
+    const attached =
+      explicit.length === 0 ? { sources: [], directBindings: [] } : await loadAttached();
     const directTemplates = new Map(
       attached.directBindings.map(({ source, template }) => [source.id, template]),
     );
-    const plugin = await authorizePluginCredentialSources(
-      state,
-      principalId,
-      agent.namespaceId,
-      selected,
-      (sourceId) => state.credentialSources.lockCredentialSource(agent.namespaceId, sourceId),
-      attached.sources,
-    );
+    const plugin =
+      access.kind === "review"
+        ? await resolvePluginCredentialSources(
+            state,
+            agent.namespaceId,
+            selected,
+            (sourceId) => state.credentialSources.findCredentialSource(agent.namespaceId, sourceId),
+            attached.sources,
+          )
+        : await authorizePluginCredentialSources(
+            access.state,
+            access.principalId,
+            agent.namespaceId,
+            selected,
+            (sourceId) =>
+              access.state.credentialSources.lockCredentialSource(agent.namespaceId, sourceId),
+            attached.sources,
+          );
     const { sources } = plugin;
     if (sources.length > MAX_AGENT_CREDENTIAL_SOURCES) {
       throw new ScopeViolationError("The Agent revision has too many credential sources.");
@@ -754,11 +822,13 @@ export function createAgentCredentialAccess({
     const snapshots: CredentialSourceSnapshot[] = [];
     for (const source of sources) {
       const sourceId = source.id;
-      await authority.authorizeAgentPrincipal(principalId, agent, "operate", {
-        kind: "credential_source",
-        namespaceId: agent.namespaceId,
-        id: sourceId,
-      });
+      if (access.kind === "admission") {
+        await authority.authorizeAgentPrincipal(access.principalId, agent, "operate", {
+          kind: "credential_source",
+          namespaceId: agent.namespaceId,
+          id: sourceId,
+        });
+      }
       compute.validateHarnessCredentialSources?.(harness, [source]);
       const current =
         plugin.templates.get(sourceId) ??
@@ -773,18 +843,18 @@ export function createAgentCredentialAccess({
         }),
       });
     }
-    // Recheck only after collecting every model, direct and Plugin version. Versions only advance,
-    // and each locked Source keeps its Template alive through the foreign key. A match means
-    // all versions were current between the two passes. Locking Templates here would invert
+    // Recheck after collecting every model, direct and Plugin version. At admission each locked
+    // Source keeps its Template alive through the foreign key. Versions only advance, so a match
+    // means all versions were current between the two passes. Locking Templates here would invert
     // the order used by DELETE, which locks the Template before checking its Sources.
-    const admittedTemplateVersions = [
+    const templateVersions = [
       ...(modelTemplate ? [modelTemplate] : []),
       ...directTemplates.values(),
       ...plugin.templates.values(),
     ];
     const assertTemplatesCurrent = async (): Promise<void> => {
       const checked = new Map<string, number>();
-      for (const { templateId, version } of admittedTemplateVersions) {
+      for (const { templateId, version } of templateVersions) {
         if (!checked.has(templateId)) {
           const template = await state.connectionTemplates.findConnectionTemplate(templateId);
           if (template) {
@@ -793,7 +863,9 @@ export function createAgentCredentialAccess({
         }
         if (checked.get(templateId) !== version) {
           throw new ResourceStateConflictError(
-            "A Connection Template changed during deployment. Review the Agent before deploying.",
+            access.kind === "review"
+              ? "A Connection Template changed during review. Reload the Agent to review the current rules."
+              : "A Connection Template changed during deployment. Review the Agent before deploying.",
           );
         }
       }
@@ -805,6 +877,10 @@ export function createAgentCredentialAccess({
     }
     return {
       snapshots: immutableCopy(snapshots),
+      sourceNames: Object.freeze(
+        Object.fromEntries(sources.map(({ id, name }) => [id, name] as const)),
+      ),
+      activePluginBindings: staged,
       // Public servers use existing network permissions and never require a credential proxy.
       publicEndpoints: [...descriptions.values()].flatMap(publicMcpEndpoints),
       descriptions: staged.length ? descriptions : new Map<string, PluginDeploymentDescription>(),
@@ -1018,6 +1094,7 @@ export function createAgentCredentialAccess({
     qualifyPluginCredentialSource,
     directTemplateCapable,
     savedStagedPluginIds,
+    reviewCredentialSources,
     admitCredentialSources,
     ensureAgentOperateGrants,
     grantSelectedPluginSources,

@@ -3,6 +3,7 @@ import type {
   InitialWorkspaceFiles,
   ModelProvider,
   InspectedPluginPackage,
+  AgentConfiguration,
   AgentDesiredRuntimeState,
   AgentStatus,
   CredentialSourceState,
@@ -734,6 +735,8 @@ export const agentRevisions = occSchema.table(
     networkProxyAdmission: text("network_proxy_admission"),
     networkProxyTokenServiceInstanceId: uuid("network_proxy_token_service_instance_id"),
     admittedSpec: jsonb("admitted_spec").$type<Record<string, unknown>>().notNull(),
+    authoredConfiguration: jsonb("authored_configuration").$type<AgentConfiguration>(),
+    sourceNames: jsonb("source_names").$type<Record<string, string>>(),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -782,6 +785,19 @@ export const agentRevisions = occSchema.table(
       sql`${table.backendId} IS NULL OR (char_length(${table.backendId}) BETWEEN 1 AND 200 AND ${table.backendId} = btrim(${table.backendId}) AND ${table.backendId} !~ '[[:cntrl:]]')`,
     ),
     check("agent_revisions_spec_object", sql`jsonb_typeof(${table.admittedSpec}) = 'object'`),
+    check(
+      "agent_revisions_review_snapshot",
+      sql`(${table.authoredConfiguration} IS NULL AND ${table.sourceNames} IS NULL) OR (
+        NOT (${table.admittedSpec} ? 'retired')
+        AND ${table.authoredConfiguration}->'configurationId' = ${table.admittedSpec}->'configuration_id'
+        AND ${table.authoredConfiguration}->'configurationGeneration' = ${table.admittedSpec}->'configuration_generation'
+        AND ${table.authoredConfiguration}->'executionMode' = ${table.admittedSpec} #> '{harness,mode}'
+        AND ${table.authoredConfiguration}->'gatewayManagedMode' = to_jsonb(${table.gatewayManagedMode})
+        AND jsonb_typeof(${table.authoredConfiguration}->'values') = 'object'
+        AND jsonb_typeof(${table.sourceNames}) = 'object'
+        AND NOT jsonb_path_exists(${table.sourceNames}, '$.* ? (@.type() != "string")')
+      ) IS TRUE`,
+    ),
     check(
       "agent_revisions_credential_deployment",
       sql`CASE
