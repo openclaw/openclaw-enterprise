@@ -2,6 +2,7 @@
   "displayName": "Google Workspace",
   "mode": "oauth",
   "oauthMetadata": {
+    "grantType": "authorization_code",
     "setup": "mcp_discovery",
     "issuer": "https://accounts.google.com",
     "authorizationParameters": {

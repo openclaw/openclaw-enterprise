@@ -630,7 +630,12 @@ test(
       namespaceId,
       displayName: "OAuth authorization",
       mode: "oauth",
-      oauthMetadata: { setup: "manual", ...oauthEndpoints, scopes: [] },
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        ...oauthEndpoints,
+        scopes: [],
+      },
       destinations: [{ host: "api.example.test", port: 443, path: "/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);

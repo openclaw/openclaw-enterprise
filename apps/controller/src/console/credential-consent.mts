@@ -1,5 +1,6 @@
 import type {
   ConnectionTemplate,
+  JwtBearerConnectionTemplateVersion,
   OAuthConnectionTemplateVersion,
 } from "@openclaw-enterprise/contracts";
 import { button, element, field, patchChildren } from "./dom.mjs";
@@ -8,8 +9,18 @@ export type OAuthTemplate = ConnectionTemplate & {
   readonly current: OAuthConnectionTemplateVersion;
 };
 
-export function isOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
-  return template.current.mode === "oauth";
+export function isBrowserOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
+  const { current } = template;
+  return current.mode === "oauth" && current.oauthMetadata.grantType === "authorization_code";
+}
+
+export type JwtBearerTemplate = ConnectionTemplate & {
+  readonly current: JwtBearerConnectionTemplateVersion;
+};
+
+export function isJwtBearerTemplate(template: ConnectionTemplate): template is JwtBearerTemplate {
+  const { current } = template;
+  return current.mode === "oauth" && current.oauthMetadata.grantType === "jwt_bearer";
 }
 
 export function consentSetupProblem(template: OAuthTemplate) {

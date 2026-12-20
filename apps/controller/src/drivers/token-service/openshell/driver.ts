@@ -230,6 +230,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
     this.clientScopes = {
       "oauth2-public": ["installation", "namespace"],
+      "oauth2-signing": ["namespace"],
       ...(options.backend.client.hasOperatorCredentials && {
         oauth2: ["namespace"],
         "github-app": ["namespace"],
@@ -296,7 +297,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     namespace?: Readonly<Namespace>,
   ) {
     requireClientSecret(secret);
-    return this.clients.prepare(client, signal, namespace);
+    return this.clients.prepare(client, secret, signal, namespace);
   }
 
   async registerClientSecret(

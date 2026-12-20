@@ -245,6 +245,7 @@ test("Credentials imports custom MCP servers and checks their issuer during disc
         displayName: "Reports",
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "mcp_discovery",
           issuer,
           mcpServers: [
@@ -447,7 +448,13 @@ test("expanding an unlimited MCP template requires an explicit scope per server"
       displayName: "Unlimited mail",
       namespaceId: namespace.id,
       mode: "oauth",
-      oauthMetadata: { setup: "mcp_discovery", serverUrl: gmail, issuer, scopes: [] },
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        serverUrl: gmail,
+        issuer,
+        scopes: [],
+      },
     },
   });
   assert.equal(template.status, 201);
@@ -473,7 +480,12 @@ test("expanding an unlimited MCP template requires an explicit scope per server"
 
 test("a stale single-server edit cannot restore scopes another administrator removed", async (t) => {
   const { fixture, namespace, gmail, issuer, scope, scopes } = await googleWorkspaceFixture(t);
-  const provider = { setup: "mcp_discovery", issuer, serverUrl: gmail };
+  const provider = {
+    grantType: "authorization_code",
+    setup: "mcp_discovery",
+    issuer,
+    serverUrl: gmail,
+  };
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
       displayName: "Mail",
@@ -537,6 +549,7 @@ async function workspaceConsentFixture(t: TestContext, { overlapping = true } = 
       displayName: "Mail and events",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "mcp_discovery",
         issuer,
         mcpServers: [gmail, calendar].map((serverUrl) => ({
@@ -584,6 +597,7 @@ test("Credentials cannot authorize a new recipient added to a shared scope after
       expectedVersion: 1,
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "mcp_discovery",
         issuer,
         mcpServers: [gmail, calendar, drive].map((serverUrl) => ({
@@ -1523,6 +1537,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
             current: {
               mode: "oauth",
               oauthMetadata: {
+                grantType: "authorization_code",
                 setup: "mcp_discovery",
                 issuer: "https://login.example.com/",
                 configured: true,
@@ -1573,6 +1588,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
         displayName: "Shared reports",
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "mcp_discovery",
           issuer: "https://accounts.example.com",
           ...settings,
@@ -4971,6 +4987,7 @@ async function savedReconnectBrowser(
     current: {
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "mcp_discovery",
         issuer: issuers[0],
         configured: true,
@@ -7700,6 +7717,7 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
   function settings(audience: string) {
     const base = "https://login.microsoftonline.com/" + audience;
     return {
+      grantType: "authorization_code",
       setup: "manual",
       scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
       issuer: base + "/v2.0",

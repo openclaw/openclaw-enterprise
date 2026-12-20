@@ -1583,6 +1583,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
       displayName: "Support API",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer: issuer.issuer,
         authorizationUrl: issuer.authorizationUrl,

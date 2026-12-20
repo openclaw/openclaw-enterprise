@@ -154,6 +154,7 @@ export {
 export { maxGitHubPolicyRepositories } from "./credential-clients.ts";
 export type {
   OAuthClient,
+  JwtBearerClient,
   GitHubAppClient,
   GitHubAppRegistration,
   GitHubAppInstallation,
@@ -177,6 +178,9 @@ export type {
   HttpRequestDestination,
   ConnectionTemplate,
   OAuthTemplateSettings,
+  JwtBearerTemplateSettings,
+  JwtBearerTemplateMetadata,
+  JwtBearerConnectionTemplateVersion,
   OAuthTemplateMetadata,
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
@@ -189,6 +193,8 @@ export {
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
   isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
@@ -1899,6 +1905,7 @@ export {
   type CreateConnectionTemplateInput,
   type UpdateConnectionTemplateInput,
   OAuthConnectionTemplateVersionSchema,
+  JwtBearerConnectionTemplateVersionSchema,
   ExplicitMethodsConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
@@ -2009,6 +2016,7 @@ export type {
   CredentialClientScope,
   TokenServiceClientScopes,
   OAuthClientSecretInstance,
+  JwtBearerClientSecretInstance,
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,

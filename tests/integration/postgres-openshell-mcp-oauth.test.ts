@@ -159,7 +159,13 @@ test(
       namespaceId,
       displayName: "MCP",
       mode: "oauth",
-      oauthMetadata: { setup: "mcp_discovery", serverUrl: slack.url, issuer, scopes: [scope] },
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        serverUrl: slack.url,
+        issuer,
+        scopes: [scope],
+      },
     });
     assert.equal(template.statusCode, 201, template.body);
     const connectionTemplateId = template.json().data.id;

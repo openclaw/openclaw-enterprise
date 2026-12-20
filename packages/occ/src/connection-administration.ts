@@ -2,6 +2,8 @@ import {
   connectionValuesChanged,
   ConnectionTemplateValidationError,
   normalizeConnectionDestinations,
+  isAuthorizationCodeTemplate,
+  validateOAuthUrl,
   validateConnectionTemplateAuthorization,
   type AuditEvent,
   type ConnectionTemplate,
@@ -44,6 +46,10 @@ export interface OAuthIssuerOperations {
   ): Promise<Response>;
 }
 
+function authenticationMethod(template: TemplateInput | ConnectionTemplateSettings) {
+  return template.mode === "oauth" ? template.oauthMetadata.grantType : template.mode;
+}
+
 async function effectiveConnectionTemplate(
   template: TemplateInput,
   discover: DiscoverMcp,
@@ -62,6 +68,11 @@ async function effectiveConnectionTemplate(
         : discoverTemplate(input, discover));
     }
     const input = template.oauthMetadata;
+    const destinations = normalizeConnectionDestinations(template.destinations, input.setup);
+    if (input.grantType === "jwt_bearer") {
+      validateOAuthUrl("tokenUrl", input.tokenUrl);
+      return { mode: "oauth", oauthMetadata: input, destinations };
+    }
     const oauthMetadata = {
       ...input,
       configured: true,
@@ -69,11 +80,7 @@ async function effectiveConnectionTemplate(
       authorizationParameters: input.authorizationParameters ?? {},
     };
     validateConnectionTemplateAuthorization(oauthMetadata);
-    return {
-      mode: "oauth",
-      oauthMetadata,
-      destinations: normalizeConnectionDestinations(template.destinations, input.setup),
-    };
+    return { mode: "oauth", oauthMetadata, destinations };
   } catch (error) {
     if (error instanceof ConnectionTemplateValidationError && error.field !== "destinations") {
       throw new ConnectionTemplateValidationError("oauthMetadata/" + error.field, error.message);
@@ -119,6 +126,7 @@ async function discoverTemplate(input: McpAuthentication, discover: DiscoverMcp)
   const server = new URL(observed.serverUrl);
   const oauthMetadata = {
     ...settings,
+    grantType: input.grantType,
     setup: input.setup,
     useSharedCallback: observed.authorizationResponseIssParameterSupported === true,
     issuer: observed.issuer,
@@ -160,6 +168,7 @@ async function sharedMcpTemplate(
     rows.map(async (row, index) => {
       const values = await discoverTemplate(
         {
+          grantType: input.grantType,
           setup: input.setup,
           issuer: input.issuer,
           serverUrl: row.serverUrl,
@@ -331,7 +340,7 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if ("mode" in input && template.current.mode !== input.mode) {
+    if ("mode" in input && authenticationMethod(template.current) !== authenticationMethod(input)) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );
@@ -348,7 +357,8 @@ export function createConnectionAdministration({
         input.mode === "oauth" &&
         (input.expectedVersion !== undefined ||
           "mcpServers" in input.oauthMetadata ||
-          (current.current.mode === "oauth" && current.current.oauthMetadata.mcpServers)) &&
+          (isAuthorizationCodeTemplate(current.current) &&
+            current.current.oauthMetadata.mcpServers)) &&
         input.expectedVersion !== current.current.version
       ) {
         throw new ResourceStateConflictError(

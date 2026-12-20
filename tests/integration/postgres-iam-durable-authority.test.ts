@@ -469,6 +469,7 @@ test(
           displayName: "Durable authority fixture",
           mode: "oauth",
           oauthMetadata: {
+            grantType: "authorization_code",
             setup: "manual",
             issuer,
             authorizationUrl: issuer + "/authorize",

@@ -9,7 +9,7 @@ import type { TemplateDraft } from "../connection-template-draft.mjs";
 import { requestFailure } from "../api-client.mjs";
 import {
   authorizeInNewTab,
-  isOAuthTemplate,
+  isBrowserOAuthTemplate,
   consentFailureMessage,
   consentSetupProblem,
   scopeChoices,
@@ -27,7 +27,7 @@ function compatibleTemplate(
   slot: PluginAccountSlot,
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
-  if (!isOAuthTemplate(template)) {
+  if (!isBrowserOAuthTemplate(template)) {
     return false;
   }
   const version = template.current;
