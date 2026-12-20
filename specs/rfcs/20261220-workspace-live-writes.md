@@ -95,7 +95,9 @@ validates the new field (names only, never combined with submitted files or
 completion) and, in the markerless branch, refuses — the same exit 2 the completed
 marker check uses, surfaced by every setup-capable Driver as a held
 `WORKSPACE_SETUP_REFUSED` runtime failure — when a recorded file is absent:
-storage was replaced. Otherwise it seeds stock files and writes the marker like a
+storage was replaced. Verification writes no submitted files, so it validates
+none: unrelated native files keep the runtime's own size limits instead of the
+initial-submission limit the seeding path applies. Otherwise it seeds stock files and writes the marker like a
 pending setup, so the marker alone governs later restarts. The harness wrapper's
 embedded verifier runs before any baseline seeding, so a recreated Sandbox is held
 before a reseed can happen and the refusal fires first. Because the refusal holds

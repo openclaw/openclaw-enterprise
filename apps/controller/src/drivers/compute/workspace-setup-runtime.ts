@@ -127,6 +127,11 @@ function workspaceSetupRuntime(program: WorkspaceSetupProgram): string {
 `
     : "";
   const liveWritesFilesGuard = liveWriteDelivery ? " && liveWrites.length === 0" : "";
+  // Verification writes no submitted files, so it validates none: reading every native file
+  // here would impose this loop's initial-submission size limit on unrelated files the
+  // runtime itself permits to grow far larger (up to 2 MiB). The frozen admitted variant
+  // keeps the unconditional loop.
+  const liveWritesStockGuard = liveWriteDelivery ? "if (Object.keys(files).length > 0)\n    " : "";
   const liveWritesMarkerCheck = liveWriteDelivery
     ? `
     // A recorded live write proves this workspace held an API-written file. Without the
@@ -246,7 +251,7 @@ ${liveWritesValidation}  const files = setup.files ?? {};
     if (setup.defaultsId !== undefined && setup.defaultsId !== defaultsId) fail();
     const stock = Object.fromEntries(templates);
     // Validate every native file before setup can create defaults or modify lifecycle state.
-    for (const name of names) {
+    ${liveWritesStockGuard}for (const name of names) {
       const content = readRegular(path.join(workspace, name));
       if (Object.hasOwn(files, name) && content !== undefined && content !== stock[name] && content !== files[name]) fail();
     }

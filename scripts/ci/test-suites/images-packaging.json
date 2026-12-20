@@ -378,6 +378,7 @@
         "workspace setup fails closed for invalid delivery, lost completed workspace, and symlink escape",
         "the admitted completion variant stays byte-identical to its frozen admission bytes",
         "workspace setup refuses replaced storage missing a recorded live write",
+        "native live-write verification leaves oversized unrelated native files alone",
         "native workspace setup keeps a recorded live write and refuses the storage that lost it",
         "native workspace setup preserves stock provisioning, template parity, and later edits across restart",
         "native workspace setup preserves empty/exact API content and resumes partial writes without clobbering divergence",

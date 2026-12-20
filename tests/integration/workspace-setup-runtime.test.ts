@@ -421,6 +421,26 @@ test(
 );
 
 test(
+  "native live-write verification leaves oversized unrelated native files alone",
+  native,
+  (t) => {
+    const f = fixture(t);
+    const setup = { ...identity, completed: false, liveWrites: ["USER.md"] };
+    mkdirSync(f.workspace, { mode: 0o700 });
+    // The pinned runtime permits native files up to 2 MiB. A verification delivery writes
+    // no submitted files, so it must not impose the initial-submission size limit on an
+    // unrelated file the running Agent legitimately grew.
+    const oversized = "s".repeat(40_960);
+    writeFileSync(join(f.workspace, "SOUL.md"), oversized, { mode: 0o600 });
+    writeFileSync(join(f.workspace, "USER.md"), "recorded live write", { mode: 0o600 });
+    passed(f.run(setup));
+    assert.equal(readFileSync(join(f.workspace, "SOUL.md"), "utf8"), oversized);
+    assert.equal(readFileSync(join(f.workspace, "USER.md"), "utf8"), "recorded live write");
+    assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), true);
+  },
+);
+
+test(
   "native workspace setup rejects stale defaults and hard-linked files without modifying external data",
   native,
   (t) => {
