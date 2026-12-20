@@ -771,7 +771,8 @@ const authoredScenarios = {
         method: "DELETE",
         status: 403,
         code: "FORBIDDEN",
-        message: "The acting identity is unavailable.",
+        message:
+          "Production admission requires a direct request or forwarded headers from a configured trusted proxy.",
       },
     ],
     actions: [
@@ -779,7 +780,7 @@ const authoredScenarios = {
       { selector: ".agent-delete-dialog button.danger", click: true },
     ],
     description:
-      "The row is stale: the caller's account became unavailable after the list loaded, and the controller refuses this caller's Delete for that reason, not for a missing grant. The alert shows the API's text with the Agent's name. The row's note names no grant; it reads Not deleted: see above, so a narrow screen that scrolled the alert away still says why. Both icons stay in the Tab order, unavailable and described by the refusal, until Refresh; focus stays on Delete.",
+      "The row is stale: after the list loaded, the Console's requests began arriving through a proxy the Installation does not trust, and the controller refuses this caller's Delete for that reason, not for a missing grant. The alert shows the API's text with the Agent's name. The row's note names no grant; it reads Not deleted: see above, so a narrow screen that scrolled the alert away still says why. Both icons stay in the Tab order, unavailable and described by the refusal, until Refresh; focus stays on Delete.",
   } satisfies LocalScenario,
   agentsRowRefocusDeleting: {
     group: "Pages/Agents",
@@ -792,7 +793,8 @@ const authoredScenarios = {
         method: "DELETE",
         status: 403,
         code: "FORBIDDEN",
-        message: "The acting identity is unavailable.",
+        message:
+          "Production admission requires a direct request or forwarded headers from a configured trusted proxy.",
       },
     ],
     actions: [

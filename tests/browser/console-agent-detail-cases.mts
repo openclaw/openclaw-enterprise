@@ -742,8 +742,10 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
     await trackSettledFetches(page);
     await page.clock.install();
     await login(page, fixture, detailUrl(fixture, namespace.id, agent.id));
-    // A caller-state denial any authorized request can get, unrelated to grants.
-    const refusal = "The acting identity is unavailable.";
+    // A non-grant 403 the shipped admission path returns to any authorized caller
+    // once the Console's proxy is no longer trusted, unrelated to grants.
+    const refusal =
+      "Production admission requires a direct request or forwarded headers from a configured trusted proxy.";
     let serverMessage = refusal;
     let writes = 0;
     // Exercise the bounded API-client error consumer independently of durable worker admission.
