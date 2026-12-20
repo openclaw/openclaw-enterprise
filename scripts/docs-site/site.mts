@@ -178,6 +178,8 @@ async function renderDiagrams() {
     startOnLoad: false,
     securityLevel: "strict",
     theme: theme === "dark" ? "dark" : "default",
+    layout: "dagre",
+    look: "classic",
     maxTextSize: 100000,
   });
   for (let index = 0; index < diagrams.length; index++) {
