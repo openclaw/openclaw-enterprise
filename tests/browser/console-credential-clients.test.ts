@@ -291,6 +291,16 @@ test("Credentials opens the unified inventory and lets an Installation administr
   await googleEditor.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Create connection template" }).click();
   const editor = dialog(page, "Create connection template");
+  // Changing the grant hides browser consent without losing the discovery draft.
+  const grant = editor.getByLabel("Grant type");
+  const configuration = editor.getByLabel("OAuth configuration");
+  await configuration.selectOption("mcp_discovery");
+  assert.equal(await grant.inputValue(), "authorization_code");
+  await grant.selectOption({ label: "JWT Bearer" });
+  await editor.getByLabel("Audience", { exact: true }).waitFor();
+  assert.equal(await configuration.isVisible(), false);
+  await grant.selectOption({ label: "Authorization Code" });
+  assert.equal(await configuration.inputValue(), "mcp_discovery");
   const availability = editor.getByLabel("Template availability");
   assert.equal(await availability.inputValue(), namespace.id);
   assert.equal(await editor.getByLabel("OAuth client", { exact: true }).count(), 0);
@@ -358,6 +368,10 @@ test("a manual OAuth template shares its callback only when the administrator se
   await page.getByRole("combobox", { name: "Namespace", exact: true }).selectOption(other.id);
   const edit = page.getByRole("button", { name: "Edit Directory OAuth" });
   await edit.click();
+  assert.equal(
+    await dialog(page, "Edit connection template").getByLabel("Grant type").isDisabled(),
+    true,
+  );
   assert.equal(await toggle.isChecked(), true);
   assert.equal(await callback.inputValue(), fixture.origin + "/oauth/callback");
 
@@ -375,6 +389,40 @@ test("a manual OAuth template shares its callback only when the administrator se
   await edit.click();
   assert.equal(await toggle.isChecked(), false);
   assert.equal(await callback.inputValue(), updated);
+});
+
+test("a saved JWT Bearer Template reopens without browser consent fields", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Signing Clients");
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, `/console/credentials/connection-templates?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const editor = dialog(page, "Create connection template");
+  await editor.getByLabel("Template name").fill("Reporting service");
+  await editor.getByLabel("Template availability").selectOption("installation-wide");
+  await editor.getByLabel("Grant type").selectOption("jwt_bearer");
+  await editor.getByRole("button", { name: "Use Google service account settings" }).click();
+  const scope = "https://www.googleapis.com/auth/cloud-platform";
+  await editor.getByLabel("Requested scopes").fill(scope);
+  await editor
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("aiplatform.googleapis.com");
+  await editor
+    .getByRole("textbox", { name: "Path", exact: true })
+    .fill("/v1/projects/demo/locations/global/endpoints/openapi/chat/completions");
+  await editor.getByRole("checkbox", { name: "POST" }).check();
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Reporting service" }).click();
+  const edit = dialog(page, "Edit connection template");
+  const grant = edit.getByLabel("Grant type");
+  assert.equal(await grant.inputValue(), "jwt_bearer");
+  assert.equal(await edit.getByLabel("Requested scopes").inputValue(), scope);
+  assert.equal(await edit.getByRole("checkbox", { name: "POST" }).isChecked(), true);
+  assert.equal(await grant.isDisabled(), true);
+  assert.equal(await edit.getByLabel("Authorization URL").count(), 0);
+  assert.equal(
+    await edit.getByLabel("Token URL").inputValue(),
+    "https://oauth2.googleapis.com/token",
+  );
 });
 
 test("an administrator manages Static Templates without OAuth client registration", async (t) => {

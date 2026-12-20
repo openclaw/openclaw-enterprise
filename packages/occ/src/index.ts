@@ -26,9 +26,10 @@ export type {
   CreateConnectionTemplateInput,
   UpdateConnectionTemplateInput,
 } from "@openclaw-enterprise/contracts";
-export type {
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
+export {
+  parseJwtBearerSigningKey,
+  type CreateCredentialClientInput,
+  type RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
@@ -39,6 +40,7 @@ export {
   parseOAuthGrantedScopes,
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
+  postOAuthGrant,
 } from "./oauth-token-endpoint.ts";
 export {
   PostgresScimUsers,

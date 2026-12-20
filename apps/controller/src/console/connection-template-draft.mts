@@ -97,12 +97,13 @@ export function templateDraftProblem(value: unknown): string | undefined {
   if (!record(oauthMetadata)) {
     return "Provide oauthMetadata for an OAuth template.";
   }
-  if (oauthMetadata.grantType !== "authorization_code") {
-    return "Set the OAuth grant type to authorization_code.";
-  }
-  const { setup, scopes, authorizationParameters } = oauthMetadata;
+  const { setup, grantType, scopes, authorizationParameters } = oauthMetadata;
   if (setup !== "manual" && setup !== "mcp_discovery") {
     return "Set OAuth setup to manual or mcp_discovery.";
+  }
+  const jwt = grantType === "jwt_bearer" && setup === "manual";
+  if (!jwt && grantType !== "authorization_code") {
+    return "Set grantType to authorization_code, or use jwt_bearer with manual setup.";
   }
   if (setup === "mcp_discovery" && "destinations" in value) {
     return "MCP destinations come from the selected servers.";
@@ -113,7 +114,7 @@ export function templateDraftProblem(value: unknown): string | undefined {
       !Array.isArray(mcpServers) ||
       mcpServers.length < 2 ||
       Object.keys(common).some(
-        (key) => !["grantType", "setup", "issuer", "authorizationParameters"].includes(key),
+        (key) => !["setup", "grantType", "issuer", "authorizationParameters"].includes(key),
       )
     ) {
       return "Use an MCP template with at least two servers and no extra fields.";
@@ -143,8 +144,13 @@ export function templateDraftProblem(value: unknown): string | undefined {
     }
     return;
   }
-  const fields = ["grantType", "setup", "scopes", "issuer", "authorizationParameters"];
-  if (setup === "manual") {
+  const fields = ["setup", "grantType", "scopes"];
+  if (jwt) {
+    fields.push("tokenUrl", "audience", "scopePlacement", "subjectMode");
+  } else {
+    fields.push("issuer", "authorizationParameters");
+  }
+  if (!jwt && setup === "manual") {
     fields.push("authorizationUrl", "tokenUrl", "revocationUrl", "useSharedCallback");
   }
   if (setup === "mcp_discovery") {
@@ -159,6 +165,19 @@ export function templateDraftProblem(value: unknown): string | undefined {
     !scopes.every((s) => typeof s === "string" && /^[\x21\x23-\x5b\x5d-\x7e]+$/.test(s))
   ) {
     return "Provide scopes as an array of individual OAuth scopes.";
+  }
+  if (jwt) {
+    const { tokenUrl, audience, scopePlacement, subjectMode } = oauthMetadata;
+    if (
+      !endpoint(tokenUrl) ||
+      typeof audience !== "string" ||
+      !audience.trim() ||
+      (scopePlacement !== "form" && scopePlacement !== "jwt") ||
+      (subjectMode !== "client" && subjectMode !== "omit")
+    ) {
+      return "Check the JWT Bearer token URL, audience, scope placement and subject.";
+    }
+    return;
   }
   if (
     authorizationParameters !== undefined &&

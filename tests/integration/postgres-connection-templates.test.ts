@@ -120,6 +120,82 @@ async function createManualDraft(
 }
 
 test(
+  "JWT Bearer Templates persist claim settings without enabling browser consent",
+  requiresPostgres,
+  async (t) => {
+    const { inject } = await createPostgresAgentApp(t, options);
+    const oauthMetadata = {
+      setup: "manual",
+      grantType: "jwt_bearer",
+      audience: "urn:example:reports",
+      tokenUrl: "https://issuer.example.test/token",
+      subjectMode: "client",
+      scopePlacement: "form",
+      scopes: ["reports.read"],
+    };
+    const settings = {
+      mode: "oauth",
+      oauthMetadata,
+      destinations: [
+        { host: "reports.example.test", port: 443, path: "/reports", methods: ["POST"] },
+      ],
+    };
+    const input = { displayName: "Reporting service", ...settings };
+    for (const extra of [
+      { grantType: undefined },
+      { authorizationUrl: "https://issuer.example.test/login" },
+      { scopePlacement: "header" },
+      { claims: { sub: "admin" } },
+    ]) {
+      const denied = await inject("POST", "/connection-templates", {
+        ...input,
+        oauthMetadata: { ...oauthMetadata, ...extra },
+      });
+      assert.equal(denied.statusCode, 400, denied.body);
+    }
+    const created = await inject("POST", "/connection-templates", input);
+    assert.equal(created.statusCode, 201, created.body);
+    const { id } = created.json().data;
+    const path = "/connection-templates/" + id;
+    // Editing cannot invalidate existing browser consents by changing the grant type.
+    const browser = await createManualDraft(inject);
+    const conversion = await inject("PATCH", "/connection-templates/" + browser, {
+      ...settings,
+      expectedVersion: 1,
+    });
+    assert.equal(conversion.statusCode, 409, conversion.body);
+    const saved = (await inject("GET", path)).json().data.current;
+    assert.deepEqual(saved, {
+      ...settings,
+      templateId: id,
+      createdAt: saved.createdAt,
+      version: 1,
+    });
+    // Moving scopes into the signature is a change to the approved grant, not a rename.
+    const changed = {
+      ...settings,
+      oauthMetadata: { ...oauthMetadata, scopePlacement: "jwt", subjectMode: "omit" },
+    };
+    const edited = await inject("PATCH", path, { ...changed, expectedVersion: 1 });
+    assert.equal(edited.statusCode, 200, edited.body);
+    const next = edited.json().data.current;
+    assert.deepEqual(next, { ...changed, templateId: id, createdAt: next.createdAt, version: 2 });
+    const namespace = await inject("POST", "/namespaces", { name: "JWT " + randomUUID() });
+    const choices = await inject(
+      "GET",
+      `/namespaces/${namespace.json().data.id}/connection-templates`,
+    );
+    assert.equal(choices.statusCode, 200, choices.body);
+    assert.ok(!choices.json().data.some((item: { id: string }) => item.id === id));
+    const clients = await inject(
+      "GET",
+      `/namespaces/${namespace.json().data.id}/connections/oauth-clients?connectionTemplateId=${id}`,
+    );
+    assert.equal(clients.statusCode, 409, clients.body);
+  },
+);
+
+test(
   "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
   requiresPostgres,
   async (t) => {

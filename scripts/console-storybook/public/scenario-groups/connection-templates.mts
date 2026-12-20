@@ -18,6 +18,21 @@ const discoverMcp = [
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
+  credentialsJwtBearer: {
+    group: "Pages/Credentials",
+    name: "OAuth JWT Bearer",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "empty",
+    actions: [...openTemplate, { selector: "#connection-template-grant", value: "jwt_bearer" }],
+    description:
+      "Configure a JWT Bearer grant without browser sign-in. The Google preset is optional.",
+    steps: [
+      "Choose Use Google service account settings. Check that Token URL and Audience match, Subject is omitted and scopes go in the JWT.",
+      "For Vertex AI, choose Installation-wide, enter the cloud-platform scope and select POST for the chat completions path.",
+      "Save, then edit the Template. Replace the endpoint and claim settings with another issuer’s values.",
+    ],
+    gap: "Simulated Template storage. No account is enrolled and no token is requested.",
+  },
   credentialsEditWorkspaceServers: {
     group: "Pages/Credentials",
     name: "Edit Google Workspace servers and scopes",

@@ -2493,6 +2493,7 @@
         "cases": {
           "secret-driver-startup constructs the bundled KubernetesSecretDriver from Installation YAML": "drivers/secret/rotate",
           "secret-driver-startup requires storage for OCC and validates the selected SecretDriver": "drivers/secret/rotate",
+          "JWT Bearer signs a new grant for each exchange at the approved TLS endpoint": "drivers/token-service/renew",
           "TokenService startup checks the identity marker in the selected Secret Driver": "drivers/token-service/renew",
           "OCC verifies the configured GitHub App before storing or rotating the Client key": "credentials/register-client",
           "GitHub discovery pages with the stored OCC key and distinguishes lost access from an incomplete listing": "drivers/repo/git-access",

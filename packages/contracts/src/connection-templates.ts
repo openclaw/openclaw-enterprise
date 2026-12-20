@@ -102,7 +102,22 @@ export interface JwtBearerTemplateSettings extends TemplateBase {
 }
 
 export type ConnectionTemplateSettings =
-  StaticTemplateSettings | GcpWorkloadIdentityTemplateSettings | OAuthTemplateSettings;
+  | StaticTemplateSettings
+  | GcpWorkloadIdentityTemplateSettings
+  | OAuthTemplateSettings
+  | JwtBearerTemplateSettings;
+
+export function isAuthorizationCodeTemplate(
+  template: ConnectionTemplateSettings,
+): template is OAuthTemplateSettings {
+  return template.mode === "oauth" && template.oauthMetadata.grantType === "authorization_code";
+}
+
+export function isJwtBearerTemplate(
+  template: ConnectionTemplateSettings,
+): template is JwtBearerTemplateSettings {
+  return template.mode === "oauth" && template.oauthMetadata.grantType === "jwt_bearer";
+}
 
 interface VersionFields {
   readonly templateId: string;
@@ -446,10 +461,26 @@ export function connectionValuesChanged(
 }
 
 function oauthSettingsChanged(
-  current: OAuthTemplateMetadata,
-  next: OAuthTemplateMetadata,
+  current: OAuthTemplateMetadata | JwtBearerTemplateMetadata,
+  next: OAuthTemplateMetadata | JwtBearerTemplateMetadata,
 ): boolean {
+  if (
+    current.tokenUrl !== next.tokenUrl ||
+    current.scopes.length !== next.scopes.length ||
+    current.scopes.some((scope, index) => scope !== next.scopes[index])
+  ) {
+    return true;
+  }
+  if (current.grantType === "jwt_bearer") {
+    return (
+      next.grantType !== "jwt_bearer" ||
+      current.audience !== next.audience ||
+      current.subjectMode !== next.subjectMode ||
+      current.scopePlacement !== next.scopePlacement
+    );
+  }
   return (
+    next.grantType !== "authorization_code" ||
     current.setup !== next.setup ||
     current.mcpServers?.length !== next.mcpServers?.length ||
     current.mcpServers?.some((row, i) => {
@@ -466,14 +497,11 @@ function oauthSettingsChanged(
     current.mcp?.resource !== next.mcp?.resource ||
     current.issuer !== next.issuer ||
     current.authorizationUrl !== next.authorizationUrl ||
-    current.tokenUrl !== next.tokenUrl ||
     current.revocationUrl !== next.revocationUrl ||
     current.configured !== next.configured ||
     current.useSharedCallback !== next.useSharedCallback ||
     current.observed?.tokenEndpointAuthMethods?.join(",") !==
       next.observed?.tokenEndpointAuthMethods?.join(",") ||
-    current.scopes.length !== next.scopes.length ||
-    current.scopes.some((scope, index) => scope !== next.scopes[index]) ||
     !sameParameters(current.authorizationParameters, next.authorizationParameters)
   );
 }

@@ -4,6 +4,8 @@ rfc: index.md
 
 # OAuth JWT Bearer grants for service accounts
 
+[#8906](https://github.com/openclaw/openclaw-enterprise/pull/8906) implements [JWT Bearer Templates](../../../docs/reference/credential-sources/jwt-bearer.md). [Enrollment](https://github.com/openclaw/openclaw-enterprise/pull/8922) remains open.
+
 **Let an Agent use a service account without a person signing in.** Add a JWT Bearer grant to
 [Credential Design 1.0](index.md). TokenService exchanges a signed JSON Web Token (JWT) for a
 short-lived access token. To renew, it signs a new JWT instead of using a refresh token.

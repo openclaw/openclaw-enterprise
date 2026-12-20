@@ -12,7 +12,16 @@ import {
   CredentialDeploymentFailedError,
   DependencyUnavailableError,
 } from "../../packages/occ/src/index.ts";
-import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
+import {
+  controlledOAuthIssuer,
+  verifiedJwtClaims,
+  type ControlledTokenRequest,
+} from "../helpers/oauth-issuer.ts";
+import {
+  sharedRsaKeyPair,
+  sharedRsaPrivateKeyPem,
+} from "../fixtures/repository-credentials/shared-keys.ts";
+import type { JwtBearerClientSecretInstance } from "../../packages/contracts/src/index.ts";
 import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import {
@@ -167,6 +176,114 @@ async function createFixture(t: TestContext, { operatorTls = true } = {}) {
 }
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+test(
+  "OpenShell checks JWT Bearer claims before rotating the Workspace signing key",
+  options,
+  async (t) => {
+    const { owner, state, namespaceId, controller, issuer, signal } = await createFixture(t, {
+      operatorTls: false,
+    });
+    const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
+    assert.ok(namespace);
+    // Exercise the Google preset's claim shape and an opaque issuer with a subject.
+    for (const subject of [undefined, "daily-summary"]) {
+      const settings = {
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "manual",
+          grantType: "jwt_bearer",
+          tokenUrl: issuer.tokenUrl,
+          audience: issuer.tokenUrl,
+          scopePlacement: "jwt",
+          subjectMode: subject ? "client" : "omit",
+          scopes: ["reports.read", "reports.write"],
+        },
+        destinations: [
+          { host: "reports.example.test", port: 443, path: "/reports", methods: ["POST"] },
+        ],
+      } as const;
+      const template: JwtBearerClientSecretInstance["template"] = {
+        ...settings,
+        templateId: randomUUID(),
+        version: 1,
+        createdAt: new Date().toISOString(),
+      };
+      const registration = {
+        kind: "oauth2-signing" as const,
+        id: randomUUID(),
+        namespaceId,
+        tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+        issuer: subject ? "reporting-service" : "service@example.test",
+        ...(subject && { subject }),
+        template,
+        connectionTemplateId: template.templateId,
+        connectionTemplateVersion: template.version,
+        allowedTokenUrls: [issuer.tokenUrl],
+      };
+      const key = sharedRsaPrivateKeyPem("reporting").toString();
+      const prepare = (settings: typeof registration) =>
+        owner.prepareClientSecret(settings, key, signal, namespace);
+      // Don't silently change the approved claims to fit the Gateway.
+      for (const change of [{ audience: "urn:reports" }, { scopePlacement: "form" as const }]) {
+        const oauthMetadata = { ...settings.oauthMetadata, ...change };
+        await assert.rejects(
+          prepare({ ...registration, template: { ...template, oauthMetadata } }),
+          /audience/,
+        );
+      }
+      // A malformed PEM must fail before OCC commits a reservation for a possible write.
+      await assert.rejects(
+        owner.prepareClientSecret(registration, "bad-pem", signal, namespace),
+        /signing key/,
+      );
+      const registrationRef = await prepare(registration);
+      const backendRef = await owner.registerClientSecret(
+        { ...registration, registrationRef },
+        key,
+        signal,
+      );
+      const signer = { ...registration, registrationRef, backendRef };
+      let publicKey = sharedRsaKeyPair("reporting").publicKey;
+      let issued = 0;
+      issuer.setTokenHandler(({ parameters }) => {
+        const claims = verifiedJwtClaims(parameters, publicKey);
+        if (
+          !claims ||
+          parameters.has("scope") ||
+          claims.iss !== signer.issuer ||
+          claims.sub !== subject ||
+          claims.aud !== issuer.tokenUrl ||
+          claims.scope !== "reports.read reports.write"
+        ) {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        issued++;
+        return Response.json({
+          access_token: randomUUID(),
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
+      });
+      try {
+        const replacement = sharedRsaPrivateKeyPem("replacement").toString();
+        // A replacement cannot change the identity approved for this Secret.
+        await assert.rejects(
+          owner.updateClientSecret({ ...signer, issuer: "another-account" }, replacement, signal),
+          /no longer matches/,
+        );
+        await assert.rejects(owner.updateClientSecret(signer, replacement, signal), {
+          code: "grant_refused",
+        });
+        publicKey = sharedRsaKeyPair("replacement").publicKey;
+        await owner.updateClientSecret(signer, replacement, signal);
+        assert.equal(issued, 1);
+      } finally {
+        await owner.removeClientSecret(signer, signal);
+      }
+    }
+  },
+);
 
 async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string) {
   const template = await inject("POST", "/connection-templates", {

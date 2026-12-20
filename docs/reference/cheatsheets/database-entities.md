@@ -191,12 +191,13 @@ Stores each immutable Static or Google workload identity Template version, inclu
 
 ### `oauth_connection_template_versions`
 
-Pins the saved OAuth configuration and the HTTPS destinations that can receive the credential. A discovered version also retains the MCP metadata observed when the administrator saved it.
+Stores the OAuth grant settings, approved HTTPS destinations and any MCP metadata observed at save time.
 
-- `template_id`, `version`, `mode`
+- `template_id`, `version`, `mode`, `grant_type`
+- `audience`, `subject_mode`, `scope_placement`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
 - `scopes`, `authorization_parameters`, `observed_metadata`
-- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured version)
+- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured or JWT Bearer version)
 - `destinations` (exact host, port, and path for each allowed HTTPS destination)
 - `created_at`
 

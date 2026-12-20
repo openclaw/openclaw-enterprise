@@ -7,21 +7,20 @@ can offer multiple Installation-wide Templates: Static, manual OAuth or
 [Google workload identity](../guides/console/google-workload-identity.md).
 Each must approve the inference `POST`, not discovery’s `GET`.
 
-For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
+For browser OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
 and register a compatible Client. At sign-in, select an Installation or Namespace Client.
+
+Choose [JWT Bearer](credential-sources/jwt-bearer.md) to exchange a signed JWT for an access token without browser sign-in.
 
 ## Register a client
 
-**Register client** copies the saved issuer and token URL, even for **Setup
+**Browser OAuth.** **Register client** copies the saved issuer and token URL, even for **Setup
 required**. Complete setup and register the callback before sign-in.
 
-Registration leaves the template unchanged. Other compatible templates can
-use the same client.
+Compatible browser Templates can share a Client. Registration does not edit the Template.
 
-To enter the settings yourself, open **Credentials → Credential clients →
-Register client** and select **OAuth 2.0**.
-Enter the availability, issuer, provider-issued client ID, client authentication
-method (`tokenEndpointAuthMethod`) and at least one allowed HTTPS token URL
+Under **Credentials → Credential clients → Register client → OAuth 2.0**, enter
+availability, issuer, client ID, authentication method (`tokenEndpointAuthMethod`) and at least one allowed HTTPS token URL
 (`allowedTokenUrls` in the API). Check
 these URLs against the provider's instructions. OCC requires an exact match
 for exchange and renewal setup, including the path and query. Use the URL as the
@@ -38,10 +37,8 @@ write-only secret. OCC TokenService supports both scopes for confidential Client
 [OpenShell custody](credential-sources/openshell.md#oauth-clients) requires a
 Namespace and operator access for confidential Clients.
 
-In the Console, choose **Availability**. With
-`POST /credential-clients`, supply `kind: "oauth2"` or `kind: "github-app"` and the
-fields for that kind. Include `allowedTokenUrls` for OAuth. Include `namespaceId` for a Namespace Client. Omit it for
-Installation-wide use. The registration keeps that scope through rotation.
+Use `POST /credential-clients` with `kind: "oauth2"` and `allowedTokenUrls`.
+Set `namespaceId` for Namespace use or omit it for Installation-wide use. Rotation preserves scope.
 `GET /credential-clients` lists registered Clients.
 
 Use **Rotate OAuth client secret** or
@@ -93,14 +90,14 @@ New Installations have no Google Template. The
 [Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
 provides setup links and a copyable scope list without changing existing Templates or connections.
 
-For manual OAuth, select methods under **API destinations**. Leaving a row
+For manual browser OAuth, select methods under **API destinations**. Leaving a row
 unchecked allows every method the plugin declares for that path, including
 writes. Direct attachment requires methods on every row. The catalog shows
 the selected methods, **Plugin-only** when all rows omit methods, or
 **Not direct** when only some rows specify methods. For `github.com` or
 `api.github.com`, the editor recommends GitHub App Repository Access.
 
-For manual OAuth, **Scope selection** controls each new connection.
+For manual browser OAuth, **Scope selection** controls each new connection.
 
 - **Use fixed scopes** requests every entry in **Requested scopes**.
   The account owner cannot change the list at sign-in.
@@ -140,7 +137,7 @@ Choose `mode`:
   **OAuth configuration** sets `oauthMetadata.setup` to `manual` or
   `mcp_discovery`.
 
-For `manual`, set the issuer, authorization and token URLs, optional revocation URL
+For manual browser OAuth, set the issuer, authorization and token URLs, optional revocation URL
 and scopes under `oauthMetadata`. Verify these HTTPS endpoints, which can
 be private. Supply at least one destination. Port defaults to 443 and path
 to `/**`. Select from `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`.
