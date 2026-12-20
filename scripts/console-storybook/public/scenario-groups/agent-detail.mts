@@ -1152,6 +1152,7 @@ export function createAgentDetailScenarios({
           "With no direct grants, check that the form is ready and there is no Retry button.",
           "Enter prn_person-demo as the existing Principal ID.",
           "Review the native-access disclosure and acknowledge it.",
+          "Press Shift+Tab and change the Principal ID. Confirm the checkbox clears. Restore prn_person-demo and check the box again.",
           "Tab to Share Agent, press Enter once, and confirm focus remains on Share Agent when Agent access is shared.",
           "Expand the Principal row. Open the binding’s Actions menu and select Remove binding. Confirm the removal and check that Namespace discovery remains.",
         ],
