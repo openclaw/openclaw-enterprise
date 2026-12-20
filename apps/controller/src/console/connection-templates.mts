@@ -608,7 +608,7 @@ function jwtBearerEditor(
     element(
       "p",
       { className: "hint" },
-      "TokenService exchanges a signed JWT for an access token without browser sign-in. Saved Model Providers use Installation-wide templates.",
+      "Exchange a signed JWT for an access token without browser sign-in. Saved Model Providers use Installation-wide templates.",
     ),
     google,
     field({ label: "Token URL", control: token }),
@@ -700,8 +700,8 @@ export function openConnectionTemplateEditor(
   const grant = element(
     "select",
     { id: "connection-template-grant", disabled: !!template },
-    option("authorization_code", "Authorization code (browser sign-in)"),
-    option("jwt_bearer", "JWT Bearer (service account)"),
+    option("authorization_code", "Authorization Code"),
+    option("jwt_bearer", "JWT Bearer"),
   );
   grant.value = jwtVersion ? "jwt_bearer" : "authorization_code";
   const grantField = field({ label: "Grant type", control: grant });
@@ -1264,12 +1264,12 @@ export function openConnectionTemplateEditor(
             }))
           : [];
       const provider = oauth?.setup === "manual" ? oauth : undefined;
-      const service =
+      const jwtMetadata =
         draft?.mode === "oauth" && draft.oauthMetadata.grantType === "jwt_bearer"
           ? draft.oauthMetadata
           : undefined;
-      grant.value = service ? "jwt_bearer" : "authorization_code";
-      jwt.reset(service, service ? routes : []);
+      grant.value = jwtMetadata ? "jwt_bearer" : "authorization_code";
+      jwt.reset(jwtMetadata, jwtMetadata ? routes : []);
       name.value = draft?.displayName ?? "";
       mode.value = draft?.mode ?? "oauth";
       oauthSetup.value = oauth?.setup ?? "manual";
@@ -1305,7 +1305,7 @@ export function openConnectionTemplateEditor(
           draft.mode === "oauth" &&
           draft.oauthMetadata.grantType === "jwt_bearer"
         ) {
-          return "To sign in, import an authorization code template.";
+          return "To sign in, import a template that uses Authorization Code.";
         }
         finish();
         apply(draft);

@@ -1,7 +1,8 @@
-# JWT Bearer service accounts
+# JWT Bearer grants
 
-Use **Credentials → Connection templates → OAuth → JWT Bearer (service account)**
-to configure a signed grant instead of browser consent. No callback is needed.
+Under **Credentials → Connection templates**, choose **OAuth** and set
+**Grant type** to **JWT Bearer**. TokenService exchanges a signed JWT for
+an access token without browser sign-in or a callback.
 The grant type cannot change after you save the Template.
 
 ## Configure the Template

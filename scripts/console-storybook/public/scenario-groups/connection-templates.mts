@@ -25,7 +25,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "empty",
     actions: [...openTemplate, { selector: "#connection-template-grant", value: "jwt_bearer" }],
     description:
-      "Configure a service account without a browser callback or an issuer-specific profile.",
+      "Configure a JWT Bearer grant without browser sign-in. The Google preset is optional.",
     steps: [
       "Choose Use Google service account settings. Check that Token URL and Audience match, Subject is omitted and scopes go in the JWT.",
       "For Vertex AI, choose Installation-wide, enter the cloud-platform scope and select POST for the chat completions path.",

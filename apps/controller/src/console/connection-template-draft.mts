@@ -103,7 +103,7 @@ export function templateDraftProblem(value: unknown): string | undefined {
   }
   const jwt = grantType === "jwt_bearer" && setup === "manual";
   if (!jwt && grantType !== "authorization_code") {
-    return "Set grantType to authorization_code, or jwt_bearer for a manual service account.";
+    return "Set grantType to authorization_code, or use jwt_bearer with manual setup.";
   }
   if (setup === "mcp_discovery" && "destinations" in value) {
     return "MCP destinations come from the selected servers.";
