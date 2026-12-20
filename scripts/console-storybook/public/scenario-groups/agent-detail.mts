@@ -20,7 +20,13 @@ import type { installFixture } from "../fixtures.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
-import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
+import {
+  previewChannelProxyCredential,
+  previewModelSources,
+  previewReportsReader,
+  previewResearchAccount,
+  previewTemplateSource,
+} from "./credential-sources.mts";
 import {
   calendarPlugin,
   googleWorkspaceEntry,
@@ -69,6 +75,7 @@ type AgentDetailScenario = {
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   oauthCatalog?: string;
+  modelProviderId?: string;
   firstDeploymentFailed?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
@@ -340,7 +347,11 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
-  function manualAccount(plugin: typeof microsoftGraph, label: string) {
+  function manualAccount(
+    plugin: typeof microsoftGraph,
+    label: string,
+    sources: { id: string; name: string }[] = [],
+  ) {
     return {
       ...slackMcpBase,
       credentialSources: [],
@@ -355,7 +366,7 @@ export function createAgentDetailScenarios({
             id: "account",
             label,
             recipient: { mode: "manual" },
-            sources: [],
+            sources,
           },
         ],
       },
@@ -1386,6 +1397,28 @@ export function createAgentDetailScenarios({
           'Close Configure plugins. Paste {"sample":{“enabled":false}} into Plugin selections JSON. Tab to Save plugin selections and press Enter. Replace the curly quote at the cursor with a straight double quote. The error clears without saving the draft.',
         ],
       },
+      agentProviderMethod: {
+        group: "Pages/Agent detail",
+        name: "Change provider authentication",
+        path: `${draft}&tab=credentials`,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000027",
+        dedicatedModelDelivery: "proxy",
+        oauthCatalog: "model-providers",
+        initialCredentialSources: [
+          {
+            ...previewModelSources[0],
+            name: "Research inference key",
+            config: {},
+            connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
+          },
+          previewResearchAccount,
+        ],
+        description: "Replace the draft’s API key with an account for the same provider.",
+        steps: [
+          "Check that Research shared shows the current API key.",
+          "Select Research account in Model credential. Check the replacement before saving.",
+        ],
+      },
       agentAuthenticationRequiredFields: {
         group: "Pages/Agent detail",
         name: "Authentication source required fields",
@@ -2142,6 +2175,28 @@ export function createAgentDetailScenarios({
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
       },
+      reportsPluginAccount: {
+        ...manualAccount(
+          {
+            id: "occ-plugin:reports@1.0.0",
+            releaseSha256: "a".repeat(64),
+            name: "Reports",
+            description: "Read reports using the team's Google service account.",
+            tools: [],
+          },
+          "Reports account",
+          [{ id: previewReportsReader.id, name: previewReportsReader.name }],
+        ),
+        name: "Use a Google service account for a Plugin",
+        initialCredentialSources: [previewReportsReader],
+        description:
+          "The Reports Plugin offers a compatible Google workload identity Source. Select it without starting an OAuth sign-in.",
+        steps: [
+          "Choose Reports reader under Reports account. No sign-in dialog should open.",
+          "Choose Create connection template. Only OAuth is available here. Cancel and confirm that Reports reader is still selected.",
+        ],
+        gap: "The Plugin and compatible Sources are simulated. This story does not contact Google or verify credential delivery.",
+      },
       microsoftGraphTemplates: {
         ...manualAccount(microsoftGraph, "Microsoft account"),
         name: "Choose a Microsoft Graph template",
@@ -2162,7 +2217,7 @@ export function createAgentDetailScenarios({
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
         steps: [
           "Review the selected Template, eligible OAuth Client, and preselected scopes.",
-          "Choose Discover from MCP under Create from plugin. Check the server URL and run discovery.",
+          "Choose Discover from MCP under Create from plugin. Only OAuth is available for sign-in. Check the server URL and run discovery.",
         ],
         gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
@@ -2360,7 +2415,7 @@ export function createAgentDetailScenarios({
           { selector: 'select[aria-label="Default plugin approvers mode"]', value: "chosen" },
           { selector: '[aria-label="Default plugin approvers people"]', focus: true },
           { selector: '[aria-label="Default plugin approvers people"]', value: "UDEMO123" },
-          { selector: ".slack-directory-panel:not([hidden]) .status:not(:empty)" },
+          { selector: ".channel-directory-panel:not([hidden]) .status:not(:empty)" },
           click("Add UDEMO123"),
           click("Save plugin selections"),
           { selector: '.content [aria-live="polite"][aria-busy="false"]' },
@@ -4786,6 +4841,53 @@ export function createAgentDetailScenarios({
         actions: [click("Deploy new version")],
         description:
           "A typed conflict shows the API's sentence, which names the setting to change. No version is created.",
+      },
+      deployRequiresStop: {
+        group: "Pages/Agent detail",
+        name: "Stop required before deploying a new version",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop the current version to remove its access to managed credentials. On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.",
+          },
+        ],
+        description: "The current Agent version uses managed credentials and must stop first.",
+        steps: [
+          "Select Deploy new version. Read why the current version must shut down and what to check before retrying.",
+          "In Danger zone, select Stop Agent and check that the confirmation names the same Agent. Cancel to replay the refusal.",
+        ],
+      },
+      deployStopAlreadyRequested: {
+        group: "Pages/Agent detail",
+        name: "Stop already requested",
+        path: draft,
+        deployed: true,
+        stopped: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed.",
+          },
+        ],
+        description: "Stop was requested and the previous version is still selected for service.",
+        steps: [
+          "Select Deploy new version. Check that the refusal sends you to Refresh stop status.",
+          "In Danger zone, select Refresh stop status and check that the current version is still listed.",
+        ],
       },
       deployOpensVersion: {
         group: "Pages/Agent detail",

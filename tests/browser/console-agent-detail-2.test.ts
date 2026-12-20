@@ -591,8 +591,8 @@ test("Agent detail rereads native admin access once when a pending deployment ac
   await card.getByText(BROWSER_CHAT_OFF_EDITOR).waitFor();
   assert.equal(pathRequests(requests, "GET", nativeAdminPath).length, 2);
 
-  // Access is reread only when the serving version changes: Refresh deployment rereads the
-  // unchanged Agent through the same path without asking for native admin access again.
+  // The completed deployment was already reconciled. Refresh deployment rereads the unchanged
+  // Agent without asking for native admin access again.
   const agentReads = pathRequests(
     requests,
     "GET",

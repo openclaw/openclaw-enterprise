@@ -3,12 +3,13 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { Configuration } from "../../../packages/contracts/src/index.ts";
+import type { Configuration, SecretBindings } from "../../../packages/contracts/src/index.ts";
 import { createResourceScope } from "../../../tests/fixtures/repository-credentials/resources.ts";
 import { redactQaError } from "../../../tests/helpers/qa-secrets.ts";
 import {
   bindQaSlackChannel,
   checkQaSlackAccess,
+  prepareQaSlackChannel,
   readQaSlack,
 } from "../../../tests/helpers/qa-slack.mjs";
 import {
@@ -21,6 +22,7 @@ import { gatewaySlackEvidence } from "../../../tests/helpers/slack-native-eviden
 import { slackApi } from "../../../tests/helpers/slack-web-api.ts";
 import { record } from "../records.ts";
 import type { Agent, Fixture } from "./first-agent-api.ts";
+import type { FirstAgentConsole } from "./first-agent-console.ts";
 
 const marker = /^OCC-SLACK-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type Slack = Awaited<ReturnType<typeof readConnection>>;
@@ -63,13 +65,104 @@ export async function preflightSlack(directory: string) {
   return connection;
 }
 
-export async function configureSlack(f: Fixture, agent: Agent, connection: Slack) {
+async function saveConsoleSlack(
+  ui: FirstAgentConsole,
+  agent: Agent,
+  bindings: SecretBindings,
+  channelId: string,
+  senderId: string,
+) {
+  const { page } = ui;
+  const channels = page.getByRole("tab", { name: "Channels", exact: true });
+  await ui.openDraft(agent);
+  await channels.click();
+  await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Configure Slack", exact: true });
+  await drawer.getByLabel("Enable Slack", { exact: true }).check();
+  await drawer.getByLabel("Direct-message policy").selectOption("disabled");
+  await drawer.getByLabel("Who can use the agent in these channels?").selectOption("selected");
+  await drawer.getByLabel("Require a mention", { exact: true }).check();
+  // Commit exact IDs through the visible pickers. Directory search results can
+  // include unrelated people and channels.
+  for (const [label, id] of [
+    ["Channels", channelId],
+    ["Allowed people in these channels", senderId],
+  ] as const) {
+    const input = drawer.getByRole("combobox", { name: label, exact: true });
+    await input.fill(id);
+    await input.press("Enter");
+  }
+  const sources = [
+    ["Slack app token", bindings.SLACK_APP_TOKEN?.source.id],
+    ["Slack bot token", bindings.SLACK_BOT_TOKEN?.source.id],
+  ] as const;
+  for (const [label, id] of sources) {
+    assert.ok(id);
+    await drawer.getByLabel(label, { exact: true }).selectOption(id);
+  }
+  await drawer.getByRole("button", { name: "Save configuration", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Channels saved." }).waitFor();
+
+  // Only the native editor exposes sender bots, per-channel reply policy and
+  // streaming. Preserve the drawer's saved access rules and credential bindings.
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const values = record(JSON.parse(await editor.inputValue()));
+  const slack = record(record(values.channels).slack);
+  const channel = record(record(slack.channels)[channelId]);
+  channel.allowBots = "mentions";
+  channel.replyToMode = "all";
+  delete slack.replyToModeByChatType;
+  slack.streaming = { mode: "off" };
+  await editor.fill(JSON.stringify(values, null, 2));
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  await page.getByText("Configuration saved.", { exact: true }).waitFor();
+
+  // Capture only the saved card's public status and count. Its sibling lists
+  // Source IDs, and the drawer can display workspace and directory names.
+  await ui.openDraft(agent);
+  await channels.click();
+  const edit = page.getByRole("button", { name: "Edit Slack", exact: true });
+  const summary = page
+    .getByRole("tabpanel", { name: "Channels", exact: true })
+    .locator(".channel-card-row")
+    .filter({ has: edit });
+  await summary.getByText("Configured (enabled)", { exact: true }).waitFor();
+  await summary.getByText("Socket Mode · 1 selected channel", { exact: true }).waitFor();
+  await ui.capture("slack", summary);
+  await edit.click();
+  const saved = page.getByRole("dialog", { name: "Edit Slack", exact: true });
+  assert.ok(await saved.getByLabel("Enable Slack", { exact: true }).isChecked());
+  assert.ok(await saved.getByLabel("Require a mention", { exact: true }).isChecked());
+  assert.equal(await saved.getByLabel("Direct-message policy").inputValue(), "disabled");
+  assert.equal(
+    await saved.getByLabel("Who can use the agent in these channels?").inputValue(),
+    "selected",
+  );
+  for (const [label, id] of sources) {
+    assert.ok((await saved.getByLabel(label, { exact: true }).inputValue()) === id);
+  }
+  const targets = await saved
+    .locator(".slack-directory-chip")
+    .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("title")));
+  assert.ok(isDeepStrictEqual(targets, [channelId, senderId]));
+  await saved.getByRole("button", { name: "Cancel", exact: true }).click();
+}
+
+export async function configureSlack(
+  f: Fixture,
+  agent: Agent,
+  connection: Slack,
+  ui?: FirstAgentConsole,
+) {
   assert.equal(f.controlPlane, "kubernetes");
   assert.equal(agent.preset, "Codex");
   assert.equal(agent.executionMode, "dedicated");
   // Use the same two Gateway-only Sources and channel-scoped sender rule as QA.
   // The sender token stays on the runner. The caller owns the Namespace and grants.
-  const { base, values, bindings } = await bindQaSlackChannel(
+  const prepare = ui ? prepareQaSlackChannel : bindQaSlackChannel;
+  const { base, values, bindings } = await prepare(
     f,
     agent,
     connection.slack,
@@ -77,14 +170,30 @@ export async function configureSlack(f: Fixture, agent: Agent, connection: Slack
     // These threads require one final reply, including after the two tool calls.
     { finalReplyOnly: true },
   );
+  if (ui) {
+    await saveConsoleSlack(
+      ui,
+      agent,
+      bindings,
+      connection.slack.channelId,
+      connection.senderIdentity.user_id,
+    );
+  }
   const saved: Configuration = await f.api(
     "GET",
     `${base}/configurations/${agent.configurationId}`,
   );
   assert.equal(saved.namespaceId, agent.namespaceId);
   assert.equal(saved.id, agent.configurationId);
-  assert.ok(isDeepStrictEqual(saved.values.channels, values.channels));
   assert.ok(isDeepStrictEqual(saved.secretBindings, bindings));
+  if (ui) {
+    assert.ok(
+      isDeepStrictEqual(saved.values, values),
+      "The Console must preserve unrelated settings and enable Slack.",
+    );
+  } else {
+    assert.ok(isDeepStrictEqual(saved.values.channels, values.channels));
+  }
   agent.configuration = saved;
 }
 

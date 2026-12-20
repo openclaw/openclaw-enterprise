@@ -3,6 +3,9 @@ ARG OPENCLAW_SOURCE_SHA256
 ARG OPENCLAW_BUILD_TIMESTAMP
 ARG NODE_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
 ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+# The OpenClaw plugins the runtime builds and ships; scripts/build-runtime-assets.ts selects and
+# records the same list (OPENCLAW_PLUGINS).
+ARG OPENCLAW_PLUGINS=codex,slack,msteams
 # Each base is an earlier stage or an image that meets the requirements in
 # docs/guides/deploy/image-bases.md. Only the Debian stages and curl-packages run Debian package tools.
 # Build a new stage on node-build-base, node-runtime-base or ${RUNTIME_BASE}.
@@ -146,6 +149,7 @@ USER node
 ENTRYPOINT ["node", "/app/dist/repository-credentials.js"]
 
 FROM node-build-base AS openclaw-source
+ARG OPENCLAW_PLUGINS
 
 # Keep the source identity separate from its unreleased package version.
 ARG OPENCLAW_COMMIT
@@ -157,13 +161,14 @@ ENV OPENCLAW_PREFER_PNPM=1
 WORKDIR /source
 COPY deploy/runtime/openclaw-source.json /tmp/openclaw-source.json
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
+COPY scripts/ci/download-pinned.sh /tmp/download-pinned.sh
 RUN --mount=type=secret,id=build-ca,required=false \
     set -eu; \
     node /tmp/lib/openclaw-source.ts verify /tmp/openclaw-source.json; \
     if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
-    curl --fail --location --silent --show-error \
-      "https://codeload.github.com/openclaw/openclaw/tar.gz/${GIT_COMMIT}" -o /tmp/openclaw-source.tar.gz; \
-    printf '%s  /tmp/openclaw-source.tar.gz\n' "$OPENCLAW_SOURCE_SHA256" | sha256sum --check --strict; \
+    bash /tmp/download-pinned.sh \
+      "https://codeload.github.com/openclaw/openclaw/tar.gz/${GIT_COMMIT}" \
+      /tmp/openclaw-source.tar.gz "$OPENCLAW_SOURCE_SHA256"; \
     tar -xzf /tmp/openclaw-source.tar.gz --strip-components=1; \
     rm /tmp/openclaw-source.tar.gz
 # Record every patch applied here in appliedPatches in scripts/build-runtime-assets.ts,
@@ -179,7 +184,7 @@ RUN echo 'ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2  /tmp
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
 COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch
-RUN echo 'ff9db6abfacba1b9b8547495bdba6b6fb7c8d3f8cf598ba548c5e97b88bbe041  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
+RUN echo 'd841a2acb2501b17eaeb3241dc05f89c7dd74c518bb6370f9fa0ea14df0baa9a  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
     && git apply /tmp/stock-codex-0.164.0-dependency-pin.patch
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
@@ -240,17 +245,17 @@ COPY --from=openclaw-source /source/ ./
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo '20c24d89c7e4db86a5403d128fe2ee629653ce0d750c9c59169b9747c564d85d  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo 'd333da824bf07ff32653d09f10c8ce41e3d66b5239740b16b359076040ac017f  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.
 COPY deploy/runtime/openclaw-planned-completion.patch /tmp/openclaw-planned-completion.patch
-RUN echo '03b782b17e25b741cec081dfe9aaa9f5271589d967b0935c5d1c217b0692971c  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
+RUN echo 'ca51b94d2c259cb78492c6f379675a564a6efd7f9dd6a19b52c1d482a95247d2  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-planned-completion.patch
 
 # Link a single chat-completions input to its server-assigned completion ID.
 COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input.patch
-RUN echo '4df7f017911f9761237e5af4b1a32a46200644b1fd2440e4f8624b821d2a496b  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
+RUN echo 'd281f5796e06e19393b8f5b81ded203a23b2db7c504760f09c480b2ce02add29  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-http-chat-input.patch
 
 # Broad source verification is an explicit target, separate from image assembly.
@@ -348,9 +353,10 @@ RUN --network=none cd ui && node ../scripts/run-node-package-bin.mts vitest run 
     src/app/gateway-page-activation.test.ts
 
 FROM openclaw-patched-source AS openclaw-build
+ARG OPENCLAW_PLUGINS
 # Follow the pinned upstream Docker assembly; plugin-local dependencies remain
 # separate when a plugin and core require different versions.
-RUN export OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS=codex,slack pnpm_config_verify_deps_before_run=false; \
+RUN export OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS="$OPENCLAW_PLUGINS" pnpm_config_verify_deps_before_run=false; \
     OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build:docker \
     && pnpm ui:build
 
@@ -381,11 +387,12 @@ RUN rm -rf node_modules ui/node_modules \
     && find packages extensions -name node_modules -prune -exec rm -rf {} +
 
 FROM openclaw-production-deps AS openclaw-runtime-assets
+ARG OPENCLAW_PLUGINS
 COPY --from=openclaw-build-output /source/ ./
 # The materialized AI package sits one level deeper. Keep its pnpm targets
 # relative to the final destination so Node resolves the same dependencies.
 RUN node scripts/postinstall-bundled-plugins.mjs \
-    && OPENCLAW_EXTENSIONS=codex,slack node scripts/prune-docker-plugin-dist.mjs \
+    && OPENCLAW_EXTENSIONS="$OPENCLAW_PLUGINS" node scripts/prune-docker-plugin-dist.mjs \
     && find dist -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete \
     && if [ -L node_modules/@openclaw/ai ]; then \
       target="$(realpath -e node_modules/@openclaw/ai)" || exit 1; \
@@ -420,7 +427,7 @@ RUN node scripts/postinstall-bundled-plugins.mjs \
 RUN node --input-type=module -e '\
     import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs"; \
     import { dirname, relative, resolve } from "node:path"; \
-    for (const plugin of ["codex", "slack"]) { \
+    for (const plugin of process.env.OPENCLAW_PLUGINS.split(",")) { \
       const root = resolve("dist/extensions", plugin); \
       const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")); \
       for (const name of Object.keys(manifest.dependencies ?? {})) { \
@@ -447,6 +454,7 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
 FROM ${RUNTIME_BASE} AS runtime
 
 ARG TARGETARCH
+ARG OPENCLAW_PLUGINS
 ENV OPENAI_CODEX_VERSION=0.164.0
 
 ENV NODE_ENV=production
@@ -543,8 +551,9 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && codex_home="$(mktemp -d)" \
   && test "$(CODEX_HOME="$codex_home" codex --version)" = "codex-cli ${OPENAI_CODEX_VERSION}" \
   && rm -rf "$codex_home" \
-  && test -f /app/dist/extensions/codex/openclaw.plugin.json \
-  && test -f /app/dist/extensions/slack/openclaw.plugin.json \
+  && for plugin in $(echo "$OPENCLAW_PLUGINS" | tr , ' '); do \
+    test -f "/app/dist/extensions/$plugin/openclaw.plugin.json" || exit 1; \
+  done \
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 

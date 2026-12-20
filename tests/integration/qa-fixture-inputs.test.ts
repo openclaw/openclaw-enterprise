@@ -345,6 +345,7 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     "git-write",
     "git-push-denied",
     "slack",
+    "teams",
     "gateway-startup-credentials",
     "vault-gateway-startup-credentials",
   ]);

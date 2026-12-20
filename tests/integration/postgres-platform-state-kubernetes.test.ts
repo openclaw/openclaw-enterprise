@@ -96,6 +96,7 @@ const revisionSummary = (
   id: revision.id,
   namespaceId: revision.namespaceId,
   agentId: revision.agentId,
+  platformDrivers: revision.platformDrivers ?? [],
   development: revision.development,
   revision: revision.revision,
   backendId: revision.backendId,
@@ -931,6 +932,7 @@ stateCase(
       "harnessAuth",
       "id",
       "namespaceId",
+      "platformDrivers",
       "revision",
     ]);
     assert.equal(firstRevision.development, true);

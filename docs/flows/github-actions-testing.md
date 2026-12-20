@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-16 11:31"
-last_updated_session: "authoring-run/4509a78e-430c-4594-aa03-afdc41af63ec"
+updated: "2026-12-16 17:50"
+last_updated_session: "authoring-run/42ad0cd3-f646-4247-badc-392bf6073fe1"
 ---
 
 # GitHub Actions testing flow
@@ -52,7 +52,7 @@ graph TD
   E --> T["Run, clean up and aggregate"]
   AA["End2End dispatch"] --> AB["Check target, approval and images"]
   AB -->|Bootstrap| AC["Install and check access"]
-  AB -->|First Agent API| AE["Reserve Slack and check accounts"]
+  AB -->|First Agent by API or Console| AE["Reserve Slack and check accounts"]
   AG["First Agent PR label"] -->|Team approval| AE
   AE --> AF["Deploy one Agent and verify service results"]
   AC --> AD["Verify teardown and evidence"]
@@ -61,15 +61,14 @@ graph TD
 
 ## Execution Trace
 
-`.github/workflows/end2end.yml:jobs` checks image provenance.
-`.github/actions/setup-end2end/action.yml` prepares both jobs.
+`.github/workflows/end2end.yml:jobs` checks images before `.github/actions/setup-end2end/action.yml`.
 [Bootstrap](../testing/ci.md#run-a-bootstrap-check) uses `scripts/ci/end2end/k3d.sh`
 or `k8s.ts:install`. `result.sh` checks cleanup.
-[First Agent](../testing/ci.md#run-first-agent-by-api) shares the Slack queue.
-For PRs, `scripts/ci/end2end/pr-request.ts:verifyPrRequest` checks team approval,
-the label and both commits before account setup.
-`first-agent-api.ts:journey` checks accounts, installs and redeploys one Agent.
-`first-agent-result.ts:report` requires matching evidence and cleanup.
+[First Agent](../testing/ci.md#run-first-agent) shares the Slack queue.
+`pr-request.ts:verifyPrRequest` checks PR approval, label and commits before setup.
+`first-agent-api.ts:journey` shares service checks and cleanup.
+`first-agent-console.ts:openConsole` adds browser actions.
+`first-agent-result.ts:report` verifies scenario, cleanup and saved views.
 
 <a id="1-select-one-source-revision-and-coverage-group" class="anchor-alias"></a>
 
@@ -86,12 +85,11 @@ profiles and callers. In full mode, `ci.yml:matrix` matches `require-on-every-me
 at the tested commit against `ci` and the runner table. Static checks run separately.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external credentials.
 
-PRs use the merge's first-parent policy and diff. Verify the second parent
-against the event head. Pushes use the `before` policy and verified `before`→`after` diff.
-Forced pushes, older policies or missing history require full CI. Preserve filename BOMs.
-`scripts/ci/impact.ts:documentationPath` admits allowlisted Markdown, `docs/docs.json`
-and `specs/rfcs/**/*.png`. Generated API references, other images, executables and
-symlinks require full CI.
+PRs use the first parent's policy and diff. Match the second parent to the event head.
+Pushes verify `before`→`after` under the `before` policy. Preserve filename BOMs.
+Force pushes, older policies and missing history require full CI.
+`impact.ts:documentationPath` accepts approved Markdown, `docs/docs.json` and
+`specs/rfcs/**/*.png`. Generated API references, other images, executables and symlinks require full CI.
 
 Registered test edits allow docs and matching manifests. Possible exports in
 either tree require full CI because imports can be computed. `.export()` stays
@@ -99,9 +97,9 @@ eligible. Combine both trees’ lanes with `checks-baseline-2` for TypeScript
 or `checks-baseline-1` for fixtures alone. Other changes and test-only main
 pushes require full CI. Reject unverifiable inputs.
 
-Impact reports mode, reason and lanes. `CI Required` checks impact, static checks,
-selected lanes and skips. Full/tests aggregate same-source results. Docs omits test artifacts.
-PRs can edit workflows. `affected-packages` reports dependents on verified full PRs without gating.
+`CI Required` verifies impact (mode, reason, lanes), static checks, selected jobs
+and skips. Full/tests aggregate same-source results. Docs omits test artifacts.
+PRs can edit workflows. `affected-packages` advises on dependents for verified full PRs.
 
 `qa-advisory.yml:eligibility` preserves file and label scope. Focused PRs verify SHA
 and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
@@ -305,6 +303,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 17:50: Trace Console checks. (authoring-run/42ad0cd3-f646-4247-badc-392bf6073fe1 - 612cd9dacca6f896e5d43abd53eb879dd31aec05)
 
 - 2026-12-16 11:31: Check PR approval. (authoring-run/4509a78e-430c-4594-aa03-afdc41af63ec - 499e50cf21021ad2def437538d4241b7ef80fc9e)
 

@@ -9,7 +9,6 @@ import {
 import { record } from "../records.ts";
 
 const repository = "openclaw/openclaw-enterprise";
-const label = "e2e-first-agent-api";
 
 function commit(pr: Record<string, unknown>, side: "head" | "base") {
   const ref = record(pr[side]);
@@ -32,6 +31,8 @@ export async function verifyPrRequest(
   const request = record(event.pull_request);
   const number = request.number;
   const sender = record(event.sender);
+  const label = record(event.label).name;
+  const scenario = env.OCC_TEST_FIRST_AGENT_SCENARIO;
   assert.ok(
     env.GITHUB_EVENT_NAME === "pull_request" &&
       env.GITHUB_REPOSITORY === repository &&
@@ -44,7 +45,8 @@ export async function verifyPrRequest(
       /^[a-f0-9]{40}$/.test(env.GITHUB_SHA) &&
       env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA &&
       event.action === "labeled" &&
-      record(event.label).name === label &&
+      ((scenario === "first-agent/api" && label === "e2e-first-agent-api") ||
+        (scenario === "first-agent/console" && label === "e2e-first-agent-console")) &&
       sender.type === "User" &&
       sender.id === Number(env.GITHUB_ACTOR_ID) &&
       request.state === "open" &&

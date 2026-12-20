@@ -72,6 +72,13 @@
     "tags": [],
     "scenario": "first-agent/api"
   },
+  "end2end-first-agent-console": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "node scripts/ci/end2end/first-agent-console.ts",
+    "selection": "Approved main dispatch or team-approved e2e-first-agent-console label on a same-repository PR on local-k3d with dedicated Codex and OpenShell, configure one Agent in the Console and verify Slack, GitHub, Linear and recall",
+    "tags": [],
+    "scenario": "first-agent/console"
+  },
   "docker-compute-local": {
     "source": "package.json",
     "entry": "\"docker:test\"",

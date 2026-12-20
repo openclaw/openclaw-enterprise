@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-14"
-last_updated_session: "authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c"
 ---
 
 # Platform console request flow
@@ -214,48 +214,46 @@ Agent and Source requests use the selected readable Namespace; OCC filters exact
 `GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
 The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
-`credential-clients.mts` refreshes **Credential clients** after successful or
-uncertain registration or rotation. Canceling registration keeps the list.
-The Console confirms rotation from the response status because approval
-changes can alter token URLs during the dialog. If discovery-based GitHub App
-registration loses its reply, `oauth-client-registration.mts` looks up the
-registration ID.
+`credential-clients.mts` refreshes the list after successful or uncertain
+registration or rotation. Canceling registration keeps the list. Response
+status confirms rotation because approval changes can alter token URLs.
+After a lost GitHub App discovery registration reply,
+`oauth-client-registration.mts` looks up the registration ID.
 
-After revalidation or Back, `console.mts:loadPage` restores the session's
-Namespace search, which filters readable names and IDs locally.
-`focusInShownView` restores selection or row focus unless focus moved.
-**Refresh** clears search.
+`console.mts:loadPage` restores Namespace search on revalidation or Back.
+`focusInShownView` restores selection or row focus unless it moved.
+**Refresh** clears the local filter of readable names and IDs.
 
 [`namespaces.mts:renderNamespaces`](../guides/console/create-namespace.md) validates names.
 `OpenClawController.createNamespace` authorizes `POST /namespaces` and queues
-provisioning. `perform` audits. After 201, `namespaces.mts:confirmCreation`
-keeps **Done** available. Exact list membership adds **Open Agents**.
-Omission or denial leaves only **Done**. Inconclusive reads allow another GET.
-Closing refocuses the opener. Create 403 disables creation account-wide until Refresh.
+provisioning. `perform` audits. After 201, `namespaces.mts:confirmCreation` shows
+**Done** and adds **Open Agents** when the list includes the Namespace.
+Inconclusive reads allow retry. Closing focuses the opener. Create 403 blocks
+creation account-wide until Refresh.
 
 `namespace-deletion.mts` blocks navigation and dismissal during writes. OCC
-rechecks IAM and contents (20 blocker IDs per kind). After 202, polling runs
-every three seconds. A 404 removes the row and repairs selection. If the focused
-search toolbar disappears, the result receives focus. A 403 signals lost access.
-`readStatus` requires the exact ID and scalar [NamespaceSchema status](../../packages/contracts/src/api/resources.ts).
-Failed or invalid reads close confirmation. For **Status unknown**,
-[**Refresh status**](../guides/console/delete-namespace.md) restores confirmed actions.
+rechecks IAM and contents (20 blocker IDs per kind). After 202, it polls every
+three seconds. A 404 removes the row and repairs selection. Search toolbar
+removal moves its focus to the result. A 403 signals lost access.
+`readStatus` requires the exact ID and scalar [Namespace status](../../packages/contracts/src/api/resources.ts).
+Failed reads close confirmation. [**Refresh status**](../guides/console/delete-namespace.md)
+restores actions after **Status unknown**.
 
 Agents, Credentials and Create Agent recheck Namespace permissions on return.
 `agents/collection.mts:renderAgentList` hides **Create Agent** on false
 `agents.create`. Failed reads leave it available. The form explains refusals.
-[Namespace status](../reference/namespaces.md#lifecycle) has separate messages.
-Refused `GET /installation` allows drafts only.
+Refused `GET /installation` limits creation to drafts.
 
-The list polls provisioning Namespaces and retries failed reads. Omission
-(`NAMESPACE_MISSING`) disables Create, clears rows and feedback, closes
-confirmations, stops polling, focuses Search, and replaces empty states.
-Late outcomes are generic without replay. A 401 expires the session.
+The list polls [provisioning Namespaces](../reference/namespaces.md#lifecycle)
+and retries failures. Readiness updates the live region. Rebuilds restore
+focus to help or Search Agents. Omission stops polling, disables Create,
+clears rows and feedback, and closes confirmations. Search receives displaced
+focus. Late outcomes show generic feedback. A 401 expires the session.
 
 `model-providers.mts` shows administrators the Installation catalog.
-The sidebar and [Create Agent](platform-console/agent-creation.md) share
-`agents/named-provider-choices.mts:usableProviders`. OCC checks Namespace
-`agent:create` and Template approval per destination.
+`agents/named-provider-choices.mts:usableProviders` supplies sidebar and
+[Create Agent](platform-console/agent-creation.md) choices. OCC checks
+`agent:create` and Template approval per Namespace.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -389,6 +387,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 - 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
 - 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)

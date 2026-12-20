@@ -328,12 +328,12 @@ button[aria-busy="true"] {
 .plugin-list-item:focus-visible,
 .repository-card-toggle:focus-visible,
 .repository-result:has(input:focus-visible),
-.slack-directory-result.active,
+.channel-directory-result.active,
 .version-item:focus-visible {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset-inset);
 }
-.slack-directory-input:has(input:focus-visible),
+.channel-directory-input:has(input:focus-visible),
 .resource-linked:has(.resource-name :focus-visible),
 .repository-option:has(:focus-visible),
 .repository-profile:has(:focus-visible) {
@@ -1541,7 +1541,8 @@ p {
 .namespace-row-feedback .status {
   margin: 0;
 }
-.namespace-delete-help {
+.namespace-delete-help,
+.agent-namespace-help {
   width: 20rem;
   max-width: calc(100vw - 2 * var(--space-4));
   padding: var(--space-3);
@@ -1552,7 +1553,8 @@ p {
   box-shadow: var(--shadow);
 }
 @supports (position-area: bottom span-left) {
-  .namespace-delete-help {
+  .namespace-delete-help,
+  .agent-namespace-help {
     inset: auto;
     margin: 0;
     position-area: bottom span-left;
@@ -1672,6 +1674,28 @@ p {
   display: grid;
   gap: var(--space-6);
   max-width: 720px;
+}
+
+.service-key-settings {
+  min-width: 0;
+}
+.service-key-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.service-key-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.service-key-list .hint {
+  margin-top: 0;
 }
 
 .scim-administration {
@@ -3392,6 +3416,97 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.agent-namespace-status {
+  position: relative;
+  margin-block-end: var(--space-3);
+}
+.agent-namespace-status > .status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+}
+.agent-namespace-status.is-provisioning > .status {
+  padding-inline-end: calc(var(--touch-min) + var(--space-4));
+}
+.agent-namespace-status strong {
+  color: var(--status-tone, var(--text));
+  font-weight: var(--weight-semibold);
+}
+.agent-namespace-summary {
+  display: block;
+  font-size: var(--text-sm);
+}
+.agent-namespace-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--status-tone) 12%, transparent);
+  color: var(--status-tone);
+}
+.agent-namespace-icon::before {
+  content: "";
+  width: 0.75rem;
+  height: 0.45rem;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.is-provisioning .agent-namespace-icon::before {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  transform: none;
+  animation: namespace-provisioning-spin 0.9s linear infinite;
+}
+@keyframes namespace-provisioning-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-provisioning .agent-namespace-icon::before {
+    animation: none;
+  }
+}
+.agent-namespace-help-button {
+  position: absolute;
+  inset-inline-end: var(--space-2);
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--warning);
+}
+.agent-namespace-help-button[hidden] {
+  display: none;
+}
+.agent-namespace-help-button span {
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.agent-namespace-help p {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
 .agent-list-feedback > .status {
   margin: 0 0 var(--space-5);
 }
@@ -4162,14 +4277,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .connection-destination-table :is(th, td):nth-child(2) {
   width: 5.5rem;
 }
-.connection-destination-table--oauth :is(th, td):nth-child(4) {
+.connection-destination-table :is(th, td):nth-child(4) {
   width: 13.5rem;
-}
-.connection-destination-table--static :is(th, td):nth-child(2) {
-  width: auto;
-}
-.connection-destination-table--static :is(th, td):is(:first-child, :nth-child(3)) {
-  width: 5.5rem;
 }
 .connection-destination-table :is(th, td):last-child {
   width: 2.5rem;
@@ -4260,19 +4369,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
   .connection-destination-table td,
   .connection-destination-table td:nth-child(2),
-  .connection-destination-table--oauth td:nth-child(4),
+  .connection-destination-table td:nth-child(4),
   .connection-destination-table td:last-child {
     width: auto;
     padding: 0;
   }
-  .connection-destination-table--oauth td.connection-destination-methods-cell {
+  .connection-destination-table td.connection-destination-methods-cell {
     grid-column: 1 / -1;
-  }
-  .connection-destination-table--static td:is(:first-child, :nth-child(3)) {
-    width: auto;
-  }
-  .connection-destination-table--static tr {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .connection-destination-table td[data-label]::before {
     display: block;
@@ -4953,14 +5056,14 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-md);
 }
 .slack-approver-field[hidden],
-.slack-directory-field[hidden],
-.slack-directory-panel[hidden],
-.slack-directory-pagination[hidden],
-.slack-directory-panel button[hidden] {
+.channel-directory-field[hidden],
+.channel-directory-panel[hidden],
+.channel-directory-pagination[hidden],
+.channel-directory-panel button[hidden] {
   display: none;
 }
 .slack-approver-field label,
-.slack-directory-field > label {
+.channel-directory-field > label {
   display: grid;
   gap: var(--space-2);
   font-weight: var(--weight-medium);
@@ -4971,23 +5074,23 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-weight: var(--weight-regular);
 }
 .slack-approver-field .hint,
-.slack-directory-field .hint,
-.slack-directory-field .status {
+.channel-directory-field .hint,
+.channel-directory-field .status {
   margin: 0;
 }
-.slack-directory-field {
+.channel-directory-field {
   position: relative;
   display: grid;
   gap: var(--space-2);
   margin-block: var(--space-4);
   min-width: 0;
 }
-.slack-directory-field p:empty,
-.slack-directory-workspace:empty,
-.slack-directory-chips:empty {
+.channel-directory-field p:empty,
+.channel-directory-workspace:empty,
+.channel-directory-chips:empty {
   display: none;
 }
-.slack-directory-input {
+.channel-directory-input {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4998,10 +5101,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: var(--surface);
   box-shadow: var(--shadow-control);
 }
-.slack-directory-input:has(input:disabled) {
+.channel-directory-input:has(input:disabled) {
   box-shadow: none;
 }
-.slack-directory-input input {
+.channel-directory-input input {
   flex: 1 1 15rem;
   /* Tab scrolls the input into view, but the focus ring surrounds its padded wrapper. */
   scroll-margin-block: var(--space-4);
@@ -5013,10 +5116,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   outline: none;
   background: transparent;
 }
-.slack-directory-chips {
+.channel-directory-chips {
   display: contents;
 }
-.slack-directory-chip {
+.channel-directory-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -5027,7 +5130,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
-.slack-directory-chip button {
+.channel-directory-chip button {
   padding: 0 var(--space-1);
   border: 0;
   background: transparent;
@@ -5035,7 +5138,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-size: var(--text-lg);
   line-height: 1.2;
 }
-.slack-directory-panel {
+.channel-directory-panel {
   position: absolute;
   z-index: 20;
   inset: calc(100% + var(--space-1)) 0 auto;
@@ -5047,38 +5150,38 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: var(--space-3);
   box-shadow: var(--shadow);
 }
-.slack-directory-pagination {
+.channel-directory-pagination {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
 }
-:where(.slack-directory-results:focus-visible) {
+:where(.channel-directory-results:focus-visible) {
   /* A fractional row position can round down when the browser scrolls the 4px focus ring into view. */
   scroll-margin-block: calc(var(--space-1) + 1px);
 }
-.slack-directory-results {
+.channel-directory-results {
   display: grid;
   gap: var(--space-1);
   max-height: 16rem;
   overflow: auto;
 }
-.slack-directory-result {
+.channel-directory-result {
   width: 100%;
   text-align: left;
   border: 0;
   box-shadow: none;
 }
-.slack-directory-result.active {
+.channel-directory-result.active {
   background: var(--surface-muted);
 }
-.slack-directory-result span {
+.channel-directory-result span {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-.slack-directory-result code {
+.channel-directory-result code {
   margin-left: auto;
   font-size: var(--text-xs);
 }

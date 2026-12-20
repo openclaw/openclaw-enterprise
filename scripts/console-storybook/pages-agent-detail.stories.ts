@@ -145,6 +145,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const ReportsPluginAccount = story("reportsPluginAccount");
 export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
@@ -364,6 +365,14 @@ export const DeployRefusedSetting = {
   ...story("deployRefusedSetting"),
   name: "Deployment refused by a Configuration setting",
 };
+export const DeployRequiresStop = {
+  ...story("deployRequiresStop"),
+  name: "Stop required before deploying a new version",
+};
+export const DeployStopAlreadyRequested = {
+  ...story("deployStopAlreadyRequested"),
+  name: "Stop already requested",
+};
 export const DeployOpensVersion = {
   ...story("deployOpensVersion"),
   name: "Deployment opens the new version",
@@ -410,6 +419,7 @@ export const Sharing = { ...story("agentSharing") };
 export const SharingRequiredFields = { ...story("agentSharingRequiredFields") };
 export const PluginsRequiredFields = { ...story("agentPluginsRequiredFields") };
 export const AuthenticationRequiredFields = { ...story("agentAuthenticationRequiredFields") };
+export const AgentProviderMethod = story("agentProviderMethod");
 export const WorkspaceRequiredFields = { ...story("agentWorkspaceRequiredFields") };
 export const SharingGranted = { ...story("agentSharingGranted") };
 export const SharingReadFailed = story("agentSharingReadFailed");

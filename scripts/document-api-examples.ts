@@ -14,6 +14,7 @@ const cursorExamples: Record<string, string | undefined> = {
   listAgentRevisions: "v1.1",
   listAgentAuditEvents: "YXVkaXQtbmV4dC1wYWdl",
   listDeletedAgents: "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U",
+  listServiceKeys: "key-docs-automation",
   getAgentDeploymentRuntimeLogs: "v1.ZXhhbXBsZQ." + "x".repeat(43),
 };
 const externalSignInOperations = new Set([

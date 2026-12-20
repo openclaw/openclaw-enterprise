@@ -25,10 +25,11 @@ export type {
 export type {
   CreateConnectionTemplateInput,
   UpdateConnectionTemplateInput,
-} from "./connection-administration.ts";
-export type {
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
+} from "@openclaw-enterprise/contracts";
+export {
+  parseJwtBearerSigningKey,
+  type CreateCredentialClientInput,
+  type RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
@@ -39,6 +40,7 @@ export {
   parseOAuthGrantedScopes,
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
+  postOAuthGrant,
 } from "./oauth-token-endpoint.ts";
 export {
   PostgresScimUsers,
@@ -158,6 +160,7 @@ export {
   ClientRegistrationRefusedError,
   CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,
@@ -492,6 +495,7 @@ export type { SandboxPolicyPreview } from "./sandbox-policy.ts";
 export { checkedSandboxPolicySnapshot } from "./sandbox-policy-admission.ts";
 export {
   effectiveSandboxAdditions,
+  sandboxPolicyForLiveEdit,
   pluginNetworkAuthorityRetained,
 } from "./agent-deployment-admission.ts";
 export type {
@@ -499,7 +503,11 @@ export type {
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
-export type { LookupChannelDirectoryInput } from "./setup-discovery.ts";
+export type {
+  DiscoveredModel,
+  LookupChannelDirectoryInput,
+  ModelCatalogReader,
+} from "./setup-discovery.ts";
 export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";

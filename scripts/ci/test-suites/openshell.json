@@ -34,6 +34,7 @@
       "path": "tests/integration/openshell-withdrawal-real.test.ts",
       "ownership": {
         "cases": {
+          "The Agent Gateway uses approved Platform contributions with a managed OpenShell Harness": "drivers/platform/customize-gateway",
           "OpenShell credential withdrawal revokes live model access": {
             "native-policy": "drivers/sandbox/openshell/enforce-policy",
             "provider-withdrawal": "drivers/sandbox/openshell/rotate-credential"
@@ -41,7 +42,10 @@
         }
       },
       "needsBrowser": false,
-      "expectedTests": ["OpenShell credential withdrawal revokes live model access"],
+      "expectedTests": [
+        "OpenShell credential withdrawal revokes live model access",
+        "The Agent Gateway uses approved Platform contributions with a managed OpenShell Harness"
+      ],
       "requiredEnv": [
         "OCC_TEST_KUBERNETES_KUBECONFIG",
         "OCC_TEST_KUBERNETES_CONTEXT",

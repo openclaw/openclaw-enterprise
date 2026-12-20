@@ -218,8 +218,7 @@ selecting another pair; retain those limits with the evidence.
 ## Qualify distinct controller and runtime images
 
 Set the [ordinary TUI inputs](kubernetes.md#run-an-isolated-upgrade-qualification-lane).
-Both controller and runtime digests must change. Renaming an image leaves its
-digest unchanged. The prepared lane also checks imported image IDs.
+Use Helm 4 on `PATH`. Qualification requires an installed server-side apply release and distinct controller and runtime digests. Preparation checks imported image IDs.
 
 Unset the sign-in, controller return and online migration rehearsal flags.
 Run from the repository root. Keep this shell for cleanup.
@@ -237,7 +236,8 @@ run_dir="$(mktemp -d)" && (
   set -- "$run_dir"/oce-production-tui-*/proof.json
   test "$#" -eq 1 && test -f "$1" || exit 1
   jq -es '
-    ["Independent controller upgrade retained Agent revisions",
+    ["Incumbent Helm release uses server-side apply",
+     "Independent controller upgrade retained Agent revisions",
      "Independent runtime image upgrade and fresh model reply",
      "Final production setup attachable"] as $required |
     length == 1 and ([.[0].rows[].row | select(. as $r | $required | index($r))] == $required)

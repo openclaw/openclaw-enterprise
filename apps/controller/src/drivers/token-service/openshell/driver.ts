@@ -208,6 +208,11 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   readonly namespaceLifecycleHooks?: NamespaceLifecycleHooks;
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
+  readonly sourceRegistrationTypes = Object.freeze([
+    "static",
+    "oauth2-refresh-token",
+    "github-app-installation",
+  ] as const);
   readonly clientScopes: TokenServiceDriver["clientScopes"];
   readonly assertClientSecret = requireClientSecret;
   private readonly clients: OpenShellClientSecrets;
@@ -225,6 +230,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
     this.clientScopes = {
       "oauth2-public": ["installation", "namespace"],
+      "oauth2-signing": ["namespace"],
       ...(options.backend.client.hasOperatorCredentials && {
         oauth2: ["namespace"],
         "github-app": ["namespace"],
@@ -291,7 +297,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     namespace?: Readonly<Namespace>,
   ) {
     requireClientSecret(secret);
-    return this.clients.prepare(client, signal, namespace);
+    return this.clients.prepare(client, secret, signal, namespace);
   }
 
   async registerClientSecret(
@@ -422,6 +428,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): StoredProvider {
     if (
       source === undefined ||
+      source.type === "gcp-workload-identity" ||
       source.namespaceId !== namespace.id ||
       source.id !== sourceId ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||

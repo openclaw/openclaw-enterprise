@@ -16,7 +16,7 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import {
@@ -115,7 +115,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),
@@ -1701,7 +1701,7 @@ test(
                   assert.equal(error.code, "RESOURCE_CONFLICT");
                   assert.equal(
                     error.message,
-                    "Replacing an active staged managed-credential revision is not supported. Complete Stop before deploying again.",
+                    "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed.",
                   );
                   const agent = await request("GET", path, undefined, 200, box.app);
                   assert.equal(agent.activeRevisionId, revision.id);
@@ -1882,8 +1882,8 @@ test(
             displayName: "Box Stripe Direct API",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges/**", method: "GET" },
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges/**", methods: ["GET"] },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -1898,7 +1898,7 @@ test(
             namespaceId,
             displayName: "Box OpenAI Overlap API",
             mode: "static",
-            destinations: [{ host: "api.openai.com", port: 443, path: "/v1/**", method: "GET" }],
+            destinations: [{ host: "api.openai.com", port: 443, path: "/v1/**", methods: ["GET"] }],
           },
           201,
         );
@@ -1934,17 +1934,21 @@ test(
             current: {
               templateId: linearTemplateId,
               version: 1,
-              mode: "manual",
-              issuer: linearIssuer,
-              authorizationUrl: `${linearIssuer}/authorize`,
-              tokenUrl: linearTokenUrl,
-              scopes: ["read"],
-              authorizationParameters: {},
+              mode: "oauth",
+              oauthMetadata: {
+                grantType: "authorization_code",
+                setup: "manual",
+                issuer: linearIssuer,
+                authorizationUrl: `${linearIssuer}/authorize`,
+                tokenUrl: linearTokenUrl,
+                scopes: ["read"],
+                authorizationParameters: {},
+                configured: true,
+                useSharedCallback: false,
+              },
               destinations: [
                 { host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] },
               ],
-              configured: true,
-              useSharedCallback: false,
               createdAt: new Date().toISOString(),
             },
           });
@@ -2595,7 +2599,7 @@ test(
         // Only the failed lookup saw the advanced clock. The next pass can
         // still deliver the committed version without exchanging the grant.
         const priorIssues = issued;
-        assert.equal((await service.maintainOAuthSources(10)).deliveryFailed, false);
+        assert.equal((await service.maintainAccessTokenSources(10)).deliveryFailed, false);
         assert.equal(issued, priorIssues);
         assert.equal(readRefreshSecret()?.tokens[linearSource.id]?.version, await currentVersion());
         const versionAfterV1 = readRefreshSecret()?.resourceVersion;
@@ -2738,7 +2742,7 @@ test(
           const delivered = readRefreshSecret(both);
           assert.equal(delivered?.tokens[linearSource.id]?.version, await currentVersion());
           const retry = await startOwner(peer.drivers);
-          assert.equal((await retry.maintainOAuthSources(10)).deliveryFailed, true);
+          assert.equal((await retry.maintainAccessTokenSources(10)).deliveryFailed, true);
           assert.equal(issued, before + 1);
           assert.deepEqual(readRefreshSecret(both), delivered);
           assert.deepEqual(
@@ -2825,7 +2829,7 @@ test(
           201,
           box.app,
         );
-        assert.equal((await recovered.maintainOAuthSources(10)).deliveryFailed, false);
+        assert.equal((await recovered.maintainAccessTokenSources(10)).deliveryFailed, false);
         assert.equal(issued, before + 1);
         assert.equal((await schedule())?.due, false);
         const refreshAfterRestore = readRefreshSecret();
@@ -2851,7 +2855,7 @@ test(
         const due = Date.now() + (rotatedLifetimeSec - 9 * 60) * 1_000;
         const clock = subtest.mock.method(Date, "now", () => due);
         try {
-          assert.equal((await recovered.maintainOAuthSources(10)).deliveryFailed, true);
+          assert.equal((await recovered.maintainAccessTokenSources(10)).deliveryFailed, true);
           assert.equal(issued, beforeDue + 1);
         } finally {
           clock.mock.restore();
@@ -3479,7 +3483,7 @@ test(
             displayName: "Stop direct source",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -3691,7 +3695,7 @@ test(
             displayName: "Recovery drift direct source",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -3824,7 +3828,7 @@ test(
             displayName: "Companion direct source",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -4060,7 +4064,7 @@ test(
               displayName,
               mode: "static",
               destinations: [
-                { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+                { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
               ],
             },
             201,

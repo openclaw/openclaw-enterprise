@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
@@ -555,6 +555,11 @@ test(
         });
       }
       if (upgradeImages) {
+        assert.match(
+          (await run("helm", ["version", "--template", "{{.Version}}"])).trim(),
+          /^v4\./u,
+          "The distinct-image qualification requires Helm 4",
+        );
         // The initial Helm install uses the incumbent image. The forward upgrade
         // will use the chart from the candidate release checkout.
         const { initialUpgradeChart, inspectWorkerProbe } =
@@ -1598,8 +1603,27 @@ test(
       assert.ok(stoppedWork, "The stopped Agent must have cancelled a turn before the upgrade");
 
       const sourceRevision = (await run("git", ["rev-parse", "HEAD"], { timeout: 30_000 })).trim();
-      const valuesPath = join(directory, "values.json");
-      const installationPath = join(directory, "installation.json");
+      const valuesPath = join(directory, "values.yaml");
+      const installationPath = join(directory, "installation.yaml");
+      await writeFile(valuesPath, await readFile(join(directory, "values.json")), { mode: 0o600 });
+      await writeFile(installationPath, await readFile(join(directory, "installation.json")), {
+        mode: 0o600,
+      });
+      const upgradeProfile = join(directory, "controller-upgrade.json");
+      await writeFile(
+        upgradeProfile,
+        JSON.stringify({
+          kubeconfig: resolve(selection.kubeconfigPath),
+          context: selection.kubernetesContext,
+          namespace: system,
+          release,
+          installationDirectory: directory,
+          sourceRevision,
+          images: { controller: upgradeImages.controller },
+          occ: occCli,
+        }),
+        { mode: 0o600 },
+      );
       const installationKubeArgs = [...kubeArgs, "--namespace", system];
       const readInstallation = (name) =>
         readImmutableInstallationSecret(run, installationKubeArgs, name);
@@ -1635,6 +1659,41 @@ test(
       context.diagnostic(
         `Controller upgrade observations: ${join(directory, "forward-api-availability.json")}`,
       );
+      const releaseMetadata = JSON.parse(
+        await run("helm", [
+          "get",
+          "metadata",
+          release,
+          "--kubeconfig",
+          selection.kubeconfigPath,
+          "--kube-context",
+          selection.kubernetesContext,
+          "--namespace",
+          system,
+          "--output",
+          "json",
+        ]),
+      );
+      assert.equal(
+        releaseMetadata.applyMethod,
+        "ssa",
+        "The incumbent release must use server-side apply",
+      );
+      await record("Incumbent Helm release uses server-side apply", {
+        applyMethod: releaseMetadata.applyMethod,
+      });
+      const writers = [
+        "deployment/openclaw-enterprise-api",
+        "deployment/openclaw-enterprise-worker",
+      ];
+      await kubectl(
+        "-n",
+        system,
+        "annotate",
+        ...writers,
+        "--field-manager=other-operator",
+        "upgrade-observation=retained",
+      );
       const upgradeController = () =>
         measureUpgradeAvailability(
           externalRequest,
@@ -1642,28 +1701,17 @@ test(
           directory,
           () =>
             run(
-              "scripts/upgrade-production-images",
+              occCli,
               [
-                "--kubeconfig",
-                selection.kubeconfigPath,
-                "--context",
-                selection.kubernetesContext,
-                "--namespace",
-                system,
-                "--release",
-                release,
-                "--values",
-                valuesPath,
-                "--installation",
-                installationPath,
-                "--controller-image",
-                upgradeImages.controller,
-                "--source-revision",
-                sourceRevision,
+                "installation",
+                "upgrade",
+                "apply",
+                "--profile",
+                upgradeProfile,
                 "--evidence-dir",
                 controllerEvidence,
-                "--occ",
-                occCli,
+                "--auto-approve",
+                "--",
                 "--verify-agent",
                 agent.id,
                 "--verify-agent-namespace",
@@ -1692,15 +1740,40 @@ test(
       for (const component of ["api", "worker"]) {
         const deployment = `openclaw-enterprise-${component}`;
         await kubectl("-n", system, "rollout", "status", `deployment/${deployment}`);
-        const observed = await kubectl(
-          "-n",
-          system,
-          "get",
-          `deployment/${deployment}`,
-          "-o",
-          `jsonpath={.spec.template.spec.containers[?(@.name=='${component}')].image}`,
+        const observed = JSON.parse(
+          await kubectl(
+            "-n",
+            system,
+            "get",
+            `deployment/${deployment}`,
+            "--show-managed-fields",
+            "-o",
+            "json",
+          ),
         );
-        assert.equal(observed, upgradeImages.controller);
+        assert.equal(observed.spec.replicas, 1);
+        assert.equal(
+          observed.spec.template.spec.containers.find((container) => container.name === component)
+            .image,
+          upgradeImages.controller,
+        );
+        assert.equal(observed.metadata.annotations["upgrade-observation"], "retained");
+        assert.ok(
+          observed.metadata.managedFields.some(
+            (entry) =>
+              entry.manager === "other-operator" &&
+              entry.fieldsV1["f:metadata"]?.["f:annotations"]?.["f:upgrade-observation"],
+          ),
+        );
+        assert.ok(
+          observed.metadata.managedFields.some(
+            (entry) =>
+              entry.manager === "helm" &&
+              entry.operation === "Apply" &&
+              entry.fieldsV1["f:spec"]?.["f:replicas"],
+          ),
+          `Helm must own replicas after restoring ${deployment}`,
+        );
       }
       assertInstallationSecretRetained(
         await readInstallation(originalSecret.metadata.name),

@@ -178,10 +178,13 @@ if (writesConnection) {
   const secretDriver = createTestSecretDriver();
   controller.registerDriver(secretDriver);
   controller.selectDriver("secret", secretDriver.id);
-  const {
-    OAuthAccountTokens,
-  }: typeof import("../../apps/controller/src/backends/token-service/oauth-connection.ts") =
+  // This helper also runs against candidate images built before the token manager rename.
+  type TokenManager =
+    typeof import("../../apps/controller/src/backends/token-service/oauth-connection.ts").RenewableAccessTokens;
+  const backend: { RenewableAccessTokens?: TokenManager; OAuthAccountTokens?: TokenManager } =
     await import(`${controllerPath}/backends/token-service/oauth-connection.ts`);
+  const RenewableAccessTokens = backend.RenewableAccessTokens ?? backend.OAuthAccountTokens;
+  assert.ok(RenewableAccessTokens);
   // The selected candidate image can predate the move into the occ directory.
   const driver = `${controllerPath}/drivers/token-service/occ/driver.ts`;
   const {
@@ -198,7 +201,7 @@ if (writesConnection) {
     instanceId,
     state,
     undefined,
-    new OAuthAccountTokens(
+    new RenewableAccessTokens(
       state,
       secretDriver,
       controller.resolveConnectionClient.bind(controller),
@@ -316,6 +319,24 @@ try {
         }),
       );
     } else if (input.op === "connection") {
+      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
+        await import(`${contractsPackage}/src/api/routes.ts`);
+      // Use the selected image's contract, including releases before OAuth metadata was nested.
+      const createTemplate = occApiRoutes.find((r) => r.operationId === "createConnectionTemplate");
+      assert.ok(createTemplate);
+      const manual = createTemplate.schema.body.anyOf.find(
+        (c) =>
+          "oauthMetadata" in c.properties &&
+          "authorizationUrl" in c.properties.oauthMetadata.properties,
+      );
+      const nested =
+        manual && "oauthMetadata" in manual.properties && manual.properties.oauthMetadata;
+      const fields = {
+        issuer,
+        authorizationUrl: issuer + "/authorize",
+        tokenUrl,
+        scopes: ["read"],
+      };
       const template = await app.inject({
         method: "POST",
         url: "/connection-templates",
@@ -323,20 +344,23 @@ try {
         payload: {
           namespaceId: input.namespaceId,
           displayName: "Compatibility",
-          mode: "manual",
-          issuer,
-          authorizationUrl: issuer + "/authorize",
-          tokenUrl,
+          ...(nested
+            ? {
+                mode: "oauth",
+                oauthMetadata: {
+                  setup: "manual",
+                  ...fields,
+                  ...("grantType" in nested.properties && { grantType: "authorization_code" }),
+                },
+              }
+            : { mode: "manual", ...fields }),
           destinations: [{ host: "api.example.test", port: 443, path: "/" }],
-          scopes: ["read"],
         },
       });
       assert.equal(template.statusCode, 201, "Create connection template");
       const data = template.json<{ data: ConnectionTemplate }>().data;
       // Read the candidate's client schema before registering. Some releases verify
       // the endpoint through issuer metadata and reject the newer URL list.
-      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
-        await import(`${contractsPackage}/src/api/routes.ts`);
       const route = occApiRoutes.find((r) => r.operationId === "createCredentialClient");
       assert.ok(route);
       const client = route.schema.body.anyOf.find((c) => c.properties.kind.const === "oauth2");

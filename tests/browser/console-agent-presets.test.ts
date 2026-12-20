@@ -1278,7 +1278,7 @@ for (const [kind, fixedPreset] of [
         namespaceId: namespace.id,
         displayName: "Reports API",
         mode: "static",
-        destinations: [{ method: "POST", host: "reports.example.com", port: 443, path: "/mcp" }],
+        destinations: [{ methods: ["POST"], host: "reports.example.com", port: 443, path: "/mcp" }],
       },
     });
     assert.equal(template.status, 201);
@@ -1481,7 +1481,7 @@ test("Create Agent clears approvers when the selected Harness has no plugin cata
   const people = page.getByRole("combobox", { name: "Default plugin approvers people" });
   await people.fill("UOTHER123");
   await people.press("Enter");
-  await page.locator('.slack-directory-chip[data-value="UOTHER123"]').waitFor();
+  await page.locator('.channel-directory-chip[data-value="UOTHER123"]').waitFor();
   await openCreateTab(page, "basics");
   await harness.selectOption("openclaw");
   await approvers.waitFor({ state: "hidden" });
@@ -3710,7 +3710,7 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
       namespaceId: namespace.id,
       displayName: "Slack account",
       mode: "static",
-      destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      destinations: [{ methods: ["POST"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
     },
   });
   assert.equal(template.status, 201);
@@ -3856,7 +3856,9 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
       namespaceId: namespace.id,
       displayName: "Model requests",
       mode: "static",
-      destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
+      destinations: [
+        { methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" },
+      ],
     },
   });
   assert.equal(template.status, 201);
