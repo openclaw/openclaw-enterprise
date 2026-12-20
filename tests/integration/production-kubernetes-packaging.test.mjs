@@ -2,6 +2,7 @@ import {
   apiAuditSettings,
   chartRuntimeAudit,
 } from "../../apps/controller/src/composition/control-plane-audit.ts";
+import { readGoogleIdentity } from "../../apps/controller/src/composition/token-service.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -82,6 +83,43 @@ import {
 } from "./production-kubernetes-secret-cases.ts";
 
 const execute = promisify(execFile);
+
+test("Only the API Pod receives Google workload identity for a configured provider", async () => {
+  const provider =
+    "projects/123456/locations/global/workloadIdentityPools/production/providers/kubernetes";
+  const rendered = await resources(
+    (await renderProductionChart({ "googleWorkloadIdentity.provider": provider })).stdout,
+  );
+  for (const component of ["api", "worker"]) {
+    const deployment = rendered.find(
+      (item) =>
+        item.kind === "Deployment" && item.metadata.name === "openclaw-enterprise-" + component,
+    );
+    assert.ok(deployment);
+    const pod = deployment.spec.template.spec;
+    const volume = pod.volumes.find((item) => item.name === "google-workload-identity");
+    if (component === "worker") {
+      assert.equal(volume, undefined);
+      assert.doesNotMatch(JSON.stringify(pod), /OCC_GOOGLE_|GOOGLE_APPLICATION_CREDENTIALS/);
+      continue;
+    }
+    assert.equal(volume.projected.sources.length, 1);
+    const jwt = volume.projected.sources[0].serviceAccountToken;
+    assert.equal(jwt.audience, "https://iam.googleapis.com/" + provider);
+    const api = pod.containers.find((item) => item.name === "api");
+    const mount = api.volumeMounts.find((item) => item.name === volume.name);
+    assert.ok(mount.readOnly);
+    const setting = api.env.find((item) => item.name === "OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER");
+    assert.deepEqual(await withEnvironment({ [setting.name]: setting.value }, readGoogleIdentity), {
+      provider,
+      file: mount.mountPath + "/" + jwt.path,
+    });
+  }
+  assert.doesNotMatch(
+    (await renderProductionChart()).stdout,
+    /OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER|google-workload-identity/,
+  );
+});
 
 test("Vault login identity mounts only in API and Worker containers", async () => {
   const manifests = await resources(
@@ -2420,6 +2458,22 @@ test(
     assert.equal(new Set(gateway.spec.listeners.map(({ port }) => port)).size, 64);
     const service = findResource(objects, "Service", "openclaw-channel-egress");
     assert.ok(service.spec.ports.every(({ port, targetPort }) => port === targetPort));
+    // The API's shared listener can reach OAuth and Graph, but has no bot
+    // connector or storage grant. Those targets belong to installed Agent bindings.
+    const occPatch = findResource(objects, "EnvoyPatchPolicy", "openclaw-channel-egress-base");
+    const listener = occPatch.spec.jsonPatches.find(({ name }) => name.endsWith("/occ"));
+    const [rbac] = listener.operation.value.filters[0].typed_config.http_filters;
+    const [permission] = rbac.typed_config.rules.policies.destinations.permissions;
+    const authorities = permission.and_rules.rules[0].or_rules.rules.map(
+      (rule) => rule.and_rules.rules[1].header.string_match.safe_regex.regex,
+    );
+    assert.deepEqual(
+      authorities.filter((regex) => /microsoft|botframework|trafficmanager|sharepoint/.test(regex)),
+      [
+        String.raw`(?i:login\.microsoftonline\.com):(?:443)`,
+        String.raw`(?i:graph\.microsoft\.com):(?:443)`,
+      ],
+    );
     const fleet = findResource(objects, "NetworkPolicy", "openclaw-channel-egress-fleet");
     assert.deepEqual(
       fleet.spec.ingress.map(({ ports }) => ports[0].port).sort((a, b) => a - b),

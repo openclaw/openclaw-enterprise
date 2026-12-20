@@ -22,6 +22,7 @@ const scenarioPresets = {
   "git-write": ["Codex"],
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
+  teams: ["Codex"],
   "gateway-startup-credentials": ["Codex"],
   "vault-gateway-startup-credentials": ["Codex"],
 };
@@ -29,6 +30,8 @@ const scenarioPresets = {
 // Include explicit targets without adding them to the default selection.
 export const qaSelectors = [
   ...Object.keys(scenarioPresets),
+  "platform-driver",
+  "platform-driver-openshell",
   "openshift-restricted-v2",
   "scim-staging",
 ];
@@ -38,6 +41,52 @@ export const qaSelectors = [
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
   const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  if (input === "platform-driver" || input === "platform-driver-openshell") {
+    assert.equal(installation, "kubernetes");
+    assert.equal(env.OCC_TEST_QA_PRESET, "Codex");
+    const managed = input === "platform-driver-openshell";
+    return {
+      platformDriver: true,
+      managed,
+      installations: [installation],
+      presets: ["Codex"],
+      scenarios: [input],
+      cells: [
+        {
+          cell: managed ? "kubernetes/Codex/OpenShell" : "kubernetes/Codex",
+          installation,
+          preset: "Codex",
+          scenarios: [input],
+          unselected: [],
+          notApplicable: [],
+        },
+      ],
+      exclusions: [],
+      scope: "partial:selected",
+      requiredEnv: [
+        "OCC_TEST_DATABASE_URL",
+        "OCC_TEST_KUBERNETES_KUBECONFIG",
+        "OCC_TEST_KUBERNETES_CONTEXT",
+        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+        "OCC_TEST_GATEWAY_CA_CERT_PATH",
+        "OCC_TEST_GATEWAY_CA_KEY_PATH",
+        "OPENAI_API_KEY",
+        "OCC_TEST_OPENAI_MODEL",
+        ...(managed
+          ? [
+              "OPENCLAW_ENTERPRISE_CI_STATE",
+              "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+              "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
+              "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+              "OCC_TEST_OPENSHELL_HELM",
+              "OCC_TEST_OPENSHELL_HELM_CHART",
+              "OCC_TEST_OPENSHELL_MODEL_BASE_URL",
+            ]
+          : ["OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE"]),
+      ],
+    };
+  }
   if (input === "openshift-restricted-v2") {
     assert.equal(installation, "openshift", "select the disposable OpenShift target explicitly");
     const preset = env.OCC_TEST_QA_PRESET;
@@ -187,7 +236,9 @@ export function selectQaMatrix(env = process.env) {
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
     (scenario !== "agent-audit" || installation === "compose") &&
-    (!["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(scenario) ||
+    (!["teams", "gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(
+      scenario,
+    ) ||
       installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(

@@ -296,7 +296,7 @@ const modelProviderSettings = {
   protocol: "openai-responses",
   models: [{ id: "research-model" }],
   defaultModelId: "research-model",
-  connectionTemplateId: inferenceConnectionTemplateId,
+  connectionTemplateIds: [inferenceConnectionTemplateId],
 };
 const modelProvider = {
   ...modelProviderSettings,
@@ -346,11 +346,15 @@ const oauthClient = {
   createdAt: time,
 };
 const connectionTemplateInput = {
-  mode: "manual",
-  issuer: oauthClient.issuer,
-  authorizationUrl: "https://accounts.example.com/authorize",
-  tokenUrl: "https://accounts.example.com/token",
-  scopes: ["profile.read"],
+  mode: "oauth",
+  oauthMetadata: {
+    grantType: "authorization_code",
+    setup: "manual",
+    issuer: oauthClient.issuer,
+    authorizationUrl: "https://accounts.example.com/authorize",
+    tokenUrl: "https://accounts.example.com/token",
+    scopes: ["profile.read"],
+  },
   destinations: [{ host: "api.example.com", port: 443, path: "/profile" }],
 };
 const createdConnectionTemplate = {
@@ -361,10 +365,14 @@ const createdConnectionTemplate = {
   current: {
     ...connectionTemplateInput,
     templateId: connectionTemplateId,
-    authorizationParameters: {},
-    configured: true,
-    useSharedCallback: false,
-    redirectUri: "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+    mode: "oauth",
+    oauthMetadata: {
+      ...connectionTemplateInput.oauthMetadata,
+      authorizationParameters: {},
+      configured: true,
+      useSharedCallback: false,
+      redirectUri: "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+    },
     version: 1,
     createdAt: time,
   },
@@ -379,8 +387,8 @@ const discovered = {
   resource: mcpServerUrl,
   issuers: [oauthClient.issuer],
   issuer: oauthClient.issuer,
-  authorizationUrl: connectionTemplateInput.authorizationUrl,
-  tokenUrl: connectionTemplateInput.tokenUrl,
+  authorizationUrl: connectionTemplateInput.oauthMetadata.authorizationUrl,
+  tokenUrl: connectionTemplateInput.oauthMetadata.tokenUrl,
   requestedScopes: ["profile.read"],
   resourceScopes: ["profile.read"],
   tokenEndpointAuthMethods: ["client_secret_basic"],
@@ -401,10 +409,10 @@ const oauthSource = {
     version: 2,
     oauthClientId,
     ownerPrincipalId: userId,
-    requestedScopes: connectionTemplateInput.scopes,
-    grantedScopes: connectionTemplateInput.scopes,
+    requestedScopes: connectionTemplateInput.oauthMetadata.scopes,
+    grantedScopes: connectionTemplateInput.oauthMetadata.scopes,
     issuer: oauthClient.issuer,
-    tokenUrl: connectionTemplateInput.tokenUrl,
+    tokenUrl: connectionTemplateInput.oauthMetadata.tokenUrl,
     clientId: oauthClient.clientId,
     destinations: connectionTemplateInput.destinations,
   },
@@ -455,6 +463,7 @@ export const parameterExamples = {
   key: "review-1",
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
+  expectedPlatformDrivers: '["reports"]',
   expectedGeneration: "1",
   development: "true",
   harnessOverrides: "{}",
@@ -492,7 +501,7 @@ export const parameterExamples = {
   limit: "20",
   cursor: "opaque-cursor-from-the-previous-response",
   code: "example-provider-code",
-  iss: connectionTemplateInput.issuer,
+  iss: connectionTemplateInput.oauthMetadata.issuer,
   state: "example-browser-bound-state",
   error: "access_denied",
   error_description: "The user declined sign-in.",
@@ -700,6 +709,14 @@ export const requestExamples = {
   confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+};
+
+const serviceKey = {
+  id: "key-docs-automation",
+  name: "Documentation automation",
+  namespaceId,
+  servicePrincipalId: principal.id,
+  expiresAt: "2026-10-02T12:00:00.000Z",
 };
 
 const idleCleanup = {
@@ -1333,14 +1350,8 @@ export const responseExamples = {
     methodId: "method-recovery-password",
     principalId: "principal-recovery-administrator",
   },
-  createServiceKey: {
-    id: "key-docs-automation",
-    name: "Documentation automation",
-    key: "example-key-not-valid-for-authentication",
-    namespaceId,
-    servicePrincipalId: principal.id,
-    expiresAt: "2026-10-02T12:00:00.000Z",
-  },
+  listServiceKeys: { available: true, keys: [serviceKey] },
+  createServiceKey: { ...serviceKey, key: "example-key-not-valid-for-authentication" },
   revokeServiceKey: { id: "key-docs-automation", revoked: true },
   startGoogleSignIn: {
     attemptId: "example".padEnd(43, "0"),

@@ -118,6 +118,7 @@ export function openShellEffectiveAgentRules(
   snapshot: Pick<SandboxPolicySnapshot, "additions" | "publicOnlyAdditions">,
   deployment?: DeploymentPolicy,
   allowed = allowsHost,
+  reserved?: ReadonlySet<string>,
 ) {
   validateSandboxNetworkGrants(snapshot.additions);
   const scoped = effectiveSandboxAdditions(snapshot, deployment);
@@ -155,24 +156,12 @@ export function openShellEffectiveAgentRules(
     if (!ports.length) {
       continue;
     }
-    const name = grant.narrowed
-      ? `${OPEN_SHELL_EXTRA_RULE_PREFIX}${sha256Hex(original, 12)}${suffix}`
-      : original;
-    entries.push([
-      name,
-      {
-        name,
-        binaries: [{ path: grant.binary }],
-        endpoints: [
-          {
-            host: grant.host,
-            ports,
-            tls: "NETWORK_TLS_MODE_SKIP",
-            enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-          },
-        ],
-      },
-    ] as const);
+    // A live edit can reuse a grant ID that still names a deployed HTTP rule.
+    const name =
+      grant.narrowed || reserved?.has(original)
+        ? `${OPEN_SHELL_EXTRA_RULE_PREFIX}${sha256Hex(original, 12)}${suffix}`
+        : original;
+    entries.push([name, agentNetworkRule(name, grant.binary, grant.host, ports)] as const);
   }
   const rules = Object.fromEntries(entries);
   if (Object.keys(rules).length !== entries.length) {
@@ -219,6 +208,38 @@ export function requireDistinctOpenShellDestinations(
       ]);
     }
   }
+}
+
+function agentNetworkRule(name: string, binary: string, host: string, ports: number[]) {
+  return {
+    name,
+    binaries: [{ path: binary }],
+    endpoints: [
+      {
+        host,
+        ports,
+        tls: "NETWORK_TLS_MODE_SKIP",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+      },
+    ],
+  };
+}
+
+/** Only ordinary executable/host/port rules can change outside a deployment. */
+export function isAgentNetworkRule(name: string, value: unknown): boolean {
+  if (!name.startsWith(AGENT_POLICY_PREFIX) && !name.startsWith(OPEN_SHELL_EXTRA_RULE_PREFIX)) {
+    return false;
+  }
+  const rule = asRecord(value);
+  const binary = Array.isArray(rule?.binaries) && asRecord(rule.binaries[0])?.path;
+  const endpoint = Array.isArray(rule?.endpoints) ? asRecord(rule.endpoints[0]) : undefined;
+  return (
+    typeof binary === "string" &&
+    typeof endpoint?.host === "string" &&
+    Array.isArray(endpoint.ports) &&
+    endpoint.ports.length > 0 &&
+    sameOpenShellPolicy(value, agentNetworkRule(name, binary, endpoint.host, endpoint.ports))
+  );
 }
 
 /** Ignore protobuf default values; preserve every non-default field and array element. */

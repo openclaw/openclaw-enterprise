@@ -40,7 +40,10 @@ import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import {
   previewChannelProxyCredential,
   previewModelSources,
+  previewResearchAccount,
   previewTemplateSource,
+  previewVertexAccount,
+  previewWorkloadIdentity,
 } from "./credential-sources.mts";
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
@@ -57,6 +60,7 @@ type CreateAgentScenario = {
   initialCredentialSources?: readonly CredentialSourceResponse["data"][];
   deviceAuthorization?: true;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  savedModelProviders?: boolean;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   namespaceStatus?: NamespaceStatus;
   namespaceRechecks?: readonly (NamespaceStatus | "missing" | number)[];
@@ -392,6 +396,13 @@ const researchCredential = {
   name: "Research inference key",
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
 };
+const limitedId = "cs_00000000-0000-4000-8000-000000000026";
+const limitedCredential = {
+  ...researchCredential,
+  name: "Research key · 32B only",
+  id: limitedId,
+  ref: { ...researchCredential.ref, id: limitedId },
+};
 const providerForm = {
   group: "Pages/Create Agent",
   path: create,
@@ -399,10 +410,35 @@ const providerForm = {
   nativeWorkerSupport: "custom-image",
   openclawExecutionModes: ["dedicated"],
   oauthCatalog: "model-providers",
-  initialCredentialSources: [researchCredential, ...previewModelSources],
+  initialCredentialSources: [researchCredential, limitedCredential, ...previewModelSources],
   actions: [...form, { selector: "#agent-name", value: "Research assistant" }],
   gap: "Simulated provider and credential metadata. The preview cannot verify key access or deployment.",
 } as const;
+
+const providerWithKey = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: researchProvider },
+    { selector: "#agent-model-credential", value: researchCredential.id },
+  ],
+} as const;
+const vertexProviderForm = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
+  ],
+} as const;
+const oauthProviderForm = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000027" },
+  ],
+  gap: "Simulated model discovery. Stop before sign-in. The preview cannot complete consent or deploy an Agent.",
+} as const;
+const modelLookup = { method: "POST", suffix: "/agents/models" } as const;
 
 export const createAgentFormScenarios = {
   addModelProviderOnCreate: {
@@ -419,10 +455,11 @@ export const createAgentFormScenarios = {
     description:
       "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
     steps: [
+      "Open Add model provider → Presets. Choose Google Vertex AI and apply the preset for demo-project. Create a matching template and add a second model. Save and check that the draft selects Google Vertex AI and Dedicated OpenClaw. Select both models. Reload.",
       "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
       "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
-      "Add a model ID, context window, maximum output tokens and all four costs. Save the provider.",
-      "Check that the provider is selected and Dedicated OpenClaw is the Harness. Choose a matching key and check the model you added.",
+      "Keep All discovered models. Check the GET /v1/models preview and save the provider.",
+      "Check that the provider is selected and Dedicated OpenClaw is the Harness. Choose Team inference key and check a discovered model.",
     ],
   },
   addModelProviderTemplatesUnavailable: {
@@ -438,28 +475,110 @@ export const createAgentFormScenarios = {
     ],
   },
   createSavedProvider: {
-    ...providerForm,
+    ...providerWithKey,
     name: "Saved provider with a Namespace key",
     description:
-      "Choose between two saved providers on HTTPS port 8443. Each uses a different API format and Connection Template.",
-    actions: [
-      ...providerForm.actions,
-      { selector: "#model-provider", value: researchProvider },
-      { selector: "#agent-model-credential", value: researchCredential.id },
-    ],
+      "Research inference lists all models available to the selected credential. Team gateway offers a curated subset.",
     steps: [
-      "For Research inference, switch from Codex to OpenClaw. Check another model, set it as the default and inspect both IDs in Configuration. Return to Basics.",
-      "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
+      "Switch to the 32B-only credential. Check that only Qwen3 32B is listed and the unavailable provider default is not selected.",
+      "Select that model, restore the Research inference key and check that the selection stays. Switch to OpenClaw and choose another default.",
+      "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
     ],
   },
-  createMultipleModels: {
+  createWorkloadIdentityEnrollment: {
+    ...vertexProviderForm,
+    name: "Register a Google service account",
+    description:
+      "An Installation administrator can add a Google service account without leaving the Agent draft.",
+    steps: [
+      "In Model credential, choose Add new credential… and Vertex AI · Google workload identity.",
+      "Try denied@example.iam.gserviceaccount.com. Select Create Source and check that the dialog lets you correct the account without reloading.",
+      "Enter vertex@example.iam.gserviceaccount.com and select Create Source. Confirm the new selection and choose Gemini Flash.",
+    ],
+    gap: "Simulated Source registration. This preview does not call Google or deploy an Agent.",
+  },
+  createWorkloadIdentityProvider: {
+    ...vertexProviderForm,
+    name: "Vertex AI with Google workload identity",
+    observabilityDenied: true,
+    initialCredentialSources: [
+      previewWorkloadIdentity,
+      previewVertexAccount,
+      ...providerForm.initialCredentialSources,
+    ],
+    description:
+      "A Namespace member can use a registered service account or an OAuth account for Vertex AI.",
+    steps: [
+      "Switch from Vertex account to Research Vertex in Model credential. Choose Gemini Flash.",
+      "Add new credential offers OAuth, not service account registration. Cancel and check that Research Vertex stays selected.",
+    ],
+  },
+  createOAuthModelProvider: {
+    ...oauthProviderForm,
+    name: "Saved provider with a key and an account",
+    initialCredentialSources: [previewResearchAccount, ...providerForm.initialCredentialSources],
+    description: "Select a key or an OAuth account for the same provider.",
+    steps: [
+      "Choose Research key · 32B only. Switch to Research account in the same picker. Three models replace one.",
+      "Choose Add new credential… and Research sign-in. Select Research client. Cancel before sign-in.",
+      "Switch to Research inference. Check that the picker now offers only keys.",
+    ],
+  },
+  createOAuthModelProviderDenied: {
+    ...oauthProviderForm,
+    name: "Connect model account denied",
+    description:
+      "No compatible account is available and the operator cannot create a Credential Source.",
+    actions: [...oauthProviderForm.actions, { selector: "#agent-model-credential", value: "new" }],
+    rules: [{ suffix: "/connection-templates", status: 403, code: "FORBIDDEN" }],
+  },
+  createPresetOnlyProxy: {
     ...providerForm,
+    name: "Proxy without saved model providers",
+    savedModelProviders: false,
+    nativeWorkerSupport: false,
+    openclawExecutionModes: [],
+    description:
+      "The catalog includes Research shared, but this proxy supports only the built-in OpenAI preset.",
+    steps: [
+      "Check that Provider offers no saved providers and Add model provider is hidden.",
+      "Choose Research model under Model credential. Check that Codex uses an OpenAI API key.",
+    ],
+  },
+  createModelDiscoveryLoading: {
+    ...providerWithKey,
+    name: "Loading models for a credential",
+    description: "Switch to the other key to replace an unfinished inventory request.",
+    steps: [
+      "In Configuration JSON, set plugins.allow to a string. Switch credentials on Basics. Verify the draft stays intact.",
+      "Undo the edit and select Retry model discovery. Check that the list matches the selected key.",
+    ],
+    rules: [{ ...modelLookup, hold: true, once: true }],
+  },
+  createModelDiscoveryDenied: {
+    ...providerWithKey,
+    name: "Credential use denied",
+    description: "A permission denial does not enable manual entry. Switch credentials or retry.",
+    rules: [{ ...modelLookup, status: 403, code: "FORBIDDEN", once: true }],
+  },
+  createModelDiscoveryEmpty: {
+    ...providerWithKey,
+    name: "No matching models",
+    description: "A successful empty result does not expose a model. Choose another key.",
+    rules: [{ ...modelLookup, data: [], once: true }],
+  },
+  createModelDiscoveryUnavailable: {
+    ...providerWithKey,
+    name: "Model discovery unavailable",
+    description: "Enter a model ID manually. Retry to load this credential’s catalog.",
+    rules: [{ ...modelLookup, status: 503, code: "MODEL_DISCOVERY_UNAVAILABLE", once: true }],
+  },
+  createMultipleModels: {
+    ...providerWithKey,
     name: "Two models with a new default",
     description: "The Agent can select either model. New sessions start with qwen3-coder.",
     actions: [
-      ...providerForm.actions,
-      { selector: "#model-provider", value: researchProvider },
-      { selector: "#agent-model-credential", value: researchCredential.id },
+      ...providerWithKey.actions,
       { selector: 'input[aria-label="Use qwen3-coder"]', click: true },
       { selector: 'input[aria-label="Default qwen3-coder"]', click: true },
     ],

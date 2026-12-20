@@ -144,15 +144,23 @@ const reviewedImports: ReviewedModules = {
     // Compare the complete resolved binding before proposing standing scope; no I/O.
     "node:util": ["isDeepStrictEqual"],
   },
+  // Only this adapter can use the Google SDK. The API Pod supplies its identity;
+  // the Credential Source pins the impersonation target.
+  "backends/token-service/google-workload-identity.ts": {
+    "google-auth-library": ["Compute", "gcpMetadata", "IdentityPoolClient", "Impersonated"],
+    "@openclaw-enterprise/occ": ["DependencyUnavailableError", "ResourceStateConflictError"],
+    "@openclaw-enterprise/utils": ["raceAbortSignal"],
+  },
   // Source consent pins the client and endpoint; private custody retains the grant.
   // Only the refresh adapter can POST that grant. TokenService has no general HTTP capability.
   "backends/token-service/oauth-connection.ts": {
     "node:crypto": ["randomUUID"],
     "node:timers/promises": ["setTimeout"],
-    "@openclaw-enterprise/contracts": ["isOAuthScopeToken"],
+    "@openclaw-enterprise/contracts": ["isOAuthScopeToken", "usesSharedTokenLifecycle"],
     "@openclaw-enterprise/occ": [
       "BrowserAuthorizationError",
       "CredentialDeliveryFailedError",
+      "CredentialIssuanceFailedError",
       "ResourceStateConflictError",
       "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",

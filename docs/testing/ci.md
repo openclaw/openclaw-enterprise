@@ -92,8 +92,8 @@ workflows have their own triggers.
   records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
-- End2End runs [one bootstrap](#run-a-bootstrap-check) or [First Agent by API](#run-first-agent-by-api)
-  on an approved manual request. Only First Agent by API accepts a reviewed PR label.
+- End2End runs [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
+  on an approved manual request. Only the First Agent journeys accept reviewed PR labels.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
@@ -126,15 +126,24 @@ Missing proof or failed cleanup fails this check. It cannot block a merge
 or qualify a release. Both [direct calls](../../scripts/ci/direct-test-callers.json)
 have empty run tags. The existing quickstart still checks onboarding, Linear and recall.
 
-### Run First Agent by API
+<a id="run-first-agent-by-api" class="anchor-alias"></a>
+
+### Run First Agent
+
+Choose one path. Each path uses the same service checks and cleanup.
+
+| Scenario              | PR label                  | Actions under test                                                                                                                           |
+| --------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `first-agent/api`     | `e2e-first-agent-api`     | Create, configure and deploy the Agent with OCC HTTP requests. Use Gateway chat.                                                             |
+| `first-agent/console` | `e2e-first-agent-console` | Create the Agent in Console. Save Slack, GitHub and Linear settings, reopen each view and deploy. Use **Open Agent UI** for chat and recall. |
 
 Choose one way to run [End2End](../../.github/workflows/end2end.yml).
 
-- **Protected main** — Select `first-agent/api` and `local-k3d`. [Approve your dispatch](ci/configuration.md#environments).
-- **Pull request** — A member of `@openclaw/maintainers-oce` can request this
-  one scenario on a ready PR from this repository. [Verify both parents](ci/configuration.md#verify-pr-source-before-labeling).
+- **Protected main** — Select the scenario and `local-k3d`. [Approve your dispatch](ci/configuration.md#environments).
+- **Pull request** — A member of `@openclaw/maintainers-oce` can request one
+  scenario on a ready PR from this repository. [Verify both parents](ci/configuration.md#verify-pr-source-before-labeling).
   Review the workflow and all code that will run with the test accounts.
-  Apply `e2e-first-agent-api`. Check the head and merge commits in the run summary.
+  Apply the matching label. Check the scenario, head and merge commits in the run summary.
   The same member must approve `integration-end2end-pr` in **Review deployments**.
   Reject an unexpected workflow, commit or requester. The merge commit supplies
   the workflow, setup and test code. GitHub enforces the team review.
@@ -193,6 +202,13 @@ label. Both need matching tool evidence. The original chat must recall
 the preference after redeployment.
 
 Check the summary for the commit, attempt, cleanup and ID fingerprints.
+The Console result also identifies the saved views that the browser checked.
+If the browser loses a deployment response and shows **Outcome unknown**,
+the test checks for exactly one new version of the same Agent. It opens
+that version in the Console and verifies the deployment. It never submits
+the request again. An HTTP refusal or a missing version fails the test.
+The runner keeps account setup and service checks separate from browser actions.
+It does not upload page content, screenshots or chat history.
 If the runner stops the journey, the cleanup step checks for the cluster
 and removes messages that match the recorded sender, bot and test marker.
 On failure, check the last stage. Use the reported source line or OCC
@@ -427,6 +443,56 @@ enrollment, linked sign-in, a paused automation, chat and recovery. They share
 users and a live Agent. Select `automation/manage-schedule` to credit the
 automation alone. All five children must still finish. For diagnosis, use
 `--file tests/integration/oidc-agent-chat-k3d-real.test.ts`.
+
+### Platform Driver
+
+Run both [Platform Driver](../reference/drivers/platform.md) cases on disposable
+[Kubernetes infrastructure](kubernetes.md#kubernetes-model-turns-and-secrets).
+Prepare the Gateway routing lane with Codex seccomp support, a fresh migrated
+database and an authorized model. Use its environment for the native case.
+
+```sh
+OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_INSTALLATION=kubernetes \
+OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
+node --test tests/integration/qa-matrix-real.test.mjs
+```
+
+Repeat with `OCC_TEST_QA_SCENARIOS=platform-driver-openshell` in the prepared
+[OpenShell lane](openshell.md). Use a separate database. Both cases must pass
+without skips and complete teardown. The [QA planner](#select-qa-advisory-by-feature)
+selects both with `--paths drivers/platform`. On a single k3s server,
+leave `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` unset to discover
+the API server's Pod proxy source on `cni0`. The grant covers only that
+IPv4 address. An explicit setting takes precedence.
+
+#### Check the results
+
+Both cases use real model turns. Check that the Gateway reads a fresh
+service receipt and cannot write the shared output. The dedicated Harness
+must receive no Platform files. The broker checks projected identity with
+Kubernetes TokenReview. Broker data is synthetic. Qualify Kerberos separately.
+Check stored deployment audit events in both cases. Guarded receipt replay
+must produce no second success event.
+
+The native case also verifies rotation, expiry, probes, denied routes and
+revision cleanup. It disables a disposable human account through the account
+API. It uses local passwords and does not contact an external identity provider.
+
+- During a Worker outage longer than 150 seconds, remove only the deployer's
+  `deploy` grant. A new deployment must fail. The serving Gateway must
+  answer a model turn after a sidecar restart.
+- On recovery, verify refusal of the queued detach and a successful
+  maintenance pass on the same revision. Check the Gateway Pod UID,
+  container ID and another model turn. Disable the account separately
+  while a replacement waits. Check refusal and continued service again.
+- Revoke a required Source grant on a different Agent. Verify that only
+  that revision drains. Withdraw a startup Source on its successor. Verify
+  that Stop retires the credential.
+- Remove a registration and hold a revision ConfigMap with a finalizer.
+  Release it and verify retry removes the copy and grant. Check failed and
+  stale candidate cleanup, successor survival and detach. Preserve operator
+  inputs. Check selection and cleanup IDs, redaction and a single cleanup
+  event after repeated retirement.
 
 ### Measure QA Advisory time
 

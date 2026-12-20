@@ -243,12 +243,16 @@ test("Credentials imports custom MCP servers and checks their issuer during disc
     await editor.getByLabel("Template JSON").fill(
       JSON.stringify({
         displayName: "Reports",
-        mode: "mcp_discovery",
-        issuer,
-        mcpServers: [
-          { serverUrl: reports, scopes: ["read"] },
-          { serverUrl: files, scopes: ["read", "upload"] },
-        ],
+        mode: "oauth",
+        oauthMetadata: {
+          grantType: "authorization_code",
+          setup: "mcp_discovery",
+          issuer,
+          mcpServers: [
+            { serverUrl: reports, scopes: ["read"] },
+            { serverUrl: files, scopes: ["read", "upload"] },
+          ],
+        },
       }),
     );
     await editor.getByRole("button", { name: "Use JSON" }).click();
@@ -270,7 +274,7 @@ test("Credentials imports custom MCP servers and checks their issuer during disc
   await editor.getByRole("checkbox", { name: "upload", exact: true }).uncheck();
   const result = await save();
   assert.equal(result.status(), 201);
-  const version = record(responseData(await result.json()).current);
+  const version = record(record(responseData(await result.json()).current).oauthMetadata);
   assert.deepEqual(version.mcpServers, [
     { serverUrl: reports, resource, scopes: ["read"], requestedScopes: [] },
     { serverUrl: files, resource: files, scopes: ["read"], requestedScopes: [] },
@@ -296,7 +300,8 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
     "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json",
   );
   const example = record(JSON.parse(await readFile(file, "utf8")));
-  const servers = example.mcpServers;
+  const oauthMetadata = record(example.oauthMetadata);
+  const servers = oauthMetadata.mcpServers;
   assert.ok(Array.isArray(servers));
   const json = editor.getByLabel("Template JSON");
   const use = editor.getByRole("button", { name: "Use JSON" });
@@ -311,7 +316,7 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
     { tokenUrl: "https://other.example.com/token" },
     { authorizationParameters: { client_secret: "private" } },
   ]) {
-    await json.fill(JSON.stringify({ ...example, ...change }));
+    await json.fill(JSON.stringify({ ...example, oauthMetadata: { ...oauthMetadata, ...change } }));
     await use.click();
     assert.ok(await json.isVisible(), JSON.stringify(change));
     assert.equal(await json.getAttribute("aria-invalid"), "true");
@@ -337,9 +342,9 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   const persisted = responseData(
     await fixture.request("GET", "/connection-templates/" + template.id),
   );
-  const version = record(persisted.current);
+  const version = record(record(persisted.current).oauthMetadata);
   assert.equal(version.issuer, issuer);
-  assert.deepEqual(version.authorizationParameters, example.authorizationParameters);
+  assert.deepEqual(version.authorizationParameters, oauthMetadata.authorizationParameters);
   assert.equal(record(version.mcp).serverUrl, drive);
   const events = { serverUrl: calendar, scopes: [scope + "calendar.events"] };
   const selected = [{ serverUrl: drive, scopes: [scope + "drive.readonly"] }, events];
@@ -355,13 +360,15 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   scopes.get(calendar)!.push(extra);
   await openImport();
   const planning = [{ serverUrl: drive, scopes: [custom, scope + "drive"] }, events];
-  const authorizationParameters = { ...record(example.authorizationParameters), hd: "example.com" };
+  const authorizationParameters = {
+    ...record(oauthMetadata.authorizationParameters),
+    hd: "example.com",
+  };
   await json.fill(
     JSON.stringify({
       ...example,
       displayName: "Planning",
-      mcpServers: planning,
-      authorizationParameters,
+      oauthMetadata: { ...oauthMetadata, mcpServers: planning, authorizationParameters },
     }),
   );
   await use.click();
@@ -397,7 +404,7 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   await row.getByRole("checkbox", { name: extra, exact: true, checked: true }).waitFor();
   const update = responseTo(page, "PATCH", fixture.origin + "/connection-templates/" + id);
   await edit.getByRole("button", { name: "Save new version" }).click();
-  const changed = record(responseData(await (await update).json()).current);
+  const changed = record(record(responseData(await (await update).json()).current).oauthMetadata);
   assert.deepEqual(changed.mcpServers, [
     { serverUrl: drive, resource: drive, scopes: [custom, scope + "drive"], requestedScopes: [] },
     {
@@ -423,7 +430,7 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   await edit.getByRole("checkbox", { name: scope + "gmail.modify", exact: true }).check();
   const expand = responseTo(page, "PATCH", path);
   await edit.getByRole("button", { name: "Save new version" }).click();
-  const expanded = record(responseData(await (await expand).json()).current);
+  const expanded = record(record(responseData(await (await expand).json()).current).oauthMetadata);
   // A custom sign-in parameter must survive narrowing to one server and expanding again.
   assert.deepEqual(expanded.authorizationParameters, authorizationParameters);
   // The save request discovers all selected servers. There is no interactive preview here.
@@ -440,10 +447,14 @@ test("expanding an unlimited MCP template requires an explicit scope per server"
     body: {
       displayName: "Unlimited mail",
       namespaceId: namespace.id,
-      mode: "mcp_discovery",
-      serverUrl: gmail,
-      issuer,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        serverUrl: gmail,
+        issuer,
+        scopes: [],
+      },
     },
   });
   assert.equal(template.status, 201);
@@ -462,20 +473,25 @@ test("expanding an unlimited MCP template requires an explicit scope per server"
   const path = "/connection-templates/" + entity(template.data).id;
   const update = responseTo(page, "PATCH", fixture.origin + path);
   await save.click();
-  const current = record(responseData(await (await update).json()).current);
+  const current = record(record(responseData(await (await update).json()).current).oauthMetadata);
   assert.deepEqual(current.scopes, [scope + "gmail.messages.readonly", scope + "drive.readonly"]);
   assert.deepEqual(current.authorizationParameters, {});
 });
 
 test("a stale single-server edit cannot restore scopes another administrator removed", async (t) => {
   const { fixture, namespace, gmail, issuer, scope, scopes } = await googleWorkspaceFixture(t);
-  const provider = { mode: "mcp_discovery", issuer, serverUrl: gmail };
+  const provider = {
+    grantType: "authorization_code",
+    setup: "mcp_discovery",
+    issuer,
+    serverUrl: gmail,
+  };
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
-      ...provider,
       displayName: "Mail",
       namespaceId: namespace.id,
-      scopes: scopes.get(gmail),
+      mode: "oauth",
+      oauthMetadata: { ...provider, scopes: scopes.get(gmail) },
     },
   });
   assert.equal(template.status, 201);
@@ -490,7 +506,7 @@ test("a stale single-server edit cannot restore scopes another administrator rem
   // The Console still has the original permission list when the second edit commits.
   const reduced = [scope + "gmail.messages.readonly"];
   const other = await fixture.request("PATCH", path, {
-    body: { ...provider, expectedVersion: 1, scopes: reduced },
+    body: { expectedVersion: 1, mode: "oauth", oauthMetadata: { ...provider, scopes: reduced } },
   });
   assert.equal(other.status, 200);
   await editor.getByLabel("Template name").fill("My mail");
@@ -498,7 +514,7 @@ test("a stale single-server edit cannot restore scopes another administrator rem
   await editor.getByRole("button", { name: "Save new version" }).click();
   assert.equal((await update).status(), 409);
   const persisted = responseData(await fixture.request("GET", path));
-  assert.deepEqual(record(persisted.current).scopes, reduced);
+  assert.deepEqual(record(record(persisted.current).oauthMetadata).scopes, reduced);
 });
 
 async function registerWorkspaceClient(fixture: Fixture, namespaceId: string, issuer: string) {
@@ -529,14 +545,18 @@ async function workspaceConsentFixture(t: TestContext, { overlapping = true } = 
   }
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
-      mode: "mcp_discovery",
       namespaceId: namespace.id,
       displayName: "Mail and events",
-      issuer,
-      mcpServers: [gmail, calendar].map((serverUrl) => ({
-        serverUrl,
-        scopes: scopes.get(serverUrl),
-      })),
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        issuer,
+        mcpServers: [gmail, calendar].map((serverUrl) => ({
+          serverUrl,
+          scopes: scopes.get(serverUrl),
+        })),
+      },
     },
   });
   assert.equal(template.status, 201);
@@ -574,13 +594,17 @@ test("Credentials cannot authorize a new recipient added to a shared scope after
   scopes.set(drive, [shared]);
   const changed = await fixture.request("PATCH", "/connection-templates/" + templateId, {
     body: {
-      mode: "mcp_discovery",
-      issuer,
       expectedVersion: 1,
-      mcpServers: [gmail, calendar, drive].map((serverUrl) => ({
-        serverUrl,
-        scopes: scopes.get(serverUrl),
-      })),
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        issuer,
+        mcpServers: [gmail, calendar, drive].map((serverUrl) => ({
+          serverUrl,
+          scopes: scopes.get(serverUrl),
+        })),
+      },
     },
   });
   assert.equal(changed.status, 200);
@@ -1450,8 +1474,8 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
       displayName: "Reports API",
       mode: "static",
       destinations: [
-        { method: "POST", host: "reports.example.com", port: 443, path: "/mcp" },
-        { method: "POST", host: "secondary.example.com", port: 443, path: "/mcp" },
+        { methods: ["POST"], host: "reports.example.com", port: 443, path: "/mcp" },
+        { methods: ["POST"], host: "secondary.example.com", port: 443, path: "/mcp" },
       ],
     },
   });
@@ -1511,12 +1535,16 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
             id: host,
             displayName: host,
             current: {
-              mode: "mcp_discovery",
-              issuer: "https://login.example.com/",
-              configured: true,
-              useSharedCallback: true,
-              redirectUri: fixture.origin + "/oauth/callback",
-              mcp: { serverUrl: `https://${host}.example.com/mcp` },
+              mode: "oauth",
+              oauthMetadata: {
+                grantType: "authorization_code",
+                setup: "mcp_discovery",
+                issuer: "https://login.example.com/",
+                configured: true,
+                useSharedCallback: true,
+                redirectUri: fixture.origin + "/oauth/callback",
+                mcp: { serverUrl: `https://${host}.example.com/mcp` },
+              },
             },
           })),
         },
@@ -1537,6 +1565,20 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     await editor.getByLabel("MCP server URL").inputValue(),
     "https://reports.example.com/mcp",
   );
+  // Connecting an account needs OAuth. An existing service account is selected on the slot.
+  const authentication = editor.getByLabel("Authentication method");
+  assert.deepEqual(await authentication.locator("option").allTextContents(), ["OAuth"]);
+  await editor.getByRole("button", { name: "Import JSON" }).click();
+  await editor.getByLabel("Template JSON").fill(
+    JSON.stringify({
+      displayName: "Reports",
+      mode: "gcp-workload-identity",
+      destinations: [{ host: "reports.example.com", port: 443, path: "/mcp", methods: ["POST"] }],
+    }),
+  );
+  await editor.getByRole("button", { name: "Use JSON" }).click();
+  await editor.getByText("To connect an account, import an OAuth template.").waitFor();
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   // The plugin URL is a starting point. Compatibility matters when selecting a saved template.
   const reports = "https://reports.example.com/mcp";
   async function reviewImport(settings: Record<string, unknown>) {
@@ -1544,9 +1586,13 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     await editor.getByLabel("Template JSON").fill(
       JSON.stringify({
         displayName: "Shared reports",
-        mode: "mcp_discovery",
-        issuer: "https://accounts.example.com",
-        ...settings,
+        mode: "oauth",
+        oauthMetadata: {
+          grantType: "authorization_code",
+          setup: "mcp_discovery",
+          issuer: "https://accounts.example.com",
+          ...settings,
+        },
       }),
     );
     await editor.getByRole("button", { name: "Use JSON" }).click();
@@ -3669,7 +3715,7 @@ async function managedSlackPluginFixture(
       namespaceId: namespace.id,
       displayName: "Slack bearer",
       mode: "static",
-      destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      destinations: [{ methods: ["POST"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
     },
   });
   assert.equal(template.status, 201);
@@ -4939,18 +4985,22 @@ async function savedReconnectBrowser(
     namespaceId: namespace.id,
     displayName: "Controlled OAuth template",
     current: {
-      mode: "mcp_discovery",
-      issuer: issuers[0],
-      configured: true,
-      useSharedCallback: true,
-      redirectUri: fixture.origin + "/oauth/callback",
-      observed: {
-        authorizationResponseIssParameterSupported: true,
-        tokenEndpointAuthMethods: ["none"],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        issuer: issuers[0],
+        configured: true,
+        useSharedCallback: true,
+        redirectUri: fixture.origin + "/oauth/callback",
+        observed: {
+          authorizationResponseIssParameterSupported: true,
+          tokenEndpointAuthMethods: ["none"],
+        },
+        tokenUrl: "https://login.example.com/token",
+        mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
+        scopes: [],
       },
-      tokenUrl: "https://login.example.com/token",
-      mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
-      scopes: [],
     },
   };
   await page.route(`**/namespaces/${namespace.id}/connection-templates`, (route) =>
@@ -4964,7 +5014,7 @@ async function savedReconnectBrowser(
             kind: "oauth2",
             id: fakeClientId,
             displayName: "Controlled client",
-            allowedTokenUrls: [fakeTemplate.current.tokenUrl],
+            allowedTokenUrls: [fakeTemplate.current.oauthMetadata.tokenUrl],
             tokenEndpointAuthMethod: "none",
           },
         ],
@@ -5702,7 +5752,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   assert.equal(await source.count(), 1);
   await people.fill("UOTHER123");
   await people.press("Enter");
-  await page.locator('.slack-directory-chip[data-value="UOTHER123"]').waitFor();
+  await page.locator('.channel-directory-chip[data-value="UOTHER123"]').waitFor();
   await page.getByRole("button", { name: "Remove selected person 1 (name unavailable)" }).click();
   await page
     .getByLabel("Slack bot Credential Source for people search", { exact: true })
@@ -5728,7 +5778,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "the held name lookup for the selected person",
   );
   assert.deepEqual(selected, { ...userLookup, ids: ["UTEST123"] });
-  const chip = page.locator(".slack-directory-chip");
+  const chip = page.locator(".channel-directory-chip");
   assert.equal(await chip.locator("span").innerText(), "Freeman Example (@freeman)");
   await chip
     .getByRole("button", { name: "Remove Freeman Example (@freeman)", exact: true })
@@ -5960,11 +6010,11 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     }
     assert.ok(await people.evaluate(hasVisibleFocus));
     assert.ok(
-      await tool.locator(".slack-directory-input").evaluate(ringFits),
+      await tool.locator(".channel-directory-input").evaluate(ringFits),
       "the search and its focus ring fit inside the pane",
     );
     assert.equal(await people.getAttribute("aria-activedescendant"), null);
-    assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
+    assert.equal(await tool.locator(".channel-directory-chip").count(), 0);
     assert.equal(await draft.inputValue(), before);
   }
 
@@ -6112,7 +6162,7 @@ test("An IME can compose an approver name without selecting a Slack user", async
   assert.deepEqual(queries, ["김"]);
   assert.equal(await people.evaluate((node) => node === document.activeElement), true);
   assert.equal(await people.getAttribute("aria-activedescendant"), null);
-  assert.equal(await page.locator(".slack-directory-chip").count(), 0);
+  assert.equal(await page.locator(".channel-directory-chip").count(), 0);
   assert.equal(await match.isVisible(), true);
   assert.equal(await match.getAttribute("aria-selected"), "false");
   assert.equal(await clean.isVisible(), true);
@@ -6123,7 +6173,7 @@ test("An IME can compose an approver name without selecting a Slack user", async
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await page
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
+    .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
     .getByText("김민서 (@minseo.kim)")
     .waitFor();
   await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
@@ -6343,7 +6393,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   const [selected] = await Promise.all([alexLookup(), result.click()]);
   await expectAlexResponse(selected);
   await picker
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+    .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
     .waitFor();
   const selectedPeopleNode = await people.elementHandle();
@@ -6354,7 +6404,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await people.waitFor();
   assert.equal(await selectedPeopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(
-    await picker.locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]').count(),
+    await picker
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .count(),
     1,
   );
   await picker.getByRole("button", { name: "Remove Alex (@alex)", exact: true }).click();
@@ -6371,10 +6423,10 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   );
   directoryAvailable = false;
   await people.fill("UTEST999");
-  await picker.getByText("Slack directory lookup is unavailable.").waitFor();
+  await picker.getByText("Slack directory lookup is not enabled for this installation.").waitFor();
   await people.press("Enter");
   await picker
-    .locator('.slack-directory-chip[data-value="UTEST999"]')
+    .locator('.channel-directory-chip[data-value="UTEST999"]')
     .getByText("Name unavailable")
     .waitFor();
   await picker
@@ -6397,7 +6449,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await people.fill("Alex");
   await picker.getByRole("option", { name: /Alex.*@alex/ }).click();
   assert.equal(
-    await picker.locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]').count(),
+    await picker
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .count(),
     1,
   );
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -6421,7 +6475,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   });
   directoryAvailable = false;
   await toolPeople.fill("UTEST123");
-  await toolRow.getByText("Slack directory lookup is unavailable.").waitFor();
+  await toolRow.getByText("Slack directory lookup is not enabled for this installation.").waitFor();
   await toolPeople.press("Enter");
   assert.equal(await accessibleDescription(toolMode), "1 Slack approver selected.");
   await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
@@ -6479,7 +6533,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
     release.resolve();
     await expectAlexResponse(request);
     await picker
-      .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
       .getByText("Alex (@alex)", { exact: true })
       .waitFor();
     assert.ok(
@@ -6954,7 +7008,7 @@ test("No Slack approvers does not ask the operator to select hidden people", asy
     });
     globalThis.document.body.append(field);
     const helper = field.querySelector("p.hint");
-    const picker = field.querySelector<HTMLElement>(".slack-directory-field");
+    const picker = field.querySelector<HTMLElement>(".channel-directory-field");
     const select = field.querySelector("select");
     if (!helper || !picker || !select) {
       throw new Error("Expected approver field controls");
@@ -7663,7 +7717,8 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
   function settings(audience: string) {
     const base = "https://login.microsoftonline.com/" + audience;
     return {
-      mode: "manual",
+      grantType: "authorization_code",
+      setup: "manual",
       scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
       issuer: base + "/v2.0",
       authorizationUrl: base + "/oauth2/v2.0/authorize",
@@ -7687,7 +7742,13 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
     ["Azure Management", tenant, azure],
   ] as const) {
     const created = await fixture.request("POST", "/connection-templates", {
-      body: { namespaceId: namespace.id, displayName, ...settings(audience), destinations },
+      body: {
+        namespaceId: namespace.id,
+        displayName,
+        mode: "oauth",
+        oauthMetadata: settings(audience),
+        destinations,
+      },
     });
     assert.equal(created.status, 201);
   }
@@ -7731,7 +7792,7 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
     "PATCH",
     "/connection-templates/" + (await picker.inputValue()),
     {
-      body: { ...settings(tenant), destinations: azure },
+      body: { mode: "oauth", oauthMetadata: settings(tenant), destinations: azure },
     },
   );
   assert.equal(changed.status, 200);

@@ -67,6 +67,7 @@ const CONSOLE_ASSETS = new Map([
       "driver-configurations.mts",
       "network-policy-ceiling.mts",
       "scim-settings.mts",
+      "service-key-settings.mts",
       "view-lifetime.mts",
       "request-turns.mts",
       "navigation.mts",
@@ -96,7 +97,8 @@ const CONSOLE_ASSETS = new Map([
       "agents/provisioning-job.mts",
       "agents/plugin-connection.mts",
       "agents/plugin-discovery.mts",
-      "agents/slack-directory.mts",
+      "agents/channel-directory.mts",
+      "agents/slack-directory-provider.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
       "plugin-directory.mts",
@@ -130,6 +132,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/credentials.mts",
       "agents/direct-credential-sources.mts",
       "channels/slack.mts",
+      "channels/teams.mts",
       "channels/shared-ui.mts",
       "channels.mts",
       "agents.mts",
@@ -322,9 +325,12 @@ function bundledExamples() {
             Object.entries(mcpServers).map(([id, { url }]) => [url, parameter.valuesByServer[id]]),
           );
           if (
-            !("mcpServers" in draft) ||
-            draft.mcpServers.length !== Object.keys(mcpServers).length ||
-            draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
+            draft.mode !== "oauth" ||
+            !("mcpServers" in draft.oauthMetadata) ||
+            draft.oauthMetadata.mcpServers.length !== Object.keys(mcpServers).length ||
+            draft.oauthMetadata.mcpServers.some(
+              ({ serverUrl }) => !valuesByServer[serverUrl]?.length,
+            )
           ) {
             throw new Error(file + ": Provide setup link values for each MCP server.");
           }

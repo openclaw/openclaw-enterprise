@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90"
+updated: "2026-12-18"
+last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
 ---
 
 # Run the Strands Box companion
@@ -168,11 +168,11 @@ replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
 ### Renewal after release
 
-TokenService renews once per Source. Each Box has its own `-refresh` Secret.
-For OAuth, [TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
-keeps a check due before it sends the update. If OCC restarts or one write
-fails, it can retry the saved version. A pending copy does not delay the
-next renewal. Cancellation reaches the Kubernetes request for that copy.
+Each Box has a `-refresh` Secret. For OAuth and Google workload identity,
+[TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
+renews once per Source and schedules retry before delivery. OCC can resend
+a saved version after restart or failure without delaying renewal.
+Cancellation reaches the Kubernetes write.
 
 For each write, the [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
 checks the pinned Pod UID. [OCC](../../apps/controller/src/composition/token-service.ts)
@@ -182,7 +182,7 @@ matching copies. Concurrent rotation can defer DNS updates. Persistent
 mismatches fail.
 
 A missing initial Secret can be pending. Missing `tokens.json` fails.
-If an observed OAuth token expires during rotation, the Proxy rereads once.
+If a direct token expires during rotation, Proxy rereads once.
 Only a different unexpired token can remain pending until custody confirms it.
 
 [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) enforces expiry
@@ -316,6 +316,7 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
+- 2026-12-18 23:26: Include Google token delivery. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-16 19:38: Trace private addresses shared across approved Box routes. (authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90 - 2f8e9e4b2a7a41823ad1c05d60ba3e5024d603a8)
 
 - 2026-12-15 22:57: Distinguish bound credential injection from forwarding a placeholder. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)

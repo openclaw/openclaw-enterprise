@@ -309,7 +309,7 @@ The managed launcher excludes Plugins.
   Keep the Client, account and Installation. For installations without managed
   Git, omit the GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`.
   Direct API access and public Git remain independent.
-- [Bind a static or manual OAuth Source](../credential-sources.md#bind-a-source-to-an-agent)
+- [Bind a static, manual OAuth or Google workload identity Source](../credential-sources.md#bind-a-source-to-an-agent)
   in `agent.credentialSources`. Keep paths disjoint across bindings and public
   routes. Call `/usr/bin/curl` by full path with the configured placeholder.
 - Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md)
@@ -320,12 +320,12 @@ The managed launcher excludes Plugins.
 
 #### Rotation and retirement limits
 
-- **Live rotation.** TokenService renews once. OCC updates each authorized Box independently and retries missed writes. Kubernetes can take a minute to project a change. OAuth renews ten minutes before expiry or halfway through shorter lifetimes.
+- **Live rotation.** TokenService renews once. OCC updates each authorized Box independently and retries missed writes. Kubernetes can take a minute to project a change. OCC renews OAuth and Google access tokens ten minutes before expiry or halfway through shorter lifetimes.
 - **Which token a request uses.** For each rotating credential lookup, `credsd` rereads `tokens.json` and caps `expires_at` at the earlier of 30 seconds from now and token expiry. Git and GitHub API cache answers separately. Idle workloads and failed lookups delay pickup. One check polling every 10–15 seconds saw 35–87 seconds from renewal to acceptance. Timing varies. Revoking the old token before pickup can interrupt requests.
 - **Box cache.** [Box 0.3.3](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/crates/credentials/src/vault.rs#L164-L172) checks on demand in the last fifth of the token lifetime, at most one minute before expiry. If refresh fails, Box can reuse the cached token until expiry.
 - **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. To replace a static model or API value, stop every dependent Agent and wait for removal of its copies. OCC returns `409` while a deployment can still use it.
 - **Withdrawal.** Withdrawing the model blocks new OCC chats. Withdrawing Git or direct API access preserves chat. Either blocks renewal for that revision. A write or mint in progress can finish even if OCC returns `503`.
-- **Stop.** Running Pods keep static model/API keys and cached Git/OAuth tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
+- **Stop.** Running Pods keep static model/API keys and cached access tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
 
 ### Check a denied shell command
 

@@ -26,6 +26,7 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
+import { CredentialSourceRegistrationSchemas } from "./token-service-sources.ts";
 import {
   AgentAuditContentResponse,
   AgentAuditDeletionResponse,
@@ -1702,10 +1703,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
-      body: Type.Union([
-        Type.Ref("RegisterTokenServiceSourceBody"),
-        Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
-      ]),
+      body: Type.Union(Object.keys(CredentialSourceRegistrationSchemas).map((id) => Type.Ref(id))),
       response: { 201: CredentialSourceResponseRef, ...createErrors, 501: ErrorResponseRef },
     },
   },
@@ -1766,7 +1764,8 @@ export const occApiRoutes = [
     iamAction: "update",
     resourceKind: "credential_source",
     authorizationTarget: "credential_source",
-    summary: "Renew an OAuth or GitHub App installation credential source",
+    summary:
+      "Renew an OAuth, Google workload identity or GitHub App installation credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,
@@ -1929,7 +1928,8 @@ export const occApiRoutes = [
     iamAction: "create",
     resourceKind: "agent",
     authorizationTarget: "namespace_collection",
-    summary: "List provider models for Agent creation without storing the supplied credential",
+    summary:
+      "List models for Agent creation using a saved provider and Credential Source or a supplied credential",
     tags: ["Agents"],
     schema: {
       querystring: EmptyQuery,
@@ -1938,7 +1938,6 @@ export const occApiRoutes = [
       response: {
         200: AgentModelListResponse,
         429: ErrorResponseRef,
-        501: ErrorResponseRef,
         ...createErrors,
       },
     },
@@ -2854,6 +2853,7 @@ export const occApiRoutes = [
               description: "Match the original deployment choice. Omission means false.",
             }),
           ),
+          expectedPlatformDrivers: Type.Optional(Type.String({ maxLength: 4096 })),
           harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
         },
         { additionalProperties: false },

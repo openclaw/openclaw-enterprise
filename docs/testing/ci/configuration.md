@@ -45,7 +45,7 @@ To retry a scheduled or manual run, start a new approved manual dispatch on
 credentials. Preflight rejects extra branches, tags, incomplete policy metadata,
 and a missing or enabled bypass flag.
 
-For [First Agent by API](../ci.md#run-first-agent-by-api) on a PR, use
+For either [First Agent journey](../ci.md#run-first-agent) on a PR, use
 `integration-end2end-pr`. Allow only the custom branch rule `refs/pull/*/merge`.
 Set `@openclaw/maintainers-oce` as the sole required reviewer, allow self-review
 and disable administrator bypass. Store only approved test accounts here.
@@ -102,7 +102,7 @@ until credential migration and hosted verification are complete.
 
 ### Verify PR source before labeling
 
-For [focused QA](qa-advisory.md#trigger) or [First Agent by API](../ci.md#run-first-agent-by-api), read the PR's base
+For [focused QA](qa-advisory.md#trigger) or [First Agent](../ci.md#run-first-agent), read the PR's base
 and head SHAs and GitHub's generated merge commit before adding the label.
 Replace `OWNER`, `REPO`, and `NUMBER` with the PR's repository and number.
 Use the reported base branch for `BASE` and the SHA of
