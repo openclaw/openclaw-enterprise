@@ -3,7 +3,7 @@
 Installation administrators manage Templates under **Credentials → Connection templates**.
 
 [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-can offer multiple Installation-wide Templates: Static, manual OAuth or
+can offer multiple Installation-wide Templates: Static, manual OAuth, JWT Bearer or
 [Google workload identity](../guides/console/google-workload-identity.md).
 Each must approve the inference `POST`, not discovery’s `GET`.
 
@@ -13,6 +13,8 @@ and register a compatible Client. At sign-in, select an Installation or Namespac
 Choose [JWT Bearer](credential-sources/jwt-bearer.md) to exchange a signed JWT for an access token without browser sign-in.
 
 ## Register a client
+
+**JWT Bearer.** [Register a signing Client](credential-sources/jwt-bearer.md#register-a-signing-client) against the saved Template version.
 
 **Browser OAuth.** **Register client** copies the saved issuer and token URL, even for **Setup
 required**. Complete setup and register the callback before sign-in.
@@ -90,11 +92,10 @@ New Installations have no Google Template. The
 [Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
 provides setup links and a copyable scope list without changing existing Templates or connections.
 
-For manual browser OAuth, select methods under **API destinations**. Leaving a row
-unchecked allows every method the plugin declares for that path, including
-writes. Direct attachment requires methods on every row. The catalog shows
-the selected methods, **Plugin-only** when all rows omit methods, or
-**Not direct** when only some rows specify methods. For `github.com` or
+For manual OAuth, including JWT Bearer, select methods under **API destinations**.
+Unchecked rows allow only Plugin-declared HTTP requests, including writes.
+Direct attachment requires methods on every row. The catalog
+shows **Plugin-only** if all rows omit methods or **Not direct** for mixed rows. For `github.com` or
 `api.github.com`, the editor recommends GitHub App Repository Access.
 
 For manual browser OAuth, **Scope selection** controls each new connection.
@@ -143,7 +144,7 @@ be private. Supply at least one destination. Port defaults to 443 and path
 to `/**`. Select from `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`.
 Omitting `methods` permits only Plugin-declared requests. [Direct attachment](credential-sources.md#bind-a-source-to-an-agent)
 requires explicit methods, a DNS host, port 443 and a canonical path on every row.
-Only manual settings accept `useSharedCallback`. It defaults to `false`.
+Only manual browser OAuth accepts `useSharedCallback`. It defaults to `false`.
 Check [the provider requirements](#register-the-callback) before enabling it.
 
 For `mcp_discovery`, send the server URL to `POST /connection-templates/discover`.
@@ -181,7 +182,7 @@ To remove a Template, select its trash icon, verify the name and availability,
 then choose **Delete connection template**. The API equivalent is
 `DELETE /connection-templates/{connectionTemplateId}`. Clients stay registered.
 
-The Source keeps its original Template version, Client and MCP resources.
+Browser accounts keep their original Template version, Client and MCP resources.
 New Agent deployments check current destinations. Reconnect to change issuers,
 switch between manual and MCP setup or add a server.
 
@@ -262,9 +263,9 @@ Connect through the API in three steps.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
    The selected TokenService Driver lists the Source types it can register in
    `sourceRegistrationTypes`. Without a TokenService, enrollment returns no choices.
-   Unfiltered results can include Static Templates. Only Installation administrators
-   using OCC TokenService see Google workload identity Templates here.
-   For OAuth, choose a Template with `current.oauthMetadata.redirectUri`.
+   Unfiltered results can include static Templates. Only Installation administrators
+   see JWT Bearer or Google workload identity Templates. The latter requires OCC TokenService.
+   For browser OAuth, choose a Template with `current.oauthMetadata.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
    `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. Send `current.version` as

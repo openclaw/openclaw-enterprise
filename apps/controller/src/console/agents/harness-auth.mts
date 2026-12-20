@@ -189,6 +189,9 @@ export const modelCredentialSourceSelection = {
       if (source.type === "static") {
         return source.name + " · API key";
       }
+      if (source.type === "oauth2-jwt-bearer") {
+        return source.name + " · JWT Bearer";
+      }
       if (source.type === "gcp-workload-identity") {
         return source.name + " · Google workload identity";
       }
@@ -208,6 +211,7 @@ export const modelCredentialSourceSelection = {
         purpose.connectionTemplateIds.includes(source.connectionTemplateId) &&
         (source.type === "static" ||
           source.type === "gcp-workload-identity" ||
+          source.type === "oauth2-jwt-bearer" ||
           (source.type === "oauth2-refresh-token" &&
             source.oauthConsentKind === "connection_template" &&
             !source.reconnectRequired))
@@ -354,12 +358,11 @@ export async function addProviderCredential(
   }
 
   function enroll(selected: ConnectionTemplate) {
-    const { mode } = selected.current;
-    if (mode === "static" || mode === "gcp-workload-identity") {
-      dialog.close();
-      createSource({ id: selected.id, displayName: selected.displayName, mode });
-    } else if (isBrowserOAuthTemplate(selected)) {
+    if (isBrowserOAuthTemplate(selected)) {
       connectAccount(selected);
+    } else {
+      dialog.close();
+      createSource(selected);
     }
   }
 

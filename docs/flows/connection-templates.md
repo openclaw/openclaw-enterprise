@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-19"
-last_updated_session: "authoring-run/3b6b9e1d-db42-46ee-ad6b-bf59bc59c0a3"
+last_updated_session: "authoring-run/35fe3122-6830-408c-9eb9-d9a545308359"
 ---
 
 # How OCC saves a connection template
@@ -26,7 +26,7 @@ graph TD
   Admin -->|MCP server URLs| Discovery["OCC verifies each server"]
   Discovery --> Version
   Version --> Saved["OCC returns the saved version"]
-  Admin -->|Confidential client| Reserve["OCC reserves the Client and its store"]
+  Admin -->|Confidential or signing client| Reserve["OCC reserves the Client and its store"]
   Reserve --> Secret["TokenService stores its secret"]
   Admin -->|Public client| Publish["OCC publishes the client registration"]
   Secret -->|Commit receipt| Publish
@@ -102,7 +102,11 @@ origin. For **Setup required**, review and save the Template. For
 
 ### 2. Register and maintain a credential client
 
-**Register client** copies the issuer and token URL, even before setup.
+For JWT Bearer, OCC locks the Template and checks the version and subject
+before reserving the key. PostgreSQL saves that version with the signing Client.
+Edits cannot expand access. The Worker can still locate orphaned keys after Template deletion.
+
+For browser OAuth, **Register client** copies the issuer and token URL, even before setup.
 **Credential clients** accepts both directly. Registration omits the Template ID.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
@@ -274,6 +278,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-19 01:10: Trace signing Client registration. (authoring-run/35fe3122-6830-408c-9eb9-d9a545308359 - 76083256688e852bcd9614bce41937b81fa4b0eb)
 - 2026-12-19 01:10: Distinguish service accounts from browser consent. (authoring-run/3b6b9e1d-db42-46ee-ad6b-bf59bc59c0a3 - 44ff54c46712b3cc24c8433443273515e0aa49f0)
 - 2026-12-18 23:26: Store mode on the Template. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-18 22:48: Share explicit methods between static and Google workload identity Templates. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)

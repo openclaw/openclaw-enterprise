@@ -6,6 +6,7 @@ import type {
   GitHubAppInstallationCredentialSource,
   GcpWorkloadIdentitySource,
   StaticCredentialSource,
+  JwtBearerSource,
 } from "@openclaw-enterprise/contracts";
 
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -30,21 +31,31 @@ export type CredentialSourceManagementMetadata = Readonly<
 >;
 
 export function credentialSourceMetadata(
-  source: Readonly<StaticCredentialSource | GcpWorkloadIdentitySource>,
+  source: Readonly<StaticCredentialSource | GcpWorkloadIdentitySource | JwtBearerSource>,
 ): CredentialSourceMetadata {
-  const { id, namespaceId, name, state, createdAt } = source;
+  const { id, namespaceId, name, createdAt } = source;
   const common = {
     id,
     namespaceId,
     name,
-    state,
     createdAt,
     ref: Object.freeze(credentialSourceRef(source)),
   };
+  if (source.type === "oauth2-jwt-bearer") {
+    return Object.freeze({
+      ...common,
+      type: source.type,
+      state: source.state,
+      connectionTemplateId: source.connectionTemplateId,
+      connectionTemplateVersion: source.connectionTemplateVersion,
+      credentialClientId: source.credentialClientId,
+    });
+  }
   if (source.type === "gcp-workload-identity") {
     return Object.freeze({
       ...common,
       type: source.type,
+      state: source.state,
       connectionTemplateId: source.connectionTemplateId,
       serviceAccountEmail: source.serviceAccountEmail,
     });
@@ -52,6 +63,7 @@ export function credentialSourceMetadata(
   return Object.freeze({
     ...common,
     type: source.type,
+    state: source.state,
     ...(source.connectionTemplateId === undefined
       ? {}
       : { connectionTemplateId: source.connectionTemplateId }),
@@ -92,7 +104,7 @@ export async function readCredentialSourceMetadata(
   if (source.type === "github-app-installation") {
     return githubAppCredentialSourceMetadata(source);
   }
-  if (source.type === "static" || source.type === "gcp-workload-identity") {
+  if (source.type !== "oauth2-refresh-token") {
     return credentialSourceMetadata(source);
   }
   // Derive issuer details from the Source's server-owned OAuth provenance.

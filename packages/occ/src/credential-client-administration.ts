@@ -2,6 +2,7 @@ import { createPrivateKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
+  isJwtBearerTemplate,
   validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
@@ -34,8 +35,13 @@ import type { StoredCredentialClient } from "./ports/credential-clients.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
+type SigningClientInput = Omit<JwtBearerClient, "id" | "createdAt"> & {
+  readonly privateKey: string;
+};
+
 export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" | "namespaceId"> &
   (
+    | SigningClientInput
     | (Pick<
         OAuthClient,
         "kind" | "clientId" | "tokenEndpointAuthMethod" | "issuer" | "allowedTokenUrls"
@@ -53,7 +59,7 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
   );
 export type RotateCredentialClientInput =
   | { readonly kind: "oauth2"; readonly clientSecret: string }
-  | { readonly kind: "github-app"; readonly privateKey: string };
+  | { readonly kind: "github-app" | "oauth2-signing"; readonly privateKey: string };
 
 type ScopedClient =
   | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
@@ -91,9 +97,36 @@ export function clientMetadata({
   fixedTokenUrls: _fixedTokenUrls,
   registrationRef: _registrationRef,
   backendRef: _backendRef,
+  template: _template,
   ...metadata
 }: StoredCredentialClient): CredentialClient {
   return immutableCopy(metadata);
+}
+
+async function approvedSigningTemplate(state: PlatformUnitOfWork, client: JwtBearerClient) {
+  const template = await state.connectionTemplates.lockConnectionTemplate(
+    client.connectionTemplateId,
+  );
+  if (
+    !template ||
+    (template.namespaceId !== undefined &&
+      client.namespaceId !== undefined &&
+      template.namespaceId !== client.namespaceId) ||
+    !isJwtBearerTemplate(template.current) ||
+    template.current.version !== client.connectionTemplateVersion
+  ) {
+    throw new ResourceStateConflictError("Select a current JWT Bearer Template in this scope.");
+  }
+  if (
+    (template.current.oauthMetadata.subjectMode === "client") !==
+    (client.subject !== undefined)
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "subject",
+      "Supply a subject only when the JWT Bearer Template requires it.",
+    );
+  }
+  return template.current;
 }
 
 interface CredentialClientAdministrationDependencies {
@@ -228,7 +261,31 @@ export function createCredentialClientAdministration({
     let client: CredentialClient;
     let githubSettings: Pick<StoredCredentialClient, "githubOrigin" | "fixedTokenUrls"> | undefined;
     let material: string | undefined;
-    if (input.kind === "github-app") {
+    if (input.kind === "oauth2-signing") {
+      if (
+        !isNonEmptyString(input.issuer) ||
+        (input.subject !== undefined && !isNonEmptyString(input.subject)) ||
+        (input.keyId !== undefined && !isNonEmptyString(input.keyId))
+      ) {
+        throw new ConnectionTemplateValidationError("issuer", "Provide a signing identity.");
+      }
+      if (!parseJwtBearerSigningKey(input.privateKey)) {
+        throw new ConnectionTemplateValidationError(
+          "privateKey",
+          "Supply a PEM-encoded RSA private key of at least 2,048 bits.",
+        );
+      }
+      client = {
+        ...common,
+        kind: input.kind,
+        issuer: input.issuer,
+        ...(input.subject !== undefined && { subject: input.subject }),
+        ...(input.keyId !== undefined && { keyId: input.keyId }),
+        connectionTemplateId: input.connectionTemplateId,
+        connectionTemplateVersion: input.connectionTemplateVersion,
+      };
+      material = input.privateKey;
+    } else if (input.kind === "github-app") {
       if (!/^[1-9][0-9]{0,15}$/.test(input.appId) || !Number.isSafeInteger(Number(input.appId))) {
         throw new ConnectionTemplateValidationError("appId", "Provide a valid GitHub App ID.");
       }
@@ -354,14 +411,8 @@ export function createCredentialClientAdministration({
       material = oauth.clientSecret;
     }
     const secret = material;
-    const registration: StoredCredentialClient =
-      secret === undefined
-        ? client
-        : {
-            ...client,
-            tokenServiceInstanceId: tokenServiceInstanceId(),
-            ...githubSettings,
-          };
+    const custody =
+      secret === undefined ? {} : { tokenServiceInstanceId: tokenServiceInstanceId() };
     let outcome: "no_write" | "unknown" | undefined;
     const reserve = async (state: PlatformUnitOfWork) => {
       await authorizeAdministration(principalId);
@@ -373,6 +424,10 @@ export function createCredentialClientAdministration({
       if (namespace?.status === "deleting") {
         throw new ResourceStateConflictError("The Namespace is being deleted.");
       }
+      const registration: StoredCredentialClient =
+        client.kind === "oauth2-signing"
+          ? { ...client, ...custody, template: await approvedSigningTemplate(state, client) }
+          : { ...client, ...custody, ...githubSettings };
       if (secret === undefined) {
         await state.credentialClients.create(registration);
         if (audit) {
@@ -501,7 +556,7 @@ export function createCredentialClientAdministration({
       const client = await lockClient(state);
       const instance = clientInstance(client);
       const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
-      const material = input.kind === "github-app" ? input.privateKey : input.clientSecret;
+      const material = input.kind === "oauth2" ? input.clientSecret : input.privateKey;
       if (client.kind === "github-app") {
         // A configured Client pins its origin through its sole installation URL.
         const endpoint = client.githubOrigin ?? client.allowedTokenUrls[0];

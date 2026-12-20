@@ -22,6 +22,9 @@ import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys
 import type { NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
 import { grantRole, restrict } from "../helpers/iam-grants.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { loopbackOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import defaultCodexPreset from "../../deploy/presets/default-codex.json" with { type: "json" };
+import { useDefaultPreset } from "./console-agents-ui-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -392,7 +395,10 @@ test("a manual OAuth template shares its callback only when the administrator se
 });
 
 test("a saved JWT Bearer Template reopens without browser consent fields", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Signing Clients");
+  const { fixture, namespace } = await createProxyModelFixture(t, "Signing Clients", {
+    defaultPresets: [defaultCodexPreset],
+  });
+  const issuer = await loopbackOAuthIssuer(t);
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/credentials/connection-templates?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create connection template" }).click();
@@ -409,20 +415,103 @@ test("a saved JWT Bearer Template reopens without browser consent fields", async
   await editor
     .getByRole("textbox", { name: "Path", exact: true })
     .fill("/v1/projects/demo/locations/global/endpoints/openapi/chat/completions");
-  await editor.getByRole("checkbox", { name: "POST" }).check();
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  // Omitting methods still permits Plugin-declared HTTP, not a direct API binding.
+  const register = page.getByRole("button", { name: "Register client using Reporting service" });
+  const registration = dialog(page, "Register credential client");
+  await register.click();
+  await registration.getByText(/Direct API access requires methods/).waitFor();
+  await registration.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Edit Reporting service" }).click();
   const edit = dialog(page, "Edit connection template");
   const grant = edit.getByLabel("Grant type");
   assert.equal(await grant.inputValue(), "jwt_bearer");
   assert.equal(await edit.getByLabel("Requested scopes").inputValue(), scope);
-  assert.equal(await edit.getByRole("checkbox", { name: "POST" }).isChecked(), true);
+  await edit.getByRole("checkbox", { name: "POST" }).check();
   assert.equal(await grant.isDisabled(), true);
   assert.equal(await edit.getByLabel("Authorization URL").count(), 0);
   assert.equal(
     await edit.getByLabel("Token URL").inputValue(),
     "https://oauth2.googleapis.com/token",
   );
+
+  // Use a controlled token endpoint. Registration must approve the saved version, not the preset.
+  await edit.getByLabel("Token URL").fill(issuer.tokenUrl);
+  await edit.getByLabel("Audience").fill(issuer.tokenUrl);
+  await edit.getByLabel("Subject").selectOption("client");
+  await edit.getByRole("button", { name: "Save new version" }).click();
+  await page.getByText("Saved Reporting service, version 2.").waitFor();
+  await register.click();
+  await registration.getByText(/API destinations/).click();
+  await registration.getByText(/POST aiplatform\.googleapis\.com/).waitFor();
+  await registration.getByLabel("Client name").fill("Reporting service account");
+  await registration.getByLabel("Availability").selectOption(namespace.id);
+  await registration.getByLabel("Subject", { exact: true }).fill("finance");
+  await registration.getByLabel("Issuer", { exact: true }).fill("reports@example.test");
+  await registration.getByLabel("Private key file").setInputFiles({
+    name: "reports.pem",
+    mimeType: "application/x-pem-file",
+    buffer: Buffer.from(
+      sharedRsaKeyPair("reports").privateKey.export({ type: "pkcs8", format: "pem" }),
+    ),
+  });
+  const registering = responseTo(page, "POST", fixture.origin + "/credential-clients");
+  await registration.getByRole("button", { name: "Register client" }).click();
+  const registered = await registering;
+  const client = (await registered.json()).data;
+  assert.equal(client.namespaceId, namespace.id);
+  await page
+    .getByText("Registered Reporting service account. Manage it in Credential clients.")
+    .waitFor();
+  const sections = page.getByRole("navigation", { name: "Credential sections" });
+  await sections.getByRole("link", { name: "Credential clients", exact: true }).click();
+  const row = page.getByRole("row", { name: /Reporting service account/ });
+  await row.getByText("Template version 2").waitFor();
+  await row.getByRole("button", { name: "Rotate Reporting service account" }).click();
+  const rotation = dialog(page, "Rotate JWT Bearer key");
+  assert.equal(await rotation.getByLabel("New private key file").getAttribute("type"), "file");
+  await rotation.getByRole("button", { name: "Cancel" }).click();
+
+  // A second key can have the same issuer, subject and name. Distinguish them by Client ID.
+  const other = await fixture.request("POST", "/credential-clients", {
+    body: { ...registered.request().postDataJSON(), keyId: "alternate" },
+  });
+  assert.equal(other.status, 201);
+  await sections.getByRole("link", { name: "Credentials", exact: true }).click();
+  await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+  const source = dialog(page, "Create Credential Source");
+  await source
+    .getByLabel("Preset or Connection Template")
+    .selectOption({ label: "Reporting service" });
+  await source.getByLabel("Source name").fill("Reports");
+  const signing = source.getByLabel("Signing client");
+  const label =
+    "Reporting service account · reports@example.test · Subject: finance · Version 2 · ";
+  await signing.selectOption({ label: label + client.id });
+  const submit = source.getByRole("button", { name: "Create Source" });
+  // The issuer rejects the first grant before publication. Correcting it permits an inline retry.
+  await submit.click();
+  await source.getByText("Source not created").waitFor();
+  issuer.setTokenHandler(() =>
+    Response.json({ access_token: randomUUID(), token_type: "Bearer", expires_in: 3600 }),
+  );
+  await submit.click();
+  await page
+    .getByText("Reports is ready. Agent access and deployment are separate steps.")
+    .waitFor();
+  const saved = await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`);
+  assert.equal(saved.data[0].credentialClientId, client.id);
+  assert.equal(saved.data[0].connectionTemplateVersion, 2);
+
+  // A direct API binding can reuse this Source even though no Model Provider exists.
+  await page.goto(fixture.origin + `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const direct = page
+    .locator("section.direct-credentials-section")
+    .getByLabel("Credential Source", { exact: true });
+  await direct.selectOption(saved.data[0].id);
+  assert.match(await direct.locator("option:checked").innerText(), /Reports · JWT Bearer/);
 });
 
 test("an administrator manages Static Templates without OAuth client registration", async (t) => {

@@ -6,6 +6,7 @@ import { createPresetFixtures } from "./preset-fixture.mts";
 import {
   previewCodexOAuthSource,
   previewCodexPatSource,
+  previewJwtBearer,
   previewModelSources,
 } from "./scenario-groups/credential-sources.mts";
 import type { SettingsScenario } from "./scenario-groups/settings.mts";
@@ -1236,6 +1237,25 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             );
           }
           const input = Object(body) as Record<string, unknown>;
+          if (
+            input.type === "oauth2-jwt-bearer" &&
+            typeof input.clientId === "string" &&
+            typeof input.name === "string" &&
+            typeof input.connectionTemplateId === "string"
+          ) {
+            const id = nextId("cs");
+            const saved: StoredCredentialSource = {
+              ...previewJwtBearer,
+              id,
+              ref: { kind: "credential_source", namespaceId, id },
+              name: input.name,
+              credentialClientId: input.clientId,
+              connectionTemplateId: input.connectionTemplateId,
+              createdAt,
+            };
+            credentialSources.set(id, saved);
+            return response(saved, 201);
+          }
           if (
             input.type === "gcp-workload-identity" &&
             typeof input.name === "string" &&

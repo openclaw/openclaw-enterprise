@@ -5,7 +5,7 @@ import {
   isManagedPluginId,
   type ComputeDriver,
   pluginRuntimeHarnessRequirement,
-  type ConnectionTemplateVersion,
+  type PluginCredentialTemplate,
   type CredentialSource,
   type HarnessAuthBinding,
   type PluginReleaseMap,
@@ -107,7 +107,7 @@ export async function validatePluginCredentialSources(
   plugins: PluginDesiredState | undefined,
   sources: readonly CredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
-  templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
+  templates?: ReadonlyMap<string, PluginCredentialTemplate>,
   releases?: PluginReleaseMap,
 ): Promise<void> {
   if (plugins && Object.keys(plugins).length) {

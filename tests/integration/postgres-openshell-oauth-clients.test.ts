@@ -9,6 +9,7 @@ import {
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   ActivationPendingError,
+  jwtBearerClientInstance,
   CredentialDeploymentFailedError,
   DependencyUnavailableError,
 } from "../../packages/occ/src/index.ts";
@@ -178,12 +179,22 @@ async function createFixture(t: TestContext, { operatorTls = true } = {}) {
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
 test(
-  "OpenShell checks JWT Bearer claims before rotating the Workspace signing key",
+  "OpenShell renews a non-Google JWT Bearer grant with a Workspace signing key",
   options,
   async (t) => {
-    const { owner, state, namespaceId, controller, issuer, signal } = await createFixture(t, {
-      operatorTls: false,
-    });
+    const fixture = await createFixture(t, { operatorTls: false });
+    const {
+      owner,
+      state,
+      namespaceId,
+      controller,
+      issuer,
+      workspace,
+      verifier,
+      inject,
+      sourcePath,
+      signal,
+    } = fixture;
     const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
     assert.ok(namespace);
     // Exercise the Google preset's claim shape and an opaque issuer with a subject.
@@ -237,15 +248,40 @@ test(
         owner.prepareClientSecret(registration, "bad-pem", signal, namespace),
         /signing key/,
       );
-      const registrationRef = await prepare(registration);
-      const backendRef = await owner.registerClientSecret(
-        { ...registration, registrationRef },
-        key,
-        signal,
-      );
-      const signer = { ...registration, registrationRef, backendRef };
+      const created = await inject("POST", "/connection-templates", {
+        ...settings,
+        displayName: "Reporting " + randomUUID(),
+      });
+      assert.equal(created.statusCode, 201, created.body);
+      const connectionTemplateId: string = created.json().data.id;
+      const registrationInput = {
+        namespaceId,
+        connectionTemplateId,
+        connectionTemplateVersion: 1,
+        kind: registration.kind,
+        issuer: registration.issuer,
+        ...(subject && { subject }),
+        privateKey: key,
+        displayName: "Report signing",
+      };
+      if (!subject) {
+        const refused = await inject("POST", "/credential-clients", {
+          ...registrationInput,
+          keyId: "unsupported",
+        });
+        assert.equal(refused.statusCode, 400, refused.body);
+        assert.match(refused.body, /OpenShell TokenService.*no key ID/);
+      }
+      const signed = await inject("POST", "/credential-clients", registrationInput);
+      assert.equal(signed.statusCode, 201, signed.body);
+      const clientId: string = signed.json().data.id;
+      const clientPath = "/credential-clients/" + clientId;
+      const saved = await state.read((view) => view.credentialClients.find(clientId));
+      assert.ok(saved?.kind === "oauth2-signing");
+      const signer = jwtBearerClientInstance(saved);
       let publicKey = sharedRsaKeyPair("reporting").publicKey;
-      let issued = 0;
+      const tokens = new Set<string>();
+      let loseInitialReply = subject === undefined;
       issuer.setTokenHandler(({ parameters }) => {
         const claims = verifiedJwtClaims(parameters, publicKey);
         if (
@@ -258,28 +294,75 @@ test(
         ) {
           return Response.json({ error: "invalid_grant" }, { status: 400 });
         }
-        issued++;
-        return Response.json({
-          access_token: randomUUID(),
-          token_type: "Bearer",
-          expires_in: 3600,
-        });
+        const token = randomUUID();
+        tokens.add(token);
+        if (loseInitialReply) {
+          return "disconnect";
+        }
+        return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
       });
       try {
-        const replacement = sharedRsaPrivateKeyPem("replacement").toString();
-        // A replacement cannot change the identity approved for this Secret.
         await assert.rejects(
-          owner.updateClientSecret({ ...signer, issuer: "another-account" }, replacement, signal),
+          owner.updateClientSecret({ ...signer, issuer: "another-account" }, key, signal),
           /no longer matches/,
         );
-        await assert.rejects(owner.updateClientSecret(signer, replacement, signal), {
-          code: "grant_refused",
-        });
-        publicKey = sharedRsaKeyPair("replacement").publicKey;
-        await owner.updateClientSecret(signer, replacement, signal);
-        assert.equal(issued, 1);
+        const enroll = () =>
+          inject("POST", sourcePath, {
+            type: "oauth2-jwt-bearer",
+            name: "Report token",
+            clientId,
+            connectionTemplateId,
+          });
+        if (loseInitialReply) {
+          // The issuer accepted the assertion, but its reply never reached the Gateway.
+          // A registering Source must block delivery yet remain removable before reenrollment.
+          const interrupted = await enroll();
+          assert.ok([409, 503].includes(interrupted.statusCode), interrupted.body);
+          assert.ok(tokens.size > 0);
+          await checkPendingSource(fixture, true);
+          tokens.clear();
+          loseInitialReply = false;
+        }
+        const source = await enroll();
+        assert.equal(source.statusCode, 201, source.body);
+        const sourceId: string = source.json().data.id;
+        const name = openShellProviderName(sourceId);
+        const output = openShellSourceCredentialEnvironment(sourceId);
+        const force = async () => {
+          const result = await inject("POST", sourcePath + "/" + sourceId + "/rotate");
+          assert.equal(result.statusCode, 200, result.body);
+        };
+        try {
+          const read = async () =>
+            (await verifier.getProviderCredential(workspace, name, output, signal)).value;
+          const initial = await read();
+          assert.ok(tokens.has(initial));
+          const replacement = sharedRsaPrivateKeyPem("replacement").toString();
+          await assert.rejects(owner.updateClientSecret(signer, replacement, signal), {
+            code: "grant_refused",
+          });
+          await force();
+          const renewed = await read();
+          assert.ok(renewed !== initial && tokens.has(renewed));
+          publicKey = sharedRsaKeyPair("replacement").publicKey;
+          const rotated = await inject("POST", clientPath + "/rotate", {
+            kind: registration.kind,
+            privateKey: replacement,
+          });
+          assert.equal(rotated.statusCode, 200, rotated.body);
+          // Force the Gateway, not the OCC verifier, to use the rotated key.
+          tokens.clear();
+          await force();
+          assert.ok(tokens.has(await read()));
+        } finally {
+          await deleteSource(fixture, sourceId);
+        }
       } finally {
-        await owner.removeClientSecret(signer, signal);
+        const deleted = await inject("DELETE", clientPath);
+        assert.equal(deleted.statusCode, 204, deleted.body);
+        assert.deepEqual(await controller.cleanupCredentialClients(), []);
+        const retired = await inject("DELETE", "/connection-templates/" + connectionTemplateId);
+        assert.equal(retired.statusCode, 204, retired.body);
       }
     }
   },
@@ -417,8 +500,12 @@ async function deleteSource(
 }
 
 async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshConfigured: boolean) {
-  const { state, namespaceId, inject, sourcePath, owner, client, workspace, signal } = fixture;
   assert.equal(location.searchParams.get("connection"), "failed", location.search);
+  return checkPendingSource(fixture, refreshConfigured);
+}
+
+async function checkPendingSource(fixture: Fixture, refreshConfigured: boolean) {
+  const { state, namespaceId, inject, sourcePath, owner, client, workspace, signal } = fixture;
   const sources = await state.read((view) =>
     view.credentialSources.listCredentialSources(namespaceId),
   );
@@ -436,7 +523,7 @@ async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshCo
   assert.equal(listed.body.includes("backendRef"), false);
   assert.equal(await countSourceBindings(fixture, pending.id), 0);
 
-  // A configured Gateway grant is insufficient for delivery until OCC commits consent.
+  // A configured Gateway grant is insufficient for delivery until OCC publishes the Source.
   const name = openShellProviderName(pending.id);
   const key = openShellSourceCredentialEnvironment(pending.id);
   const refresh = await client.getProviderRefreshStatus(workspace, name, key, signal);

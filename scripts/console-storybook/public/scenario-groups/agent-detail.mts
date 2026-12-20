@@ -24,6 +24,7 @@ import {
   previewChannelProxyCredential,
   previewModelSources,
   previewReportsReader,
+  previewReportsJwt,
   previewResearchAccount,
   previewTemplateSource,
 } from "./credential-sources.mts";
@@ -2185,14 +2186,14 @@ export function createAgentDetailScenarios({
             tools: [],
           },
           "Reports account",
-          [{ id: previewReportsReader.id, name: previewReportsReader.name }],
+          [previewReportsReader, previewReportsJwt].map(({ id, name }) => ({ id, name })),
         ),
         name: "Use a Google service account for a Plugin",
-        initialCredentialSources: [previewReportsReader],
+        initialCredentialSources: [previewReportsReader, previewReportsJwt],
         description:
-          "The Reports Plugin offers a compatible Google workload identity Source. Select it without starting an OAuth sign-in.",
+          "The Reports Plugin offers matching Google workload identity and JWT Bearer Sources without a Model Provider or browser sign-in.",
         steps: [
-          "Choose Reports reader under Reports account. No sign-in dialog should open.",
+          "Choose Reports automation under Reports account. Check that this JWT Bearer Source is selected without sign-in. Switch to Reports reader for Google workload identity.",
           "Choose Create connection template. Only OAuth is available here. Cancel and confirm that Reports reader is still selected.",
         ],
         gap: "The Plugin and compatible Sources are simulated. This story does not contact Google or verify credential delivery.",

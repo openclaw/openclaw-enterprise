@@ -3,6 +3,7 @@ import { isOAuthScopeToken, usesSharedTokenLifecycle } from "@openclaw-enterpris
 import type {
   OAuthCredentialSource,
   GcpWorkloadIdentitySource,
+  JwtBearerSource,
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
   OAuthRefreshAttempt,
@@ -29,7 +30,9 @@ import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
-type GrantSource = OAuthCredentialSource | GcpWorkloadIdentitySource;
+type ServiceAccountSource = GcpWorkloadIdentitySource | JwtBearerSource;
+type JwtMint = (source: JwtBearerSource, signal: AbortSignal) => Promise<ApprovedGrant>;
+type GrantSource = OAuthCredentialSource | ServiceAccountSource;
 type GrantCustody<Source extends GrantSource = GrantSource> = Pick<
   OAuthTokenCustody,
   "sourceId" | "secret"
@@ -39,10 +42,10 @@ type GrantCustody<Source extends GrantSource = GrantSource> = Pick<
 type OAuthRenewal = GrantCustody<OAuthCredentialSource> & {
   readonly resolveClient: () => Promise<OAuthIssuerClient>;
 };
-type WorkloadIdentityRenewal = GrantCustody<GcpWorkloadIdentitySource> & {
+type ServiceAccountRenewal = GrantCustody<ServiceAccountSource> & {
   readonly issue: (signal: AbortSignal) => Promise<ApprovedGrant>;
 };
-type GrantRenewal = OAuthRenewal | WorkloadIdentityRenewal;
+type GrantRenewal = OAuthRenewal | ServiceAccountRenewal;
 type TokenSourceRef = Pick<OAuthTokenCustody, "namespaceId" | "sourceId">;
 type TokenCustodyRef = Pick<OAuthTokenCustody, "namespaceId" | "sourceId" | "secret">;
 
@@ -385,7 +388,7 @@ export class AccessTokenGrantStore {
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
       return observed;
     }
-    if (custody.sourceType === "gcp-workload-identity") {
+    if (custody.sourceType !== "oauth2-refresh-token") {
       // Unlike a rotating refresh grant, minting a short-lived token spends no
       // secret. A failed exchange leaves the current value and schedule intact.
       const next = ready(await custody.issue(signal));
@@ -521,9 +524,9 @@ function eligibleToken(
 }
 
 /**
- * Providers issue short-lived access tokens. OCC holds and renews them by exchanging
- * an OAuth refresh token or impersonating a service account through Google Workload
- * Identity Federation. Both flows share storage, expiry checks, renewal scheduling,
+ * OCC renews provider-issued access tokens by exchanging a refresh token,
+ * signing a fresh JWT, or impersonating a service account through Google
+ * Workload Identity Federation. All share storage, expiry checks, scheduling,
  * versioning and delivery notifications.
  */
 export class RenewableAccessTokens {
@@ -541,6 +544,7 @@ export class RenewableAccessTokens {
   private readonly independentRecipients: boolean;
   private readonly deliveryTimeoutMs: number;
   private readonly runRenewal: RenewalOperation;
+  private readonly mintSigningGrant: JwtMint | undefined;
   private readonly readGoogleIdentity: ReadGoogleIdentity | undefined;
 
   constructor(
@@ -558,6 +562,7 @@ export class RenewableAccessTokens {
       deliveryTimeoutMs?: number;
       runRenewal?: RenewalOperation;
       readGoogleIdentity?: ReadGoogleIdentity;
+      mintSigningGrant?: JwtMint;
     } = {},
   ) {
     this.state = state;
@@ -570,6 +575,7 @@ export class RenewableAccessTokens {
     this.role = options.role ?? "api";
     this.runRenewal = options.runRenewal ?? ((_signal, operation) => operation());
     this.readGoogleIdentity = options.readGoogleIdentity;
+    this.mintSigningGrant = options.mintSigningGrant;
   }
 
   private async custody(ref: TokenCustodyRef) {
@@ -631,19 +637,25 @@ export class RenewableAccessTokens {
     return source;
   }
 
-  async registerWorkloadIdentity(
+  private async issueServiceAccountToken(source: ServiceAccountSource, signal: AbortSignal) {
+    if (source.type === "gcp-workload-identity") {
+      return issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity);
+    }
+    if (!this.mintSigningGrant) {
+      throw new ResourceStateConflictError("JWT Bearer issuance is unavailable.");
+    }
+    return this.mintSigningGrant(source, signal);
+  }
+
+  async registerServiceAccount(
     ref: TokenCustodyRef,
-    source: GcpWorkloadIdentitySource,
+    source: ServiceAccountSource,
     signal: AbortSignal,
   ) {
     if (this.role !== "api") {
-      throw new ResourceStateConflictError("Google token issuance requires the API process.");
+      throw new ResourceStateConflictError("Service account issuance requires the API process.");
     }
-    const grant = await issueGoogleAccessToken(
-      source.serviceAccountEmail,
-      signal,
-      this.readGoogleIdentity,
-    ).catch(() => {
+    const grant = await this.issueServiceAccountToken(source, signal).catch(() => {
       throw new CredentialIssuanceFailedError();
     });
     // Once publication starts, a lost response can mean the Source already exists.
@@ -668,6 +680,13 @@ export class RenewableAccessTokens {
         const namespace = await unit.namespaces.lockNamespace(source.namespaceId);
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
+        }
+        // Don't publish a Source if its signing Client was retired during issuance.
+        if (
+          source.type === "oauth2-jwt-bearer" &&
+          !(await unit.credentialClients.lock(source.credentialClientId))
+        ) {
+          throw new ResourceStateConflictError("The signing Client is no longer available.");
         }
         const created = await unit.credentialSources.createCredentialSource(source);
         if (created.type !== source.type) {
@@ -806,12 +825,11 @@ export class RenewableAccessTokens {
       if (!custody) {
         return undefined;
       }
-      if (source.type === "gcp-workload-identity") {
+      if (source.type === "gcp-workload-identity" || source.type === "oauth2-jwt-bearer") {
         return {
           ...custody,
           sourceType: source.type,
-          issue: (signal: AbortSignal) =>
-            issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity),
+          issue: (signal: AbortSignal) => this.issueServiceAccountToken(source, signal),
         };
       }
       return {

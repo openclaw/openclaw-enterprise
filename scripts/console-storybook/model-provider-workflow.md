@@ -72,6 +72,10 @@ key with **Research account**.
 
 In **Pages/Credentials**, check these scenarios:
 
+- **[Register a JWT Bearer signing client](public/scenario-groups/connection-templates.mts)**:
+  review **Vertex signing account** and register a client. Use a dummy
+  `sample.pem`, never a real key. Verify the issuer and Template version in
+  **Credential clients**. Storybook simulates issuance.
 - **Create Google workload identity template**: save POST and PUT on one
   destination. Reopen to verify both methods without a client or service account.
 - **OpenShell TokenService enrollment**: the picker offers **Research inference API**
@@ -81,6 +85,11 @@ In **Pages/Credentials**, check these scenarios:
 
 In **Pages/Create Agent**, check these scenarios:
 
+- **Register a JWT Bearer Source**: choose **Add new credential… → Vertex
+  signing account · JWT Bearer**. Check the provider URL in the credential
+  hint. Name the Source and select **Reporting service account**. **Create Source** selects it in the draft.
+- **Vertex AI with a JWT Bearer Source**: as a member select **Team inference**
+  and **Gemini Flash** without a key or browser sign-in.
 - **Register a Google service account**: under **Model credential**, choose
   **Add new credential… → Vertex AI · Google workload identity**. Enter
   `denied@example.iam.gserviceaccount.com` and select **Create Source**.
@@ -183,49 +192,48 @@ Reporting API uses static credentials and has no registration action.
 
 ## Discover, create, and reuse a Source
 
-Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows metadata for readable Sources.
-Confirm that the inventory does not show credential values.
-Check that **Support OAuth** shows **Reconnect required** and still offers **Disconnect**.
-Open **Create Credential Source** with the keyboard. If you Tab to **Cancel** while templates load,
-focus should stay on **Cancel** when the form appears. Press Enter to close the dialog.
-If you leave focus on the heading, **Preset or Connection Template** should receive focus instead. The
-Credentials browser test delays the response so it can check Cancel even when the
-preview loads too quickly.
+In **Pages/Credentials → Credentials**, expect metadata for readable Sources
+but no values. **Support OAuth** shows **Reconnect required** and offers
+**Disconnect**. Open **Create Credential Source** with the keyboard. Tab to
+**Cancel** while templates load. Focus stays there. Press Enter to close.
+If focus stays on the heading instead, it moves to **Preset or Connection
+Template**. The browser test delays loading to check both cases.
 
-In **Create a Credential Source**, choose **OpenAI API key**, **Codex PAT**, **Static credential**,
-or an approved static Connection Template. The static choices show **Source name** and
-**Credential value**. Enter a dummy value and select **Create Source**. Confirm that the
-Source appears in the inventory and its value is not returned. A saved provider
-offers Sources that use its Template. Qualified Embedded OpenClaw can use a ready static Template Source;
-the Gateway and its tools can use its key outside the Template routes.
+In **Create a Credential Source**, choose **OpenAI API key**, **Codex PAT**,
+**Static credential** or an approved static Template. Fill **Source name** and
+**Credential value** with dummy data. **Create Source** lists the Source
+without returning its value. Saved providers offer Sources matching their
+Templates. Embedded OpenClaw can use ready static Template Sources outside
+the Template routes, including through Gateway tools.
 
-Open **Create with Codex OAuth** and confirm that the static fields are absent and
-**Sign in with OAuth** is available. Open **Create with an OAuth Template** and confirm
-that **Credential Client** lists compatible Clients and **Continue to sign in** is available.
-**OAuth Template without a compatible Client** cannot start consent. These stories simulate
-the UI; they do not complete provider consent or establish custody.
-**Created Source without exact read access** confirms creation without adding the Source to the readable inventory.
-**Source created but inventory access denied** confirms creation, clears stale rows, and shows the denied Namespace read operation.
+In **Create with Codex OAuth**, expect **Sign in with OAuth** instead of static
+fields. **Create with an OAuth Template** lists compatible **Credential Client**
+options and offers **Continue to sign in**. **OAuth Template without a
+compatible Client** cannot start consent. These previews do not complete
+consent or establish custody.
 
-Open **Pages/Create Agent → Reuse an existing Credential Source**. Confirm the saved
-Source is selected under **Model credential**, then select **Create Agent**. Check
-that the draft uses the selected Source ID and the request log
-contains no `POST …/credential-sources`. If the Source list fails, select **Retry Source list**
-before choosing a Source. **Reuse a saved ChatGPT OAuth Source** selects a compatible
-built-in OAuth Source in the same field without starting another sign-in. Open
-**Components/Credentials → Replace an existing
-Credential Source**, select **Save authentication source**, and check that the Agent
-uses the replacement ID without another Source enrollment. Deployment is separate.
-Open **Replace an Embedded OpenClaw Credential Source** and save the selected static Template
-Source. Check the testing-mode notice and the updated draft. The simulated save does not deploy
-the Agent or apply the updated key to its runtime.
-**Select a first managed Source for Codex** shows the Stop requirement and the destination check that occurs at deployment.
-Open **Components/Credentials → Codex PAT Source with a previous model provider override**.
-The simulated draft has switched from an OpenAI Source to a Codex PAT Source. Expand
-**Harness destination** if needed. Confirm that **Harness settings** selects
-**Use Installation default**, the previous model provider override cannot be retained, and
-**Override model provider** is unavailable. The Credentials guidance identifies the PAT Source's
-fixed destination. This story does not deploy the draft.
+**Created Source without exact read access** confirms creation but omits the
+Source from the inventory. **Source created but inventory access denied**
+also clears stale rows and identifies the denied Namespace read operation.
+
+In **Pages/Create Agent → Reuse an existing Credential Source**, verify **Model
+credential**. If loading fails, select **Retry Source list**. **Create Agent**
+uses the selected ID without a `POST …/credential-sources`. **Reuse a saved
+ChatGPT OAuth Source** selects a compatible built-in Source without sign-in.
+
+In **Components/Credentials**:
+
+- **Replace an existing Credential Source**: **Save authentication source**
+  updates the ID without enrollment or deployment.
+- **Replace an Embedded OpenClaw Credential Source**: save the static Template
+  Source. Check the testing-mode notice and updated draft. No runtime changes.
+- **Select a first managed Source for Codex** shows the Stop requirement
+  and the destination check at deployment.
+- **Codex PAT Source with a previous model provider override**: after
+  switching from OpenAI to Codex PAT, expand **Harness destination**.
+  **Harness settings** selects **Use Installation default**. The override
+  clears and **Override model provider** is unavailable. **Credentials**
+  explains the fixed PAT destination. This preview does not deploy.
 
 Inspect these list and failure stories:
 

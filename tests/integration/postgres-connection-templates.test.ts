@@ -1,6 +1,6 @@
 import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import test from "node:test";
 import { createServer } from "node:https";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -41,7 +41,12 @@ import {
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { fixtureOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
+import { sharedRsaPrivateKeyPem } from "../fixtures/repository-credentials/shared-keys.ts";
+import {
+  fixtureOAuthIssuer,
+  loopbackOAuthIssuer,
+  oauthIssuerWithTransport,
+} from "../helpers/oauth-issuer.ts";
 
 const issuer = "https://accounts.example.test";
 const tokenUrl = issuer + "/token";
@@ -123,12 +128,14 @@ test(
   "JWT Bearer Templates persist claim settings without enabling browser consent",
   requiresPostgres,
   async (t) => {
-    const { inject } = await createPostgresAgentApp(t, options);
+    const { controller, state, inject } = await createPostgresAgentApp(t, options);
+    const { core } = await installClientOwner(controller, state);
+    const provider = await loopbackOAuthIssuer(t);
     const oauthMetadata = {
       setup: "manual",
       grantType: "jwt_bearer",
       audience: "urn:example:reports",
-      tokenUrl: "https://issuer.example.test/token",
+      tokenUrl: provider.tokenUrl,
       subjectMode: "client",
       scopePlacement: "form",
       scopes: ["reports.read"],
@@ -171,27 +178,104 @@ test(
       createdAt: saved.createdAt,
       version: 1,
     });
+    const identity = {
+      kind: "oauth2-signing",
+      displayName: "Reporting service account",
+      issuer: "reports@example.test",
+      keyId: "reports-key",
+      connectionTemplateId: id,
+      connectionTemplateVersion: 1,
+    };
+    const privateKey = sharedRsaPrivateKeyPem("reports").toString();
+    const subject = "reporter";
+    const registration = { ...identity, subject, privateKey };
+    const namespace = await inject("POST", "/namespaces", { name: "JWT " + randomUUID() });
+    const namespaceId = namespace.json().data.id;
+    const nonRsa = generateKeyPairSync("ed25519").privateKey.export({
+      format: "pem",
+      type: "pkcs8",
+    });
+    for (const privateKey of ["bad-pem", nonRsa]) {
+      const denied = await inject("POST", "/credential-clients", {
+        ...registration,
+        namespaceId,
+        privateKey,
+      });
+      assert.equal(denied.statusCode, 400, denied.body);
+      assert.equal(denied.json().error.details[0].path, "/privateKey");
+    }
+    // Count hidden reservations too: they can prevent Namespace deletion.
+    assert.equal(await state.read((view) => view.credentialClients.countNamespace(namespaceId)), 0);
+    for (const invalid of [
+      { ...identity, privateKey },
+      { ...registration, allowedTokenUrls: [provider.tokenUrl] },
+    ]) {
+      assert.equal((await inject("POST", "/credential-clients", invalid)).statusCode, 400);
+    }
+    assert.equal(core.secrets.size, 0);
+    const registered = await inject("POST", "/credential-clients", registration);
+    assert.equal(registered.statusCode, 201, registered.body);
+    const client = registered.json().data;
+    assert.deepEqual(client, { ...identity, subject, id: client.id, createdAt: client.createdAt });
+    assert.equal(core.secrets.size, 1);
     // Moving scopes into the signature is a change to the approved grant, not a rename.
     const changed = {
       ...settings,
-      oauthMetadata: { ...oauthMetadata, scopePlacement: "jwt", subjectMode: "omit" },
+      oauthMetadata: {
+        ...oauthMetadata,
+        tokenUrl: provider.tokenUrl + "/v2",
+        scopePlacement: "jwt",
+        subjectMode: "omit",
+      },
     };
     const edited = await inject("PATCH", path, { ...changed, expectedVersion: 1 });
     assert.equal(edited.statusCode, 200, edited.body);
     const next = edited.json().data.current;
     assert.deepEqual(next, { ...changed, templateId: id, createdAt: next.createdAt, version: 2 });
-    const namespace = await inject("POST", "/namespaces", { name: "JWT " + randomUUID() });
-    const choices = await inject(
-      "GET",
-      `/namespaces/${namespace.json().data.id}/connection-templates`,
+    assert.equal((await inject("POST", "/credential-clients", registration)).statusCode, 409);
+    assert.equal(
+      (
+        await inject("POST", "/credential-clients", {
+          ...registration,
+          connectionTemplateVersion: 2,
+        })
+      ).statusCode,
+      400,
     );
+    // Rotation must verify the replacement against the original URL and claims, not the new Template.
+    provider.setTokenHandler(() =>
+      Response.json({ access_token: randomUUID(), token_type: "Bearer", expires_in: 600 }),
+    );
+    const clientPath = "/credential-clients/" + client.id;
+    const rotated = await inject("POST", clientPath + "/rotate", {
+      kind: identity.kind,
+      privateKey: sharedRsaPrivateKeyPem("replacement").toString(),
+    });
+    assert.equal(rotated.statusCode, 200, rotated.body);
+    assert.deepEqual(rotated.json().data, client);
+    assert.equal(provider.requests.length, 1);
+    assert.equal(provider.requests[0]?.url, provider.tokenUrl);
+    assert.equal(provider.requests[0]?.parameters.get("scope"), "reports.read");
+    const listed = (await inject("GET", "/credential-clients")).json().data;
+    assert.deepEqual(
+      listed.find((item: { id: string }) => item.id === client.id),
+      client,
+    );
+    const choices = await inject("GET", `/namespaces/${namespaceId}/connection-templates`);
     assert.equal(choices.statusCode, 200, choices.body);
-    assert.ok(!choices.json().data.some((item: { id: string }) => item.id === id));
+    // Admins can enroll this Template without starting a browser flow.
+    assert.ok(choices.json().data.some((item: { id: string }) => item.id === id));
     const clients = await inject(
       "GET",
-      `/namespaces/${namespace.json().data.id}/connections/oauth-clients?connectionTemplateId=${id}`,
+      `/namespaces/${namespaceId}/connections/oauth-clients?connectionTemplateId=${id}`,
     );
     assert.equal(clients.statusCode, 409, clients.body);
+
+    // Cleanup must find the pinned signing key even after the Template has been retired.
+    assert.equal((await inject("DELETE", clientPath)).statusCode, 204);
+    assert.equal((await inject("DELETE", path)).statusCode, 204);
+    await controller.cleanupCredentialClients();
+    assert.equal(core.secrets.size, 0);
   },
 );
 

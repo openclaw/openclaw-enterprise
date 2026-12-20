@@ -21,7 +21,7 @@ import {
   type PluginRevisionState,
   type PluginDesiredSelection,
   type ConnectionEndpoint,
-  type ConnectionTemplateVersion,
+  type PluginCredentialTemplate,
   type CredentialSource,
   type PluginDesiredState,
   type PluginDriver,
@@ -29,6 +29,7 @@ import {
 import {
   ConfigurationHarnessError,
   matchesPluginTemplate,
+  templateSourceType,
   ResourceStateConflictError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -738,7 +739,7 @@ function checkMcpConflicts(bindings: readonly ManagedMcpBinding[]) {
 export function managedMcpSlotAcceptsSource(
   install: ManagedMcpInstall,
   source: CredentialSource,
-  template?: ConnectionTemplateVersion,
+  template?: PluginCredentialTemplate,
 ): boolean {
   if (
     source.state !== "ready" ||
@@ -750,16 +751,15 @@ export function managedMcpSlotAcceptsSource(
   const endpoint = install.endpoint;
   const destinationMatches = ({ host, port, path }: ConnectionEndpoint) =>
     host === endpoint.host && port === endpoint.port && pathCovered(endpoint.path, path);
-  if (source.type === "static" || source.type === "gcp-workload-identity") {
+  if (source.type !== "oauth2-refresh-token") {
     return (
-      template.mode === source.type &&
+      templateSourceType(template) === source.type &&
       template.destinations.some(
         (destination) => destination.methods?.includes("POST") && destinationMatches(destination),
       )
     );
   }
   if (
-    source.type !== "oauth2-refresh-token" ||
     template.mode !== "oauth" ||
     template.oauthMetadata.setup !== "mcp_discovery" ||
     source.consent.kind !== "connection_template"
@@ -792,7 +792,7 @@ function acceptsManagedSource(
   install: ManagedSkillInstall | ManagedMcpInstall,
   requirement: string,
   source: CredentialSource,
-  template?: ConnectionTemplateVersion,
+  template?: PluginCredentialTemplate,
 ): boolean {
   if ("server" in install) {
     return requirement === install.slotId && managedMcpSlotAcceptsSource(install, source, template);
@@ -808,10 +808,11 @@ function acceptsManagedSource(
   if (!requests) {
     return false;
   }
-  if (source.type === "gcp-workload-identity") {
+  if (source.type === "gcp-workload-identity" || source.type === "oauth2-jwt-bearer") {
     return (
-      template.mode === source.type &&
-      intersectCredentialRequests(requests, template.destinations).length > 0
+      templateSourceType(template) === source.type &&
+      intersectCredentialRequests(requests, template.httpDestinations ?? template.destinations)
+        .length > 0
     );
   }
   return (

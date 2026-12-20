@@ -660,15 +660,18 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
   | StaticCredentialSource
+  | JwtBearerSource
   | GcpWorkloadIdentitySource
   | OAuthCredentialSource
   | GitHubAppInstallationCredentialSource;
 
-/** OAuth and workload identity share access-token renewal. GitHub App installations renew separately. */
-export function usesSharedTokenLifecycle(
-  type: string | undefined,
-): type is OAuthCredentialSource["type"] | GcpWorkloadIdentitySource["type"] {
-  return type === "oauth2-refresh-token" || type === "gcp-workload-identity";
+/** GitHub App installations renew separately. */
+export function usesSharedTokenLifecycle(type: string | undefined) {
+  return (
+    type === "oauth2-refresh-token" ||
+    type === "gcp-workload-identity" ||
+    type === "oauth2-jwt-bearer"
+  );
 }
 
 interface OAuthIssuerMetadata {
@@ -738,7 +741,15 @@ type GitHubAppSourceMetadata =
     readonly scope: GitHubAppInstallationScope;
   };
 
+type JwtBearerSourceMetadata = CredentialSourceMetadataBase<JwtBearerSource> &
+  DirectCapability &
+  Pick<
+    JwtBearerSource,
+    "connectionTemplateId" | "connectionTemplateVersion" | "credentialClientId"
+  >;
+
 export type CredentialSourceMetadata =
+  | JwtBearerSourceMetadata
   | StaticSourceMetadata
   | WorkloadIdentitySourceMetadata
   | TemplateOAuthSourceMetadata
@@ -1827,6 +1838,7 @@ export type {
 } from "./drivers/plugin/import-package.ts";
 export type {
   PluginDriver,
+  PluginCredentialTemplate,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
   PluginCatalogKind,

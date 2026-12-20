@@ -360,6 +360,7 @@
         "connected model providers preserve consent and route only inference across token renewal",
         "Self-managed WIF renews a model credential only from the projected token",
         "GKE WIF rejects node credentials and scopes direct API and Plugin requests",
+        "JWT Bearer enrollment pins the signing account through model deployment and renewal",
         "named providers resolve a Namespace key into a frozen model route",
         "direct template-associated Credential Sources enforce AC-1 admission and isolation"
       ],
@@ -373,6 +374,7 @@
           "connected model providers preserve consent and route only inference across token renewal": "agent/switch-model",
           "Self-managed WIF renews a model credential only from the projected token": "drivers/token-service/renew",
           "GKE WIF rejects node credentials and scopes direct API and Plugin requests": "drivers/token-service/renew",
+          "JWT Bearer enrollment pins the signing account through model deployment and renewal": "agent/switch-model",
           "named providers resolve a Namespace key into a frozen model route": "agent/switch-model"
         }
       }

@@ -57,6 +57,7 @@ function sharedTemplateReads(view: PlatformReadView): DirectTemplateReads {
     ReturnType<PlatformReadView["connectionTemplates"]["findOAuthConnectionTemplateVersion"]>
   >();
   return {
+    credentialClients: view.credentialClients,
     connectionTemplates: {
       findConnectionTemplate(templateId) {
         let read = templates.get(templateId);

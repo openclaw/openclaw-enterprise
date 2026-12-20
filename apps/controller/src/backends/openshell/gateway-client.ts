@@ -214,13 +214,18 @@ export const OAUTH2_REFRESH_TOKEN_STRATEGY =
   "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
 export const GITHUB_APP_INSTALLATION_STRATEGY =
   "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION";
+export const JWT_BEARER_STRATEGY =
+  "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GOOGLE_SERVICE_ACCOUNT_JWT";
 export type OpenShellRefreshStrategy =
-  typeof OAUTH2_REFRESH_TOKEN_STRATEGY | typeof GITHUB_APP_INSTALLATION_STRATEGY;
+  | typeof OAUTH2_REFRESH_TOKEN_STRATEGY
+  | typeof GITHUB_APP_INSTALLATION_STRATEGY
+  | typeof JWT_BEARER_STRATEGY;
 
 /** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
 export interface OpenShellProfileCredentialRefresh {
   readonly strategy: OpenShellRefreshStrategy;
   readonly tokenUrl: string;
+  readonly scopes?: readonly string[];
   readonly material: readonly {
     readonly name: string;
     readonly required: boolean;
@@ -241,6 +246,7 @@ interface OpenShellRefreshInputs {
 export interface OpenShellProviderRefreshConfig {
   readonly strategy: OpenShellRefreshStrategy;
   readonly tokenUrl: string;
+  readonly scopes?: readonly string[];
   readonly inputs: OpenShellRefreshInputs;
 }
 
@@ -1230,6 +1236,7 @@ function profileMessage(profile: OpenShellProviderProfile): RecordValue {
             refresh: {
               strategy: credential.refresh.strategy,
               token_url: credential.refresh.tokenUrl,
+              ...(credential.refresh.scopes && { scopes: [...credential.refresh.scopes] }),
               material: credential.refresh.material.map((item) => ({
                 name: item.name,
                 required: item.required,

@@ -5,7 +5,12 @@ import type {
   Namespace,
   OAuthClient,
 } from "@openclaw-enterprise/contracts";
-import type { OAuthTemplate } from "./credential-consent.mjs";
+import {
+  isBrowserOAuthTemplate,
+  isJwtBearerTemplate,
+  type OAuthTemplate,
+  type JwtBearerTemplate,
+} from "./credential-consent.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -117,7 +122,7 @@ export function copyableOAuthField(label: string, copyLabel: string, value: stri
   return { row, setValue };
 }
 
-/** GitHub provides the App signing key as a PEM file. Its contents are never shown in the Console. */
+/** Read signing keys from PEM files without displaying their contents in the Console. */
 export function privateKeyFile(id: string) {
   const control = element("input", { id, type: "file", required: true, accept: ".pem" });
   control.addEventListener("change", () => control.setCustomValidity(""));
@@ -147,12 +152,97 @@ export async function readPrivateKey(control: HTMLInputElement) {
   return value;
 }
 
+function signingClientFields(template: JwtBearerTemplate) {
+  const { oauthMetadata, destinations, version } = template.current;
+  const issuer = element("input", { required: true, "data-trim": "", autocomplete: "off" });
+  const subject =
+    oauthMetadata.subjectMode === "client"
+      ? element("input", { required: true, "data-trim": "", autocomplete: "off" })
+      : undefined;
+  const keyId = element("input", { autocomplete: "off" });
+  const key = privateKeyFile("signing-client-private-key");
+  const fields = element(
+    "fieldset",
+    { className: "connection-template-fields" },
+    element("strong", {}, template.displayName + " · Version " + version),
+    element(
+      "p",
+      { className: "hint" },
+      "TokenService signs JWTs for this template version. Later edits cannot expand what this client approves.",
+    ),
+    element("div", { className: "resource-id" }, "Token URL: " + oauthMetadata.tokenUrl),
+    element("div", { className: "resource-id" }, "Audience: " + oauthMetadata.audience),
+    element(
+      "div",
+      {},
+      "Scopes (" +
+        (oauthMetadata.scopePlacement === "jwt" ? "JWT" : "form") +
+        "): " +
+        (oauthMetadata.scopes.join(", ") || "None requested"),
+    ),
+    destinations.every(({ methods }) => methods?.length)
+      ? null
+      : element(
+          "p",
+          { className: "hint" },
+          "Direct API access requires methods on every destination. Paths without methods allow only Plugin-declared HTTP requests, including writes. MCP and inference require POST.",
+        ),
+    element(
+      "details",
+      {},
+      element("summary", {}, "API destinations (" + destinations.length + ")"),
+      ...destinations.map(({ host, port, path, methods }) =>
+        element(
+          "div",
+          { className: "resource-id" },
+          (methods?.join(", ") ?? "Plugin-declared HTTP only") + " " + host + ":" + port + path,
+        ),
+      ),
+    ),
+    field({
+      label: "Issuer",
+      control: issuer,
+      help: "The iss claim. For Google, enter the service account email.",
+    }),
+    subject &&
+      field({
+        label: "Subject",
+        control: subject,
+        help: "The sub claim required by this template.",
+      }),
+    field({
+      label: "Key ID (optional)",
+      control: keyId,
+      help: "Leave blank if the issuer does not require a kid header. The OpenShell TokenService cannot send one.",
+    }),
+    field({
+      label: "Private key file",
+      control: key,
+      help: "Choose an RSA private key in PEM format. TokenService keeps the key; Agents receive no signing material.",
+    }),
+  );
+  return {
+    fields,
+    key,
+    controls: [issuer, subject, key],
+    identity: () => ({
+      kind: "oauth2-signing" as const,
+      issuer: issuer.value.trim(),
+      ...(subject && { subject: subject.value.trim() }),
+      ...(keyId.value.trim() && { keyId: keyId.value.trim() }),
+      connectionTemplateId: template.id,
+      connectionTemplateVersion: version,
+    }),
+  };
+}
+
 export function openCredentialClientRegistration(
   context: Context,
   options: {
     parent: HTMLElement;
     namespaces: readonly Namespace[];
-    selected?: OAuthTemplate;
+    selected?: OAuthTemplate | JwtBearerTemplate;
+    jwtBearerScopes?: readonly ("namespace" | "installation")[];
     githubApp?: GitHubAppRegistration;
     githubDiscovery?: GitHubDiscovery;
     githubAppScopes?: readonly ("namespace" | "installation")[];
@@ -166,8 +256,11 @@ export function openCredentialClientRegistration(
   });
   const form = element("form", { id: "credential-client-registration", novalidate: "" });
   const status = element("p", { className: "hint", role: "status" });
-  const version = options.selected?.current;
-  const kind = version
+  const { selected } = options;
+  const version = selected && isBrowserOAuthTemplate(selected) ? selected.current : undefined;
+  const signing =
+    selected && isJwtBearerTemplate(selected) ? signingClientFields(selected) : undefined;
+  const kind = selected
     ? undefined
     : element(
         "select",
@@ -254,14 +347,16 @@ export function openCredentialClientRegistration(
     required: true,
     autocomplete: "off",
   });
-  const key = privateKeyFile("client-app-private-key");
-  const keyField = field({
-    label: "Private key file",
-    control: key,
-    help: discover
-      ? "Choose the PEM file once. The Console sends it for verification and again when you save. The selection expires after five minutes."
-      : "OCC verifies the key with GitHub before TokenService stores it.",
-  });
+  const key = signing?.key ?? privateKeyFile("client-app-private-key");
+  const keyField = signing
+    ? undefined
+    : field({
+        label: "Private key file",
+        control: key,
+        help: discover
+          ? "Choose the PEM file once. The Console sends it for verification and again when you save. The selection expires after five minutes."
+          : "OCC verifies the key with GitHub before TokenService stores it.",
+      });
   const review = element("div", { hidden: true });
   const appField = discover
     ? field({
@@ -296,24 +391,31 @@ export function openCredentialClientRegistration(
     review,
   );
   const nameField = field({ label: "Client name", control: name });
-  const kindField = kind && field({ label: "Client type", control: kind });
+  const kindField =
+    kind &&
+    field({
+      label: "Client type",
+      control: kind,
+      help: "For JWT Bearer, open Connection templates and choose Register client on the approved template.",
+    });
   const scopeField = field({ label: "Availability", control: scope });
   const heading = element("h2", { tabindex: "-1" }, "Register client");
   const fields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    options.selected &&
+    version &&
+      selected &&
       element(
         "p",
         { className: "hint" },
         "Using OAuth settings from ",
-        element("strong", {}, options.selected.displayName),
+        element("strong", {}, selected.displayName),
         ". You can reuse this client with other compatible templates.",
       ),
     kindField,
     nameField,
     scopeField,
-    oauthFields,
+    signing?.fields ?? oauthFields,
     githubFields,
   );
   const cancel = button("Cancel", () => dialog.close());
@@ -398,18 +500,23 @@ export function openCredentialClientRegistration(
     const github = kind?.value === "github-app";
     dialog.classList.toggle("github-access", live());
     scope.replaceChildren();
-    if (!github || options.githubAppScopes?.includes("installation")) {
+    const allowedScopes = signing ? options.jwtBearerScopes : options.githubAppScopes;
+    if ((!github && !signing) || allowedScopes?.includes("installation")) {
       scope.append(option(installation, "Installation-wide"));
     }
-    if (!github || options.githubAppScopes?.includes("namespace")) {
+    if ((!github && !signing) || allowedScopes?.includes("namespace")) {
       for (const item of options.namespaces) {
-        if (github && item.status !== "ready") {
+        if ((github || signing) && item.status !== "ready") {
+          continue;
+        }
+        if (signing && selected?.namespaceId && item.id !== selected.namespaceId) {
           continue;
         }
         scope.append(option(item.id, "Namespace · " + item.name));
       }
     }
-    const preferred = github ? options.currentNamespace : options.selected?.namespaceId;
+    const preferred =
+      selected?.namespaceId ?? (github || signing ? options.currentNamespace : undefined);
     if (preferred && [...scope.options].some((item) => item.value === preferred)) {
       scope.value = preferred;
     }
@@ -418,6 +525,13 @@ export function openCredentialClientRegistration(
     secret.value = "";
     resetReview();
     showSecret();
+    if (signing) {
+      register.disabled = !scope.value;
+      status.textContent = register.disabled
+        ? "No supported scope is available. Check TokenService support and choose a ready Namespace."
+        : "";
+      return;
+    }
     if (github) {
       register.disabled = (!githubApp && !discover) || !scope.value;
       status.textContent =
@@ -450,47 +564,51 @@ export function openCredentialClientRegistration(
     if (kind?.value === "github-app" && !github) {
       return;
     }
-    const controls = github
-      ? [name, scope, key]
-      : [name, scope, issuer, tokenUrls, clientId, method, secret];
-    if (pending || uncertain || !validateFields(controls)) {
+    const controls =
+      signing?.controls ?? (github ? [key] : [issuer, tokenUrls, clientId, method, secret]);
+    if (pending || uncertain || !validateFields([name, scope, ...controls])) {
       return;
     }
+    const signingIdentity = signing?.identity();
     const displayName = name.value.trim();
     const namespaceId = scope.value === installation ? undefined : scope.value;
-    const allowedTokenUrls = tokenUrls.value
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (version) {
-      allowedTokenUrls.unshift(version.oauthMetadata.tokenUrl);
-    }
-    const issuerUrl = version?.oauthMetadata.issuer ?? issuer.value.trim();
     pending = true;
     cancel.disabled = register.disabled = true;
     try {
-      const privateKey = github ? await readPrivateKey(key) : undefined;
-      if (github && privateKey === undefined) {
+      const privateKey = github || signing ? await readPrivateKey(key) : undefined;
+      if ((github || signing) && (!privateKey || !dialog.open || !context.isCurrent())) {
         return;
       }
       const client = { displayName, ...(namespaceId && { namespaceId }) };
-      const registration = github
-        ? {
-            ...client,
-            kind: "github-app",
-            appId: github.appId,
-            expectedTokenUrl: github.tokenUrl,
-            privateKey,
-          }
-        : {
-            ...client,
-            kind: "oauth2",
-            issuer: issuerUrl,
-            allowedTokenUrls,
-            clientId: clientId.value.trim(),
-            tokenEndpointAuthMethod: method.value,
-            ...(method.value !== "none" && { clientSecret: secret.value }),
-          };
+      let registration;
+      if (signingIdentity) {
+        registration = { ...client, ...signingIdentity, privateKey };
+      } else if (github) {
+        registration = {
+          ...client,
+          kind: "github-app",
+          appId: github.appId,
+          expectedTokenUrl: github.tokenUrl,
+          privateKey,
+        };
+      } else {
+        const allowedTokenUrls = tokenUrls.value
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean);
+        if (version) {
+          allowedTokenUrls.unshift(version.oauthMetadata.tokenUrl);
+        }
+        registration = {
+          ...client,
+          kind: "oauth2",
+          issuer: version?.oauthMetadata.issuer ?? issuer.value.trim(),
+          allowedTokenUrls,
+          clientId: clientId.value.trim(),
+          tokenEndpointAuthMethod: method.value,
+          ...(method.value !== "none" && { clientSecret: secret.value }),
+        };
+      }
       fields.disabled = true;
       status.textContent = "Registering client…";
       const result = (await context.request("/credential-clients", {
@@ -518,7 +636,7 @@ export function openCredentialClientRegistration(
       key.value = "";
       pending = false;
       fields.disabled = uncertain;
-      register.disabled = uncertain || (!github && !method.value);
+      register.disabled = uncertain || (!signing && !github && !method.value);
       cancel.disabled = false;
       showSecret();
     }

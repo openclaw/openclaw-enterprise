@@ -23,7 +23,9 @@ import {
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
 import {
+  JWT_BEARER_STRATEGY,
   OpenShellSecretCreateRefusedError,
+  type OpenShellProviderRefreshConfig,
   type OpenShellGatewayClient,
   type OpenShellSecretClient,
   type OpenShellWorkspaceSecret,
@@ -377,6 +379,26 @@ export class OpenShellClientSecrets {
       conflict();
     }
     return placed.name;
+  }
+
+  async jwtRefresh(client: JwtBearerClientSecretInstance, workspace: string, signal: AbortSignal) {
+    validateNativeJwtGrant(client);
+    const {
+      template: { oauthMetadata },
+      issuer,
+      subject,
+    } = client;
+    const name = await this.reference(client, workspace, oauthMetadata.tokenUrl, signal);
+    return {
+      strategy: JWT_BEARER_STRATEGY,
+      tokenUrl: oauthMetadata.tokenUrl,
+      scopes: oauthMetadata.scopes,
+      inputs: {
+        parameters: { client_email: issuer, ...(subject && { subject }) },
+        inlineSecrets: {},
+        workspaceSecretNames: { private_key: name },
+      },
+    } satisfies OpenShellProviderRefreshConfig;
   }
 
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {

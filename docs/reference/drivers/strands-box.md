@@ -309,7 +309,7 @@ The managed launcher excludes Plugins.
   Keep the Client, account and Installation. For installations without managed
   Git, omit the GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`.
   Direct API access and public Git remain independent.
-- [Bind a static, manual OAuth or Google workload identity Source](../credential-sources.md#bind-a-source-to-an-agent)
+- [Bind a static, manual browser OAuth, JWT Bearer or Google workload identity Source](../credential-sources.md#bind-a-source-to-an-agent)
   in `agent.credentialSources`. Keep paths disjoint across bindings and public
   routes. Call `/usr/bin/curl` by full path with the configured placeholder.
 - Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md)

@@ -2,10 +2,12 @@ export {
   CONNECTION_CALLBACK_PATH,
   connectionCallbackPath,
   matchesPluginTemplate,
+  templateSourceType,
 } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
 export { decodePluginArchive } from "./plugin-releases.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
+export { jwtBearerClientInstance } from "./credential-client-instance.ts";
 export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
 export type { CreateNamespaceInput } from "./namespace-operations.ts";
@@ -287,6 +289,7 @@ export type { PredecessorReplacement, AgentRevisionReadRepository } from "./port
 export type { InMemoryPlatformStateOptions, PlatformAuditSink } from "./state/platform-state.ts";
 export type { PlatformOperation } from "./ports/platform-operations.ts";
 export type { OAuthTokenCustody } from "./ports/oauth-credentials.ts";
+export type { StoredCredentialClient } from "./ports/credential-clients.ts";
 export type { PlatformReadView } from "./ports/platform-read-view.ts";
 export type { GitHubAppIntegration } from "./ports/github-app.ts";
 export {

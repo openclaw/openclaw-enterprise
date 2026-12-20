@@ -9,6 +9,7 @@ import type {
   CredentialClientRepository,
   StoredCredentialClient,
 } from "../ports/credential-clients.ts";
+import { jwtVersionFromRow } from "./postgres-connection-templates.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
@@ -64,6 +65,20 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
         row.github_registration_id !== null && !urls.length
           ? installations.map((i) => i.tokenUrl)
           : urls,
+    });
+  }
+  if (row.kind === "oauth2-signing") {
+    const approval = row.signing_template as Row;
+    const template = jwtVersionFromRow({ ...approval, version_created_at: approval.created_at });
+    return immutableCopy({
+      ...common,
+      kind: "oauth2-signing",
+      issuer: text(row, "issuer"),
+      ...(row.subject !== null && { subject: text(row, "subject") }),
+      ...(row.key_id !== null && { keyId: text(row, "key_id") }),
+      connectionTemplateId: template.templateId,
+      connectionTemplateVersion: template.version,
+      template,
     });
   }
   if (row.kind !== "oauth2") {
@@ -367,16 +382,25 @@ export function postgresCredentialClients(
     create: async (registration, cleanupAfter) => {
       await requireInitialized();
       const oauth = registration.kind === "oauth2" ? registration : undefined;
+      const signing = registration.kind === "oauth2-signing" ? registration : undefined;
+      const fixedUrls =
+        registration.kind === "oauth2-signing" ||
+        (registration.kind === "github-app" &&
+          registration.installations &&
+          !registration.fixedTokenUrls)
+          ? []
+          : registration.allowedTokenUrls;
       await client.query(
         `INSERT INTO occ.oauth_clients
          (id, kind, namespace_id, issuer, client_id, token_service_instance_id, created_at, display_name,
-          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls,github_registration_id,github_origin)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,$15,$16)`,
+          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls,github_registration_id,github_origin,
+          subject,key_id,connection_template_id,connection_template_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,$15,$16,$17,$18,$19,$20)`,
         [
           registration.id,
           registration.kind,
           registration.namespaceId ?? null,
-          oauth?.issuer ?? null,
+          oauth?.issuer ?? signing?.issuer ?? null,
           oauth?.clientId ?? null,
           registration.tokenServiceInstanceId ?? null,
           registration.createdAt,
@@ -386,13 +410,13 @@ export function postgresCredentialClients(
           cleanupAfter ?? null,
           cleanupAfter === undefined ? "published" : "reserved",
           registration.registrationRef ?? null,
-          registration.kind === "github-app" &&
-          registration.installations &&
-          !registration.fixedTokenUrls
-            ? []
-            : registration.allowedTokenUrls,
+          fixedUrls,
           registration.kind === "github-app" ? (registration.registrationId ?? null) : null,
           registration.githubOrigin ?? null,
+          signing?.subject ?? null,
+          signing?.keyId ?? null,
+          signing?.connectionTemplateId ?? null,
+          signing?.connectionTemplateVersion ?? null,
         ],
       );
       if (registration.kind === "github-app" && registration.installations) {

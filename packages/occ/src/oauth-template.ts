@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   intersectCredentialRequests,
   isAuthorizationCodeTemplate,
+  type CredentialSource,
   type OAuthTemplateMetadata,
   type ConnectionTemplateSettings,
   type OAuthConnectionTemplateVersion,
@@ -11,6 +12,17 @@ import {
 } from "@openclaw-enterprise/contracts";
 
 export const CONNECTION_CALLBACK_PATH = "/oauth/callback";
+
+export function templateSourceType(template: ConnectionTemplateSettings) {
+  if (template.mode !== "oauth") {
+    return template.mode;
+  }
+  return isAuthorizationCodeTemplate(template) ? "oauth2-refresh-token" : "oauth2-jwt-bearer";
+}
+
+export function requiresSourceEnrollmentAdmin(type: CredentialSource["type"]) {
+  return type === "gcp-workload-identity" || type === "oauth2-jwt-bearer";
+}
 
 /** The callback ID identifies the three public endpoint URLs, not a Client or credential. */
 export function connectionCallbackPath({

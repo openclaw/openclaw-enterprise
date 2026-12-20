@@ -511,7 +511,7 @@ export function createOccApi({
       !validSuccessEnvelope(
         result,
         method === "GET" && path === "/credential-clients"
-          ? ["githubAppScopes", "githubDiscovery", "githubAppRegistration"]
+          ? ["githubAppScopes", "githubDiscovery", "githubAppRegistration", "jwtBearerScopes"]
           : [],
       )
     ) {

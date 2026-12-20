@@ -136,7 +136,7 @@ export const connectionTemplateHandlers: Partial<
     reply.send({ data, meta });
   },
   async listCredentialClients({ meta, controller, actorId, reply }) {
-    const { clients, githubAppRegistration, githubDiscovery, githubAppScopes } =
+    const { clients, githubAppRegistration, githubDiscovery, githubAppScopes, jwtBearerScopes } =
       await controller.listCredentialClients(actorId);
     reply.send({
       data: clients,
@@ -145,6 +145,7 @@ export const connectionTemplateHandlers: Partial<
         ...(githubAppRegistration && { githubAppRegistration }),
         ...(githubDiscovery && { githubDiscovery }),
         ...(githubAppScopes && { githubAppScopes }),
+        ...(jwtBearerScopes && { jwtBearerScopes }),
       },
     });
   },

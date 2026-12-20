@@ -48,6 +48,7 @@ export const CredentialSourceCreateConflictUnknown = story(
 );
 export const CredentialSourceCreateDenied = story("credentialsSourceCreateDenied");
 
+export const RegisterJwtBearerClient = story("credentialsRegisterJwtBearer");
 export const ConnectionTemplates = story("credentialsTemplateCatalog");
 export const ImportTemplate = story("credentialsImportTemplate");
 export const OAuthJwtBearer = story("credentialsJwtBearer", {

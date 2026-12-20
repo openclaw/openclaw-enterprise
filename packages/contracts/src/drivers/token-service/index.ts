@@ -136,6 +136,7 @@ export interface GitHubAppSourceRegistrationInput extends SourceRegistration {
 
 export type SourceRegistrationInput =
   | StaticSourceRegistrationInput
+  | JwtBearerSourceRegistrationInput
   | GcpWorkloadIdentityRegistrationInput
   | OAuthSourceRegistrationInput
   | GitHubAppSourceRegistrationInput;

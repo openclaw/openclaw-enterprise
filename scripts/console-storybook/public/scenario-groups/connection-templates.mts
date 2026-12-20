@@ -18,6 +18,18 @@ const discoverMcp = [
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
+  credentialsRegisterJwtBearer: {
+    group: "Pages/Credentials",
+    name: "Register a JWT Bearer signing client",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "model-providers",
+    description: "Approve a signing identity and key for a saved JWT Bearer template.",
+    steps: [
+      "Choose Register client on Vertex signing account. Review the template version, token URL, scopes and API destinations.",
+      "Enter a name and issuer. Select an inert .pem file, never a real private key. Register and check the Credential clients page.",
+    ],
+    gap: "Simulated storage. No private key validation or token exchange.",
+  },
   credentialsJwtBearer: {
     group: "Pages/Credentials",
     name: "OAuth JWT Bearer",
@@ -28,6 +40,7 @@ export const connectionTemplateScenarios = {
       "Configure a JWT Bearer grant without browser sign-in. The Google preset is optional.",
     steps: [
       "Choose Use Google service account settings. Check that Token URL and Audience match, Subject is omitted and scopes go in the JWT.",
+      "A Namespace template can serve a Plugin or a direct API credential. For direct use, select methods for every destination. An empty method list permits only Plugin-declared HTTP requests.",
       "For Vertex AI, choose Installation-wide, enter the cloud-platform scope and select POST for the chat completions path.",
       "Save, then edit the Template. Replace the endpoint and claim settings with another issuer’s values.",
     ],
@@ -229,6 +242,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "github-app-namespaces",
     description: "The administrator sees Installation-wide and Engineering clients in one catalog.",
     steps: [
+      "Expand Template version 1 for Reporting service account. Choose Rotate, select an inert .pem file and confirm. The simulated update does not verify the key. Never supply a real key.",
       "Compare the Availability cells for Repository automation and Engineering repository App.",
       "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
       "Choose Register client. Switch between OAuth 2.0 and GitHub App. Cancel and check that expanded token URLs stay open.",
@@ -425,7 +439,7 @@ export const connectionTemplateScenarios = {
     readOnlyPermissionSummary: true,
     oauthCatalog: "model-providers",
     steps: [
-      "Select Create Credential Source. Vertex sign-in is available, but the Google workload identity template is not.",
+      "Select Create Credential Source. Vertex sign-in is available, but the JWT Bearer and Google workload identity templates are not.",
     ],
     description:
       "A Namespace member can open Credentials. Only Installation administrators see Connection templates and Credential clients.",

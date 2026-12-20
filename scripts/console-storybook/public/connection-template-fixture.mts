@@ -1,5 +1,6 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
 import {
+  previewJwtBearer,
   previewResearchAccount,
   previewVertexAccount,
   previewWorkloadIdentity,
@@ -471,6 +472,22 @@ export function createConnectionTemplateFixture(
       { namespaceId, access: mode === "discovery-manage" ? "write" : "read" },
     ]);
   }
+  if (
+    mode === "github-app-namespaces" ||
+    mode === "model-providers" ||
+    mode === "configured-openshell"
+  ) {
+    oauthClients.unshift({
+      kind: "oauth2-signing",
+      id: previewJwtBearer.credentialClientId,
+      displayName: "Reporting service account",
+      issuer: "reports@example.test",
+      connectionTemplateId: previewJwtBearer.connectionTemplateId,
+      connectionTemplateVersion: previewJwtBearer.connectionTemplateVersion,
+      namespaceId,
+      createdAt,
+    });
+  }
   if (mode === "github-app-namespaces") {
     oauthClients.push(
       {
@@ -535,11 +552,36 @@ export function createConnectionTemplateFixture(
       tokenEndpointAuthMethod: "client_secret_post",
       createdAt,
     });
+    templates.push({
+      id: previewJwtBearer.connectionTemplateId,
+      displayName: "Vertex signing account",
+      createdAt,
+      current: {
+        templateId: previewJwtBearer.connectionTemplateId,
+        version: previewJwtBearer.connectionTemplateVersion,
+        createdAt,
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "manual",
+          grantType: "jwt_bearer",
+          tokenUrl: vertex.tokenUrl,
+          audience: vertex.tokenUrl,
+          subjectMode: "omit",
+          scopePlacement: "jwt",
+          scopes: vertex.requestedScopes,
+        },
+        destinations: vertex.destinations,
+      },
+    });
     const vertexId = "mpr_00000000-0000-4000-8000-000000000031";
     providers.set(vertexId, {
       id: vertexId,
       displayName: "Vertex AI",
-      connectionTemplateIds: [connectionTemplateId, previewVertexAccount.connectionTemplateId],
+      connectionTemplateIds: [
+        connectionTemplateId,
+        previewVertexAccount.connectionTemplateId,
+        previewJwtBearer.connectionTemplateId,
+      ],
       baseUrl: vertexBaseUrl.href,
       protocol: "openai-completions",
       models: [{ id: "google/gemini-2.5-flash", name: "Gemini Flash" }],
@@ -682,6 +724,7 @@ export function createConnectionTemplateFixture(
             (!template.namespaceId || template.namespaceId === namespaceId) &&
             isRecord(template.current) &&
             !(
+              !administer &&
               isRecord(template.current.oauthMetadata) &&
               template.current.oauthMetadata.grantType === "jwt_bearer"
             ) &&
@@ -718,6 +761,7 @@ export function createConnectionTemplateFixture(
     }
     if (path === "/credential-clients" && method === "GET") {
       return response(oauthClients, 200, undefined, {
+        jwtBearerScopes: openShell ? ["namespace"] : ["installation", "namespace"],
         githubAppScopes: openShell ? ["namespace"] : ["installation", "namespace"],
         ...(discovery
           ? {
@@ -840,6 +884,12 @@ export function createConnectionTemplateFixture(
           : response(serverSettings(body.serverUrl).observed);
       }
       if (path === "/credential-clients" && method === "POST") {
+        if (body.kind === "oauth2-signing") {
+          const { privateKey: _discard, ...metadata } = body;
+          const client = { ...metadata, id: nextId("ccr"), createdAt };
+          oauthClients.push(client);
+          return response(client, 201);
+        }
         if (body.kind !== "oauth2" && body.kind !== "github-app") {
           return error(400, "INVALID_REQUEST", "Select a credential client kind.");
         }

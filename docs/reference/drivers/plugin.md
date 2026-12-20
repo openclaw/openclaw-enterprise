@@ -127,15 +127,20 @@ to discover tools. Missing `writes` or
 OCC passes only authorized Source metadata to slot operations that need it. These operations receive no credential values. OpenClaw rejects the model Source for a managed plugin slot.
 
 Optional `credentials.credentialRequests(pluginId, slotId)` declares the API requests for
-a manual OAuth slot. Return `undefined` for other slots. OCC offers a manual
-Template when its destinations permit at least one declared request. The same
-check applies to existing Sources. Read the issuer, authorization URL and token URL from
-`oauthMetadata`. Match the host, port, path and `methods` in
-[the Template](../connection-templates.md#create-a-template). A Bearer slot
-can accept a Google workload identity Source for a matching API request.
-For MCP, the Template must approve `POST` to that server. Check the approved
-methods on each discovery request and review the [MCP transport limits](credential-proxy.md#limits).
-If a manual OAuth destination omits `methods`, the Plugin declaration sets the limit.
+a manual OAuth slot. Return `undefined` for other slots. OCC offers browser
+sign-in when the [Template](../connection-templates.md#create-a-template)
+permits at least one declared request. For browser OAuth, read the issuer,
+authorization URL and token URL from `oauthMetadata`.
+
+A Bearer slot can also accept an enrolled Google workload identity or
+[JWT Bearer Source](../credential-sources/jwt-bearer.md#use-the-source-on-an-agent).
+Match host, port, path and method. JWT Bearer requests must also match the
+signing Client’s approved Template version. If a manual OAuth destination
+omits `methods`, only Plugin-declared HTTP operations qualify.
+
+For managed MCP, a service account needs explicit `POST` approval for the
+server endpoint. Check the approved methods on each discovery request and
+review the [MCP transport limits](credential-proxy.md#limits).
 
 The optional `credentials` object has three required operations.
 

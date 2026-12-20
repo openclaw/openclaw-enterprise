@@ -15,7 +15,7 @@ import {
   type Agent,
   type AgentPluginCredentialSlot,
   type Configuration,
-  type ConnectionTemplateVersion,
+  type PluginCredentialTemplate,
   type CredentialSource,
   type CredentialSourceReference,
   type HarnessExecutionMode,
@@ -735,7 +735,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       return [];
     }
     const sources: CredentialSource[] = [];
-    const templates = new Map<string, ConnectionTemplateVersion>();
+    const templates = new Map<string, PluginCredentialTemplate>();
     for (const source of await state.credentialSources.listCredentialSources(namespaceId)) {
       const ref = { kind: "credential_source" as const, namespaceId, id: source.id };
       if (
@@ -855,7 +855,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         return undefined;
       }
       const sources = new Map<string, CredentialSource>();
-      const templates = new Map<string, ConnectionTemplateVersion>();
+      const templates = new Map<string, PluginCredentialTemplate>();
       // Saved discovery authorizes just this slot. Deployment still checks every account.
       for (const sourceId of new Set(Object.values(accountsForSlot))) {
         const ref = { kind: "credential_source" as const, namespaceId, id: sourceId };
