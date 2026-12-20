@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   isName,
+  isRepositoryTokenSource,
   type AccessBinding,
   type Backend,
   type CredentialClientRecoveryMode,
@@ -375,6 +376,12 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     if (input.type !== "static") {
       throw new TokenServiceSourceInputError(
         "The OpenShell TokenService does not support this Source.",
+      );
+    }
+    if (isRepositoryTokenSource(input)) {
+      throw new TokenServiceSourceInputError(
+        "GitHub repository token Sources require OCC TokenService.",
+        "repository_source_unsupported",
       );
     }
     validateLifecycle(input.lifecycleConfig);

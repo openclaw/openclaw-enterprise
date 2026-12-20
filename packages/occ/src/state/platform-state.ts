@@ -513,7 +513,11 @@ export function credentialSourcesMatch(
   const expectedBindings = new Map<string, string>();
   const expectedSources = new Set(explicit);
   const repositoryAccess = owner.repositoryAccess;
-  if (repositoryAccess?.githubAppClientId && repositoryAccess.repositories.length > 0) {
+  if (
+    repositoryAccess?.repositories.length &&
+    (repositoryAccess.githubAppClientId ||
+      repositoryAccess.repositories.some(({ access }) => access !== undefined))
+  ) {
     const binding = revision.credentialDeployment?.bindings.find(
       ({ consumer }) => consumer.kind === "repository",
     );
@@ -524,7 +528,8 @@ export function credentialSourcesMatch(
       !revision.credentialSources?.some(
         (source) =>
           source.sourceId === binding.sourceRef.id &&
-          source.sourceType === "github-app-installation",
+          source.sourceType ===
+            (repositoryAccess.githubAppClientId ? "github-app-installation" : "static"),
       )
     ) {
       return false;
@@ -2688,6 +2693,15 @@ function repositories(
   };
 
   const credentialSources: CredentialSourceRepository = {
+    // Native repository delivery requires its PostgreSQL copy record.
+    repositoryTokenCopyCanWrite: async () => false,
+    listInactiveRepositoryTokenCopies: async () => [],
+    findRepositoryTokenCopy: async () => undefined,
+    beginRepositoryTokenWrite: async () => false,
+    settleRepositoryTokenWrite: async () => false,
+    confirmRepositoryTokenCopy: async () => false,
+    deferRepositoryTokenRetirement: async () => {},
+    retireRepositoryTokenCopy: async () => false,
     requestOAuthRevocation: async (namespaceId, sourceId, principalId) => {
       const key = agentKey(namespaceId, sourceId);
       const source = snapshot.credentialSources.get(key);

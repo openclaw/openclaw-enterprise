@@ -486,6 +486,16 @@ export {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "./model-providers.ts";
 
+export {
+  canonicalSourceRepositoryCeiling,
+  GITHUB_SOURCE_PRESET_ID,
+  isGitHubFineGrainedToken,
+  isRepositoryTokenSource,
+  readSourceRepositoryCeiling,
+  SOURCE_REPOSITORIES_CONFIG_KEY,
+  SourceRepositoryCeilingError,
+} from "./repository-token-source.ts";
+
 // The Console serves this browser-safe dependency graph after erasing TypeScript.
 // Both the workspace and the published package include these sources.
 export const modelProviderBrowserModules = {
