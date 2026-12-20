@@ -334,5 +334,22 @@ test(
     const verification = deliveries.at(-1);
     assert.ok(verification);
     assert.deepEqual(verification.liveWrites, ["AGENTS.md"]);
+
+    // Activation anchors the replacement's admitted shape in the same transaction as the
+    // active pointer: both are observed together or the revision stays a candidate that
+    // keeps synthesizing the delivery, so a commit failure cannot strand maintenance.
+    const { anchored, activeRevisionId } = await fixture.state.read(async (view) => ({
+      anchored: await view.workspaceLiveWrites.find(fixture.namespace.id, agent.id),
+      activeRevisionId: (await view.agents.findAgent(fixture.namespace.id, agent.id))
+        ?.activeRevisionId,
+    }));
+    assert.equal(anchored?.verifiedRevisionId, replacement.id);
+    assert.equal(activeRevisionId, replacement.id);
+    const replacementMaintenance = await resolver(replacement, "reconcile");
+    assert.ok("context" in replacementMaintenance);
+    assert.equal(replacementMaintenance.context.workspaceSetup?.liveWrites?.[0], "AGENTS.md");
+    const predecessorMaintenance = await resolver(revision, "reconcile");
+    assert.ok("context" in predecessorMaintenance);
+    assert.equal(predecessorMaintenance.context.workspaceSetup, undefined);
   },
 );

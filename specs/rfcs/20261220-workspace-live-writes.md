@@ -67,17 +67,24 @@ a new `occ.workspace_live_writes` row, one per Agent, with a stable random ident
 and the set of names written (a subset of the four fixed names). Recording happens
 after the write and its audit; a failed record returns the existing
 `503 UNKNOWN_OUTCOME` / `503 DEPENDENCY_UNAVAILABLE` precedents so the caller
-retries the idempotent write. The row is removed with its Agent.
+retries the idempotent write. When a revision activates with the verification
+delivery, the activation commit anchors that revision on the row
+(`verified_revision_id`) in the same transaction as the active pointer, so its
+maintenance keeps the admitted launch shape — a commit failure leaves the revision
+a candidate that keeps synthesizing the delivery — while revisions admitted before
+any recorded write keep their original no-setup shape. The row is removed with its
+Agent.
 
 **Deliver.** When the worker resolves revision inputs for a **dedicated** revision
 on setup-capable Compute and no `workspaceSetups` record exists, it synthesizes a
 verification-only delivery: the existing `WorkspaceSetup` contract gains an
 optional `liveWrites` name list, carried alongside `completed: false` with **no**
 `files`. The delivery changes the launch command, so it may enter only through a
-deployment boundary: the reconcile of a revision that is not yet the Agent's
-active revision. Maintenance of a running revision keeps its admitted command,
-so a healthy provider workload still matches its desired-workload comparison on
-every repair pass. Kubernetes and Docker skip the setup roster and workspace
+deployment boundary: the reconcile of a candidate revision newer than the active
+one. A revision activated with the delivery is anchored on the record, so its
+maintenance keeps that admitted shape; every other revision keeps the shape it
+was admitted with, so a healthy provider workload still matches its
+desired-workload comparison on every repair pass. Kubernetes and Docker skip the setup roster and workspace
 validation for this delivery kind — the Agent never promised that contract — and
 deliver it through the existing Secret, init-container, and Sandbox-exec paths
 unchanged.
@@ -123,7 +130,7 @@ No changes. Recording rides the Agent `operate` action the write already require
 
 | Entity                  | Change                                    | Persistence semantics                                                          |
 | ----------------------- | ----------------------------------------- | ------------------------------------------------------------------------------ |
-| `occ.workspace_live_writes` | New table: `id`, `namespace_id`, `agent_id`, `names` jsonb | One row per Agent; names validated as a 1–4 subset of the four file names; `ON DELETE CASCADE` with explicit termination cleanup; [migration 0162](../../migrations/0162_workspace_live_writes.sql) |
+| `occ.workspace_live_writes` | New table: `id`, `namespace_id`, `agent_id`, `names` jsonb, `verified_revision_id` | One row per Agent; names validated as a 1–4 subset of the four file names; the anchor names the revision activated with the delivery; `ON DELETE CASCADE` with explicit termination cleanup; [migration 0162](../../migrations/0162_workspace_live_writes.sql) and [0163](../../migrations/0163_workspace_live_writes_verified_revision.sql) |
 
 ### Driver contracts
 
@@ -134,7 +141,10 @@ No changes. Recording rides the Agent `operate` action the write already require
   Kubernetes and Docker preparation.
 - The shared workspace setup runner accepts `liveWrites` in its delivery payload
   and refuses when a markerless workspace is missing a recorded file; the exit-2
-  refusal family and all other exit statuses are unchanged.
+  refusal family and all other exit statuses are unchanged. The frozen admitted
+  completion variant is byte-identical to the existing one, because Kubernetes
+  embeds it in repository-scoped runtime comparisons that saved records must keep
+  matching.
 
 ## Simplifications
 
@@ -158,9 +168,10 @@ small table — so no infrastructure is added and none is removed.
   run without it skips.
 - **AC-3 — Delivery:** Given a dedicated Agent without initial files and a recorded
   name, the production worker delivers a verification-only setup with a stable
-  identity to setup-capable Compute for a revision that is not yet active, and
-  never for a maintenance pass of the active revision, whose launch command keeps
-  its admitted shape. Verify with `tests/integration/workspace-setup-worker.test.ts`
+  identity to setup-capable Compute for a candidate revision newer than the active
+  one, anchors that revision at activation, and keeps resolving the delivery for
+  its maintenance afterwards, while a revision admitted before any recorded write
+  never gains one. Verify with `tests/integration/workspace-setup-worker.test.ts`
   against PostgreSQL.
 - **AC-4 — Lifecycle:** Records merge idempotently per Agent and are removed with
   it. Verify with `tests/integration/postgres-workspace-setup.test.ts` on both

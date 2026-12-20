@@ -117,8 +117,8 @@ completion, missing/mismatched markers block startup, preserving edits.
 A dedicated Agent with recorded live API writes and no initial files gets a
 verification-only delivery (`apps/controller/src/worker/revision-inputs.ts`):
 recorded names, no bytes, no roster rule, with setup-capable Compute, only for
-a not-yet-active revision: the delivery changes the launch command, so
-maintenance keeps the admitted command. Its runner
+a candidate, or the anchored revision activated with it: the delivery changes
+the launch command, so maintenance keeps each shape. Its runner
 refuses when a markerless workspace misses a recorded file — replaced storage —
 then seeds and marks like a pending setup. Initializer logs can include
 codes like `EROFS`.
@@ -165,8 +165,8 @@ Both session requests undergo [browser checks](../reference/agents/workspace-fil
 OCC resolves the selected AgentRevision before Compute endpoint resolution. After that grant, an
 Agent with no running version (stopped, never deployed, or still activating)
 gets `409 RESOURCE_CONFLICT` naming the Agent and the next step.
-A confirmed write records its file name — never content — in
-`workspaceLiveWrites` state for the next initialization.
+A confirmed write records its file name — never content — for the next
+initialization.
 
 The [live file contract](../reference/agents.md#live-file-access) defines names, `PUT` bodies and size limits.
 The deadline and disconnect signal cover admission and native access.
@@ -344,7 +344,7 @@ replays it. Cleanup closes the native client.
   identity and durable workspace placement. Missing initialized storage needs
   operator recovery, not creation payload replay or completion-marker deletion.
   A `WORKSPACE_SETUP_REFUSED` deployment with recorded live writes
-  means: restore storage or recreate the Agent.
+  means restore storage or recreate the Agent.
 - For stale `workspaceDefaultsId` (`409 RESOURCE_CONFLICT`), reload and resubmit
   the Console form. Verify the active revision and live content after deployment.
 - First use, retry, and redeploy require
@@ -372,7 +372,6 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
-- 2026-12-09 22:00: Compare setup files byte for byte. (authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f - d7937fcee7e6b48fa4df56f792268e79c3415ed2)
 - 2026-12-09 18:06: Explain OpenShell Codex seeding. (authoring-run/5855801a-8664-435d-9b8a-8b840c39113f - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 - 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)
 - 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)

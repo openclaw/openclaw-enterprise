@@ -203,6 +203,7 @@ export function bindPlatformUnitOfWork(
     workspaceLiveWrites: bindRepository(repositories.workspaceLiveWrites, lifetime, [
       ...platformReadMethods.workspaceLiveWrites,
       "record",
+      "markVerified",
       "delete",
     ]),
     agents: bindRepository(repositories.agents, lifetime, [

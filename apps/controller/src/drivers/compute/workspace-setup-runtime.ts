@@ -112,6 +112,31 @@ function workspaceSetupRuntime(program: WorkspaceSetupProgram): string {
     program === "openshell"
       ? '\n    if (process.argv[1] === "verify-existing") throw new Error("WORKSPACE_SETUP_RETRY");'
       : "";
+  // The admitted variant is frozen: Kubernetes embeds these bytes in the revision's
+  // repository-scoped runtime comparison, so saved v2/v3 records must keep matching them
+  // byte for byte (#8571, ba2f87417). Only the initialization variants that deliver a
+  // workspace accept the live-write verification fields.
+  const liveWriteDelivery = program !== "admitted";
+  const liveWritesKey = liveWriteDelivery ? ', "liveWrites"' : "";
+  const liveWritesValidation = liveWriteDelivery
+    ? `  const liveWrites = setup.liveWrites ?? [];
+  if (!Array.isArray(liveWrites) || liveWrites.length === 0 && setup.liveWrites !== undefined ||
+      liveWrites.some((name) => !names.includes(name)) ||
+      new Set(liveWrites).size !== liveWrites.length ||
+      (liveWrites.length > 0 && (setup.completed || setup.files !== undefined))) fail();
+`
+    : "";
+  const liveWritesFilesGuard = liveWriteDelivery ? " && liveWrites.length === 0" : "";
+  const liveWritesMarkerCheck = liveWriteDelivery
+    ? `
+    // A recorded live write proves this workspace held an API-written file. Without the
+    // completion marker, an absent recorded file means the storage was replaced: refuse
+    // instead of reseeding defaults over the loss. A file the Agent deleted in place keeps
+    // the marker, so this refusal means storage replacement, not an ordinary edit.
+    for (const name of liveWrites) {
+      if (inspect(path.join(workspace, name)) === undefined) fail();
+    }`
+    : "";
   return String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
@@ -179,19 +204,14 @@ function main() {
   if (Buffer.byteLength(raw) > 400000) fail();
   const setup = JSON.parse(raw);
   if (!setup || Array.isArray(setup) || typeof setup !== "object" ||
-      Object.keys(setup).some((key) => !["id", "namespaceId", "agentId", "defaultsId", "files", "completed", "liveWrites"].includes(key)) ||
+      Object.keys(setup).some((key) => !["id", "namespaceId", "agentId", "defaultsId", "files", "completed"${liveWritesKey}].includes(key)) ||
       [setup.id, setup.namespaceId, setup.agentId].some((value) => typeof value !== "string" || value.length === 0 || value.length > 256 || !value.isWellFormed()) ||
       typeof setup.completed !== "boolean" ||
       (setup.defaultsId !== undefined && (typeof setup.defaultsId !== "string" || !/^[a-f0-9]{64}$/.test(setup.defaultsId)))) fail();
-  const liveWrites = setup.liveWrites ?? [];
-  if (!Array.isArray(liveWrites) || liveWrites.length === 0 && setup.liveWrites !== undefined ||
-      liveWrites.some((name) => !names.includes(name)) ||
-      new Set(liveWrites).size !== liveWrites.length ||
-      (liveWrites.length > 0 && (setup.completed || setup.files !== undefined))) fail();
-  const files = setup.files ?? {};
+${liveWritesValidation}  const files = setup.files ?? {};
   if (!files || typeof files !== "object" || Array.isArray(files) ||
       (setup.completed && setup.files !== undefined) ||
-      (!setup.completed && Object.keys(files).length === 0 && liveWrites.length === 0) ||
+      (!setup.completed && Object.keys(files).length === 0${liveWritesFilesGuard}) ||
       Object.entries(files).some(([name, value]) => !names.includes(name) || typeof value !== "string" ||
         !value.isWellFormed() || value.includes("\0") || Buffer.byteLength(value) > 16384)) fail();
   const workspace = process.env.OPENCLAW_WORKSPACE_DIR;
@@ -206,14 +226,7 @@ function main() {
     try { saved = JSON.parse(marker); } catch { fail(); }
     if (JSON.stringify(saved) !== JSON.stringify(identity)) fail();
   } else {
-    if (setup.completed) fail();${verifyExistingGuard}
-    // A recorded live write proves this workspace held an API-written file. Without the
-    // completion marker, an absent recorded file means the storage was replaced: refuse
-    // instead of reseeding defaults over the loss. A file the Agent deleted in place keeps
-    // the marker, so this refusal means storage replacement, not an ordinary edit.
-    for (const name of liveWrites) {
-      if (inspect(path.join(workspace, name)) === undefined) fail();
-    }
+    if (setup.completed) fail();${verifyExistingGuard}${liveWritesMarkerCheck}
     const executable = fs.realpathSync(process.env.OPENCLAW_EXECUTABLE ?? "/app/openclaw.mjs");
     let packageRoot = path.dirname(executable);
     let manifest;

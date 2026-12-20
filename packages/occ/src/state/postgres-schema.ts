@@ -502,6 +502,7 @@ export const workspaceLiveWrites = occSchema.table(
     namespaceId: text("namespace_id").notNull(),
     agentId: text("agent_id").notNull(),
     names: jsonb("names").$type<readonly string[]>().notNull(),
+    verifiedRevisionId: text("verified_revision_id"),
   },
   (table) => [
     unique("workspace_live_writes_agent_unique").on(table.namespaceId, table.agentId),

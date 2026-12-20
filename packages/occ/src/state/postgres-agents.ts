@@ -309,13 +309,16 @@ export function postgresAgentRepositories(
       namespaceId: row.namespace_id as string,
       agentId: row.agent_id as string,
       names: row.names as readonly InitialWorkspaceFileName[],
+      ...(row.verified_revision_id === null
+        ? {}
+        : { verifiedRevisionId: row.verified_revision_id as string }),
     });
 
   const workspaceLiveWrites: WorkspaceLiveWriteRepository = {
     find: async (namespaceId, agentId) => {
       const row = decodeQueryRows(
         await client.query(
-          "SELECT id, namespace_id, agent_id, names FROM occ.workspace_live_writes WHERE namespace_id = $1 AND agent_id = $2",
+          "SELECT id, namespace_id, agent_id, names, verified_revision_id FROM occ.workspace_live_writes WHERE namespace_id = $1 AND agent_id = $2",
           [namespaceId, agentId],
         ),
       )[0];
@@ -335,6 +338,17 @@ export function postgresAgentRepositories(
         ),
       )[0];
       return liveWritesFromRow(row!);
+    },
+    markVerified: async (namespaceId, agentId, revisionId) => {
+      const row = decodeQueryRows(
+        await client.query(
+          `UPDATE occ.workspace_live_writes SET verified_revision_id = $3
+           WHERE namespace_id = $1 AND agent_id = $2
+           RETURNING id, namespace_id, agent_id, names, verified_revision_id`,
+          [namespaceId, agentId, revisionId],
+        ),
+      )[0];
+      return row === undefined ? undefined : liveWritesFromRow(row);
     },
     delete: async (namespaceId, agentId) =>
       decodeQueryRows(

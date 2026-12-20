@@ -53,6 +53,12 @@ export interface WorkspaceLiveWriteRepository extends WorkspaceLiveWriteReadRepo
     agentId: string,
     name: InitialWorkspaceFileName,
   ): Promise<Readonly<WorkspaceLiveWrites>>;
+  /** Anchor the revision that was activated with the verification delivery. */
+  markVerified(
+    namespaceId: string,
+    agentId: string,
+    revisionId: string,
+  ): Promise<Readonly<WorkspaceLiveWrites> | undefined>;
   delete(namespaceId: string, agentId: string): Promise<boolean>;
 }
 

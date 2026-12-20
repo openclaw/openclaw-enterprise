@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from "node:child_process";
 import {
   mkdirSync,
@@ -14,6 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import {
+  ADMITTED_WORKSPACE_SETUP_RUNTIME,
   WORKSPACE_SETUP_REFUSED_EXIT_STATUS,
   WORKSPACE_SETUP_RUNTIME,
   workspaceSetupVerifier,
@@ -117,6 +119,20 @@ function passed(result: SpawnSyncReturns<string>) {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { completed: true, id: identity.id });
 }
+
+test("the admitted completion variant stays byte-identical to its frozen admission bytes", () => {
+  // Kubernetes embeds these bytes in repository-scoped runtime comparisons, so saved
+  // planned-runtime:v2/v3 records must keep matching them across upgrades; existing
+  // setup-bearing managed Sandboxes also run this completion command as-is. The digest
+  // pins the upstream variant byte for byte. Only the initialization variants accept the
+  // live-write verification fields, which never reach a completion verifier.
+  assert.equal(
+    createHash("sha256").update(ADMITTED_WORKSPACE_SETUP_RUNTIME).digest("hex"),
+    "1422ce1c295d169d59dd827bc05b6553ef57663924b0e8e66dbbdc96f4d12252",
+  );
+  assert.equal(ADMITTED_WORKSPACE_SETUP_RUNTIME.includes("liveWrites"), false);
+  assert.equal(WORKSPACE_SETUP_RUNTIME.includes("liveWrites"), true);
+});
 
 test("workspace setup fails closed for invalid delivery, lost completed workspace, and symlink escape", (t) => {
   const f = fixture(t);

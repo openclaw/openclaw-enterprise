@@ -28,12 +28,16 @@ export interface WorkspaceSetup {
 /**
  * The live API-written file names OCC records per Agent, without content. `id` stays stable so
  * the delivery's completion marker keeps identifying the same Agent across deployments.
+ * `verifiedRevisionId` names the revision that was last activated with the verification
+ * delivery: its maintenance keeps that admitted launch shape, while revisions admitted before
+ * any recorded write keep their original no-setup shape.
  */
 export interface WorkspaceLiveWrites {
   readonly id: string;
   readonly namespaceId: string;
   readonly agentId: string;
   readonly names: readonly InitialWorkspaceFileName[];
+  readonly verifiedRevisionId?: string;
 }
 
 /** Whether `setup` is a verification-only delivery for recorded live writes. */

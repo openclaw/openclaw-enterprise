@@ -293,21 +293,36 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     // replaced. Setup-capable Drivers only; other Drivers cannot verify the record.
     // The delivery changes the launch command, so it may enter only through a deployment
     // boundary: the reconcile of a revision that is not yet the Agent's active revision. A
-    // maintenance pass of the active revision keeps its admitted command, or a running
-    // provider workload fails its desired-workload comparison on every repair.
+    // revision activated with the delivery is anchored on the record, so its maintenance
+    // keeps that admitted shape; revisions admitted before any recorded write keep their
+    // original no-setup shape, so a running provider workload never fails its
+    // desired-workload comparison on a repair pass.
     let liveWriteSetup: WorkspaceSetup | undefined;
     if (
       workspaceSetup === undefined &&
       revision.harness.mode === "dedicated" &&
       compute.supportsWorkspaceSetup === true
     ) {
-      const { activeRevisionId, liveWrites } = await state.read(async (view) => ({
-        activeRevisionId: (await view.agents.findAgent(revision.namespaceId, revision.agentId))
-          ?.activeRevisionId,
-        liveWrites: await view.workspaceLiveWrites.find(revision.namespaceId, revision.agentId),
-      }));
+      const { activeRevision, liveWrites } = await state.read(async (view) => {
+        const activeRevisionId = (
+          await view.agents.findAgent(revision.namespaceId, revision.agentId)
+        )?.activeRevisionId;
+        return {
+          activeRevision:
+            activeRevisionId === undefined
+              ? undefined
+              : await view.revisions.findRevision(
+                  revision.namespaceId,
+                  revision.agentId,
+                  activeRevisionId,
+                ),
+          liveWrites: await view.workspaceLiveWrites.find(revision.namespaceId, revision.agentId),
+        };
+      });
       if (
-        activeRevisionId !== revision.id &&
+        (activeRevision === undefined ||
+          activeRevision.revision < revision.revision ||
+          liveWrites?.verifiedRevisionId === revision.id) &&
         liveWrites !== undefined &&
         liveWrites.names.length > 0
       ) {

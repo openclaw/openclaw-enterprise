@@ -8951,6 +8951,20 @@ export class ControllerWorker {
             resolved.revision.id,
           );
           if (activeAgent !== undefined) {
+            if (
+              resolved.context?.workspaceSetup?.liveWrites !== undefined &&
+              resolved.context.workspaceSetup.liveWrites.length > 0
+            ) {
+              // Anchor the admitted launch shape in the same transaction as the pointer:
+              // a commit failure cannot leave an activated revision unanchored, which would
+              // strand its maintenance without the verification delivery it was dispatched
+              // with, and a retry stays a candidate that keeps synthesizing it.
+              await unit.workspaceLiveWrites.markVerified(
+                claim.namespaceId,
+                current.id,
+                resolved.revision.id,
+              );
+            }
             if (resolved.previous?.platform?.length && !resolved.revision.platform?.length) {
               // After commit, previous is the candidate itself. Persist its
               // identity in the same transaction as the pointer so a crash

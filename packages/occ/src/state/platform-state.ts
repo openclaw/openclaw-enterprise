@@ -3548,6 +3548,16 @@ function repositories(
       snapshot.workspaceLiveWrites.set(key, updated);
       return updated;
     },
+    markVerified: async (namespaceId, agentId, revisionId) => {
+      const key = agentKey(namespaceId, agentId);
+      const existing = snapshot.workspaceLiveWrites.get(key);
+      if (existing === undefined) {
+        return undefined;
+      }
+      const updated = immutableCopy({ ...existing, verifiedRevisionId: revisionId });
+      snapshot.workspaceLiveWrites.set(key, updated);
+      return updated;
+    },
     delete: async (namespaceId, agentId) =>
       snapshot.workspaceLiveWrites.delete(agentKey(namespaceId, agentId)),
   };

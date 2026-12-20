@@ -422,6 +422,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 159 && completedCount > 159) {
     return "preWorkspaceLiveWrites";
   }
+  if (count === 160 && completedCount > 160) {
+    return "preVerifiedRevision";
+  }
   if (count === completedCount) {
     return "completed";
   }
