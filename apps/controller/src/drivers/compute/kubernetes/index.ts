@@ -1027,6 +1027,17 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
       message: cause.message,
     };
   }
+  if (cause instanceof ActivationFailedError && cause.code === "WORKSPACE_NODE_SETUP_EXPIRED") {
+    // The recovery names the exact node Secret to delete, so the message is the
+    // operator's pointer to it and stays in the prepare-failed event.
+    return {
+      code: cause.code,
+      stage: failure.stage,
+      // The same class the worker's completion logs as its cause.
+      errorClass: "ActivationFailedError",
+      ...(diagnosticMessage(cause.message) ? { message: cause.message } : {}),
+    };
+  }
   if (cause instanceof OwnershipFailure) {
     return {
       code: "KUBERNETES_OWNERSHIP_CONFLICT",
@@ -14269,14 +14280,21 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (observation === undefined) {
       // No completion is visible: the setup was never redeemed, or its
       // completion aged out of native status retention. Preparation renews an
-      // expired setup; readiness does not, so an expiry still visible here is a
-      // terminal, named failure instead of a retry loop (#8886).
+      // expired setup; readiness does not. An empty answer is terminal evidence
+      // only when its read began at or after the expiry: the Gateway can sample
+      // an empty status just before the boundary while the node redeems right
+      // after, and that sample can reach this check after the boundary, so a
+      // read that began before the expiry leaves the pass pending for the next
+      // one, which either sees the receipt or re-reads after the expiry (#8889).
       // TODO(workspace-node-enrollment): reconcile a completion missed beyond
       // native status retention before treating this expiry as terminal.
-      if (Number(read("expiresAtMs")) <= Date.now()) {
+      if (Number(read("expiresAtMs")) <= started) {
         throw new ActivationFailedError(
           "WORKSPACE_NODE_SETUP_EXPIRED",
-          "The workspace node pairing code expired before the runtime enrolled.",
+          `The workspace node pairing code expired before the runtime enrolled. ` +
+            `Stop Agent; wait for shutdown. Delete only node Secret ` +
+            `${namespace.name}/${name}, then redeploy. ` +
+            `Preserve node identity and workspace storage.`,
         );
       }
       recordWorkspaceNodeObservation("no confirmed device");

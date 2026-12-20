@@ -7,6 +7,7 @@ import {
 import { RevisionSnapshotConflict } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import type { ComputeDriver, RepositoryRevisionState } from "../../packages/contracts/src/index.ts";
 import {
+  ActivationFailedError,
   ConfigurationHarnessError,
   KubernetesSecretWriteForbiddenError,
   SandboxRevisionUnsupportedError,
@@ -314,6 +315,55 @@ export async function assertSnapshotConflictRefusal(fixture: RefusalFixture): Pr
         outcome: "permanent",
         code: "REVISION_SNAPSHOT_CONFLICT",
         cause: "RevisionSnapshotConflict",
+      },
+    ],
+  );
+}
+
+export async function assertWorkspaceNodeSetupExpiredRefusal(
+  fixture: RefusalFixture,
+): Promise<void> {
+  // Issue 8886: readiness observes a workspace node setup that expired before the
+  // runtime enrolled, and the Gateway confirms no completion for it. The Driver
+  // raises ActivationFailedError WORKSPACE_NODE_SETUP_EXPIRED from that observation
+  // (tests/conformance/kubernetes-compute.test.mjs pins the Driver side); no retry
+  // changes an expired setup, so the deployment fails at once with a status that
+  // names the recovery, instead of a retry loop to the convergence deadline. The
+  // recovery keeps the node Secret's identity and the workspace storage.
+  const admitted = await fixture.admitInitialRevision("workspace-node-setup-expired");
+  const events: WorkerEvent[] = [];
+  let preparations = 0;
+  await fixture.start(
+    {
+      ...fixture.compute,
+      async prepareRevision() {
+        preparations += 1;
+        throw new ActivationFailedError(
+          "WORKSPACE_NODE_SETUP_EXPIRED",
+          "The workspace node pairing code expired before the runtime enrolled.",
+        );
+      },
+    },
+    { emit: (event) => events.push(event) },
+  );
+  await assertFailedDeployment(refusalScenario(fixture), admitted, {
+    error: {
+      code: "WORKSPACE_NODE_SETUP_EXPIRED",
+      message:
+        "The workspace node pairing code expired before the runtime enrolled. Stop the Agent, remove the expired node setup Secret that the controller worker log for this code names, then deploy again and keep the workspace storage.",
+    },
+  });
+  assert.equal(preparations, 1);
+  const completed = events.filter(
+    (event) => event.event === "worker.completed" && event.revisionId === admitted.candidate.id,
+  );
+  assert.deepEqual(
+    completed.map(({ outcome, code, cause }) => ({ outcome, code, cause })),
+    [
+      {
+        outcome: "permanent",
+        code: "WORKSPACE_NODE_SETUP_EXPIRED",
+        cause: "ActivationFailedError",
       },
     ],
   );

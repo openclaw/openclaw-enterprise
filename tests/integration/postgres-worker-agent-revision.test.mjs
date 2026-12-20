@@ -62,6 +62,7 @@ import {
   assertSecretWriteRefusal,
   assertSnapshotConflictRefusal,
   assertUnsupportedSandboxRefusal,
+  assertWorkspaceNodeSetupExpiredRefusal,
   gatewaySettingsMaintenanceCases,
   gatewaySettingsRefusal,
   maintenanceRefusalCases,
@@ -1298,6 +1299,11 @@ revisionTest(
 revisionTest(
   "a changed immutable revision snapshot fails deployment on the first attempt",
   assertSnapshotConflictRefusal,
+);
+
+revisionTest(
+  "an unresolved workspace node setup expiry fails deployment on the first attempt",
+  assertWorkspaceNodeSetupExpiredRefusal,
 );
 
 test(

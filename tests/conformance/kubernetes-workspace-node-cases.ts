@@ -637,6 +637,14 @@ export async function checkExpiredWorkspaceNodeSetupFailsReadiness() {
     assert.ok(error instanceof ActivationFailedError, String(error));
     assert.equal(error.code, "WORKSPACE_NODE_SETUP_EXPIRED");
     assert.match(error.message, /pairing code expired before the runtime enrolled/);
+    // The recovery procedure must name the exact Secret to delete.
+    assert.match(error.message, new RegExp(`node Secret ${namespace.name}/${name}`));
+    assert.match(error.message, /Preserve node identity and workspace storage/);
+    // The prepare-failed diagnostic keeps that pointer, so the worker log names
+    // the Secret the operator must remove.
+    const diagnostic = driver.describePrepareRevisionFailure(error);
+    assert.equal(diagnostic.code, "WORKSPACE_NODE_SETUP_EXPIRED");
+    assert.match(diagnostic.message ?? "", new RegExp(`node Secret ${namespace.name}/${name}`));
     return true;
   });
   assert.deepEqual(observed, ["setup-a"]);
@@ -698,6 +706,80 @@ export async function checkWorkspaceNodeReadinessPreservesObservationFailure() {
     (error) => error === failure,
   );
   assert.deepEqual(observed, ["setup-a"]);
+}
+
+// The Gateway can sample an empty status just before a setup's expiry boundary
+// while the node redeems right after it, and that earlier empty sample can
+// reach OCC after the boundary. An empty observation whose read began before
+// the expiry is therefore not terminal evidence: the pass stays pending so the
+// next read, begun after the expiry, either finds the receipt or names the
+// expiry (#8889). The bounded polling path shares this behavior by
+// construction — its last empty sample is also classified by the read's single
+// start timestamp — but no executable test here crosses the boundary mid-poll.
+export async function checkWorkspaceNodeReadinessExpiryRaceStaysPending() {
+  const observed: string[] = [];
+  const driver = createWorkspaceNodeDriver({
+    async createSetup() {
+      assert.fail("Readiness must not mint a workspace setup");
+    },
+    async observeSetup(_url, setupId) {
+      observed.push(setupId);
+      return undefined;
+    },
+    async isConnected() {
+      assert.fail("The Driver must not probe an unredeemed node");
+    },
+  });
+  const revision = routedRevision(driver);
+  const namespace = {
+    name: kubernetesNamespaceName(revision.namespaceId),
+    plane: "execution",
+  } as const;
+  const name = driver["workspaceNodeName"](revision);
+  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  const expiryBoundaryMs = 10_000;
+  const secret: WorkspaceNodeSecret = {
+    ...driver["manifest"](
+      "v1",
+      "Secret",
+      name,
+      driver["workspaceNodeOwnership"](revision),
+      namespace,
+    ),
+    type: "Opaque",
+    data: {
+      setupId: encode("setup-a"),
+      setupCode: encode("code-a"),
+      expiresAtMs: encode(String(expiryBoundaryMs)),
+    },
+  };
+  secret.metadata.uid = "readiness-expiry-race-uid";
+  secret.metadata.resourceVersion = "3";
+  Object.assign(driver, {
+    apiClients: Promise.resolve({
+      core: {
+        async readNamespacedSecret() {
+          return structuredClone(secret);
+        },
+      },
+    }),
+  });
+  // The read begins before the expiry boundary and its empty answer arrives
+  // only after it, so the pass must stay pending instead of failing the
+  // revision: the node may have redeemed in the window.
+  let readStartMs = expiryBoundaryMs - 5_000;
+  driver["now"] = () => readStartMs;
+  assert.equal(await driver["workspaceNodeReady"](revision, namespace), false);
+  assert.deepEqual(observed, ["setup-a"]);
+  // A later read that begins after the boundary and still sees no completion is
+  // terminal evidence: the expiry is named, with its Secret identified.
+  readStartMs = expiryBoundaryMs + 5_000;
+  await assert.rejects(driver["workspaceNodeReady"](revision, namespace), (error) => {
+    assert.ok(error instanceof ActivationFailedError, String(error));
+    assert.equal(error.code, "WORKSPACE_NODE_SETUP_EXPIRED");
+    return true;
+  });
+  assert.deepEqual(observed, ["setup-a", "setup-a"]);
 }
 
 export async function checkActivationWorkspaceNodeRefusals() {

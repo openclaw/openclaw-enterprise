@@ -167,13 +167,13 @@ pairing replacement clears proof; live approval requires reauthentication.
 Grants stay unchanged. Readiness records the revision.
 
 After OCC retains the receipt, missing status cannot trigger fresh credentials.
-Preparation renews an expired unpaired setup: it records a device the Gateway
-still reports, and otherwise mints a fresh code and replaces the Secret.
-Readiness never renews; an expiry it still sees fails the revision permanently
-with `WORKSPACE_NODE_SETUP_EXPIRED`. If its first reconciliation follows
-Gateway's 20-minute receipt retention, preparation renews without recovering the
-prior receipt; this remains a limitation. Unconfirmed possession after expiry
-requires recovery below.
+Preparation renews an expired unpaired setup: it records a Gateway-reported
+device, or mints a fresh code and replaces the Secret. Readiness never renews;
+a read begun after the expiry fails the revision permanently with
+`WORKSPACE_NODE_SETUP_EXPIRED`, while an earlier-read absence stays pending. If
+its first reconciliation follows Gateway's 20-minute receipt retention,
+preparation renews without recovering the prior receipt (a limitation).
+Unconfirmed possession after expiry requires recovery below.
 
 Endpoint changes require successful credential retirement and preserve identity.
 Exact-device resume uses saved endpoint and Cloudflare Access settings without
