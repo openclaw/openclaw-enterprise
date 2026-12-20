@@ -111,10 +111,10 @@ Reuse the [event context][events] vocabulary. The [Gateway audit client][client]
 
 1. **Identify the execution.** Derive Installation, Namespace, Agent, and revision from authenticated workload context. Bind the Gateway-confirmed session and turn to that scope. Never use the Agent's current revision or a caller-supplied telemetry label as authority.
 2. **Distinguish retries.** Keep the operation reference across retries. A new execution attempt gets a new attempt reference. Redelivery of an existing event keeps its reference. Preserve the actual turn and revision of each attempt, even if a retry starts another turn.
-3. **Associate the traces.** At trusted ingestion, verify the sending workload and match a turn reference from trusted Gateway instrumentation to the execution record. Index the association in the provider. Keep native trace identifiers intact. One attempt may produce several traces or none. If the producer cannot supply a trustworthy turn reference, support revision search only.
+3. **Associate the traces.** At trusted ingestion, verify the sending workload and match a turn reference from trusted Gateway instrumentation to the execution record. Without a verified turn, offer revision search only. Attribute a trace to an attempt only if a trusted attempt reference matches within that turn or the execution record verifies a one-to-one mapping between the scoped turn and the attempt. Index the verified association in the provider and preserve native trace identifiers. One attempt may produce several traces or none.
 4. **Resolve on demand.** OCC authorizes the viewer against the recorded scope, then asks the adapter for references for that execution. The provider enforces the viewer's access. An identifier is never a credential.
 
-For example, attempts A and B belong to the same operation. A timed out and B completed. If only B was sampled, show B's trace beside B and mark A's evidence unavailable. Do not copy B's result to A.
+For example, attempt A timed out and retry B completed in the same turn. Only B was sampled. If the trace carries a verified reference to B, show it beside B and mark A's evidence unavailable. If it identifies only the turn, show the authorized trace at the turn level, mark attempt attribution as ambiguous, and omit links beside both attempts.
 
 Figure 3 shows the proposed lookup after execution. The provider can be offline without blocking the Agent.
 
@@ -134,10 +134,13 @@ sequenceDiagram
   else Authorized and bound
     OCC->>P: Resolve scoped attempts for this viewer
     P->>P: Check viewer access
-    alt Verified matches
+    alt Verified attempt
       P-->>OCC: References by attempt and known gaps
       OCC-->>UI: Show authorized links and coverage
-    else Missing, ambiguous, denied, or offline
+    else Verified turn but ambiguous attempt
+      P-->>OCC: Authorized turn evidence only
+      OCC-->>UI: Show turn link and flag ambiguous attempt
+    else Missing, ambiguous turn, denied, or offline
       OCC-->>UI: Show safe status without trace links
     end
   end
@@ -153,7 +156,7 @@ Show changed outcomes next to the instructions, model, tools, and permissions th
 
 ### APIs
 
-Add a read-only operation on an Agent execution. The Console supplies an opaque execution reference, not a provider query, endpoint, or arbitrary trace identifier. OCC resolves it within the authorized scope. The proposed adapter operation is `resolveEvidence(scope, execution, viewer)`. Its result contains coverage, attempt references, and authorized links. It excludes prompts, tool payloads, and credentials.
+Add a read-only operation on an Agent execution. The Console supplies an opaque execution reference, not a provider query, endpoint, or arbitrary trace identifier. OCC resolves it within the authorized scope. The proposed adapter operation is `resolveEvidence(scope, execution, viewer)`. Its result reports coverage and scopes each authorized link to the verified turn or attempt. It excludes prompts, tool payloads, and credentials.
 
 Distinguish no match, partial coverage, ambiguous attribution, and provider failure. A timeout allows retry. A missing trace says nothing about whether a tool ran. Return only links to configured destinations that require provider authorization when opened. If the provider cannot enforce viewer access, disable exact lookup for that integration.
 
@@ -178,7 +181,7 @@ Start with a link to evidence rather than an embedded trace viewer. This removes
 The first milestone covers correlation and lookup. Verify it through the Agent page and the configured provider, not through a mocked Console alone.
 
 - **AC-1: Correct turn.** Run overlapping turns on one revision, then deploy another. Open each original turn and check that its links resolve only to its own evidence on the original revision.
-- **AC-2: Retry and redelivery.** Retry an operation and redeliver an event. Verify distinct attempts, no duplicate attempt, and correct grouping when an attempt has multiple traces.
+- **AC-2: Retry and redelivery.** Retry within one turn and sample only the retry. With only a verified turn reference, expect ambiguous attempt attribution and a turn link but no attempt links. With a trusted retry reference, verify that only the retry gets the trace. Verify that multiple traces group under their verified attempt and that redelivering an event creates no duplicate attempt.
 - **AC-3: Access boundaries.** Substitute a reference from another Namespace, submit a conflicting telemetry label, and revoke provider access after lookup. Verify that none exposes protected evidence, including through a previously returned link.
 - **AC-4: Incomplete evidence.** Disable sampling, remove a binding, and interrupt the provider separately. Verify that turns continue, the Console offers no guessed match, and lookup can recover after an outage.
 - **AC-5: Optional integration.** With no adapter configured, verify that the Agent remains usable and the existing dashboard retains its access rules.
