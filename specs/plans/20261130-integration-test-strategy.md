@@ -150,13 +150,15 @@ verification. Keep Bootstrap and First Agent opt-in.
   - [x] All 280 job and request combinations matched. The 15 shared lane
     calls and 19 installed Skipper steps stayed the same.
   - [ ] Recheck coverage and cleanup after the fixes.
-  - [x] The [non-publishing rehearsal](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877)
-    started with workflow `786f7fd0f` and source `115d76680`. Expect 35 results
-    for that source, before the OpenShell private model split.
-  - [ ] Before the switch, [verify the rehearsal](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
-    Record both commits, image digests and results. Keep publication off.
-    Compare the source's own cases against the new planner and aggregate.
-    Keep the current executor until the comparison passes.
+  - [x] Ran the [non-publishing rehearsal](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877)
+    on protected workflow [`786f7fd0f`](https://github.com/openclaw/openclaw-enterprise/commit/786f7fd0fe2ed1f7f4b6933d59f3d0c75d15317e)
+    with source [`115d76680`](https://github.com/openclaw/openclaw-enterprise/commit/115d76680166ad53defca3d6b3f9836d19138110).
+    The current executor returned 34 of 35 expected results. [Production TUI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155596565397)
+    stopped on HTTP 502 while pulling PostgreSQL. Both native runtime smoke
+    jobs failed. Qualification failed. Nothing was published.
+  - [ ] Before the switch, [verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
+    Compare its results with the new planner and aggregate. Record both
+    commits and image digests. Keep the current executor until the comparison passes.
 
 ### 6. Complete the two test workflows
 
@@ -285,6 +287,18 @@ matched on 13,303 ordinary results, file order, concurrency and cleanup.
 explicit selection for either runtime. Keep both configurations outside
 the default CI, Advisory and Full Integration selections.
 
+### PR 14 release rehearsal
+
+The build jobs recorded these per-platform manifest digests. The failed
+rehearsal produced no qualified multi-platform image.
+
+| Image | Architecture | Manifest digest |
+| --- | --- | --- |
+| [Controller](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958240) | amd64 | `sha256:4a5a0da59e4f83a164494ddfe155548237adc42938d001625d8b53a3256d0035` |
+| [Controller](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958218) | arm64 | `sha256:52ea1c66fb3d1d67df777b2b3dc9e8da77fc9fa73c015e0e8b97d7a421d09dc9` |
+| [Runtime](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958221) | amd64 | `sha256:aef93a5a5670df4d4c7b17ac57fe666120ac19ebe1e5f977b54564a1beeec839` |
+| [Runtime](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958213) | arm64 | `sha256:86bf6da1c762ae76e2e79d3af39b4b8fc274063463bd343f8daef0ce9c2e6b02` |
+
 ### Remaining work
 
 Verify the manual Azure case separately. Recheck changed selections after
@@ -295,6 +309,8 @@ each refresh. Stages 4–6 remain open pending the checks above.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-20 21:13 UTC — Record older-source rehearsal results and digests. (authoring-run/d7e94bab-9b6e-4281-9a6d-3123d0c0d727 - 36cb91c06f22ea1a80eb9891572f76ca6fe07263)
 
 - 2026-12-19 01:52 UTC — Record PR 14 evidence and plan PRs 15–19. (authoring-run/90cbd31c-361b-44a5-a8a5-306a01983371 - 6202c679ba7af8eb127c64f93a8af15a7eaaf897)
 
