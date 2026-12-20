@@ -25,6 +25,12 @@ import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
 
 export type { NetworkDestinationRule } from "./network-destination.ts";
 export type { AgentNetworkProxy } from "./agent-network-proxy.ts";
+export type {
+  AgentConfiguration,
+  AgentConfigurationReview,
+  ResolvedAgentConfiguration,
+  ResolvedAgentCredentialBinding,
+} from "./agent-configuration.ts";
 export {
   normalizeAgentNetworkProxy,
   validNetworkProxyAuthorization,

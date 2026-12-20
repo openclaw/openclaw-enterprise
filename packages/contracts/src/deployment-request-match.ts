@@ -44,7 +44,7 @@ const requestSchema = Type.Union([
 ]);
 
 const { binary, host, ports } = SandboxNetworkGrantSchema.properties;
-const matchSchema = Type.Object(
+export const DeploymentRequestMatchSchema = Type.Object(
   { binary, host, ports, requestPolicy: Type.Optional(requestSchema) },
   strict,
 );
@@ -213,7 +213,7 @@ export function validateMatches(
   const details: ErrorDetail[] = [];
   matches.forEach((rule, index) => {
     const path = `${pointer}/${index}`;
-    if (!Check(matchSchema, rule)) {
+    if (!Check(DeploymentRequestMatchSchema, rule)) {
       details.push({
         path,
         code: "INVALID_VALUE",
@@ -266,7 +266,7 @@ export function validateMatches(
   return details;
 }
 
-const presentationSchema = Type.Object(
+export const CredentialPresentationSchema = Type.Object(
   {
     // RFC 9110 field-name is a nonempty ASCII token.
     header: Type.String({ pattern: "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$" }),
@@ -275,7 +275,9 @@ const presentationSchema = Type.Object(
 );
 
 export function credentialHeader(presentation: unknown): string | undefined {
-  return Check(presentationSchema, presentation) ? presentation.header.toLowerCase() : undefined;
+  return Check(CredentialPresentationSchema, presentation)
+    ? presentation.header.toLowerCase()
+    : undefined;
 }
 
 /** Network grants contain no authority to inject a credential. */

@@ -204,6 +204,654 @@
       }
     },
     "schemas": {
+      "AgentConfigurationReview": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "configuration": {
+            "additionalProperties": false,
+            "properties": {
+              "backendId": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                    "type": "string"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "configurationGeneration": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "configurationId": {
+                "pattern": "^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "credentialSources": {
+                "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^[A-Z][A-Z0-9_]*$",
+                      "type": "string"
+                    },
+                    "sourceId": {
+                      "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["sourceId"],
+                  "type": "object"
+                },
+                "maxItems": 64,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "development": { "type": "boolean" },
+              "executionMode": {
+                "anyOf": [
+                  { "const": "embedded", "type": "string" },
+                  { "const": "dedicated", "type": "string" }
+                ]
+              },
+              "gatewayManagedMode": {
+                "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
+                "type": "boolean"
+              },
+              "harnessAuth": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": { "method": { "const": "runtime", "type": "string" } },
+                        "required": ["method"],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "method": { "const": "codex_pat", "type": "string" },
+                          "source": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "id": {
+                                "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "kind": { "const": "service_account", "type": "string" },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["kind", "namespaceId", "id"],
+                            "type": "object"
+                          }
+                        },
+                        "required": ["method", "source"],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "method": { "const": "credential_source", "type": "string" },
+                          "sourceId": {
+                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["method", "sourceId"],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "harnessOverrides": {
+                "additionalProperties": {},
+                "description": "Nonsecret settings owned and validated by the selected Compute Driver.",
+                "type": "object"
+              },
+              "modelProviderId": {
+                "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "networkAdditions": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "binary": {
+                      "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
+                      "maxLength": 512,
+                      "minLength": 2,
+                      "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
+                      "title": "Executable path",
+                      "type": "string"
+                    },
+                    "host": {
+                      "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
+                      "maxLength": 253,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9*.-]+$",
+                      "title": "Destination hostname",
+                      "type": "string"
+                    },
+                    "id": {
+                      "pattern": "^[a-z][a-z0-9-]{0,47}$",
+                      "title": "Rule ID",
+                      "type": "string"
+                    },
+                    "ports": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "from": {
+                            "maximum": 65535,
+                            "minimum": 1,
+                            "title": "Start port",
+                            "type": "integer"
+                          },
+                          "to": {
+                            "maximum": 65535,
+                            "minimum": 1,
+                            "title": "End port",
+                            "type": "integer"
+                          }
+                        },
+                        "required": ["from", "to"],
+                        "type": "object"
+                      },
+                      "maxItems": 16,
+                      "minItems": 1,
+                      "title": "Port ranges",
+                      "type": "array"
+                    }
+                  },
+                  "required": ["id", "binary", "host", "ports"],
+                  "type": "object"
+                },
+                "maxItems": 16384,
+                "title": "Network rules",
+                "type": "array"
+              },
+              "networkProxy": {
+                "additionalProperties": false,
+                "properties": {
+                  "credentialSourceId": {
+                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "url": {
+                    "description": "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": ["url"],
+                "type": "object"
+              },
+              "platformDrivers": { "items": { "type": "string" }, "type": "array" },
+              "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
+              "pluginDriver": { "$ref": "#/components/schemas/def-1" },
+              "plugins": { "$ref": "#/components/schemas/def-6" },
+              "repositoryAccess": {
+                "additionalProperties": false,
+                "properties": {
+                  "assignmentVersion": {
+                    "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                    "pattern": "^[a-f0-9]{32}$",
+                    "type": "string"
+                  },
+                  "defaultProfile": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                    "type": "string"
+                  },
+                  "githubAppClientId": {
+                    "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "githubInstallationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                  "repositories": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "access": {
+                          "anyOf": [
+                            { "const": "read", "type": "string" },
+                            { "const": "write", "type": "string" }
+                          ]
+                        },
+                        "profile": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                          "type": "string"
+                        },
+                        "repository": {
+                          "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                          "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                          "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                          "type": "string"
+                        },
+                        "repositoryRef": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                          "type": "string"
+                        },
+                        "review": {
+                          "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                          "pattern": "^[a-f0-9]{64}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["repositoryRef"],
+                      "type": "object"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  }
+                },
+                "required": ["defaultProfile", "repositories"],
+                "type": "object"
+              },
+              "secretBindings": {
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
+                  "properties": {
+                    "delivery": {
+                      "additionalProperties": false,
+                      "description": "Gateway delivery mode. Only `{ \"type\": \"env\" }` is supported.",
+                      "properties": { "type": { "const": "env", "type": "string" } },
+                      "required": ["type"],
+                      "type": "object"
+                    },
+                    "source": {
+                      "additionalProperties": false,
+                      "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                      "properties": {
+                        "id": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "kind": { "const": "credential_source", "type": "string" },
+                        "namespaceId": {
+                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["kind", "namespaceId", "id"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["source"],
+                  "type": "object"
+                },
+                "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
+                "maxProperties": 64,
+                "type": "object"
+              },
+              "values": {
+                "additionalProperties": { "$ref": "#/components/schemas/def-0" },
+                "description": "A native OpenClaw configuration document.",
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "required": [
+              "configurationId",
+              "backendId",
+              "harnessAuth",
+              "executionMode",
+              "gatewayManagedMode",
+              "configurationGeneration",
+              "platformDrivers",
+              "networkAdditions",
+              "development",
+              "harnessOverrides"
+            ],
+            "type": "object"
+          },
+          "resolvedConfiguration": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": { "type": "string" },
+                  "status": { "const": "unavailable", "type": "string" }
+                },
+                "required": ["status", "reason"],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "compute": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": { "minLength": 1, "type": "string" },
+                      "implementation": { "minLength": 1, "type": "string" }
+                    },
+                    "required": ["id", "implementation"],
+                    "type": "object"
+                  },
+                  "credentialBindings": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bindingRef": { "type": "string" },
+                        "injectionPolicy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "allowedRequests": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "binary": {
+                                    "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
+                                    "maxLength": 512,
+                                    "minLength": 2,
+                                    "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
+                                    "title": "Executable path",
+                                    "type": "string"
+                                  },
+                                  "host": {
+                                    "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
+                                    "maxLength": 253,
+                                    "minLength": 1,
+                                    "pattern": "^[a-z0-9*.-]+$",
+                                    "title": "Destination hostname",
+                                    "type": "string"
+                                  },
+                                  "ports": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "from": {
+                                          "maximum": 65535,
+                                          "minimum": 1,
+                                          "title": "Start port",
+                                          "type": "integer"
+                                        },
+                                        "to": {
+                                          "maximum": 65535,
+                                          "minimum": 1,
+                                          "title": "End port",
+                                          "type": "integer"
+                                        }
+                                      },
+                                      "required": ["from", "to"],
+                                      "type": "object"
+                                    },
+                                    "maxItems": 16,
+                                    "minItems": 1,
+                                    "title": "Port ranges",
+                                    "type": "array"
+                                  },
+                                  "presentation": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "header": {
+                                        "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["header"],
+                                    "type": "object"
+                                  },
+                                  "requestPolicy": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "method": {
+                                            "pattern": "^[A-Za-z0-9!#$%&'\\+.^_`|~-]+$",
+                                            "type": "string"
+                                          },
+                                          "path": { "type": "string" },
+                                          "type": { "const": "http", "type": "string" }
+                                        },
+                                        "required": ["type", "path", "method"],
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "method": {
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f*?]+$",
+                                            "type": "string"
+                                          },
+                                          "path": { "type": "string" },
+                                          "toolName": {
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f*?]+$",
+                                            "type": "string"
+                                          },
+                                          "type": { "const": "mcp", "type": "string" }
+                                        },
+                                        "required": ["type", "path", "method"],
+                                        "type": "object"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": ["binary", "host", "ports", "presentation"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": ["allowedRequests"],
+                          "type": "object"
+                        },
+                        "projection": {
+                          "additionalProperties": false,
+                          "properties": { "environment": { "type": "string" } },
+                          "required": ["environment"],
+                          "type": "object"
+                        },
+                        "sourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "sourceName": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "bindingRef",
+                        "sourceId",
+                        "sourceName",
+                        "projection",
+                        "injectionPolicy"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "harness": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "configuration": {
+                        "additionalProperties": {},
+                        "description": "Nonsecret settings owned and validated by the selected Compute Driver.",
+                        "type": "object"
+                      },
+                      "id": { "minLength": 1, "type": "string" },
+                      "mode": {
+                        "anyOf": [
+                          { "const": "embedded", "type": "string" },
+                          { "const": "dedicated", "type": "string" }
+                        ]
+                      },
+                      "modelProviderId": {
+                        "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "overrides": {
+                        "additionalProperties": {},
+                        "description": "Nonsecret settings owned and validated by the selected Compute Driver.",
+                        "type": "object"
+                      },
+                      "version": { "minLength": 1, "type": "string" }
+                    },
+                    "required": ["id", "version", "mode", "overrides", "configuration"],
+                    "type": "object"
+                  },
+                  "native": {
+                    "additionalProperties": { "$ref": "#/components/schemas/def-0" },
+                    "description": "A native OpenClaw configuration document.",
+                    "properties": {},
+                    "type": "object"
+                  },
+                  "networkAccessPolicy": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowed": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "binary": {
+                              "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
+                              "maxLength": 512,
+                              "minLength": 2,
+                              "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
+                              "title": "Executable path",
+                              "type": "string"
+                            },
+                            "host": {
+                              "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
+                              "maxLength": 253,
+                              "minLength": 1,
+                              "pattern": "^[a-z0-9*.-]+$",
+                              "title": "Destination hostname",
+                              "type": "string"
+                            },
+                            "ports": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "from": {
+                                    "maximum": 65535,
+                                    "minimum": 1,
+                                    "title": "Start port",
+                                    "type": "integer"
+                                  },
+                                  "to": {
+                                    "maximum": 65535,
+                                    "minimum": 1,
+                                    "title": "End port",
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": ["from", "to"],
+                                "type": "object"
+                              },
+                              "maxItems": 16,
+                              "minItems": 1,
+                              "title": "Port ranges",
+                              "type": "array"
+                            },
+                            "requestPolicy": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "method": {
+                                      "pattern": "^[A-Za-z0-9!#$%&'\\+.^_`|~-]+$",
+                                      "type": "string"
+                                    },
+                                    "path": { "type": "string" },
+                                    "type": { "const": "http", "type": "string" }
+                                  },
+                                  "required": ["type", "path", "method"],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "method": {
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f*?]+$",
+                                      "type": "string"
+                                    },
+                                    "path": { "type": "string" },
+                                    "toolName": {
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f*?]+$",
+                                      "type": "string"
+                                    },
+                                    "type": { "const": "mcp", "type": "string" }
+                                  },
+                                  "required": ["type", "path", "method"],
+                                  "type": "object"
+                                }
+                              ]
+                            }
+                          },
+                          "required": ["binary", "host", "ports"],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": ["allowed"],
+                    "type": "object"
+                  },
+                  "plugins": { "$ref": "#/components/schemas/def-6" },
+                  "sandboxDriverId": {
+                    "description": "The Sandbox Driver that provisions this version. Absent when the version runs without a Sandbox, so it has no Sandbox log source and records no policy denials.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "status": { "const": "resolved", "type": "string" }
+                },
+                "required": [
+                  "status",
+                  "harness",
+                  "compute",
+                  "networkAccessPolicy",
+                  "credentialBindings"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "reviewId": {
+            "description": "Pass the draft's reviewId as expectedReviewId to deploy only if the reviewed settings and policies still match.",
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "revisionId": {
+            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": ["agentId", "configuration", "resolvedConfiguration"],
+        "title": "AgentConfigurationReview",
+        "type": "object"
+      },
       "PushAgentCredentialsBody": {
         "additionalProperties": false,
         "description": "Manual delivery retry request. The caller needs agent:operate on the exact Agent and credential_source:update on every selected source. OCC rejects the whole request if any selected source is ineligible or unauthorized, before notifying the Credential Proxy or resolving any credential. Retrying delivery for a shared source can affect other Agents bound to it.",
@@ -30868,6 +31516,19 @@
         "operationId": "getAgent",
         "parameters": [
           {
+            "description": "Return the authored settings and OCC's resolution for this Agent draft or revision instead of the ordinary detail response.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "configuration"
+              }
+            },
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": { "const": "configuration", "type": "string" }
+          },
+          {
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -31310,9 +31971,10 @@
                             "configurationReadError"
                           ],
                           "type": "object"
-                        }
+                        },
+                        { "$ref": "#/components/schemas/AgentConfigurationReview" }
                       ],
-                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources."
+                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources. With `view=configuration`, returns an AgentConfigurationReview instead."
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -38342,6 +39004,11 @@
                     "default": false,
                     "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
                     "type": "boolean"
+                  },
+                  "expectedReviewId": {
+                    "description": "Pass the draft's reviewId as expectedReviewId to deploy only if the reviewed settings and policies still match.",
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
                   },
                   "harnessOverrides": {
                     "additionalProperties": {},
@@ -45887,6 +46554,19 @@
         "operationId": "getAgentRevision",
         "parameters": [
           {
+            "description": "Return the authored settings and OCC's resolution for this Agent draft or revision instead of the ordinary detail response.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "configuration"
+              }
+            },
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": { "const": "configuration", "type": "string" }
+          },
+          {
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -46429,9 +47109,10 @@
                             "configurationReadError"
                           ],
                           "type": "object"
-                        }
+                        },
+                        { "$ref": "#/components/schemas/AgentConfigurationReview" }
                       ],
-                      "description": "Returns an Agent revision with saved settings that cannot change. If OCC cannot read them, the response omits saved configuration fields and includes `configurationReadError` with code `SAVED_CONFIGURATION_UNREADABLE` and the unreadable field."
+                      "description": "Returns an Agent revision with saved settings that cannot change. If OCC cannot read them, the response omits saved configuration fields and includes `configurationReadError` with code `SAVED_CONFIGURATION_UNREADABLE` and the unreadable field. With `view=configuration`, returns an AgentConfigurationReview instead."
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -46487,6 +47168,15 @@
               }
             },
             "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
           },
           "500": {
             "content": {

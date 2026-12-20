@@ -697,6 +697,10 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       const agentId = params.agentId!;
       try {
         const body = request.body as DeployAgentInput | undefined;
+        // TODO: Remove this refusal when OCC compares the reviewed settings during admission.
+        if (body && "expectedReviewId" in body) {
+          throw failure(400, "INVALID_REQUEST", "Reviewed deployment is not available yet.");
+        }
         const admitted = await controller.deployAgentWithAuthorization(
           context.actorId,
           {
