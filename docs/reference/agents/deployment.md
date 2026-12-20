@@ -180,13 +180,12 @@ OpenClaw's refusal `reason`. A rate-limited or pairing refusal still waits.
 
 A workspace node setup that expired before the runtime enrolled cannot be
 renewed by readiness, so activation fails at once with
-`WORKSPACE_NODE_SETUP_EXPIRED` once a status read that began after the setup's
-deadline confirms no enrollment; an empty status sampled before the deadline
-keeps the deployment pending so the next pass can find a late receipt. The
-controller worker log for this code names the expired node setup Secret's
-namespace and name. Stop the Agent, delete only that Secret, keep the workspace
-storage, and deploy again. Preparation renews an expired setup before a workload
-restart when its Gateway is available.
+`WORKSPACE_NODE_SETUP_EXPIRED` once a status read begun after the deadline
+confirms no enrollment; an empty status sampled before it keeps the deployment
+pending for a late receipt. The controller worker log for this code names the
+expired node setup Secret's namespace and name. Stop the Agent, delete only
+that Secret, keep the workspace storage, and deploy again. Preparation renews
+an expired setup before a workload restart when its Gateway is available.
 
 A dependency that fails while it converges is pending too.
 `AGENT_GATEWAY_UNAVAILABLE` means the worker could not reach the new gateway
