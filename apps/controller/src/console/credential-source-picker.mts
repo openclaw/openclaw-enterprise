@@ -11,7 +11,10 @@ import {
   setDescription,
   setUnavailable,
 } from "./dom.mjs";
-import { openStaticCredentialSourceDialog } from "./credential-source-dialog.mjs";
+import {
+  openCredentialSourceDialog,
+  type SourceEnrollmentTemplate,
+} from "./credential-source-dialog.mjs";
 import type { createDraftStore } from "./drafts.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 
@@ -377,7 +380,7 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
       listFailure(cause: unknown): string;
     };
     enrollmentPreset?(): "openai" | "codex-pat" | undefined;
-    onAddNew?(createKey: (templateId: string) => void): void;
+    onAddNew?(createSource: (template: SourceEnrollmentTemplate) => void): void;
     enrollmentAllowed?(): boolean;
     onChange(source: CredentialSourceReference | null): void;
     onPending(pending: boolean): void;
@@ -431,12 +434,12 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
       feedback.textContent = `The credential save for "${unresolvedName}" could not be confirmed. Check Credential Sources and the credential owner, then reload this page before creating another Source.`;
     }
   }
-  function openCreate(connectionTemplateId?: string) {
+  function openCreate(template?: SourceEnrollmentTemplate) {
     const preset = options.enrollmentPreset?.();
-    openStaticCredentialSourceDialog(context, {
+    openCredentialSourceDialog(context, {
       anchor: picker.control,
       preset,
-      connectionTemplateId,
+      template,
       deliveryHint: options.deliveryHint,
       onBusy(pending) {
         options.onPending(pending);

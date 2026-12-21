@@ -29,6 +29,7 @@ import {
 import type {
   RecoveryFixture,
   RecoveryFixtureFactory,
+  RecoveryFixtureOptions,
 } from "../helpers/production-upgrade-recovery-fixture.ts";
 import { renderedDocuments, yamlFile } from "../helpers/production-upgrade-recovery-render.ts";
 import {
@@ -2275,6 +2276,65 @@ exec "$0.fixture" "$@"
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
     const mtls = await f.runIdentityCheck("worker", "job");
     assert.equal(mtls.phase, "Succeeded", typeof mtls.log === "string" ? mtls.log : "");
+  });
+
+  // The installed controller refuses network.excludedCidrs and the selected one requires
+  // it for OpenShell, so no separate Installation change can add the key first. The
+  // refusal must name the one supported step, and that candidate must start both writers.
+  test("an OpenShell Installation without cluster exclusions upgrades with them in the candidate Installation", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    let exclusions: unknown;
+    const chart: NonNullable<RecoveryFixtureOptions["chart"]> = {
+      installation: (installation) => {
+        const network = installation.drivers.compute.configuration.network;
+        exclusions = network.excludedCidrs;
+        delete network.excludedCidrs;
+        return installation;
+      },
+    };
+    const unchanged = await fixture(t, { agent: true, chart });
+    await assert.rejects(unchanged.run("--preflight-only"), (error) => {
+      const stderr = commandStderr(error);
+      // The controller's own refusal stays in the message beside the remedy.
+      for (const component of ["api", "worker"]) {
+        assert.ok(
+          stderr.includes(
+            `the selected controller image cannot start the ${component} with the candidate Installation: `,
+          ),
+          stderr,
+        );
+      }
+      assert.match(stderr, /"path":"\/drivers\/compute\/configuration\/network\/excludedCidrs"/);
+      assert.match(
+        stderr,
+        /No OCC writer was stopped; add the cluster's Pod, Service and node CIDRs as drivers\.compute\.configuration\.network\.excludedCidrs to a private copy of the Installation, pass it with --candidate-installation/,
+      );
+      return true;
+    });
+    await assertStoppedBeforeWriters(unchanged);
+
+    const f = await fixture(t, { agent: true, candidates: true, chart });
+    const candidate = readJsonObject(
+      await readFile(join(f.directory, "installation.json"), "utf8"),
+      "installed Installation",
+    );
+    const compute = evidenceObject(
+      evidenceObject(candidate.drivers, "Drivers").compute,
+      "Compute Driver",
+    );
+    const configuration = evidenceObject(compute.configuration, "Compute configuration");
+    evidenceObject(configuration.network, "Compute network").excludedCidrs = exclusions;
+    await writeFile(join(f.directory, "candidate-installation.json"), JSON.stringify(candidate));
+    const { stdout } = await f.run("--preflight-only");
+    assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
+    for (const component of ["api", "worker"]) {
+      assert.match(
+        await f.readEvidence(`preflight-${component}.log`),
+        /^installation-startup-ready$/m,
+      );
+    }
   });
 
   // Releases with the shared tenant namespace refuse to start on a single-cluster

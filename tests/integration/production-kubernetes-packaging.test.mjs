@@ -2,6 +2,7 @@ import {
   apiAuditSettings,
   chartRuntimeAudit,
 } from "../../apps/controller/src/composition/control-plane-audit.ts";
+import { readGoogleIdentity } from "../../apps/controller/src/composition/token-service.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -82,6 +83,123 @@ import {
 } from "./production-kubernetes-secret-cases.ts";
 
 const execute = promisify(execFile);
+
+test("automatic tenant bindings are opt-in and limit bind authority to the chart roles", async () => {
+  // Even outside Kubernetes, invalid endpoint settings must fail before the
+  // script tries to load the projected credentials or open a connection.
+  const reconcilerScript = fileURLToPath(
+    new URL(
+      "../../deploy/helm/openclaw-enterprise/files/reconcile-tenant-bindings.mjs",
+      import.meta.url,
+    ),
+  );
+  for (const invalid of [
+    { KUBERNETES_SERVICE_HOST: "", KUBERNETES_SERVICE_PORT_HTTPS: "443" },
+    { KUBERNETES_SERVICE_HOST: "https://example.invalid/", KUBERNETES_SERVICE_PORT_HTTPS: "443" },
+    { KUBERNETES_SERVICE_HOST: "10.43.0.1", KUBERNETES_SERVICE_PORT_HTTPS: "65536" },
+  ]) {
+    await assert.rejects(
+      execute(process.execPath, [reconcilerScript], { env: { ...process.env, ...invalid } }),
+      /Invalid in-cluster Kubernetes API endpoint/,
+    );
+  }
+  const component = "openclaw-enterprise-tenant-bindings";
+  const defaults = await resources((await renderProductionChart()).stdout);
+  assert.equal(findResource(defaults, "CronJob", component), undefined);
+  const rendered = await resources(
+    (
+      await renderProductionChart(
+        { ...gatewayRoutingValues, "tenantRoleBindings.enabled": true },
+        { release: "demo", namespace: "tenant-system" },
+      )
+    ).stdout,
+  );
+  const role = findResource(rendered, "ClusterRole", "demo-openclaw-tenant-bindings");
+  assert.ok(role);
+  assert.deepEqual(role.rules, [
+    { apiGroups: [""], resources: ["namespaces"], verbs: ["list"] },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["rolebindings"],
+      verbs: ["create", "patch"],
+    },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["rolebindings"],
+      resourceNames: [
+        "openclaw-enterprise-api-secrets",
+        "openclaw-enterprise-api-configuration",
+        "openclaw-enterprise-worker",
+      ],
+      verbs: ["get"],
+    },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["clusterroles"],
+      resourceNames: [
+        "demo-openclaw-tenant-api",
+        "demo-openclaw-tenant-configuration",
+        "demo-openclaw-tenant-worker",
+      ],
+      verbs: ["bind"],
+    },
+  ]);
+  // Helm must leave the grant to the administrator and preserve both guards on rollback.
+  assert.equal(findResource(rendered, "ClusterRoleBinding", role.metadata.name), undefined);
+  for (const kind of ["ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"]) {
+    for (const name of [role.metadata.name, role.metadata.name + "-markers"]) {
+      const guard = findResource(rendered, kind, name);
+      assert.equal(guard?.metadata.annotations?.["helm.sh/resource-policy"], "keep");
+    }
+  }
+  const cron = findResource(rendered, "CronJob", component);
+  assert.equal(cron.spec.jobTemplate.spec.template.spec.serviceAccountName, component);
+  const network = findResource(rendered, "NetworkPolicy", component);
+  assert.deepEqual(network.spec.egress, [
+    { to: [{ ipBlock: { cidr: "10.43.0.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ]);
+  await assert.rejects(
+    renderProductionChart({ "tenantRoleBindings.enabled": true }),
+    /tenantRoleBindings.enabled requires single-cluster managed Namespaces with gatewayRouting.enabled/,
+  );
+});
+
+test("Only the API Pod receives Google workload identity for a configured provider", async () => {
+  const provider =
+    "projects/123456/locations/global/workloadIdentityPools/production/providers/kubernetes";
+  const rendered = await resources(
+    (await renderProductionChart({ "googleWorkloadIdentity.provider": provider })).stdout,
+  );
+  for (const component of ["api", "worker"]) {
+    const deployment = rendered.find(
+      (item) =>
+        item.kind === "Deployment" && item.metadata.name === "openclaw-enterprise-" + component,
+    );
+    assert.ok(deployment);
+    const pod = deployment.spec.template.spec;
+    const volume = pod.volumes.find((item) => item.name === "google-workload-identity");
+    if (component === "worker") {
+      assert.equal(volume, undefined);
+      assert.doesNotMatch(JSON.stringify(pod), /OCC_GOOGLE_|GOOGLE_APPLICATION_CREDENTIALS/);
+      continue;
+    }
+    assert.equal(volume.projected.sources.length, 1);
+    const jwt = volume.projected.sources[0].serviceAccountToken;
+    assert.equal(jwt.audience, "https://iam.googleapis.com/" + provider);
+    const api = pod.containers.find((item) => item.name === "api");
+    const mount = api.volumeMounts.find((item) => item.name === volume.name);
+    assert.ok(mount.readOnly);
+    const setting = api.env.find((item) => item.name === "OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER");
+    assert.deepEqual(await withEnvironment({ [setting.name]: setting.value }, readGoogleIdentity), {
+      provider,
+      file: mount.mountPath + "/" + jwt.path,
+    });
+  }
+  assert.doesNotMatch(
+    (await renderProductionChart()).stdout,
+    /OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER|google-workload-identity/,
+  );
+});
 
 test("Vault login identity mounts only in API and Worker containers", async () => {
   const manifests = await resources(

@@ -10,6 +10,16 @@ interface CredentialClientRegistration {
   readonly createdAt: string;
 }
 
+/** The signing key is private to TokenService. The Client authorizes one immutable Template. */
+export interface JwtBearerClient extends CredentialClientRegistration {
+  readonly kind: "oauth2-signing";
+  readonly issuer: string;
+  readonly subject?: string;
+  readonly keyId?: string;
+  readonly connectionTemplateId: string;
+  readonly connectionTemplateVersion: number;
+}
+
 /** An independent client registration for one OAuth issuer. */
 export interface OAuthClient extends CredentialClientRegistration {
   readonly kind: "oauth2";

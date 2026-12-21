@@ -610,6 +610,8 @@ VALUES_CHANGES = {
 }
 RETIRED_COOKIE = "sharedCookieDomain"
 PLUGIN = ("drivers", "plugin")
+COMPUTE = ("drivers", "compute", "configuration")
+EXCLUSIONS = "excludedCidrs"
 
 
 def protected_values(values):
@@ -625,7 +627,23 @@ def protected_values(values):
     return projected
 
 
+def without_added_exclusions(before, candidate):
+    # The first release that accepts network.excludedCidrs also requires it, so only
+    # the upgrade can add it. Existing exclusions, including the channel egress list
+    # that OpenShell falls back to, stay protected.
+    network = setting(before, *COMPUTE, "network")
+    selected = setting(candidate, *COMPUTE, "network")
+    if (not isinstance(network, dict) or EXCLUSIONS in network
+            or setting(before, *COMPUTE, "runtime", "channelEgress", EXCLUSIONS) is not None
+            or not isinstance(selected, dict) or EXCLUSIONS not in selected):
+        return candidate
+    candidate = deepcopy(candidate)
+    del setting(candidate, *COMPUTE, "network")[EXCLUSIONS]
+    return candidate
+
+
 def installation_candidate_allowed(before, candidate):
+    candidate = without_added_exclusions(before, candidate)
     if settings_equal(before, candidate):
         return True
     normalized = deepcopy(before)
@@ -854,6 +872,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
     installation_changes = changed_categories(before_installation, installation, {
         PLUGIN: "Plugin Driver registration",
         ("drivers", "compute", "configuration", "gatewayRouting"): "remove Compute Gateway routing",
+        (*COMPUTE, "network", EXCLUSIONS): "Kubernetes Compute cluster exclusions",
     })
     effects.extend(f"Installation change: {name}" for name in sorted(installation_changes))
     if installation_changes or "runtime" in profile.get("images", {}) or "Installation Secret reference" in values_changes:

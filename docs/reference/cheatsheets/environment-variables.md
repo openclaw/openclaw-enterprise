@@ -27,6 +27,8 @@ For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-st
 
 ## Controller and authentication
 
+- `OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` — Helm sets the [Google workload identity provider](../../guides/console/google-workload-identity.md) on the API container outside GKE. Omit on GKE.
+
 See the [production settings](../settings/production.md) or
 [development settings](../settings/development.md) for required inputs. The browser
 console uses the current origin and has no separate environment settings.

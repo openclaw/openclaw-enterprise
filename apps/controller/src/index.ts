@@ -13,6 +13,7 @@ import {
   ModelProviderModelSchema,
   ModelProviderSchema,
   OAuthConnectionTemplateVersionSchema,
+  JwtBearerConnectionTemplateVersionSchema,
   occApiRoutes,
   PluginApproversSchema,
   PluginDesiredSelectionSchema,
@@ -23,9 +24,8 @@ import {
   PRESET_JSON_MAX_BYTES,
   PushAgentCredentialsBody,
   PushAgentCredentialsResponse,
-  RegisterGitHubAppTokenServiceSourceBody,
-  RegisterTokenServiceSourceBody,
-  StaticKeyConnectionTemplateVersionSchema,
+  CredentialSourceRegistrationSchemas,
+  ExplicitMethodsConnectionTemplateVersionSchema,
   UpdateTokenServiceSourceBody,
   type BackendSummary,
   type ChannelProviderDriver,
@@ -202,12 +202,12 @@ const SHARED_SCHEMAS = [
   AgentRuntimeCredentialResponse,
   CredentialSourceResponse,
   OAuthConnectionTemplateVersionSchema,
+  JwtBearerConnectionTemplateVersionSchema,
   ConnectionTemplateSchema,
-  StaticKeyConnectionTemplateVersionSchema,
+  ExplicitMethodsConnectionTemplateVersionSchema,
   ModelProviderModelSchema,
   ModelProviderSchema,
-  RegisterTokenServiceSourceBody,
-  RegisterGitHubAppTokenServiceSourceBody,
+  ...Object.values(CredentialSourceRegistrationSchemas),
   UpdateTokenServiceSourceBody,
   PushAgentCredentialsBody,
   PushAgentCredentialsResponse,
@@ -461,6 +461,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           schema.title ??= schema.$id;
           switch (schema.$id) {
             case "RegisterTokenServiceSourceBody":
+            case "RegisterGcpWorkloadIdentitySourceBody":
             case "RegisterGitHubAppTokenServiceSourceBody":
             case "UpdateTokenServiceSourceBody":
             case "PushAgentCredentialsBody":

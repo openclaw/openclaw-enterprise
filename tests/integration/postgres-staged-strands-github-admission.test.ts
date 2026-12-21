@@ -686,7 +686,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         namespaceId,
         displayName: "GitHub User Direct API",
         mode: "static",
-        destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
+        destinations: [{ host: "api.github.com", port: 443, path: "/user", methods: ["GET"] }],
       });
       assert.equal(directTemplate.statusCode, 201, directTemplate.body);
       const directSource = await bootstrap.request("POST", `${base}/credential-sources`, {
@@ -4759,7 +4759,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       namespaceId,
       displayName: "GitHub User Direct API",
       mode: "static",
-      destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
+      destinations: [{ host: "api.github.com", port: 443, path: "/user", methods: ["GET"] }],
     });
     assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
     const ghUserSource = await active.request("POST", `${base}/credential-sources`, {
@@ -4791,7 +4791,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         namespaceId,
         displayName: `GitHub Repo Overlap Direct API ${access}`,
         mode: "static",
-        destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
+        destinations: [{ host: "api.github.com", port: 443, path, methods: ["GET"] }],
       });
       assert.equal(template.statusCode, 201, template.body);
       const source = await coexistBox.request("POST", `${base}/credential-sources`, {
@@ -4830,7 +4830,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       namespaceId,
       displayName: "Unlisted Direct API",
       mode: "static",
-      destinations: [{ host: "api.unlisted.example", port: 443, path: "/v1/**", method: "GET" }],
+      destinations: [{ host: "api.unlisted.example", port: 443, path: "/v1/**", methods: ["GET"] }],
     });
     assert.equal(unlistedTemplate.statusCode, 201, unlistedTemplate.body);
     const unlistedSource = await coexistBox.request("POST", `${base}/credential-sources`, {

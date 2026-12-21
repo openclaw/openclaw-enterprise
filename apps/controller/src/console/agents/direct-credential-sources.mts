@@ -82,11 +82,16 @@ export function isEligibleDirectTemplateSource(source: CredentialSourceSummary):
 }
 
 export function formatDirectSourceLabel(source: CredentialSourceSummary): string {
-  const detail =
-    source.type === "oauth2-refresh-token"
-      ? `OAuth · ${source.oauthIssuer ?? source.connectionTemplateId}`
-      : `Static Template · ${source.connectionTemplateId}`;
-  return `${source.name} · ${detail}`;
+  if (source.type === "oauth2-refresh-token") {
+    return `${source.name} · OAuth · ${source.oauthIssuer ?? source.connectionTemplateId}`;
+  }
+  if (source.type === "gcp-workload-identity") {
+    return `${source.name} · Google workload identity · ${source.serviceAccountEmail ?? source.connectionTemplateId}`;
+  }
+  if (source.type === "static") {
+    return `${source.name} · Static Template · ${source.connectionTemplateId}`;
+  }
+  return source.name;
 }
 
 export function validateDirectCredentialEnvironment(raw: string): string | undefined {

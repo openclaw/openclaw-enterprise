@@ -6,6 +6,8 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   type PluginCatalogRelease,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -511,7 +513,11 @@ export function credentialSourcesMatch(
   const expectedBindings = new Map<string, string>();
   const expectedSources = new Set(explicit);
   const repositoryAccess = owner.repositoryAccess;
-  if (repositoryAccess?.githubAppClientId && repositoryAccess.repositories.length > 0) {
+  if (
+    repositoryAccess?.repositories.length &&
+    (repositoryAccess.githubAppClientId ||
+      repositoryAccess.repositories.some(({ access }) => access !== undefined))
+  ) {
     const binding = revision.credentialDeployment?.bindings.find(
       ({ consumer }) => consumer.kind === "repository",
     );
@@ -522,7 +528,8 @@ export function credentialSourcesMatch(
       !revision.credentialSources?.some(
         (source) =>
           source.sourceId === binding.sourceRef.id &&
-          source.sourceType === "github-app-installation",
+          source.sourceType ===
+            (repositoryAccess.githubAppClientId ? "github-app-installation" : "static"),
       )
     ) {
       return false;
@@ -1297,6 +1304,7 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
     (source.type === "static" ||
+      source.type === "gcp-workload-identity" ||
       source.type === "oauth2-refresh-token" ||
       (source.type === "github-app-installation" &&
         typeof source.credentialClientId === "string" &&
@@ -1776,16 +1784,20 @@ function repositories(
     version: ConnectionTemplateVersion,
   ) => {
     validateConnectionTemplateDestinations(version);
-    if (version.mode !== "static" && version.configured && !version.useSharedCallback) {
-      const path = connectionCallbackPath(version);
+    if (
+      isAuthorizationCodeTemplate(version) &&
+      version.oauthMetadata.configured &&
+      !version.oauthMetadata.useSharedCallback
+    ) {
+      const path = connectionCallbackPath(version.oauthMetadata);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
-          existing.mode !== "static" &&
-          existing.configured &&
-          connectionCallbackPath(existing) === path &&
-          (existing.issuer !== version.issuer ||
-            existing.authorizationUrl !== version.authorizationUrl ||
-            existing.tokenUrl !== version.tokenUrl)
+          isAuthorizationCodeTemplate(existing) &&
+          existing.oauthMetadata.configured &&
+          connectionCallbackPath(existing.oauthMetadata) === path &&
+          (existing.oauthMetadata.issuer !== version.oauthMetadata.issuer ||
+            existing.oauthMetadata.authorizationUrl !== version.oauthMetadata.authorizationUrl ||
+            existing.oauthMetadata.tokenUrl !== version.oauthMetadata.tokenUrl)
         ) {
           throw new ResourceStateConflictError(
             "This callback belongs to different OAuth endpoints.",
@@ -1795,7 +1807,8 @@ function repositories(
     }
     if (
       version.templateId !== template.id ||
-      (version.mode === "static") !== (template.current.mode === "static")
+      version.mode !== template.current.mode ||
+      isJwtBearerTemplate(version) !== isJwtBearerTemplate(template.current)
     ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
@@ -2179,7 +2192,7 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || found.mode === "static" ? undefined : immutableCopy(found);
+      return found && isAuthorizationCodeTemplate(found) ? immutableCopy(found) : undefined;
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2260,7 +2273,7 @@ function repositories(
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
       !version ||
-      version.mode === "static" ||
+      !isAuthorizationCodeTemplate(version) ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2338,18 +2351,15 @@ function repositories(
                 nextRefreshAt: schedule.nextRefreshAt,
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
-      if (typeof schedule === "object") {
-        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
-      }
     },
-    listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
+    listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
-            s.type === "oauth2-refresh-token" &&
+            (s.type === "gcp-workload-identity" ||
+              (s.type === "oauth2-refresh-token" && !s.consent.revocationRequestedBy)) &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
-            !s.consent.revocationRequestedBy &&
             s.id > (afterSourceId ?? "") &&
             (snapshot.connectionTokenCustody.get(agentKey(s.namespaceId, s.id))?.nextRefreshAt ??
               "~") <= new Date().toISOString(),
@@ -2683,6 +2693,15 @@ function repositories(
   };
 
   const credentialSources: CredentialSourceRepository = {
+    // Native repository delivery requires its PostgreSQL copy record.
+    repositoryTokenCopyCanWrite: async () => false,
+    listInactiveRepositoryTokenCopies: async () => [],
+    findRepositoryTokenCopy: async () => undefined,
+    beginRepositoryTokenWrite: async () => false,
+    settleRepositoryTokenWrite: async () => false,
+    confirmRepositoryTokenCopy: async () => false,
+    deferRepositoryTokenRetirement: async () => {},
+    retireRepositoryTokenCopy: async () => false,
     requestOAuthRevocation: async (namespaceId, sourceId, principalId) => {
       const key = agentKey(namespaceId, sourceId);
       const source = snapshot.credentialSources.get(key);
@@ -2944,7 +2963,7 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          (source.type === "static") !== (template.current.mode === "static")
+          template.current.mode !== (source.type === "oauth2-refresh-token" ? "oauth" : source.type)
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -2962,7 +2981,7 @@ function repositories(
           const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
             !version ||
-            version.mode === "static" ||
+            !isAuthorizationCodeTemplate(version) ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||
@@ -4438,6 +4457,9 @@ function repositories(
     },
   };
 
+  const listOperations = async () =>
+    Object.freeze(snapshot.operations.map((operation) => immutableCopy(operation)));
+
   const repositorySessions = memoryRepositorySessions(
     snapshot.repositoryStandingExecutions,
     snapshot.repositoryStandingApprovals,
@@ -4667,8 +4689,9 @@ function repositories(
         }
         snapshot.operations.push(immutableCopy(operation));
       },
-      list: async () =>
-        Object.freeze(snapshot.operations.map((operation) => immutableCopy(operation))),
+      list: listOperations,
+      // Recorded work never finishes here, so no operation is settled.
+      listUnsettledOperations: listOperations,
       // The in-memory operation log has no executing or terminal work records.
       retryFailedAgentDeletion: async () => false,
       retryFailedNamespaceDeletion: async () => false,

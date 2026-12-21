@@ -42,6 +42,8 @@ import {
   previewModelSources,
   previewResearchAccount,
   previewTemplateSource,
+  previewVertexAccount,
+  previewWorkloadIdentity,
 } from "./credential-sources.mts";
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
@@ -421,6 +423,13 @@ const providerWithKey = {
     { selector: "#agent-model-credential", value: researchCredential.id },
   ],
 } as const;
+const vertexProviderForm = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
+  ],
+} as const;
 const oauthProviderForm = {
   ...providerForm,
   actions: [
@@ -446,6 +455,7 @@ export const createAgentFormScenarios = {
     description:
       "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
     steps: [
+      "Open Add model provider → Presets. Choose Google Vertex AI and apply the preset for demo-project. Create a matching template and add a second model. Save and check that the draft selects Google Vertex AI and Dedicated OpenClaw. Select both models. Reload.",
       "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
       "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
       "Keep All discovered models. Check the GET /v1/models preview and save the provider.",
@@ -473,6 +483,34 @@ export const createAgentFormScenarios = {
       "Switch to the 32B-only credential. Check that only Qwen3 32B is listed and the unavailable provider default is not selected.",
       "Select that model, restore the Research inference key and check that the selection stays. Switch to OpenClaw and choose another default.",
       "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
+    ],
+  },
+  createWorkloadIdentityEnrollment: {
+    ...vertexProviderForm,
+    name: "Register a Google service account",
+    description:
+      "An Installation administrator can add a Google service account without leaving the Agent draft.",
+    steps: [
+      "In Model credential, choose Add new credential… and Vertex AI · Google workload identity.",
+      "Try denied@example.iam.gserviceaccount.com. Select Create Source and check that the dialog lets you correct the account without reloading.",
+      "Enter vertex@example.iam.gserviceaccount.com and select Create Source. Confirm the new selection and choose Gemini Flash.",
+    ],
+    gap: "Simulated Source registration. This preview does not call Google or deploy an Agent.",
+  },
+  createWorkloadIdentityProvider: {
+    ...vertexProviderForm,
+    name: "Vertex AI with Google workload identity",
+    observabilityDenied: true,
+    initialCredentialSources: [
+      previewWorkloadIdentity,
+      previewVertexAccount,
+      ...providerForm.initialCredentialSources,
+    ],
+    description:
+      "A Namespace member can use a registered service account or an OAuth account for Vertex AI.",
+    steps: [
+      "Switch from Vertex account to Research Vertex in Model credential. Choose Gemini Flash.",
+      "Add new credential offers OAuth, not service account registration. Cancel and check that Research Vertex stays selected.",
     ],
   },
   createOAuthModelProvider: {
@@ -1389,7 +1427,10 @@ export const createAgentProvisioningScenarios = {
     actions: [...provisionableForm, click("Create Agent")],
     description:
       "The provisioning request is held, so Create Agent stays disabled and busy: it sets aria-busy and shows the progress pointer (finding 1961).",
-    steps: ["Hover Create Agent: the pointer is progress, not not-allowed."],
+    steps: [
+      "Check the spinner beside Submitting provisioning request… while the Create Agent button is busy.",
+      "After the request times out, check that the spinner disappears and the form shows recovery instructions.",
+    ],
     gap: "The real client gives up after 15 seconds and reports an unknown outcome, which ends the busy state; reset the story to replay it. Other controls' requests disable Create without marking it busy; the browser tests cover that, not this story.",
   },
   createDeploymentNamedWait: {

@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import {
+  clusterExclusions,
+  exclusionCandidateCases,
+} from "../helpers/production-upgrade-exclusion-candidates.ts";
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 const command = join(repository, "scripts/upgrade-production");
@@ -285,6 +289,48 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
     gatewayRouting: { gatewayClassName: "eg", private: { apiKeySecretName: "key" } },
   });
   assert.equal(plan().status, 0);
+});
+
+// A release that requires network.excludedCidrs follows one that refuses the key, so
+// only the upgrade can add it. Existing exclusions stay protected: Compute saves
+// their digest when it admits a deployment.
+test("upgrade plans accept only newly added cluster exclusions in the candidate Installation", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const candidate = join(f.rendered, "candidate-installation.yaml");
+  for (const selected of exclusionCandidateCases) {
+    await t.test(selected.name, async () => {
+      const installation = (configuration: object, plugin?: object) => ({
+        drivers: {
+          ...(plugin && { plugin }),
+          compute: { id: "compute-kubernetes", configuration },
+        },
+      });
+      await writeFile(
+        join(f.rendered, "installation.yaml"),
+        JSON.stringify(installation(selected.baseline, selected.plugin?.baseline)),
+      );
+      await writeFile(
+        candidate,
+        JSON.stringify(installation(selected.candidate, selected.plugin?.candidate)),
+        { mode: 0o600 },
+      );
+      const plan = run("plan", f, ["--", "--candidate-installation", candidate]);
+      if (selected.allowed) {
+        assert.equal(plan.status, 0, plan.stderr);
+        assert.match(plan.stdout, /Installation change: Kubernetes Compute cluster exclusions/);
+        assert.doesNotMatch(plan.stdout, /Installation change: other settings/);
+        // The preview names the change and withholds the reviewed ranges.
+        for (const cidr of clusterExclusions) {
+          assert.ok(!plan.stdout.includes(cidr));
+        }
+      } else {
+        assert.equal(plan.status, 2, plan.stdout);
+        assert.match(plan.stderr, /candidate Installation changes a protected setting/);
+        assert.equal(plan.stdout, "");
+      }
+    });
+  }
 });
 
 test("operations hand off the selected profile and mode without changing the canonical options", async (t) => {

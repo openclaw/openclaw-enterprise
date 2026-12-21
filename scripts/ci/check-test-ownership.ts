@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { qaSelectors, selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
 import { runtimeImageSmokeTests } from "./container-release/native-smoke.ts";
 import smokeScenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
+import { fullEnd2EndLane } from "./full-integration-plan.ts";
 import { planAdvisory } from "./qa-advisory.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import catalog from "./qa-scenarios.json" with { type: "json" };
@@ -460,8 +461,8 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
   return changes;
 }
 
-// Groups still control execution. Tags describe the existing lane
-// invocation, never all uses of the same file.
+// Compare each tag with the original caller. The same file can run under
+// another caller with a different configuration.
 function checkRunTags(suites: Record<string, unknown>, lanes: Record<string, Lane>) {
   const tags = record(suites.runTags);
   const { ci, full } = record(suites.groups);
@@ -488,6 +489,12 @@ function checkRunTags(suites: Record<string, unknown>, lanes: Record<string, Lan
     }
     // The OpenShell caller also runs the private model files on their own runners.
     if (full.includes(lane) || (lane === "openshell-private-model" && full.includes("openshell"))) {
+      assert.ok(
+        files.every(
+          (file) => (file.ownership?.targetWorkflow === "end2end") === (lane === fullEnd2EndLane),
+        ),
+        `Wrong Full Integration workflow for ${lane}`,
+      );
       expected.push("full-integ");
     }
     assert.deepEqual(tags[lane], expected, `${lane}: run tags must match the existing groups`);

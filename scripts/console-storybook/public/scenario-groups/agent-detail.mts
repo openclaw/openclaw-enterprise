@@ -23,6 +23,7 @@ import { click } from "../create-agent-form-data.mts";
 import {
   previewChannelProxyCredential,
   previewModelSources,
+  previewReportsReader,
   previewResearchAccount,
   previewTemplateSource,
 } from "./credential-sources.mts";
@@ -346,7 +347,11 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
-  function manualAccount(plugin: typeof microsoftGraph, label: string) {
+  function manualAccount(
+    plugin: typeof microsoftGraph,
+    label: string,
+    sources: { id: string; name: string }[] = [],
+  ) {
     return {
       ...slackMcpBase,
       credentialSources: [],
@@ -361,7 +366,7 @@ export function createAgentDetailScenarios({
             id: "account",
             label,
             recipient: { mode: "manual" },
-            sources: [],
+            sources,
           },
         ],
       },
@@ -2170,6 +2175,28 @@ export function createAgentDetailScenarios({
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
       },
+      reportsPluginAccount: {
+        ...manualAccount(
+          {
+            id: "occ-plugin:reports@1.0.0",
+            releaseSha256: "a".repeat(64),
+            name: "Reports",
+            description: "Read reports using the team's Google service account.",
+            tools: [],
+          },
+          "Reports account",
+          [{ id: previewReportsReader.id, name: previewReportsReader.name }],
+        ),
+        name: "Use a Google service account for a Plugin",
+        initialCredentialSources: [previewReportsReader],
+        description:
+          "The Reports Plugin offers a compatible Google workload identity Source. Select it without starting an OAuth sign-in.",
+        steps: [
+          "Choose Reports reader under Reports account. No sign-in dialog should open.",
+          "Choose Create connection template. Only OAuth is available here. Cancel and confirm that Reports reader is still selected.",
+        ],
+        gap: "The Plugin and compatible Sources are simulated. This story does not contact Google or verify credential delivery.",
+      },
       microsoftGraphTemplates: {
         ...manualAccount(microsoftGraph, "Microsoft account"),
         name: "Choose a Microsoft Graph template",
@@ -2190,7 +2217,7 @@ export function createAgentDetailScenarios({
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
         steps: [
           "Review the selected Template, eligible OAuth Client, and preselected scopes.",
-          "Choose Discover from MCP under Create from plugin. Check the server URL and run discovery.",
+          "Choose Discover from MCP under Create from plugin. Only OAuth is available for sign-in. Check the server URL and run discovery.",
         ],
         gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
@@ -2767,7 +2794,7 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         description:
-          "A worker holds the v7 deployment claim while v6 remains selected. The API does not expose finer runtime stages.",
+          "The In progress badge for v7 shows a spinner while v6 remains selected. A worker holds the v7 deployment claim.",
         steps: [
           'Selected for service reads v6. v7\'s Configuration tab notice reads "Deploying version · read-only admitted snapshot."',
           "Open draft and select the text “v7 was in progress at the last check.” beside the enabled Deploy new version button. Leave it selected through a status poll (about 5 s) and check that the selection stays. Repeat at desktop and phone widths.",
@@ -4741,7 +4768,7 @@ export function createAgentDetailScenarios({
         ],
         actions: [click("Deploy new version")],
         description:
-          "One “Deploying…” status covers the whole request and appears only if it outlasts 250 ms. It holds keyboard focus while the request runs.",
+          "One “Deploying…” status with a spinner covers the request and appears after 250 ms. Focus stays on the status while the request runs.",
       },
       deployHoldsNavigation: {
         group: "Pages/Agent detail",

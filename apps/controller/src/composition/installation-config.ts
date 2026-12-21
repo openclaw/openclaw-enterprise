@@ -267,6 +267,7 @@ export function installationControllerOptions(
   | "agentModelGrant"
   | "modelCredentialPreset"
   | "repositoryCredentialAdmission"
+  | "registeredRepositorySource"
   | "stagedRepositoryCeiling"
   | "prepareStagedRepositorySource"
   | "resolveStagedRepositoryBinding"
@@ -294,6 +295,12 @@ export function installationControllerOptions(
       return admitGitHubRepositoryCredentials(repositoryRegistry, input);
     },
     ...(repositoryRegistry && {
+      registeredRepositorySource: (namespaceId, sourceId) =>
+        repositoryRegistry.repositories.some(({ namespaces }) =>
+          namespaces.some(
+            (policy) => policy.namespaceId === namespaceId && policy.credentialSource === sourceId,
+          ),
+        ),
       stagedRepositoryCeiling: (input) => githubRepositorySourceCeiling(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
         prepareGitHubRepositorySource(repositoryRegistry, input),

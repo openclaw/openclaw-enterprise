@@ -172,12 +172,14 @@ async function renderDiagrams() {
   }
   const version = ++diagramVersion;
   const { default: mermaid }: typeof import("mermaid") = await import(
-    "./mermaid/mermaid.esm.min.mjs" as string
+    "./mermaid/mermaid.mjs" as string
   );
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: "strict",
     theme: theme === "dark" ? "dark" : "default",
+    layout: "dagre",
+    look: "classic",
     maxTextSize: 100000,
   });
   for (let index = 0; index < diagrams.length; index++) {

@@ -1932,6 +1932,9 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3992,6 +3995,9 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4362,6 +4368,16 @@ test(
             [JSON.stringify(legacySelections), namespaceId],
           );
         }
+        const configuredAccess = { defaultProfile: "git-read", repositories: legacySelections };
+        const configuredAgent =
+          history === "preRepositoryTokenSources"
+            ? (
+                await db.app.query(
+                  "UPDATE occ.agents SET repository_access=$1::jsonb WHERE namespace_id=$2 RETURNING id",
+                  [JSON.stringify(configuredAccess), namespaceId],
+                )
+              ).rows[0]
+            : undefined;
         const receipts = await historyReceipts(db.migrator);
         const beforeTemplates = history === "preDirectTemplateCredentialSources";
         const beforeNetwork = history === "preSharedSandboxNetworkPolicy";
@@ -4391,11 +4407,26 @@ test(
               },
             ]);
           }
-          await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
+          const selectedRepositories =
+            prefix === 94 || history === "preRepositoryTokenSources" ? 1 : 0;
+          await assertCompletedHistory(db, receipts, selectedRepositories, policyVersion);
           // The network policy fixture contains several historical revisions.
           // It probes the runtime filter separately after the upgrade.
           if (!beforeNetwork) {
             await assertUpgradedRevisionReadable(db);
+          }
+          if (history === "preRepositoryTokenSources") {
+            assert.ok(configuredAgent);
+            // An Agent saved before PAT support must still expose its configured Git selections.
+            const { PostgresPlatformState } =
+              await import("../../packages/occ/src/state/postgres-state.ts");
+            await withPool(db.applicationUrl, async (pool) => {
+              const state = new PostgresPlatformState(pool);
+              const saved = await state.read(({ agents }) =>
+                agents.findAgent(namespaceId, configuredAgent.id),
+              );
+              assert.deepEqual(saved?.repositoryAccess, configuredAccess);
+            });
           }
           assert.deepEqual(
             await canonicalData(db),
@@ -4425,7 +4456,7 @@ test(
           history === "preOAuthModelProviders" ||
           history === "preModelProviderTemplates"
         ) {
-          // Moving the Template reference must preserve the catalog and its exact credential link.
+          // The provider must keep the same Template, and existing keys must stay static.
           const providerId = `mpr_${randomUUID()}`;
           const before = await db.app.query(
             `WITH template AS (
@@ -4444,11 +4475,21 @@ test(
           );
           await upgrade();
           const after = await db.app.query(
-            `SELECT p.*, t.connection_template_id FROM occ.model_providers p
-             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id WHERE p.id = $1`,
+            `SELECT p.*, t.connection_template_id, c.mode FROM occ.model_providers p
+             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id
+             JOIN occ.connection_templates c ON c.id = t.connection_template_id
+             WHERE p.id = $1 AND c.current_static_version = 1`,
             [providerId],
           );
-          assert.deepEqual(after.rows, before.rows);
+          assert.deepEqual(after.rows, [{ ...before.rows[0], mode: "static" }]);
+          // Sharing a destination format must not permit changing how a key is issued.
+          await assert.rejects(
+            db.migrator.query(
+              "UPDATE occ.connection_templates SET mode='gcp-workload-identity' WHERE id=$1",
+              [before.rows[0].connection_template_id],
+            ),
+            { code: "23514" },
+          );
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -5019,9 +5060,10 @@ test(
     });
     const starter = (
       await db.app.query(
-        "SELECT t.id,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
+        "SELECT t.id,t.mode,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
       )
     ).rows[0];
+    assert.equal(starter.mode, "oauth");
     assert.equal(starter.callback_path, null);
     const matches = async (version) =>
       (
@@ -6832,6 +6874,9 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7083,6 +7128,9 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7937,16 +7985,20 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
           // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
-          // Compare the original columns, excluding the generated Installation Template ID.
+          // Compare the same Template and active version across the authentication-mode migration.
           const templates = async () =>
             (
               await db.app.query(
-                "SELECT to_jsonb(t) - 'installation_template_id' AS value FROM occ.connection_templates t",
+                `SELECT id, namespace_id, display_name, created_at, current_version,
+                        current_oauth_version, current_static_version FROM occ.connection_templates`,
               )
             ).rows;
           const existing = await templates();
@@ -8016,6 +8068,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [159, "CREATE FUNCTION"],
+                [157, "ALTER TABLE"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],
@@ -8107,6 +8161,14 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preRepositoryTokenSources") {
+          // Reject the final guard replacement after the copy table and grants exist.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.guard_sandbox_repository_policy_revision()'::regprocedure
+          ) THEN RETURN; END IF;`;
         } else if (history === "prePlatformDrivers") {
           failAt =
             "IF to_regprocedure('occ.platform_ids_valid(text[])') IS NULL THEN RETURN; END IF;";
@@ -8139,7 +8201,8 @@ test(
           history === "preModelProviderBasePaths" ||
           history === "preModelProviderDiscovery" ||
           history === "preRetireSavedRepositoryPolicy" ||
-          history === "preModelProviderTemplates"
+          history === "preModelProviderTemplates" ||
+          history === "preJwtBearerTemplates"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
@@ -8189,6 +8252,11 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preGcpWorkloadIdentity") {
+          // Fail after the Source constraint to roll back the Template conversion too.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_workload_identity_valid') THEN RETURN; END IF;";
         } else if (history === "preOAuthModelProviders") {
           // Fail before the new FK is installed. Rollback must restore the static-only reference.
           failAt =

@@ -8,9 +8,9 @@ author: rrbanda
 
 - **ID:** RFC-20261218-dedicated-pi-harness
 - **Created:** 2026-12-18
-- **Last updated:** 2026-12-18
+- **Last updated:** 2026-12-21
 - **RFC PR:** https://github.com/openclaw/openclaw-enterprise/pull/8928
-- **Implementation plan:** `specs/plans/20261218-dedicated-pi-harness.md` is the next document. This change does not add it.
+- **Implementation plan:** `specs/plans/20261218-dedicated-pi-harness.md`, added by the implementation in [#8937](https://github.com/openclaw/openclaw-enterprise/pull/8937). See the [amendment](#amendment-implementation-decisions).
 - **Related:** [Harness execution](../../docs/reference/harness-execution.md#supported-topology), [development mode](../../docs/reference/agents/deployment.md#development-mode), [model providers](../../docs/reference/drivers/kubernetes-compute/model-provider.md)
 
 <a id="problem-and-decision"></a>
@@ -191,6 +191,36 @@ Spawning Pi inside OpenClaw reuses `acpx` and avoids the listener. It does not s
 - Maintainers decide whether a third Harness id belongs in this milestone. This document stays `Proposed` until that decision is recorded. Drafting it does not accept it.
 - The implementation plan chooses the listener bridge, `pi-acp` stdio or `pi --mode rpc`, from the adapter's current behavior, names the wire check that rejects a missing or mismatched gateway, and names the Pi settings that receive `protocol`, `baseUrl`, and the credential.
 - The plan pins the Pi runtime image by digest. This RFC does not select the image.
+
+<a id="amendment-implementation-decisions"></a>
+
+## Amendment: implementation decisions (2026-12-21)
+
+The implementation in [#8937](https://github.com/openclaw/openclaw-enterprise/pull/8937)
+answers the open questions above. The maintainer decision on the milestone stays open.
+
+- **Listener bridge:** The gateway keeps the session and uses the acpx plugin's `pi`
+  agent. acpx starts only a local stdio agent, so its `pi` command is a relay that
+  carries ACP over a WebSocket to a listener in the Pi workload. The listener starts
+  `pi-acp` for each connection. Pi has no ACP or network mode.
+- **Wire check:** The relay presents the per-Agent transport token that Dedicated
+  Codex uses, as `Authorization: Bearer`. The listener compares the token's SHA-256
+  in constant time and refuses a missing or wrong token with `401` before it starts
+  `pi-acp`. The existing per-Agent Service selectors and NetworkPolicies admit only
+  this Agent's gateway.
+- **Pi settings:** At each start the listener writes `models.json` with provider
+  `compatible`, the admitted `baseUrl`, the `api` protocol, `apiKey` `$OPENAI_API_KEY`
+  and the admitted model IDs. `settings.json` sets the default model, `sessionDir` and
+  `defaultProjectTrust` `never`.
+- **Image:** The runtime image's `pi-harness` stage installs Pi, `pi-acp` and acpx from
+  a frozen lockfile without lifecycle scripts. Only Dedicated Pi gateways load acpx.
+  The Installation's digest-pinned runtime image carries them.
+- **Persistence:** Migration `0163_dedicated_pi_startup` admits the Pi startup snapshot.
+- **Further refusals:** Admission also refuses `executionCluster` and an authored
+  `plugins.entries.acpx`.
+- **Console:** This replaces the Console non-goal. Create Agent offers Pi only where the
+  Installation can run it: direct model delivery, no Sandbox Driver, and the built-in
+  OpenAI provider with an API key Source.
 
 ## References
 

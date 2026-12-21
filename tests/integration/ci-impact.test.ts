@@ -27,6 +27,7 @@ import {
 import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-coverage.ts";
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
+import { selectedJobOutputs } from "./full-integration-workflow-fixture.ts";
 
 function present<T>(value: T | null | undefined): T {
   assert.ok(value !== undefined && value !== null);
@@ -1974,28 +1975,41 @@ test("CI Required always reports and fails at once when a dependency was cancell
 test("full-integration lanes receive NODE_BASE_IMAGE from an available protected input", () => {
   // The shared integration-main environment defines NODE_BASE_IMAGE. Jobs without it
   // must read the repository variable, or they can never start (finding 662).
-  const path = ".github/workflows/full-integration-execution.yml";
+  const path = ".github/workflows/qa-matrix-full.yml";
   const lanes = Object.entries(loadYaml(path).jobs).filter(([, job]) => job.env?.NODE_BASE_IMAGE);
-  const repository = "${{ vars.CONTAINER_NODE_BASE_IMAGE }}";
-  const environment = "${{ vars.NODE_BASE_IMAGE }}";
+  const vars = { CONTAINER_NODE_BASE_IMAGE: "repository", NODE_BASE_IMAGE: "protected" };
   for (const [lane, job] of lanes) {
     const name = typeof job.environment === "string" ? job.environment : job.environment?.name;
+    const evaluate = (expression: unknown, event_name: string) =>
+      evaluateInContext(text(expression).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+        github: { event_name },
+        vars,
+      });
+    if (name) {
+      assert.equal(evaluate(name, "workflow_dispatch"), "integration-main", lane);
+      assert.equal(
+        evaluate(name, "pull_request"),
+        lane === "slack" ? "integration-end2end-pr" : "integration-qa-pr",
+        lane,
+      );
+    }
     if (lane === "openshell") {
       // The preflight suite verifies this producer resolves and validates the protected variable.
-      assert.equal(name, "integration-main");
+      assert.ok(name);
       assert.equal(
         job.env.NODE_BASE_IMAGE,
         "${{ needs.openshell-build-inputs.outputs.node-base-image }}",
       );
       continue;
     }
-    const allowed = name === "integration-main" ? [repository, environment] : [repository];
-    assert.ok(allowed.includes(present(job.env.NODE_BASE_IMAGE)), lane);
+    assert.equal(evaluate(job.env.NODE_BASE_IMAGE, "pull_request"), "repository", lane);
+    const mainValue = evaluate(job.env.NODE_BASE_IMAGE, "schedule");
+    assert.ok(mainValue === "repository" || (name && mainValue === "protected"), lane);
   }
   // No workflow- or step-level read escapes the job check.
   assert.equal(
-    read(path).split("vars.NODE_BASE_IMAGE").length - 1,
-    lanes.filter(([, job]) => job.env.NODE_BASE_IMAGE === environment).length,
+    read(path).match(/\bvars\.NODE_BASE_IMAGE\b|'NODE_BASE_IMAGE'/g)?.length,
+    lanes.filter(([, job]) => text(job.env.NODE_BASE_IMAGE).includes("'NODE_BASE_IMAGE'")).length,
   );
   const names = lanes.map(([name]) => name);
   for (const lane of ["gateway-routing", "slack", "openshell", "qa-matrix", "dev-up-k3d"]) {
@@ -2008,7 +2022,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   // sign-in cases turn on (finding 1383), and the k3d lanes need a kernel that enforces
   // NetworkPolicy. Keep the runner family; State retains its qualified eight-CPU
   // Full Integration allocation while ordinary CI uses four CPUs.
-  const jobs = loadYaml(".github/workflows/full-integration-execution.yml").jobs;
+  const jobs = loadYaml(".github/workflows/qa-matrix-full.yml").jobs;
   const job = present(jobs["pr-safe-same-sha"]);
   const runnerFor = (target: WorkflowJob, lane: string) => {
     const runner = present(target["runs-on"]);
@@ -2365,20 +2379,18 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
     assert.ok(cached.includes(lane), `${lane} restores the image cache`);
   }
 
-  // A full-integration "all" run reports every same-SHA matrix lane, and with the
-  // jobs it reads directly covers the whole full group. A lane missing here fails
-  // only a manual full run, as "missing".
-  const fullIntegration = loadYaml(".github/workflows/full-integration-execution.yml");
+  // Compare the planner's actual owners with both matrix definitions and
+  // the aggregate's direct dependencies. Focused logging has its own job.
+  const fullIntegration = loadYaml(".github/workflows/qa-matrix-full.yml");
   const aggregate = present(fullIntegration.jobs["full-aggregate"]);
-  const script = present(
-    present(aggregate.steps.find((step) => step.name === "Write selected job state")).run,
+  const jobs = record(json(selectedJobOutputs("all").jobs));
+  const sameSha = [
+    ...textArray(jobs["pr-safe-same-sha"]),
+    ...textArray(jobs["image-lanes-same-sha"]),
+  ];
+  const ownJobs = Object.keys(jobs).filter(
+    (name) => !["pr-safe-same-sha", "image-lanes-same-sha", "runtime-image-fixture"].includes(name),
   );
-  const lists = [...script.matchAll(/for \(const name of (\[[^\]]*\])\)/g)].map((match) =>
-    textArray(json(present(match[1]))),
-  );
-  assert.equal(lists.length, 2, "full-aggregate names the same-SHA lanes and its own jobs");
-  const sameSha = present(lists[0]);
-  const ownJobs = present(lists[1]);
   assert.deepEqual(
     [...sameSha].sort(),
     [
@@ -2433,7 +2445,7 @@ test("every lane job stops its test files before its own timeout", (t) => {
         let minutes: unknown[] = [timeout];
         if (timeout === "${{ matrix.timeout }}") {
           const rows =
-            name === "full-integration-execution.yml" && id === "pr-safe-same-sha"
+            name === "qa-matrix-full.yml" && id === "pr-safe-same-sha"
               ? fullLaneRows(read("scripts/ci/full-integration-lanes.json"))
               : job.strategy.matrix.include;
           minutes = (Array.isArray(rows) ? rows : laneTable()).map((row) => row.timeout);
@@ -2569,7 +2581,7 @@ test("workflow selection flows through the gate and full-mode source-bound aggre
     [
       "runtime-image-fixture",
       ...fullLaneRows(read("scripts/ci/full-integration-lanes.json")).map((row) => row.lane),
-      ...matrixLanes(read(".github/workflows/full-integration-execution.yml")),
+      ...matrixLanes(read(".github/workflows/qa-matrix-full.yml")),
     ].sort(),
     [...expectedFullLanes, "k3d-observability-demo"].sort(),
   );
@@ -4155,7 +4167,7 @@ test("shared runtime consumers omit idle builders and preserve source builders",
 });
 
 test("full integration selects images and gates runtime artifact consumers", (t) => {
-  const workflow = loadYaml(".github/workflows/full-integration-execution.yml");
+  const workflow = loadYaml(".github/workflows/qa-matrix-full.yml");
   type SelectorOutputs = Partial<
     Record<"gateway-image" | "agent-image" | "use-runtime-artifact", string>
   >;
@@ -4269,7 +4281,12 @@ test("full integration selects images and gates runtime artifact consumers", (t)
   // Environment-level image settings are resolved once on their own runner.
   // The same snapshot decides whether to build and what the consumer imports.
   const selector = present(workflow.jobs["gateway-image-selection"]);
-  assert.equal(selector.environment, "integration-main");
+  for (const [event_name, environment] of [
+    ["schedule", "integration-main"],
+    ["pull_request", "integration-qa-pr"],
+  ]) {
+    assert.equal(evaluate(text(selector.environment), { github: { event_name } }), environment);
+  }
   const selectionDirectory = temporaryDirectorySync(t, "gateway-image-selection-");
   for (const [index, [gateway, agent]] of (
     [
@@ -4413,7 +4430,7 @@ test("full integration selects images and gates runtime artifact consumers", (t)
 });
 
 test("full aggregate attributes lane coverage to its matrix and producer jobs", (t) => {
-  const workflow = loadYaml(".github/workflows/full-integration-execution.yml");
+  const workflow = loadYaml(".github/workflows/qa-matrix-full.yml");
   const script = present(
     present(workflow.jobs["full-aggregate"]).steps.find(
       (step) => step.name === "Write selected job state",
@@ -4429,7 +4446,7 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   const execute = (
     lane: string,
     updates: Record<string, { result: string; outputs?: Record<string, string> }>,
-    openShellLanes = lanes,
+    historical = false,
   ) => {
     const needs = Object.fromEntries(
       textArray(present(workflow.jobs["full-aggregate"]).needs).map((name) => [
@@ -4437,11 +4454,9 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
         { result: "success" },
       ]),
     );
-    if (lane === "all" || lane === "openshell") {
-      Object.assign(present(needs.preflight), {
-        outputs: { openshell_lanes: JSON.stringify(openShellLanes) },
-      });
-    }
+    Object.assign(present(needs.preflight), {
+      outputs: selectedJobOutputs(lane, historical),
+    });
     Object.assign(needs, updates);
     const result = spawnSync("bash", ["-e", "-c", present(script)], {
       encoding: "utf8",
@@ -4478,7 +4493,7 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
     }
   }
   // Older release sources have no private model suite.
-  assert.deepEqual(execute("all", {}, originalLanes).openshell?.lanes, originalLanes);
+  assert.deepEqual(execute("all", {}, true).openshell?.lanes, originalLanes);
   const imageFailure = execute("all", { "image-lanes-same-sha": { result: "failure" } });
   assert.equal(present(imageFailure["image-lanes-same-sha"]).result, "failure");
   assert.equal(present(imageFailure["pr-safe-same-sha"]).result, "success");

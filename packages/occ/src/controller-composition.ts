@@ -181,6 +181,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
   ) => ModelCredentialPreset | undefined;
   /** Bundled composition verifies finite Git Source coverage against the current Repo registry. */
   readonly repositoryCredentialAdmission?: StagedRepositoryCredentialAdmission;
+  readonly registeredRepositorySource?: (namespaceId: string, sourceId: string) => boolean;
   /** Qualify the exact selected native recipient without extending a Driver contract. */
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
@@ -449,6 +450,7 @@ function createAgentTeardownOperations(
 
 function createCredentialServices({
   liveRepositoryPolicy,
+  registeredRepositorySource,
   installationId,
   stateAndAuthority: { transactions, authority, iamPolicy, resourceValues },
   drivers,
@@ -458,6 +460,7 @@ function createCredentialServices({
   deviceCipher,
 }: {
   installationId: string;
+  registeredRepositorySource: ControllerOptions["registeredRepositorySource"];
   liveRepositoryPolicy: () =>
     import("./live-repository-policy.ts").LoadRepositoryPolicy | undefined;
   stateAndAuthority: ReturnType<typeof createStateAndAuthority>;
@@ -475,31 +478,23 @@ function createCredentialServices({
     authority,
     getNamespace: (principalId, namespaceId) =>
       publicController.getNamespace(principalId, namespaceId),
-    readConnectionStatus: async (namespaceId, sourceId) => {
-      const source = await transactions.read((state) =>
-        state.credentialSources.findCredentialSource(namespaceId, sourceId),
-      );
-      if (source === undefined || source.type !== "oauth2-refresh-token") {
-        throw new ScopeViolationError("The OAuth Source is unavailable.");
-      }
-      return driverOperation(
+    readRefreshStatus: (source) =>
+      driverOperation(
         () =>
-          publicController.selectedDriver("token_service").getRefreshStatus(
-            {
-              sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
-              tokenServiceInstanceId: source.tokenServiceInstanceId,
-              operationId: crypto.randomUUID(),
-            },
-            AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS),
-          ),
+          managedCredentialSources
+            .ownedTokenServiceDriver(source.tokenServiceInstanceId)
+            .getRefreshStatus(
+              { ...source, operationId: crypto.randomUUID() },
+              AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS),
+            ),
         "TokenService",
-      );
-    },
+      ),
     refreshTokenServiceSource: (namespaceId, sourceId) =>
       publicController.refreshTokenServiceSource(namespaceId, sourceId),
     directTemplateCapable: (state, source) =>
       agentCredentialAccess.directTemplateCapable(state, source),
   });
+  const hasTokenService = () => drivers.hasSelection("token_service");
   const deviceAuthorization = createDeviceAuthorizationFlow({
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     installationId,
@@ -508,7 +503,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
     transactions,
     authority,
-    hasTokenService: () => drivers.hasSelection("token_service"),
+    hasTokenService,
     ownedTokenServiceDriver: (instanceId) =>
       managedCredentialSources.ownedTokenServiceDriver(instanceId),
     currentTokenServiceInstanceId: () => managedCredentialSources.currentTokenServiceInstanceId(),
@@ -523,6 +518,7 @@ function createCredentialServices({
     clock: resourceValues.now,
     selectedTokenServiceDriver: () => publicController.selectedDriver("token_service"),
     pluginDrivers: () => drivers.enabledPluginDrivers(),
+    registeredRepositorySource,
     retireDelivery: async (namespace, source, signal) => {
       if (!drivers.hasSelection("credential_proxy")) {
         return;
@@ -569,6 +565,9 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    hasTokenService,
+    installationId,
+    authorizationDecision: authority.authorizationDecision,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
@@ -645,6 +644,7 @@ export function createControllerComposition(
     : undefined;
   const credentials = createCredentialServices({
     liveRepositoryPolicy: () => repositoryPolicy.livePolicy(),
+    registeredRepositorySource: options.registeredRepositorySource,
     installationId: admittedInstallation.id,
     stateAndAuthority,
     drivers,

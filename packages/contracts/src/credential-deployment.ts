@@ -193,7 +193,7 @@ export function isNativeStagedRepositoryRevision(
     ({ sourceId }) => sourceId === binding.sourceRef.id,
   );
   return (
-    snapshot?.sourceType === "github-app-installation" &&
+    (snapshot?.sourceType === "github-app-installation" || snapshot?.sourceType === "static") &&
     snapshot.tokenServiceInstanceId ===
       revision.credentialSources?.find(({ sourceId }) => sourceId === model.sourceRef.id)
         ?.tokenServiceInstanceId

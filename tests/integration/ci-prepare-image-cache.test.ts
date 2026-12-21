@@ -610,6 +610,14 @@ process.exit(73);
     GITHUB_RUN_ID: "123",
     GITHUB_RUN_ATTEMPT: "1",
   };
+  const prCacheEnv = {
+    GITHUB_REF: "refs/pull/42/merge",
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_WORKFLOW_REF:
+      "openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/pull/42/merge",
+    GITHUB_WORKFLOW_SHA: "b".repeat(40),
+    GITHUB_SHA: "b".repeat(40),
+  };
 
   async function runWarmImageCache(
     t: TestContext,
@@ -856,8 +864,17 @@ process.exit(73);
     }
     await assert.rejects(stat(join(root, "commands.jsonl")), { code: "ENOENT" });
     assert.equal((await commands.runShell(validationShell, env)).status, 0);
-    for (const scenario of ["runtime-cache-export-failed", "warm-runtime-tag-failed", "success"]) {
-      const run = await fixtureImageCommands(t, scenario, "images-packaging", warmCacheEnv);
+    for (const [scenario, pr] of [
+      ["runtime-cache-export-failed", false],
+      ["warm-runtime-tag-failed", false],
+      ["success", false],
+      ["runtime-cache-export-failed", true],
+      ["success", true],
+    ] as const) {
+      const run = await fixtureImageCommands(t, scenario, "images-packaging", {
+        ...warmCacheEnv,
+        ...(pr ? prCacheEnv : {}),
+      });
       const runRoot = dirname(run.statePath);
       const runOutput = join(runRoot, "output");
       const runEnv = { ...env, GITHUB_OUTPUT: runOutput };
@@ -869,14 +886,16 @@ process.exit(73);
         runtime: runtimeFailed ? "failed" : "exported",
       });
       const tagged = (await run.commands()).some(({ args }) => args[0] === "tag");
-      assert.equal(tagged, !runtimeFailed);
-      // A successful pair of exports is insufficient if the engine rejects the
-      // retained tag. Neither failure may admit the OpenShell consumer.
+      // PRs must remove both owned tags without retaining an image in main's store.
+      assert.equal(tagged, !pr && !runtimeFailed);
+      // On main, failure to retain the runtime image also blocks the consumer.
+      assert.equal(
+        /"stage":"runtime-image-kept"/.test(warmed.stderr),
+        !pr && scenario === "success",
+      );
       if (scenario === "success") {
-        assert.match(warmed.stderr, /"stage":"runtime-image-kept"/);
         assert.equal(await readFile(runOutput, "utf8"), `source-sha=${runEnv.GITHUB_SHA}\n`);
       } else {
-        assert.doesNotMatch(warmed.stderr, /"stage":"runtime-image-kept"/);
         await assert.rejects(stat(runOutput), { code: "ENOENT" });
       }
 
@@ -910,29 +929,39 @@ process.exit(73);
   });
 
   test("the image cache warm job refuses refs other than main and lane arguments before building", async (t) => {
-    const mainOnly = /Only a push, schedule or dispatch on main may warm the image cache/;
+    const unsupportedRun = /Expected a main build or required Full Integration PR export/;
     const immutableBase = /NODE_BASE_IMAGE must be an immutable/;
     const invalidRun = /Image CI state requires a valid run ID and attempt/;
     for (const [label, env, args, error] of [
+      ["pull request without a required export", prCacheEnv, [], unsupportedRun],
       [
-        "pull request",
-        { GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request" },
-        [],
-        mainOnly,
+        "pull request with a different workflow",
+        {
+          ...prCacheEnv,
+          GITHUB_WORKFLOW_REF: prCacheEnv.GITHUB_WORKFLOW_REF.replace("full-integration", "ci"),
+        },
+        ["--require-cache-export", "--node-base-image", nodeBaseImage],
+        unsupportedRun,
+      ],
+      [
+        "pull request with a stale merge",
+        { ...prCacheEnv, GITHUB_SHA: "a".repeat(40) },
+        ["--require-cache-export", "--node-base-image", nodeBaseImage],
+        unsupportedRun,
       ],
       [
         "branch dispatch",
         { GITHUB_REF: "refs/heads/feature", GITHUB_EVENT_NAME: "workflow_dispatch" },
         [],
-        mainOnly,
+        unsupportedRun,
       ],
       [
         "branch schedule",
         { GITHUB_REF: "refs/heads/feature", GITHUB_EVENT_NAME: "schedule" },
         [],
-        mainOnly,
+        unsupportedRun,
       ],
-      ["merge queue on main", { GITHUB_EVENT_NAME: "merge_group" }, [], mainOnly],
+      ["merge queue on main", { GITHUB_EVENT_NAME: "merge_group" }, [], unsupportedRun],
       ["required export without protected base", {}, ["--require-cache-export"], immutableBase],
       [
         "required export outside canonical repository",
