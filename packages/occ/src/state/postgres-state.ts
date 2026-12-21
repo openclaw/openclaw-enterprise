@@ -925,6 +925,23 @@ export class PostgresPlatformState implements PlatformStateStore {
     await this.queryInTransaction(unit, "SELECT occ.hold_agent_audit_policy($1)", [installationId]);
   }
 
+  async isHumanAndActiveAgent(
+    unit: PlatformUnitOfWork,
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+  ): Promise<boolean> {
+    const result = await this.queryInTransaction(
+      unit,
+      `SELECT 1 FROM occ.agents
+        WHERE namespace_id = $2 AND id = $3 AND status = 'active'
+          AND EXISTS (SELECT 1 FROM occ.iam_identities
+                       WHERE id = $1 AND kind = 'principal' AND namespace_id IS NULL)`,
+      [principalId, namespaceId, agentId],
+    );
+    return result.rowCount === 1;
+  }
+
   async holdAgentAuditResource(
     unit: PlatformUnitOfWork,
     installationId: string,

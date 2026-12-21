@@ -47,7 +47,7 @@ that revision, call, tool, and `approvalId` with matching status and no conflict
 
 ## Linked tool content and filtering
 
-With direct `read_audit` and `read_audit_content` grants on the Agent, fetch
+With [access to the Agent’s audit content](audit-log.md#open-the-message-for-a-turn), fetch
 `tool_content.linked` fields via the
 [content request](audit-log.md#open-the-message-for-a-turn):
 

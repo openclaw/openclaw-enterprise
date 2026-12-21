@@ -36,6 +36,7 @@ import type { StoredConfiguration } from "./configuration-store.mts";
 import { createConfigurationStore } from "./configuration-store.mts";
 import { candidateDeploymentError } from "./deployment-fixture.mts";
 import { createAgentLifecycle } from "./agent-lifecycle.mts";
+import { auditFixture } from "./agent-audit-fixture.mts";
 import { installationDriverConfigurations, installationFixture } from "./installation-fixture.mts";
 import { configurationValues } from "./configuration-fixture.mts";
 import { serveChannelDirectory } from "./channel-directory-fixture.mts";
@@ -107,6 +108,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
       bindings: readonly Static<typeof IAMAccessBindingSchema>[];
       displayNames?: readonly { principalId: string; displayName: string }[];
     };
+    auditHistory?: "helpdesk" | "empty";
     signedOut?: boolean;
     pendingSignIn?: PendingSignIn;
     expiredSession?: boolean;
@@ -1364,6 +1366,12 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         const saved = lifecycle.lookupAgent(id);
         if (!saved) {
           return error(404);
+        }
+        if (method === "GET" && suffix.startsWith("/audit-events")) {
+          if (!scenario.auditHistory || id !== "agt_00000000-0000-4000-8000-000000000001") {
+            return error(403, "FORBIDDEN");
+          }
+          return auditFixture(suffix, url, scenario.auditHistory);
         }
         if (scenario.automations && suffix.startsWith("/automations")) {
           const [, , automationId, view] = suffix.split("/");

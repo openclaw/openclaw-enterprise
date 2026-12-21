@@ -42,6 +42,8 @@ import {
   waitForNamespaceReady,
   type KubernetesFixtureAgent,
 } from "../helpers/postgres-platform-state.ts";
+import { signInWithEmailPassword } from "../helpers/auth-session.ts";
+import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
 import { jsonLines } from "../helpers/json-lines.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
@@ -986,20 +988,27 @@ stateCase(
     assert.equal(active.status, 200);
     assert.equal(active.data.activeRevisionId, firstRevision.id);
 
-    // The same signed-in administrator can read this audit page only after an exact Agent grant.
+    // The administrator can already read the Agent. A separate analyst needs an exact grant.
     const auditPath = `${agentPath}/audit-events?limit=100`;
-    const deniedAudit = await request(api, "GET", auditPath);
+    assert.equal((await request(api, "GET", auditPath)).status, 200);
+    const credentials = {
+      email: `audit-analyst-${randomUUID()}@example.com`,
+      password: randomUUID(),
+    };
+    const account = await request<{ principalId: string }>(api, "POST", "/api/auth/accounts", {
+      ...credentials,
+      name: "Audit analyst",
+    });
+    assert.equal(account.status, 201);
+    const session = await signInWithEmailPassword({
+      ...credentials,
+      origin: api.session.origin,
+      fetch: createConsoleFixtureTransport(api.session.origin, api.origin).fetchThroughLoopback,
+    });
+    const analyst = { origin: api.origin, session };
+    const deniedAudit = await request(analyst, "GET", auditPath);
     assert.equal(deniedAudit.status, 403);
     assert.equal(deniedAudit.data, undefined);
-    const session = await request<{ user: { id: string } }>(api, "GET", "/api/auth/session");
-    assert.equal(session.status, 200);
-    const actor = await pool.query<{ id: string }>(
-      "SELECT id FROM occ.iam_identities WHERE subject = $1",
-      [session.data.user.id],
-    );
-    assert.equal(actor.rowCount, 1);
-    const [principal] = actor.rows;
-    assert.ok(principal);
     const role = await request<IAMRoleResponse["data"]>(
       api,
       "POST",
@@ -1012,13 +1021,14 @@ stateCase(
     assert.equal(role.status, 201);
     const grant = await request(api, "POST", `/namespaces/${namespaceA}/iam/access-bindings`, {
       subjectKind: "identity",
-      subjectId: principal.id,
+      subjectId: account.data.principalId,
       roleId: role.data.id,
       resourceKind: "agent",
       resourceId: primary.id,
     });
     assert.equal(grant.status, 201);
-    const audit = await request<AgentAuditPage>(api, "GET", auditPath);
+    assert.equal((await request(analyst, "GET", agentPath)).status, 403);
+    const audit = await request<AgentAuditPage>(analyst, "GET", auditPath);
     assert.equal(audit.status, 200);
 
     // Follow the original HTTP request to the work item and the worker attempt that succeeded.

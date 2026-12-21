@@ -14,6 +14,7 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { callbackGate, waitFor, waitUntil, within } from "../helpers/wait-for.ts";
+import { createAuditReader } from "./postgres-agent-audit-disclosure-case.ts";
 
 const authSecret = "request-audit-postgres-auth-secret-minimum-32";
 const fixtureUrl = process.env.OCC_TEST_API_REQUEST_AUDIT_MIGRATION_DATABASE_URL;
@@ -505,28 +506,31 @@ test(
   postgresRequestAudit,
   async (t) => {
     const migrationUrl = apiRequestAuditMigrationUrl();
-    const { pool, state, principal, inject, deployAgent, computeDriver } =
-      await createPostgresAgentApp(t, {
-        label: "audit-read-outage",
-        authSecret,
-        requestAudit: true,
-        appOptions: {
-          agentAuditCursorSecret: authSecret,
-          agentRuntimeLogs: { enabled: true, cursorSecret: authSecret },
-        },
-        stateOptions: { auditDelivery: { retryDelayMs: 25, maxAttempts: 2 } },
-      });
+    const fixture = await createPostgresAgentApp(t, {
+      label: "audit-read-outage",
+      authSecret,
+      requestAudit: true,
+      appOptions: {
+        agentAuditCursorSecret: authSecret,
+        agentRuntimeLogs: { enabled: true, cursorSecret: authSecret },
+      },
+      stateOptions: { auditDelivery: { retryDelayMs: 25, maxAttempts: 2 } },
+    });
+    const { pool, state, inject, deployAgent, computeDriver } = fixture;
     const first = await deployAgent("Evidence outage permitted");
     const second = await deployAgent("Evidence outage denied");
     const path = (entry: typeof first) =>
       `/namespaces/${entry.namespace.id}/agents/${entry.agent.id}/audit-events`;
+    // The administrator can read both Agents. Only the exact grant can admit this analyst.
+    const analyst = await createAuditReader(fixture);
+    assert.equal((await analyst.get(path(first))).statusCode, 403);
     const role = await inject("POST", `/namespaces/${first.namespace.id}/iam/roles`, {
       permissions: [{ action: "read_audit", resourceKind: "agent" }],
     });
     assert.equal(role.statusCode, 201, role.body);
     const grant = await inject("POST", `/namespaces/${first.namespace.id}/iam/access-bindings`, {
       subjectKind: "identity",
-      subjectId: principal.id,
+      subjectId: analyst.id,
       roleId: role.json().data.id,
       resourceKind: "agent",
       resourceId: first.agent.id,
@@ -610,11 +614,13 @@ test(
     const failuresBefore = state.auditDelivery.health().failedDeliveries;
     await withPool(migrationUrl, (migrator) =>
       withRejectedAuditRows(migrator, "false", async () => {
-        const permitted = await inject("GET", path(first));
+        const permitted = await analyst.get(path(first));
         assert.equal(permitted.statusCode, 200, permitted.body);
         assert.ok(permitted.json().data.events.length > 0);
-        const denied = await inject("GET", path(second));
+        const denied = await analyst.get(path(second));
         assert.equal(denied.statusCode, 403, denied.body);
+        assert.equal(denied.json().data, undefined);
+        assert.equal((await inject("GET", path(second))).statusCode, 200);
         await waitUntil(
           "the separate writer to fail while disclosure proceeds",
           () => state.auditDelivery.health().failedDeliveries > failuresBefore,

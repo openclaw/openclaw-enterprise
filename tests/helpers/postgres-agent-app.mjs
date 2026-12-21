@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 
 import { createPostgresControllerAuth } from "./password-hasher.ts";
+import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { postgresAgentAuditState } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
@@ -60,6 +61,7 @@ export async function ensurePostgresAgentBootstrap(
  * @param options.label names the Drivers (`<label>-pg-iam`, …) and, when this run bootstraps
  *   the database, its Installation.
  * @param options.authSecret the session signing secret (at least 32 characters).
+ * @param {string} [options.authBaseURL] Console test origin, including the assigned loopback port.
  * @param [options.bootstrapDatabaseUrl] an owned case database, also used by the default transport.
  * @param [options.createAuditSink] receives the PostgreSQL audit sink and returns the sink the
  *   app writes to (default: that sink).
@@ -86,6 +88,7 @@ export async function createPostgresAgentApp(
   {
     label,
     authSecret,
+    authBaseURL = origin,
     createAuditSink = (persisted) => persisted,
     requestAudit = false,
     requireDisclosureReceipt,
@@ -114,7 +117,7 @@ export async function createPostgresAgentApp(
   const auth = await createPostgresControllerAuth({
     mode: "development",
     installationId: installation.id,
-    baseURL: origin,
+    baseURL: authBaseURL,
     agentDomain: "agents.oce.localhost",
     secret: authSecret,
     pool,
@@ -165,6 +168,10 @@ export async function createPostgresAgentApp(
         ? { durableRequestAuditSink: state.auditSink, gatewayRuntimeAuditWriter: state }
         : {}),
       auth,
+      provisionAuthAccount: createPostgresAuthAccountProvisioner({
+        state,
+        installationId: installation.id,
+      }),
       ...(openShellAuditHeaders && {
         openShellRuntimeAudit: { headers: openShellAuditHeaders, writer: state },
       }),
@@ -186,7 +193,7 @@ export async function createPostgresAgentApp(
   assert.equal(signIn.statusCode, 200, signIn.body);
   const setCookie = signIn.headers["set-cookie"];
   const session = {
-    origin,
+    origin: authBaseURL,
     cookie: cookieHeaderFromSetCookie(Array.isArray(setCookie) ? setCookie : [setCookie]),
   };
   const inject = (method, url, body, selectedApp = app) =>

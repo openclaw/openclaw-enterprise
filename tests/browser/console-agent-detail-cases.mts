@@ -1978,6 +1978,41 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
       .waitFor();
   });
 
+  test("Agent audit rechecks a previously opened Configuration on refocus", async (t) => {
+    const fixture = await createConsoleAppFixture(t);
+    await fixture.bootstrap();
+    const namespace = await fixture.createNamespace("Audit refocus", { ready: true });
+    const agent = await fixture.createAgent(namespace.id, "Audit refocus", nativeValues("ar"));
+    const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}/revisions`;
+    const { page } = await newPage(t, fixture);
+    await trackSettledFetches(page);
+    const requests = apiRequests(page, fixture.origin);
+    const snapshotReads = () =>
+      requests.filter((request) => request.path === `${path}/${revision.id}`);
+    const unavailable = page.getByText("Audit log unavailable", { exact: true });
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id, "audit"));
+    await unavailable.waitFor();
+    await waitForIdleFetches(page);
+    const listed = page.waitForRequest((request) => new URL(request.url()).pathname === path);
+    await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
+    await listed;
+    await waitForIdleFetches(page);
+    assert.equal(snapshotReads().length, 0, "an audit deep link needs no Configuration read");
+
+    await page.getByRole("tab", { name: "Configuration" }).click();
+    await waitForIdleFetches(page);
+    assert.equal(snapshotReads().length, 1);
+    await page.getByRole("tab", { name: "Audit log" }).click();
+    await unavailable.waitFor();
+    await waitForIdleFetches(page);
+    denyRevisionRead(fixture, namespace, revision);
+    await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
+    await page.getByRole("heading", { name: "Access denied", exact: true }).waitFor();
+    assert.equal(snapshotReads().length, 2);
+    assert.equal(await page.getByRole("tab", { name: "Configuration" }).count(), 0);
+  });
+
   // Finding D799. A refocus rechecks the session, the Agent and its versions, and reads the shown
   // version again only when the page had it on screen. A version the page proved unreadable on load
   // is not read again: that read would add an audited denial per refocus and its refusal would
@@ -2383,6 +2418,7 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
       "Automations",
       "Policy denials",
       "Deployment",
+      "Audit log",
       "Access",
     ];
     assert.deepEqual(await list.getByRole("tab").allTextContents(), names);
@@ -2436,6 +2472,7 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
       ["ArrowLeft", "Access"],
       ["ArrowRight", "Configuration"],
       ["End", "Access"],
+      ["ArrowLeft", "Audit log"],
       ["Home", "Configuration"],
     ] as const) {
       await page.keyboard.press(key);

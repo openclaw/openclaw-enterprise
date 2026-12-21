@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import pg from "pg";
-import type { CheckDisclosure } from "./postgres-agent-audit-disclosure-case.ts";
+import type { AuditReader, CheckDisclosure } from "./postgres-agent-audit-disclosure-case.ts";
 import { auditContentCipher } from "../../packages/audit/src/index.ts";
 import type { AgentAuditPage } from "../../packages/contracts/src/index.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -13,6 +13,7 @@ type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 export async function checkProtectedReads(
   t: TestContext,
   fixture: Fixture,
+  reader: AuditReader,
   target: Awaited<ReturnType<Fixture["deployAgent"]>>,
   authSecret: string,
   migrationUrl: string,
@@ -79,7 +80,7 @@ export async function checkProtectedReads(
   const base = `/namespaces/${namespace.id}/agents/${agent.id}/audit-events`;
   const contentPath = `${base}/${id}/content/${ref}`;
   assert.equal((await app.inject({ method: "GET", url: contentPath })).statusCode, 401);
-  assert.equal((await inject("GET", contentPath)).statusCode, 403);
+  assert.equal((await reader.get(contentPath)).statusCode, 403);
   const iam = `/namespaces/${namespace.id}/iam`;
   const grant = async (action: "read_audit" | "read_audit_content", subject = target) => {
     const iam = `/namespaces/${subject.namespace.id}/iam`;
@@ -89,7 +90,7 @@ export async function checkProtectedReads(
     assert.equal(role.statusCode, 201, role.body);
     const binding = await inject("POST", `${iam}/access-bindings`, {
       subjectKind: "identity",
-      subjectId: principal.id,
+      subjectId: reader.id,
       roleId: role.json().data.id,
       resourceKind: "agent",
       resourceId: subject.agent.id,
@@ -99,13 +100,13 @@ export async function checkProtectedReads(
   };
   const onlyContent = await grant("read_audit_content");
   assert.equal(
-    (await inject("GET", contentPath)).statusCode,
+    (await reader.get(contentPath)).statusCode,
     403,
     "a content grant never replaces metadata permission",
   );
   assert.equal((await inject("DELETE", `${iam}/access-bindings/${onlyContent}`)).statusCode, 204);
   await grant("read_audit");
-  const page = await inject("GET", `${base}?limit=100&projectionVersion=6`);
+  const page = await reader.get(`${base}?limit=100&projectionVersion=6`);
   assert.equal(page.statusCode, 200, page.body);
   const row = (page.json().data as AgentAuditPage).events.find((event) => event.id === id);
   assert.equal(row?.event, "agent_activity");
@@ -118,18 +119,18 @@ export async function checkProtectedReads(
   }
   assert.deepEqual(row.content, [protectedItem.descriptor]);
   assert.equal(
-    (await inject("GET", contentPath)).statusCode,
+    (await reader.get(contentPath)).statusCode,
     403,
     "metadata permission alone cannot disclose content",
   );
   const contentBinding = await grant("read_audit_content");
-  assert.equal((await inject("GET", `${base}/aud_${randomUUID()}/content/${ref}`)).statusCode, 404);
+  assert.equal((await reader.get(`${base}/aud_${randomUUID()}/content/${ref}`)).statusCode, 404);
   const sibling = await fixture.deployAgent("Other permitted audit target");
   await grant("read_audit", sibling);
   await grant("read_audit_content", sibling);
   const otherBase = `/namespaces/${sibling.namespace.id}/agents/${sibling.agent.id}/audit-events`;
-  assert.equal((await inject("GET", otherBase)).statusCode, 200);
-  const wrongTarget = await inject("GET", `${otherBase}/${id}/content/${ref}`);
+  assert.equal((await reader.get(otherBase)).statusCode, 200);
+  const wrongTarget = await reader.get(`${otherBase}/${id}/content/${ref}`);
   assert.equal(
     wrongTarget.statusCode,
     404,
@@ -152,7 +153,7 @@ export async function checkProtectedReads(
   try {
     await migrator.query("BEGIN");
     await migrator.query("LOCK TABLE occ.audit_events IN SHARE MODE");
-    const allowed = await inject("GET", contentPath);
+    const allowed = await reader.get(contentPath);
     assert.equal(allowed.statusCode, 200, allowed.body);
     assert.equal(allowed.headers["cache-control"], "no-store");
     assert.equal(allowed.json().data.content, "private protected message");
@@ -169,7 +170,7 @@ export async function checkProtectedReads(
     const removed = await inject("DELETE", `${iam}/access-bindings/${contentBinding}`);
     assert.equal(removed.statusCode, 204, removed.body);
     assert.equal(
-      (await inject("GET", contentPath)).statusCode,
+      (await reader.get(contentPath)).statusCode,
       403,
       "signed-in caller without the current content grant stays denied during outage",
     );
@@ -202,7 +203,7 @@ export async function checkProtectedReads(
       1,
     );
     assert.equal(
-      (await inject("GET", contentPath)).statusCode,
+      (await reader.get(contentPath)).statusCode,
       404,
       "expiry applies even before the cleanup job runs",
     );
@@ -210,8 +211,8 @@ export async function checkProtectedReads(
   } finally {
     await expiry.end();
   }
-  assert.equal((await inject("GET", contentPath)).statusCode, 404);
-  const expiredPage = await inject("GET", `${base}?limit=100&projectionVersion=6`);
+  assert.equal((await reader.get(contentPath)).statusCode, 404);
+  const expiredPage = await reader.get(`${base}?limit=100&projectionVersion=6`);
   assert.equal(expiredPage.statusCode, 200, expiredPage.body);
   const expired = (expiredPage.json().data as AgentAuditPage).events.find(
     (event) => event.id === id,

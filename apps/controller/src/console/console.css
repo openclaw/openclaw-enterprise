@@ -3348,6 +3348,266 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   display: inline-block;
   margin: var(--space-2) var(--space-2) 0 0;
 }
+/* Agent audit uses the collection table and toolbar. A detail replaces the rows
+   so even long IDs and protected text stay within the Agent panel on a phone. */
+.agent-audit {
+  margin-top: 0;
+  scroll-margin-block-start: var(--space-4);
+  overflow-wrap: anywhere;
+}
+.agent-audit :is(h2, h3, h4, p.hint) {
+  margin: 0;
+}
+.agent-audit :is(h2, h3) {
+  font-size: var(--text-xl);
+  line-height: var(--text-xl--line-height);
+}
+.agent-audit h4 {
+  font-size: var(--text-lg);
+  line-height: var(--text-lg--line-height);
+}
+.audit-header,
+.audit-line,
+.audit-window,
+.audit-content-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.audit-header {
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.agent-audit .audit-header .hint,
+.agent-audit .audit-related > .hint,
+.agent-audit .audit-content .hint {
+  margin-top: var(--space-1);
+}
+.audit-window {
+  align-items: end;
+  padding-block-start: var(--space-3);
+}
+.audit-window .field {
+  min-width: 0;
+}
+.agent-audit .audit-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  gap: var(--space-2);
+  margin-block: var(--space-4) var(--space-2);
+}
+.audit-filters > :is(input[type="search"], select) {
+  min-width: 0;
+  max-width: none;
+  width: 100%;
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.audit-filters select {
+  text-overflow: ellipsis;
+}
+.agent-audit .table-scroll {
+  margin-block: var(--space-2) var(--space-4);
+}
+.audit-table {
+  table-layout: fixed;
+}
+.audit-table th:first-child {
+  width: 9em;
+}
+.audit-table th:nth-child(2) {
+  width: 30%;
+}
+.audit-table th:nth-child(3) {
+  width: 23%;
+}
+.audit-table th:last-child {
+  width: 11em;
+}
+.audit-table td {
+  vertical-align: middle;
+}
+.audit-table .hint {
+  display: block;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  color: var(--color-text-muted);
+  margin: 0;
+}
+.audit-time time,
+.audit-action .button--link {
+  font-weight: var(--weight-semibold);
+}
+.audit-action .button--link,
+.audit-timeline .button--link,
+.audit-event > .button--link {
+  min-height: 0;
+  padding: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.audit-action .button--link {
+  text-decoration-color: transparent;
+}
+.audit-table tr:hover .button--link,
+.audit-action .button--link:focus-visible {
+  text-decoration-color: currentColor;
+}
+.agent-audit .badge {
+  margin: 0;
+  white-space: normal;
+}
+.audit-event {
+  margin-top: var(--space-4);
+}
+.audit-event > .audit-line {
+  margin-top: var(--space-3);
+}
+.audit-event time {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+.audit-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-6);
+  align-items: start;
+  margin-top: var(--space-4);
+}
+.audit-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: var(--space-2) var(--space-4);
+}
+.audit-facts dt {
+  color: var(--color-text-muted);
+}
+.audit-facts dd {
+  margin: 0;
+  unicode-bidi: isolate;
+}
+.audit-content,
+.audit-record .disclosure {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-4);
+  margin-top: var(--space-4);
+}
+.audit-content-row {
+  margin-top: var(--space-3);
+}
+.audit-event pre {
+  overflow: auto;
+  max-height: 40vh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font: var(--text-md)/var(--text-md--line-height) var(--font-mono);
+}
+.audit-timeline {
+  padding: 0;
+  list-style: none;
+}
+.audit-timeline li {
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 2px solid var(--color-border);
+}
+.audit-timeline li[aria-current] {
+  background: var(--color-accent-subtle);
+  border-inline-start-color: var(--color-accent);
+}
+.audit-timeline .audit-line {
+  justify-content: space-between;
+  margin-bottom: var(--space-1);
+}
+.audit-timeline .hint {
+  margin-top: var(--space-1);
+}
+@media (max-width: 1100px) {
+  .agent-audit .audit-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  }
+  .audit-filters > input[type="search"] {
+    grid-column: 1 / -1;
+  }
+  .audit-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .audit-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .audit-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .audit-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+    padding: var(--space-3);
+    gap: var(--space-2);
+    border-bottom: 1px solid var(--color-border);
+  }
+  .audit-table tr:last-child {
+    border-bottom: 0;
+  }
+  .agent-audit .audit-table td {
+    padding: 0;
+    border: 0;
+  }
+  .audit-table .audit-time {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  .audit-time time::after {
+    content: " UTC";
+  }
+  .audit-table .audit-status {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: end;
+  }
+  .audit-agent {
+    text-align: end;
+  }
+  .audit-principal,
+  .audit-agent {
+    color: var(--color-text-muted);
+  }
+}
+@media (max-width: 520px) {
+  .agent-audit .audit-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .audit-filters > button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .audit-filters :is(select, input[type="search"]) {
+    font-size: var(--text-lg);
+  }
+  .audit-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+  .audit-facts dd {
+    margin-bottom: var(--space-2);
+  }
+}
 .resource-row-actions {
   display: flex;
   gap: var(--space-2);
@@ -3518,6 +3778,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-4);
   border-bottom: 1px solid var(--line);
   margin-bottom: var(--space-5);
+}
+.agent-tabs {
+  gap: var(--space-2);
 }
 .credential-tabs a {
   flex: 0 0 auto;
