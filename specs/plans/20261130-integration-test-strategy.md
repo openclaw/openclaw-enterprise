@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–13 and three follow-ups merged. [PR 14](https://github.com/openclaw/openclaw-enterprise/pull/8897) is open. PRs 15–19 are planned.
+- **Delivery status** PRs 1–14 and three follow-ups merged. PR 15 is in progress. PRs 16–19 are planned.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -137,7 +137,7 @@ verification. Keep Bootstrap and First Agent opt-in.
   - [ ] [Swap the environment](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment)
     on prepared Kubernetes. Reject standalone bootstrap for First Agent because
     it lacks OpenShell, browser routing and channel egress.
-- [ ] **[PR 14](https://github.com/openclaw/openclaw-enterprise/pull/8897) in progress.** Switch Full Integration and release callers.
+- [x] **[PR 14](https://github.com/openclaw/openclaw-enterprise/pull/8897) merged.** Switch Full Integration and release callers.
   - [x] Route [`full-integ`](../../docs/testing/ci/full-integration.md#scenarios)
     to QA Matrix and End2End. Retain `all`, 13 focused requests, queues and
     opt-in journeys. Preserve the aggregate name, commit, run and attempt checks
@@ -164,9 +164,9 @@ verification. Keep Bootstrap and First Agent opt-in.
   - [x] The new planner matched all 35 lanes and 644 files. On replay, both
     aggregates rejected the failed job, missing result and 212 missing ownership entries.
     The [build record](#pr-14-release-rehearsal) lists the image digests.
-  - [ ] Before the switch, [verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
-    Resolve the manifest and runtime version differences. Repeat the rehearsal.
-    Keep the current executor until qualification passes.
+  - [ ] [Verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
+    separately. Fix the manifest and runtime version differences and repeat
+    the release checks before retiring Full Integration.
 
 ### 6. Complete the two test workflows
 
@@ -175,11 +175,12 @@ the [catalog](../../scripts/ci/qa-scenarios.json) has 76 QA Matrix and 11 End2En
 scenarios. The [Advisory selector](../../scripts/ci/qa-advisory.mjs) selects
 30 QA scenarios in 21 jobs for `all`. Keep this distinction when combining callers.
 
-- [ ] **PR 15 — Select from the catalog and tags.** Derive `ci` and `full`
-  from [run tags](../../scripts/ci/test-suites.json) and scenario ownership.
-  Select a topic with a child scenario and run each configuration once.
-  Compare each caller and configuration before removing duplicate lists. Keep direct callers,
-  untagged cases and older release sources. Reject missing and duplicate cases.
+- [ ] **PR 15 — Select from the catalog and tags.**
+  - [x] Derive `ci` and `full` from [run tags](../../scripts/ci/test-suites.json).
+    Check owners, missing cases and duplicates. Preserve shared setup and teardown.
+  - [x] Compare with `0fb6b3731`. All 619 mandatory files, 654 hosted Full
+    Integration files, direct callers, untagged cases and older source plans match.
+    Each of 48 Advisory topic and child pairs selects each configuration once.
 - [ ] **PR 16 — Combine CI and Advisory execution in QA Matrix.** Keep
   PR impact selection, static checks, docs exceptions, labels, manual filters,
   schedules, credentials and one `CI Required` result. Preserve the current
@@ -317,6 +318,8 @@ each refresh. Stages 4–6 remain open pending the checks above.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 18:33 UTC — Record the PR 14 merge and PR 15 comparisons. (authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8 - 0fb6b373190798684ee404ee114b565d235d9e66)
 
 - 2026-12-20 22:21 UTC — Record the 37-lane run and older-source comparison. (authoring-run/3cdc283b-ddb6-476d-a2c2-c002bd659884 - 0feeabaf879dc9a0aeb2f889b433915b433d5097)
 

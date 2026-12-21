@@ -563,6 +563,7 @@ function dedicatedFirstDeployFixture({
   executionClusterCa,
   gatewayRuntimeAudit,
   gatewayRuntimeAuditTarget,
+  gatewayTracing,
   lookupGatewayExtension,
   revision: revisionOverrides = {},
 } = {}) {
@@ -611,6 +612,7 @@ function dedicatedFirstDeployFixture({
       ...(openShellGit === undefined ? {} : { openShellGit }),
       credentialDeliveryRegistration,
       nodeEnrollment,
+      gatewayTracing,
       lookupGatewayExtension,
       ...(gatewayRuntimeAudit === undefined
         ? {}
@@ -754,7 +756,17 @@ test("dedicated Gateway pins inline Platform modules through admission, projecti
   const registration = { id, manifestPath: "/etc/oce/platform/reports.yaml" };
   const input = { id, registration, implementation: "kubernetes-manifest-v1", manifest };
   let installed = source;
+  const tracing = {
+    sampleRate: 0.25,
+    receiver: {
+      namespace: "telemetry",
+      service: "collector",
+      port: 4318,
+      podLabels: { app: "collector" },
+    },
+  };
   const fixture = dedicatedFirstDeployFixture({
+    gatewayTracing: { ...tracing, ca: "test-collector-ca" },
     lookupGatewayExtension: (registrationId, extensionId, hash) =>
       [id, "another"].includes(registrationId) &&
       (extensionId === "slack" || extensions.some((e) => e.id === extensionId)) &&
@@ -840,15 +852,23 @@ test("dedicated Gateway pins inline Platform modules through admission, projecti
   const key = "extension-" + sha256;
   assert.equal(snapshot.immutable, true);
   assert.equal(snapshot.data[key], source);
+  assert.deepEqual(JSON.parse(snapshot.data["trace-settings.json"]), tracing);
+  assert.equal(snapshot.data["trace-ca.pem"], "test-collector-ca");
+  assert.equal(
+    JSON.parse(snapshot.data["openclaw.json"]).diagnostics.otel.tracesEndpoint,
+    "https://collector.telemetry.svc:4318/v1/traces",
+  );
   assert.ok(!snapshot.data["openclaw.json"].includes("café"));
   assert.ok(!config.items.some((item) => item.key === key));
   const harness = fixture.read("Deployment", fixture.agentName).spec.template.spec;
   assert.ok(!harness.volumes.some((volume) => volume.configMap?.name === config.name));
   assert.ok(!JSON.stringify([pod, harness, revision]).includes("café"));
 
-  // A single UTF-8 source shared by two IDs consumes its bytes once.
-  const remaining =
-    1_048_576 - Buffer.byteLength(snapshot.data["openclaw.json"]) - Buffer.byteLength(source);
+  // Tracing and modules share the same budget. Two IDs share one UTF-8 source.
+  const remaining = Object.values(snapshot.data).reduce(
+    (bytes, value) => bytes - Buffer.byteLength(value),
+    1_048_576,
+  );
   const admit = (length) =>
     driver.admitRevision({
       ...revision,
@@ -6092,7 +6112,7 @@ test("channel Gateways route only provider traffic through the process-wide chan
       state: "reserved",
     },
   });
-  const render = (driver, providers) =>
+  const render = (driver, providers, gatewayTracing) =>
     Object.fromEntries(
       driver
         .deployment({
@@ -6106,6 +6126,7 @@ test("channel Gateways route only provider traffic through the process-wide chan
           loggingLevel: "info",
           configuration: driver.gatewayConfiguration(routedRevision(driver), undefined, namespace),
           enabledChannels: routing(providers),
+          gatewayTracing,
         })
         .spec.template.spec.containers[0].env.map(({ name, value }) => [name, value]),
     );
@@ -6136,6 +6157,13 @@ test("channel Gateways route only provider traffic through the process-wide chan
     // Every channel Gateway gets the same proxy environment, whatever its providers.
     assert.deepEqual(render(driver, ["slack"]), env);
     assert.equal(env.HTTP_PROXY, undefined);
+    if (executionCluster === undefined) {
+      const authority = "trace-collector.telemetry.svc:4318";
+      const traced = render(driver, ["msteams", "slack"], { authority, hasPrivateCa: true });
+      assert.equal(traced.HTTPS_PROXY, env.HTTPS_PROXY);
+      assert.deepEqual(traced.NO_PROXY.split(","), [...bypass, authority]);
+      assert.equal(traced.no_proxy, traced.NO_PROXY);
+    }
   }
 });
 

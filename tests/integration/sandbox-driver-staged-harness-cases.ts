@@ -79,6 +79,13 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
 
+// The parent parses the marker as soon as it appears. Publish only the complete write.
+const LAUNCH_MARKER_HELPER = `function publishLaunchMarker(marker, data) {
+  const fs = require("node:fs");
+  fs.writeFileSync(marker + ".tmp", data);
+  fs.renameSync(marker + ".tmp", marker);
+}`;
+
 // Captured from the pre-direct launcher. Pin the serialized command, including its
 // wrapper and packed arguments, because the Gateway persists those bytes on creation.
 function assertRetainedCommand(command: unknown, expected: string): void {
@@ -257,7 +264,8 @@ async function stagedModelFixture({
   const revision = graphPath ? (await withMailRead(model, { graphPath })).revision : model;
   if (graphPath) {
     fixture.requirements.command = harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
 return;
 ${NATIVE_WORKER_ENTRYPOINT}
 })();`);
@@ -755,7 +763,8 @@ export async function verifyStagedModelPolicyObservation(
       image: gatewayImage,
       ...{
         command: harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
 return;
 ${NATIVE_WORKER_ENTRYPOINT}
 })();`),
@@ -1016,7 +1025,8 @@ async function verifyCodexAccountLaunch(
   const handle = `s${"a".repeat(64)}_${key}`;
   // Run the actual Codex JWT prelude. An observer stands in for the final Harness process.
   const launch = sandboxCommand(
-    harnessRuntimeCommand(`require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+    harnessRuntimeCommand(`${LAUNCH_MARKER_HELPER}
+    publishLaunchMarker(process.env.MARKER, JSON.stringify({
       token: process.env.CODEX_ACCESS_TOKEN,
       account: JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT),
       workerExecutionPresent: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION")
@@ -1104,7 +1114,8 @@ export async function verifyStagedNativeSourceProjection(t: TestContext): Promis
     process.execPath,
     "-e",
     `${MANAGED_PLUGIN_CREDENTIAL_HELPER}
-require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(${JSON.stringify(marker)}, JSON.stringify({
   model: process.env.OPENAI_API_KEY,
   plugin: process.env.GMAIL_MCP_TOKEN,
   inheritedWorkerExecution: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION"),
@@ -1870,7 +1881,8 @@ export async function verifyStagedHarnessActivation(
   // Keep the real native worker program in the rendered launch command. The controlled
   // entrypoint records activation first, instead of requiring a complete OpenClaw runtime.
   fixture.requirements.command = harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, JSON.stringify({
   credential: process.env.OPENAI_API_KEY,
   pluginCredential: process.env.GMAIL_MCP_TOKEN,
   workerExecution: JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "null"),

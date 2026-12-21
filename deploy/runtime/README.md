@@ -119,11 +119,12 @@ To use a base other than Debian, see
 
 Building requires registry access. A disposable stage installs plugin build
 dependencies. The production stage selects required upstream plugins plus Codex,
-Slack and Teams, installs dependencies for the target architecture with lifecycle
-scripts enabled, and runs upstream postinstall, pruning, import-closure, and
-native filesystem-addon checks. Pruning removes tests, QA source, documentation
-media, and unreachable pnpm entries. It keeps help, skills, templates,
-importer-specific versions, and installed optional dependencies.
+Slack, Teams, and `diagnostics-otel`. It installs dependencies for the target
+architecture with lifecycle scripts enabled and runs upstream postinstall,
+pruning, import-closure, and native filesystem-addon checks. Pruning removes
+tests, QA source, documentation media, and unreachable pnpm entries. It keeps
+help, skills, templates, importer-specific versions, and installed optional
+dependencies.
 
 ## Resolve OpenClaw build arguments
 
