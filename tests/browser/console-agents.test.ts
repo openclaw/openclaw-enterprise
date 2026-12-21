@@ -1911,6 +1911,80 @@ test("Execution mode locked by the Codex harness stays reachable with its hint",
   assert.equal(await mode.getAttribute("aria-disabled"), null);
 });
 
+// Dedicated Pi needs direct model delivery to its own Harness Pod and no Sandbox Driver. This
+// fixture has neither a Sandbox nor a Credential Proxy, so the real Installation capabilities
+// offer Pi; the saved draft must select Pi with Dedicated execution and the API key Source.
+test("Agent creation offers Dedicated Pi where it can run and saves a Pi draft", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Pi authoring", { ready: true });
+  const key = "pi-api-key-not-auto-detected";
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
+  const harness = page.getByLabel("Harness", { exact: true });
+  const piOption = harness.locator('option[value="pi"]');
+  assert.equal(await piOption.textContent(), "Pi (Experimental)");
+  assert.equal(await piOption.evaluate((option: HTMLOptionElement) => option.hidden), false);
+
+  // Anthropic cannot run Pi, so the option disappears with that provider.
+  await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
+  await waitForOptionHidden(piOption, true);
+  await page.getByLabel("Provider", { exact: true }).selectOption("openai");
+  await waitForOptionHidden(piOption, false);
+
+  await page.getByLabel("Agent name").fill("Pi Agent");
+  await harness.selectOption("pi");
+  assert.equal(
+    (await page.locator("#agent-harness-hint").textContent())?.trim(),
+    "This Agent will run Pi with Dedicated execution. Pi uses its own tools, not OpenClaw tools.",
+  );
+  await page.locator(".launch-runtime > summary").click();
+  const mode = page.getByLabel("Execution mode");
+  assert.equal(await mode.inputValue(), "dedicated");
+  assert.equal(await mode.isDisabled(), true);
+  assert.equal(
+    (await page.locator("#execution-mode-hint").textContent())?.trim(),
+    "Pi uses Dedicated execution.",
+  );
+
+  const sourceResponse = page.waitForResponse(
+    (response) =>
+      response.url() === `${fixture.origin}/namespaces/${namespace.id}/credential-sources` &&
+      response.request().method() === "POST",
+  );
+  await enterManualModel(page, key, "gpt-5.1");
+  const configurationResponse = page.waitForResponse(
+    (response) =>
+      response.url() === `${fixture.origin}/namespaces/${namespace.id}/configurations` &&
+      response.request().method() === "POST",
+  );
+  const created = await (
+    await submitCreateAgent(page, fixture, namespace.id, { status: 201 })
+  ).json();
+  const source = (await (await sourceResponse).json()).data;
+  const configuration = (await (await configurationResponse).json()).data;
+  assert.deepEqual(configuration.values.agents.defaults.models, {
+    "openai/gpt-5.1": { agentRuntime: { id: "pi" } },
+  });
+  assert.equal(configuration.values.plugins?.entries?.acpx, undefined);
+  assert.equal(created.data.executionMode, "dedicated");
+  assert.deepEqual(created.data.harnessAuth, { method: "credential_source", sourceId: source.id });
+  assert.equal(JSON.stringify([source, configuration, created]).includes(key), false);
+});
+
+async function waitForOptionHidden(option: ReturnType<Page["locator"]>, hidden: boolean) {
+  await option.evaluate(
+    (element: HTMLOptionElement, expected: boolean) =>
+      new Promise<void>((resolve) => {
+        const check = () => (element.hidden === expected ? resolve() : setTimeout(check, 50));
+        check();
+      }),
+    hidden,
+  );
+}
+
 test("Agent creation withholds Dedicated OpenClaw unless the Installation reports native worker support", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
