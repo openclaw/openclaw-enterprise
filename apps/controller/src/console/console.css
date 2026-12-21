@@ -3566,14 +3566,32 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 /* An edge with more tabs past it fades (detail.mts sets the attributes as the strip scrolls).
    A mask reads only alpha, so the opaque stop may be any opaque colour. */
+.agent-tabs {
+  --agent-tabs-cue-before: none;
+  --agent-tabs-cue-after: none;
+}
 .agent-tabs[data-more-before] {
   --agent-tabs-fade-before: var(--space-8);
+  --agent-tabs-cue-before: linear-gradient(
+    to right,
+    var(--color-surface),
+    transparent var(--space-8)
+  );
 }
 .agent-tabs[data-more-after] {
   --agent-tabs-fade-after: var(--space-8);
+  --agent-tabs-cue-after: linear-gradient(
+    to left,
+    var(--color-surface),
+    transparent var(--space-8)
+  );
 }
 .agent-tabs[data-more-before],
 .agent-tabs[data-more-after] {
+  background-image: var(--agent-tabs-cue-before), var(--agent-tabs-cue-after);
+  background-repeat: no-repeat;
+  background-position: left, right;
+  background-size: var(--space-8) 100%;
   /* A tab focused with the arrow keys scrolls clear of the faded edge. */
   scroll-padding-inline: var(--space-8);
   mask-image: linear-gradient(
