@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–15 and three follow-ups merged. PR 16 in progress. PRs 17–20 planned.
+- **Delivery status** PRs 1–16 and three follow-ups merged. PR 17 in progress. PRs 18–20 planned.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -172,7 +172,7 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
   - [x] Matched `0fb6b3731` on 619 mandatory files, 654 hosted Full Integration files,
     direct callers, untagged cases and older sources. Each of 48 Advisory topic and
     child pairs selects each configuration once.
-- [ ] **[PR 16](https://github.com/openclaw/openclaw-enterprise/pull/8995) — Share QA Matrix execution.**
+- [x] **[PR 16](https://github.com/openclaw/openclaw-enterprise/pull/8995) — Share QA Matrix execution.**
   - [x] [Verify each job](../../scripts/ci/qa-matrix-jobs.mjs) before setup.
     Preserve static checks, docs-only and test-only filters and one `CI Required` result.
     Separate CI and Advisory triggers, credentials and results. Leave broad QA off on merge.
@@ -181,22 +181,21 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
   - [x] On `bab137413`, [CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50884542554)
     matched 13,450 tests across 619 files. [Advisory](https://github.com/openclaw/openclaw-enterprise/actions/runs/50884643288)
     matched 162 tests across 25 file results. All 21 lanes in each run passed cleanup.
-  - [ ] Repeat matched time and cost comparisons before merge.
+  - [x] Merged at [8ef6c689d](https://github.com/openclaw/openclaw-enterprise/commit/8ef6c689d9a7aa3aefe39ccbb2b86ad8f48c9d49).
+    Across two matched pairs, [Advisory](https://github.com/openclaw/openclaw-enterprise/actions/runs/50899777300)
+    averaged 34 seconds longer and 4.07 fewer runner-minutes than [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/50897927130).
 - [ ] **PR 17 — Assign every test and move direct callers.**
-  - Reconcile discovery, manifests and [direct callers](../../scripts/ci/direct-test-callers.json).
-    Identify each executable case or selector by its implementation and configuration.
-    Expand generated cases. Merge aliases. Keep both `bootstrap/k3d` journeys distinct.
-    Assign each outcome one scenario and executor. Execute `console-secrets` once for both outcomes.
-  - Preserve each caller's live fixtures before assigning tiers.
+  - [x] Resolve generated cases, aliases and [direct callers](../../scripts/ci/direct-test-callers.json)
+    by implementation and configuration. Give each outcome one scenario and executor.
+    Run `console-secrets` once per configuration. Keep both `bootstrap/k3d` journeys distinct.
+  - [x] [Compare three plans](../../scripts/ci/preview-test-tiers.ts) without activating them.
+    Keep release, `all`, focused and label requests separate.
     [Full Integration](../../tests/integration/qa-matrix-real.test.mjs) shares installations across presets.
-    [Advisory](../../scripts/ci/qa-advisory.mjs) keeps separate presets, credential rules, Vault and Podman jobs.
-    Keep interactive launchers local. Run their checks to completion in approved
-    environments with automatic cleanup.
-  - Record release, `all`, label and focused selections separately.
-    Move remaining hosted tests, including Smoke, demo, quickstart, interface sketches,
-    native images, staging and release, to the two executors. Verify unchanged triggers,
-    permissions, selection, evidence and failure consequences for each caller.
-    Compare all three plans without activating the new tiers.
+    [Advisory](../../scripts/ci/qa-advisory.mjs) isolates presets, credentials, Vault and Podman.
+  - [ ] Verify Smoke, demo, quickstart, sketches, image, staging and release tests
+    through their executors. Match triggers, permissions, selection, evidence,
+    failure consequences and cleanup. Keep interactive launchers local.
+    Run checks in approved environments with automatic cleanup.
 - [ ] **PR 18 — Switch the three automatic tiers once.**
   - Update [CI Impact](../../scripts/ci/impact.ts) and tag checks together.
     Keep static checks and one `CI Required` result. Skip test lanes for allowlisted
@@ -292,6 +291,8 @@ Verify manual Azure separately. Recheck changed selections after each refresh.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 15:01 PST — Record PR 16 and preview PR 17. (authoring-run/11e9601c-1fe0-4040-bd79-502e677f8b61 - 8ef6c689d9a7aa3aefe39ccbb2b86ad8f48c9d49)
 
 - 2026-12-21 13:05 PST — Record PR 16 proof. Clarify schedules, protected requests, execution and shared fixtures. (authoring-run/675596b7-87b1-4e9d-a9fc-3cce68e830ff - c7a0d42177be0ac653db2452b14264e4e52256da)
 

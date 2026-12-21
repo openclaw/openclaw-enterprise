@@ -90,6 +90,7 @@ function declarations(path: string, source: string) {
   const tests = new Set(["test", "it"]);
   const namespaces = new Set<string>();
   const names: (string | null)[] = [];
+  const generated = new Map<string, string>();
   const checks: string[] = [];
   const staged = new Map<string, { index: number; prefix: string; suffix: string }[]>();
   const calls: ts.CallExpression[] = [];
@@ -180,7 +181,17 @@ function declarations(path: string, source: string) {
         for (const name of titles(title, loop)) {
           // All rows of a computed registration share an owner. Keep its
           // source expression separate from literal test titles.
-          names.push(name ?? (title && `generated: ${path} :: ${title.getText()}`) ?? null);
+          if (name === null && title) {
+            const family = `generated: ${path} :: ${title.getText()}`;
+            const target = ts.isPropertyAccessExpression(node.expression)
+              ? node.expression.name
+              : node.expression;
+            const { line, character } = file.getLineAndCharacterOfPosition(target.getStart());
+            generated.set(`${line + 1}:${character + 1}`, family);
+            names.push(family);
+          } else {
+            names.push(name);
+          }
         }
       } else if (
         node.arguments.length >= 2 &&
@@ -204,7 +215,7 @@ function declarations(path: string, source: string) {
       }
     }
   }
-  return { names, checks, installationCalls };
+  return { names, checks, installationCalls, generated };
 }
 
 export function isTestSource(path: string, root = "tests/") {

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
 import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
 import { fullIntegrationLanes } from "../../scripts/ci/full-integration-preflight.ts";
+import { previewTestTiers } from "../../scripts/ci/preview-test-tiers.ts";
 import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -18,6 +19,70 @@ import {
 
 function summaryIssues(stdout: string) {
   return array(jsonRecord(stdout).issues).map(record);
+}
+
+async function checkScheduledFixtures(
+  directory: string,
+  jobsByLane: Record<string, unknown>,
+  mandatory: string[],
+) {
+  // Compare the proposed schedules with the workflow's actual preflight.
+  // Manual all, coordinated releases and the full-integ label still include
+  // the mandatory and k3d jobs.
+  const { live, proposed, explicit } = previewTestTiers();
+  assert.deepEqual(explicit.all, jobsByLane);
+  assert.deepEqual(explicit.release, jobsByLane);
+  assert.deepEqual(explicit.labels["full-integ"], jobsByLane);
+  const scheduled = "openshell-populated-upgrade";
+  assert.deepEqual(
+    live.full.map((row) => row.lane),
+    [...Object.values(jobsByLane).flat(), scheduled],
+  );
+  assert.deepEqual(proposed.mandatory.map((row) => row.lane).sort(), [...mandatory].sort());
+  const covered = new Set([...mandatory, "dev-up-k3d"]);
+  assert.deepEqual(
+    proposed.full,
+    live.full.filter((row) => !covered.has(row.lane)),
+  );
+  assert.deepEqual(
+    proposed.quality.filter((row) => row.lane === "dev-up-k3d").flatMap((row) => row.files),
+    present(live.full.find((row) => row.lane === "dev-up-k3d")).files,
+  );
+  // A shared Full installation still serves both presets. Isolated Advisory
+  // installations for Vault and Podman cannot substitute for these jobs.
+  const fullMatrix = present(proposed.full.find((row) => row.lane === "qa-matrix"));
+  for (const installation of ["compose", "kubernetes"]) {
+    const presets = present(fullMatrix.installations?.[installation]);
+    assert.deepEqual(Object.keys(presets), ["OpenClaw", "Codex"]);
+    for (const names of Object.values(presets)) {
+      assert.equal(names.filter((name) => name === "console-secrets").length, 1);
+    }
+  }
+  const isolated = proposed.quality.filter((row) => row.lane === "qa-matrix");
+  assert.equal(isolated.length, 6);
+  assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Vault"));
+  assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Podman/OpenShell"));
+
+  // A stray Advisory file in a Full lane must fail before it can split a
+  // live fixture or remove that lane's remaining checks.
+  const copy = join(directory, "scripts/ci/test-suites");
+  await cp("scripts/ci/test-suites", copy, { recursive: true });
+  await cp("scripts/ci/test-suites.json", `${copy}.json`);
+  const docker = join(copy, "docker-model.json");
+  const original = jsonRecord(await readFile(docker, "utf8"));
+  const podman = jsonRecord(await readFile(join(copy, "dev-up-podman.json"), "utf8"));
+  for (const [files, reason] of [
+    [[...array(original.files), ...array(podman.files)], /Split fixture: docker-model/],
+    [array(podman.files), /Unexpected overlap: docker-model/],
+  ] as const) {
+    await writeFile(docker, JSON.stringify({ ...original, files }));
+    const invalid = spawnSync(process.execPath, [resolve("scripts/ci/preview-test-tiers.ts")], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    assert.notEqual(invalid.status, 0);
+    assert.match(invalid.stderr, reason);
+  }
 }
 
 export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
@@ -61,6 +126,7 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   const jobsByLane = jsonRecord(text(outputs.jobs));
   const suites = jsonRecord(await readFile("scripts/ci/test-suites.json", "utf8"));
   const group = taggedGroups(suites).full;
+  await checkScheduledFixtures(directory, jobsByLane, taggedGroups(suites).ci);
   const partitions = [
     "openshell-policy",
     "openshell-installers",

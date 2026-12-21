@@ -45,12 +45,17 @@ OpenClaw jobs without live model credentials. Each job inherits its source
 lane's tags. Older sources keep two jobs.
 
 [Direct callers](../../scripts/ci/direct-test-callers.json) can use the same
-file in a different configuration. Native image smoke selects 26 files from
-three manifests. It uses one setup per architecture and keeps its release
+file in a different configuration. [Native runtime smoke](../../scripts/ci/direct-tests.ts) selects 27 files
+from three manifests. It uses one setup per architecture and keeps its release
 conditions. First Agent Smoke runs in full CI mode with neither tag.
 Its failure still affects publication. A case can support a scenario
 without proving the entire flow. For example, the staged image-pair test
 checks controller and broker compatibility. It does not run a model turn.
+
+[Preview the configurations](ci.md#compare-test-selections) to see which
+requests share one implementation. An alias of a mixed file must specify
+the exact case in `aliasCase`. The Platform Driver selector for OpenShell
+runs the Gateway check alone. A shared helper does not make two tests aliases.
 
 The [QA matrix selectors](../../scripts/ci/test-suites/qa-matrix.json) list
 the Full Integration configurations under `fullIntegration`. For example,
