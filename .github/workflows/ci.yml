@@ -496,6 +496,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
+          qa-index: ${{ strategy.job-index }}
           lane: ${{ matrix.lane }}
           profile: ${{ matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
@@ -540,6 +542,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
+          qa-index: ${{ strategy.job-index }}
           lane: ${{ matrix.lane }}
           # Startup 3 needs the images profile's Buildx setup only when building from source.
           profile: ${{ matrix.lane == 'images-runtime-startup-3' && needs.runtime-artifact.outputs.artifact-id != '' && 'docker-only' || matrix.profile }}
@@ -574,6 +578,7 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
           lane: runtime-image-fixture
           profile: postgres
           node-version: ${{ env.NODE_VERSION }}

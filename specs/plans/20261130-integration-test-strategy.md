@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–14 and three follow-ups merged. PR 15 is in progress. PRs 16–19 are planned.
+- **Delivery status** PRs 1–15 and three follow-ups merged. PR 16 in progress. PRs 17–19 planned.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -171,21 +171,22 @@ verification. Keep Bootstrap and First Agent opt-in.
 ### 6. Complete the two test workflows
 
 At [`786f7fd0f`](https://github.com/openclaw/openclaw-enterprise/commit/786f7fd0fe2ed1f7f4b6933d59f3d0c75d15317e),
-the [catalog](../../scripts/ci/qa-scenarios.json) has 76 QA Matrix and 11 End2End
-scenarios. The [Advisory selector](../../scripts/ci/qa-advisory.mjs) selects
-30 QA scenarios in 21 jobs for `all`. Keep this distinction when combining callers.
+the [catalog](../../scripts/ci/qa-scenarios.json) lists 76 QA Matrix and 11 End2End
+scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 21 jobs for `all`.
 
-- [ ] **PR 15 — Select from the catalog and tags.**
+- [x] **PR 15 — Select from the catalog and tags.** [#8989](https://github.com/openclaw/openclaw-enterprise/pull/8989)
   - [x] Derive `ci` and `full` from [run tags](../../scripts/ci/test-suites.json).
     Check owners, missing cases and duplicates. Preserve shared setup and teardown.
   - [x] Compare with `0fb6b3731`. All 619 mandatory files, 654 hosted Full
     Integration files, direct callers, untagged cases and older source plans match.
     Each of 48 Advisory topic and child pairs selects each configuration once.
-- [ ] **PR 16 — Combine CI and Advisory execution in QA Matrix.** Keep
-  PR impact selection, static checks, docs exceptions, labels, manual filters,
-  schedules, credentials and one `CI Required` result. Preserve the current
-  Advisory subset, shared images, job names and `full-qa` scope. Keep broad
-  QA off on merge. Keep Advisory results separate from the merge gate.
+- [ ] **PR 16 — Combine CI and Advisory execution in QA Matrix.**
+  - [x] [Resolve each selected job](../../scripts/ci/qa-matrix-jobs.mjs) before setup.
+    Preserve PR impact, static checks, docs exceptions and one `CI Required` result.
+    Keep Advisory triggers, credentials and results separate. Leave broad QA off on merge.
+  - [x] Match `268af50c3` on 174 Advisory requests, including `full-qa`, other labels,
+    manual filters and schedules. Preserve job names, shared images and setup.
+  - [ ] Verify hosted test selection and cleanup for both callers.
 - [ ] **PR 17 — Move remaining test calls.** Route Smoke, the demo,
   quickstart, interface sketches, native image, release and staging tests
   to their QA Matrix or End2End owner. Check the [direct caller list](../../scripts/ci/direct-test-callers.json).
@@ -318,6 +319,8 @@ each refresh. Stages 4–6 remain open pending the checks above.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 19:45 UTC — Record PR 15 and compare PR 16 selection. (authoring-run/3d2ab4dc-266f-44fd-b2a5-95b7c4fa1e95 - 268af50c3d6837421c8bccc497c5f16a660a9d7f)
 
 - 2026-12-21 18:33 UTC — Record the PR 14 merge and PR 15 comparisons. (authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8 - 0fb6b373190798684ee404ee114b565d235d9e66)
 
