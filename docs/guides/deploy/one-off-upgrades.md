@@ -246,8 +246,17 @@ Secret data, identity, and candidate checks still apply.
 
 Follow [Set up managed channel egress](channel-egress.md) with the prepared
 values at `$ATTEMPT_DIRECTORY/candidate/values.yaml`. Complete the dependency
-check before running the one-off.
-Existing dependencies retain their owner; disabled channels skip provisioning.
+check before running the one-off. Existing dependencies retain their owner.
+Disabled channels skip provisioning.
+
+If ingress to the Envoy controller is restricted, ask its owner to allow the
+permanent channel fleet and the named probe as described in the setup guide.
+Add `--channel-probe-name "$PROBE_NAME"` to the `run` command below for
+preflight, deployment, and resume. Keep the probe rule until the last check
+and its cleanup finish. Resume from the original release checkout with the
+same probe name and unchanged helper. An enabled upgrade uses that name for
+both dependency checks, before startup checks and again before Stop.
+A rehearsal ends after the first check and startup preflight.
 
 ### Run the transition
 
@@ -279,8 +288,9 @@ checks at the Stop boundary. A successful rehearsal is not execution proof.
 Execution records the complete original running-Agent set. Before submitting
 any Stop, it checks that every original revision needed for redeployment can
 supply its requested Harness overrides. It also reads each Agent's current saved
-Configuration. If enabled Slack settings reference a public Namespace Secret
-binding, the script refuses before it stops any Agent. If you need to retire
+Configuration. For enabled Slack and active accounts, the script refuses before any Stop
+if a credential uses a public Namespace Secret or a policy reference replaces
+a required literal user or channel ID. If you need to retire
 references, return to the old controller, settle the attempt and
 [prepare a fresh inventory](#prepare-the-maintenance-window).
 
