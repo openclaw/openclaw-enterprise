@@ -69,6 +69,10 @@ shown in GitHub Actions and links to their test manifests. Runtime image metadat
 tests use real Docker containers with lightweight fixture images; they do not
 run a complete Agent or call a model provider.
 
+Checks and Conformance 2 also runs the [OpenShell upgrade check](../../../tests/integration/openshell-predecessor-upgrade.test.ts) with a bundled OpenShell Installation generated from the baseline commit. On a PR, the baseline is the first parent of the tested merge. For merge groups and pushes, CI uses the start of the event's commit range. Manual runs and Full Integration use the selected commit's first parent. The check runs the upgrade plan and the image helper's startup preflight for the API and Worker with local Kubernetes and PostgreSQL fixtures.
+
+To replay a pair locally, install the candidate's workspace dependencies and run the test from its checkout. Set `OCC_TEST_OPENSHELL_PREDECESSOR_SHA` to the incumbent's full commit SHA. When testing an older candidate, pass the absolute path to the test in the checkout that contains it.
+
 CI Impact selects coverage and checks test scenarios and shared setup before
 the test matrix starts. An ownership failure prevents those test jobs from starting.
 Suite Audit and Static Checks runs in parallel in every mode: it lints workflows,

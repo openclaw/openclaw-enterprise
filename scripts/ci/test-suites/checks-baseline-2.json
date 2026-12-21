@@ -162,7 +162,8 @@
     "tests/integration/staged-signin-proof.test.ts",
     "tests/integration/shared-session-cookie.test.ts",
     "tests/integration/workspace-gateway-host-route.test.ts",
-    "tests/integration/install-script.test.ts"
+    "tests/integration/install-script.test.ts",
+    "tests/integration/openshell-predecessor-upgrade.test.ts"
   ],
   "serialFiles": {
     "tests/conformance/postgres-auth-binding.test.ts": "tsc --build of a fixture project that references packages/occ; if that output is stale, it rebuilds workspace output that other files read",
@@ -2350,6 +2351,16 @@
           "404 or non-tag redirect on /releases/latest reports a friendly no-published-release error": "delivery/verify-artifact",
           "PATH hint safely escapes metacharacters and loopback redirects never leave loopback": "delivery/verify-artifact"
         }
+      }
+    },
+    {
+      "path": "tests/integration/openshell-predecessor-upgrade.test.ts",
+      "optionalEnv": ["OCC_TEST_OPENSHELL_PREDECESSOR_SHA"],
+      "expectedTests": [
+        "a predecessor OpenShell Installation can upgrade through the production commands"
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
       }
     }
   ]
