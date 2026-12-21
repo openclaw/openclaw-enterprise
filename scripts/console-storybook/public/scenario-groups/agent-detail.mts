@@ -778,7 +778,7 @@ export function createAgentDetailScenarios({
         name: "Phone tab overflow",
         mobile: true,
         steps: [
-          "At 390px, the selected Logs tab sits near the end of the long strip. The leading edge shows a scroll cue; the trailing edge does not.",
+          "At 390px, the selected Logs tab sits near the end of the long strip. Both edges can show a scroll cue while Access remains clipped on the right.",
           "Scroll the strip left and right. Each cue follows its edge and disappears when that edge has no more tabs.",
           "Press Home, End, Left and Right. Focus moves between tabs without changing the selected panel, and each focused tab clears the cue.",
         ],

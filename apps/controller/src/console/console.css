@@ -3564,34 +3564,49 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: 0;
   background: transparent;
 }
-/* An edge with more tabs past it fades (detail.mts sets the attributes as the strip scrolls).
-   A mask reads only alpha, so the opaque stop may be any opaque colour. */
-.agent-tabs {
-  --agent-tabs-cue-before: none;
-  --agent-tabs-cue-after: none;
+/* The frame owns the cue so it stays outside the strip's content mask. */
+.agent-tabs-frame {
+  position: relative;
+  max-width: 100%;
+  margin-bottom: var(--space-5);
+}
+.agent-tabs-frame > .agent-tabs {
+  margin-bottom: 0;
+}
+.agent-tabs-frame::before,
+.agent-tabs-frame::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--space-8);
+  pointer-events: none;
+  opacity: 0;
+}
+.agent-tabs-frame[data-more-before]::before {
+  opacity: 1;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--color-text) 14%, transparent),
+    transparent
+  );
+}
+.agent-tabs-frame[data-more-after]::after {
+  opacity: 1;
+  background: linear-gradient(
+    to left,
+    color-mix(in srgb, var(--color-text) 14%, transparent),
+    transparent
+  );
 }
 .agent-tabs[data-more-before] {
   --agent-tabs-fade-before: var(--space-8);
-  --agent-tabs-cue-before: linear-gradient(
-    to right,
-    var(--color-surface),
-    transparent var(--space-8)
-  );
 }
 .agent-tabs[data-more-after] {
   --agent-tabs-fade-after: var(--space-8);
-  --agent-tabs-cue-after: linear-gradient(
-    to left,
-    var(--color-surface),
-    transparent var(--space-8)
-  );
 }
 .agent-tabs[data-more-before],
 .agent-tabs[data-more-after] {
-  background-image: var(--agent-tabs-cue-before), var(--agent-tabs-cue-after);
-  background-repeat: no-repeat;
-  background-position: left, right;
-  background-size: var(--space-8) 100%;
   /* A tab focused with the arrow keys scrolls clear of the faded edge. */
   scroll-padding-inline: var(--space-8);
   mask-image: linear-gradient(
