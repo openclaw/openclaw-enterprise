@@ -38,8 +38,9 @@ runs do not count toward scheduled coverage.
 
 Dispatch Preflight checks environment policy. For `all`, the
 [planner](../../../scripts/ci/full-integration-plan.ts) selects `full-integ`
-from the approved source. It rejects a difference from that source's `full`
-group before setup. A focused request keeps only the requested caller.
+from the approved source. It checks the resulting `full` group against the
+shared matrix and individual jobs before setup. A focused request keeps
+only the requested caller.
 The `openshell` caller can select several jobs. Logging Collector shares
 the full matrix and has a separate job for a focused request.
 
@@ -51,8 +52,10 @@ keep their [own requests](../ci.md#when-do-separate-integration-workflows-run).
 
 Each job keeps its shared setup and cleanup. Full Integration Aggregate
 requires every selected result in this attempt and checks each job's status.
-A release from [before run tags](https://github.com/openclaw/openclaw-enterprise/pull/8814)
-uses the approved commit's original group, helpers and selectors.
+Older sources keep their saved group order, helpers and selectors. If a source
+has both tags and a saved group, membership must agree. Only approved sources
+from [before run tags](https://github.com/openclaw/openclaw-enterprise/pull/8814)
+can use a saved group alone.
 The workflow and aggregate stay at the trusted workflow commit.
 
 After preflight, the Shipped Installation QA Matrix and Slack Live can run in
