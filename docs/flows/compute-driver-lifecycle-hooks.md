@@ -155,15 +155,20 @@ assets before taking row locks and checks the selection again under the Agent
 lock. Compute checks reserved inputs before replacement.
 `apps/controller/src/worker.ts:preparePlatformContext` checks authority
 and calls each selected Driver with frozen inputs. Drivers return contributions
-without I/O. `apps/controller/src/http/agents.ts` records draft IDs on selection
-and frozen IDs and extension digests on deployment.
+without I/O. Draft audit events record registration IDs in selection order.
+`apps/controller/src/http/agents.ts:deploymentAudit` records the
+selected registration IDs and extension digests. Large lists use
+[audit batches linked to the deployment](../reference/drivers/platform.md#lifecycle).
 
 For [Gateway extensions](../reference/drivers/platform.md#install-a-gateway-extension),
-`KubernetesManifestPlatformDriver` keeps decoded code in process. Compute
-checks the digest before handoff. During repair, `revisionExtensionData` in
-[Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-checks the owned Gateway ConfigMap first. Only a missing snapshot can use
-matching local source. The init container checks each digest again and
+`KubernetesManifestPlatformDriver` keeps decoded code in process.
+In [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts),
+`validateNewGatewaySnapshot` checks the module digests and rendered size
+at API admission and again before the Worker stops the serving revision.
+The Worker uses its own tracing and certificate settings for a new snapshot.
+During repair, `gatewaySnapshotFiles` reads the approved modules and tracing
+settings from the same immutable ConfigMap. Only a missing snapshot can
+use matching local source. The init container checks each digest again and
 writes private modules. The Gateway mounts them read-only. The
 [launcher](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts)
 checks the selected paths and active registry. It withholds the default
@@ -265,6 +270,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 14:22: Trace Worker preflight and deployment audit batches. (authoring-run/530e18ae-a142-4db8-81e3-b41bd7d1db80 - 45e861625)
 
 - 2026-12-21 12:25: Trace inline module loading, Gateway staging and node enrollment. (authoring-run/530e18ae-a142-4db8-81e3-b41bd7d1db80 - 26d5b638d)
 

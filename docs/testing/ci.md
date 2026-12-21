@@ -484,9 +484,18 @@ directly in the Harness workspace. Check for `00 01 02 ff`, then change
 only the Gateway input and verify the new bytes on the same revision.
 Count file writes across unchanged polls and a node reconnect. Expect no
 duplicates while connected and one fresh write on reconnect.
-The OpenShell case stops the Agent, checks removal of its Gateway and
-snapshot, then redeploys without the Driver. Check that the new Gateway
-has no extension directory and that the Harness retains the last update.
+Both cases start an extension whose service fails. Confirm the live
+registry reports `service-failed` and the Gateway stays unready. OCC can
+set `activeRevisionId` before activation. Check the deployment result,
+then verify the Worker clears the pointer and removes the failed
+revision's workloads and snapshot.
+
+The Harness holds a Linux read lease on a separate test file. A lease
+break signal confirms that File Transfer has started the overwrite.
+OpenShell requests Stop at that point. Native Kubernetes requests a
+replacement. After detach, check that the new Gateway has no extension
+directory, the Harness retains the last confirmed update and the retired
+service cannot overwrite the successor's file.
 
 Check stored deployment audit events in both cases. Guarded receipt replay
 must produce no second success event.

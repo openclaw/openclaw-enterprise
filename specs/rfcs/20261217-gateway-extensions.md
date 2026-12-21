@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -75,11 +75,16 @@ drivers:
 2. Admission freezes the extension ID and digest in the Agent revision.
    Before stopping a predecessor, check deployment authority, plugin and
    mount conflicts, explicit denies, disabled entries, and module integrity.
-   Reserve bundled plugin IDs, including plugins without an explicit entry.
+   Reserve bundled plugin IDs and aliases even without an explicit entry.
+   Reject custom `plugins.load.paths` when extensions are selected. A
+   directory name does not identify the plugins it contains. OCE knows
+   the IDs of its own audit, MCP policy and staged extension paths.
    Require [managed mode](../../docs/reference/agents/gateway-managed-mode.md)
    to prevent native edits to the binding. The registry probe needs the
    generated `gateway.auth.password` environment reference.
-   Include the source bytes in the [Gateway size check](../../docs/reference/drivers/compute-admission.md#gateway-configmap-size).
+   The API and Worker each check the [complete Gateway snapshot](../../docs/reference/drivers/compute-admission.md#gateway-configmap-size)
+   before replacement. Count the rendered configuration, tracing settings,
+   CA certificates and each distinct module's UTF-8 bytes.
 3. Compute stores the verified source alongside `openclaw.json` in the
    existing immutable Gateway ConfigMap for this revision. The Gateway's
    existing init container verifies the bytes and creates a private plugin
@@ -203,7 +208,7 @@ gateway:
 For Agents with extensions, the launcher exposes `workspaces.main` only
 when OCE has bound the node to this revision. Before enrollment, withhold
 preconfigured or stale `main` in the effective configuration. Use the
-[revision binding](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3372-L3399)
+[revision binding](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3439-L3466)
 or the controller-supplied node ID. Invalidate a lost or replaced binding.
 The extension waits for that exact node to connect and checks the binding
 again after reading the file.
@@ -272,11 +277,16 @@ The `AgentRevision.platform` database snapshot records extension
 IDs and digests. Keep source and payload bytes out of the database and
 logs. Keep credentials out of the manifest.
 
+Both deployment paths audit the registration IDs, plugin IDs and digests.
+For large selections, [linked audit events](../../docs/reference/drivers/platform.md#lifecycle)
+carry ordered batches. The deployment event retains the authorization
+evidence. Replaying a guarded deployment does not record it twice.
+
 ### Driver contracts
 
 Use separate schemas for the operator's YAML and the normalized manifest.
 `ExistingPlatformManifest` denotes the
-[current Platform manifest type](../../packages/contracts/src/drivers/platform/index.ts#L52-L91).
+[current Platform manifest type](../../packages/contracts/src/drivers/platform/index.ts#L52-L111).
 Both shapes keep its other fields and the existing Gateway container fields.
 Installation policy stays unchanged.
 
@@ -306,11 +316,11 @@ type PlatformManifest = Omit<ExistingPlatformManifest, "gateway"> & {
 
 The loader replaces each `inline` string with its computed `sha256` in
 `PlatformBinding.manifest`. Only the internal descriptor has this field.
-[OCC admission](../../packages/occ/src/agent-deployment-admission.ts#L1620-L1672)
+[OCC admission](../../packages/occ/src/agent-deployment-admission.ts#L1668-L1682)
 passes the normalized manifest to `Compute.admitPlatform` and freezes
 it in `PlatformSnapshot.manifest`.
 
-[Installation composition](../../apps/controller/src/composition/installation-config.ts#L1246-L1253)
+[Installation composition](../../apps/controller/src/composition/installation-config.ts#L2023-L2026)
 injects this read-only lookup into Kubernetes Compute in each process.
 It returns the exact decoded source for a matching registration, ID, and
 digest, or `undefined`. This is an internal dependency.
@@ -357,10 +367,11 @@ duplicate suppression.
 
 See the [operator reference](../../docs/reference/drivers/platform.md#install-a-gateway-extension),
 [Gateway staging code](../../apps/controller/src/drivers/compute/kubernetes/gateway-extensions.ts)
-and [verification record](../plans/20261217-gateway-extensions.md#verification).
-Managed OpenShell passed delivery, reconnect and detach checks. Native
-Kubernetes and live failure cases remain open. Qualify Kerberos separately
-with the intended broker, KDC, and client.
+and [verification record](../plans/20261217-gateway-extensions.md#verification-record).
+Native Kubernetes and managed OpenShell delivered and updated the example
+file on the enrolled node. Both passed reconnect, failed startup and
+retirement during a write. Qualify Kerberos separately with the intended
+broker, KDC and client.
 
 ## Rationale and alternatives
 
@@ -374,6 +385,8 @@ different delivery design.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 14:39 PST — Clarify plugin conflicts, Worker sizing, audit batches and dedicated Harness verification. (347b4bbbc)
 
 - 2026-12-21 12:32 PST — Record the implementation and the admission checks for registry access, plugin IDs and workspace binding. (26d5b638d)
 

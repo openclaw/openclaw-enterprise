@@ -90,8 +90,13 @@ Audit records include `platformDrivers` in draft order when an editor selects
 Drivers on create or update. Detach records `[]`. Both deployment paths
 record IDs in Installation order. The cleanup event identifies the revision
 and its registration IDs. Retiring historical revisions again adds no event.
-For inline extensions, both deployment paths also record
-`gatewayExtensions` with the registration ID, plugin ID and source SHA-256.
+For inline extensions, `gatewayExtensions` records each registration ID,
+plugin ID and source SHA-256. When the list is too large for the deployment
+event, that event records `gatewayExtensionCount`. Match its ID to
+`deploymentEventId` on `openclaw.agents.platform.extensions` events.
+Use `batchIndex` and `batchCount` to check that all batches arrived.
+If the deployment event has `platformDriverCount`, find `platformDrivers`
+in batch zero. The deployment event retains the authorization evidence.
 Audit records exclude manifests, module code and credentials.
 
 ## Configuration
@@ -167,11 +172,19 @@ digests are invalid as source fields. Keep the entire manifest within 256 KiB.
 The API and Worker pin the exact decoded UTF-8 bytes, including any final
 newline. Reload both processes and deploy a new revision to change the code.
 
-Compute rejects IDs that conflict with bundled or configured plugins,
-disabled entries and denied plugins. It checks the [combined Gateway ConfigMap size](compute-admission.md#gateway-configmap-size)
-before replacement. On startup, verify the plugin is active in the current
-Gateway registry. Check the module's output separately. A plugin can be
-active before a workspace node connects.
+Compute reserves bundled plugin IDs and their aliases. It rejects conflicts
+with configured, disabled or denied plugins. Remove custom `plugins.load.paths`
+before selecting an extension. A plugin's directory name can differ from
+its manifest ID, so Compute cannot verify the IDs in those paths. OCE can
+still load its audit and MCP policy plugins.
+
+The API and Worker check the [combined Gateway ConfigMap size](compute-admission.md#gateway-configmap-size)
+before replacement. If the Installation requires tracing, enable plugins,
+enable `diagnostics-otel` and remove it from `plugins.deny`.
+
+On startup, verify that the plugin is active in the current Gateway registry.
+Check the module's output separately. A plugin can be active before a
+workspace node connects.
 
 #### Send a file to a dedicated Harness
 
