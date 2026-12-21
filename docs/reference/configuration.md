@@ -86,10 +86,10 @@ or a backslash before the query is refused the same way; a backslash in the quer
 stays. A DNS name is unchanged. Unknown fields
 fail startup. The API exposes the URL only after an
 Installation `administer` check; the console hides the link when unset or
-unauthorized. The destination handles its own authentication. This setting does
-not select an OpenTelemetry exporter or embed a dashboard. Compose development
-can use this block alone with its default Drivers; mount the same file into API
-and worker containers.
+unauthorized. The destination handles authentication. In Compose development,
+mount the same YAML into API and worker containers to use the link with default
+Drivers. Use [`observability.tracing`](../guides/observability/agent-tracing.md)
+to enable Gateway export on Kubernetes.
 
 The optional `runtime` block declares a custom runtime image with dedicated
 native OpenClaw support:

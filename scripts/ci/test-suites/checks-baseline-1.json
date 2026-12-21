@@ -1952,6 +1952,7 @@
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
         "closed Installation limits Compute and Configuration to its operator-bound Namespace",
+        "Installation startup enables traces only with an approved private receiver",
         "Vault Secret Driver startup selects private custody and redacts authentication"
       ],
       "ownership": {
@@ -1960,6 +1961,7 @@
           "Vault Secret Driver startup selects private custody and redacts authentication": "drivers/secret/rotate",
           "startup pairs the native Credential Proxy and refuses legacy proxy configuration": "drivers/credential-proxy/authorize",
           "Installation startup validates the optional external observability URL": "observability/dashboard",
+          "Installation startup enables traces only with an approved private receiver": "observability/trace-turn",
           "Installation startup declares native worker support only as a custom runtime image": "delivery/start-images",
           "repository startup constructs the same local resolver without a private socket or App key": "drivers/repo/git-access",
           "the worker refuses a repository App key that cannot sign before it reports ready": "drivers/repo/git-access",
