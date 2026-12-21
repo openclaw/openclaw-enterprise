@@ -141,7 +141,7 @@ Bootstrap and First Agent stay opt-in until PR 18.
     All 37 passed cleanup. Slack Live passed. k3d Model Runtime and OpenShell
     Policy failed on both the PR and [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/50412189017).
     PR runs cannot qualify releases or scheduled coverage.
-  - [x] Matched 280 combinations, 15 shared lane calls and 19 installed Skipper steps.
+  - [x] Matched 280 combinations, 15 shared calls and 19 installed Skipper steps.
   - [x] The [run after the fixes](https://github.com/openclaw/openclaw-enterprise/actions/runs/50681202224)
     on merge `8aee30bd4` (head `0feeabaf8`) ran all 653 selected files.
     All 13,627 tests passed without skips. All 37 lanes passed cleanup.
@@ -158,7 +158,7 @@ Bootstrap and First Agent stay opt-in until PR 18.
     the failed job, missing result and 212 missing ownership entries.
     The [build record](#pr-14-release-rehearsal) lists the image digests.
   - [ ] [Verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
-    after fixing manifest and runtime differences, before retiring Full Integration.
+    after fixing manifest and runtime differences, before switching selectors.
 
 ### 6. Complete the two test workflows
 
@@ -206,13 +206,15 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
     set the 12-hour interval. Remove the [unchanged commit exclusion](../../scripts/ci/full-integration-admission.ts)
     before and after queuing. Keep stale-event, active-run, cooldown and approval checks.
     Verify two eligible runs per schedule on unchanged `main`, outside `CI Required`.
-  - Match each approved request to its PR 17 selection. Repeat release checks
-    across tiers, including mandatory cases. Scheduled results cannot qualify a release.
+  - Before switching, match each approved request to its PR 17 selection,
+    including mandatory release cases. Rehearse an approved older release without
+    publishing. Preserve its selectors and fixtures. Require complete, fresh
+    results for the selected commit in one run and attempt. Never reuse CI
+    or scheduled results.
 - [ ] **PR 19 — Retire standalone Full Integration.** Transfer triggers, coverage and
   recovery without changing selection. Update trusted caller identities together.
-  Preserve aggregation and promotion. Require fresh results for the protected
-  release commit in the same run and attempt. Never reuse prior CI results.
-  Verify older sources and image-only releases before removal.
+  Preserve aggregation, promotion and protected release checks.
+  Recheck older sources and image-only releases before removal.
 - [ ] **PR 20 — Enable [extra tests on request](../rfcs/20261130-integration-test-strategy/merge.md#ad-hoc-requests).**
   After timing checks, use a separate action and the existing resolver.
   Validate the protected merge SHA and authorize each expanded Advisory configuration.
