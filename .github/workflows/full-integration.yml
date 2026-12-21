@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [labeled]
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "7 3,15 * * *"
   workflow_dispatch:
     inputs:
       lane:

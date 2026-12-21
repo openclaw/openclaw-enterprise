@@ -1652,6 +1652,15 @@ export class PostgresPlatformState implements PlatformStateStore {
           [IAM_CONFIGURATION_LOCK_KEY],
         );
       },
+      consumeAgentInteractCheck: async () => {
+        const installation = await this.requireInitialized(context);
+        const result = await client.query(
+          `UPDATE occ.installation SET agent_interact_pending = false
+           WHERE id = $1 AND agent_interact_pending`,
+          [installation.id],
+        );
+        return result.rowCount === 1;
+      },
     };
 
     async function namespaceResourceExists(

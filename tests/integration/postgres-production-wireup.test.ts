@@ -635,6 +635,61 @@ test(
         },
       );
 
+      await t.test("the first restart must preserve migrated Agent chat grants", async () => {
+        assert.ok(pool);
+        const restart = async (options: DriverOptions) => {
+          const started = await composeProduction({
+            mode: "production",
+            host: "127.0.0.1",
+            databaseUrl,
+            authSecret,
+            authBaseURL,
+            nativeAdmin,
+            drivers: await productionDrivers(options),
+          });
+          await started.close();
+        };
+        const reader = { id: "chat-reader", permissions: ["agent:read"] };
+        const owner = { id: "chat-owner", permissions: ["agent:operate"] };
+        const previous = {
+          roles: [reader, owner],
+          ownerRole: owner.id,
+          defaultUserGroups: ["chat-readers"],
+          roleBindings: [{ group: "chat-readers", role: reader.id, scope: "installation" }],
+        };
+        const converted = {
+          ...previous,
+          roles: [reader, { ...owner, permissions: ["agent:operate", "agent:interact"] }],
+        };
+
+        // Start at the state after SQL commit and before the first upgraded API starts.
+        await restart({ iam: converted });
+        await pool.query("UPDATE occ.installation SET agent_interact_pending = true");
+        const migrated = await iamPolicySnapshot(pool);
+        for (const candidate of [
+          { iam: previous },
+          {},
+          { iam: { ...converted, defaultUserGroups: ["chat-readers", "extra"] } },
+          { iam: { ...converted, roleBindings: [] } },
+        ]) {
+          await assert.rejects(restart(candidate), /differ from the migrated policy/);
+          assert.deepEqual(await iamPolicySnapshot(pool), migrated);
+        }
+        await restart({ iam: converted });
+        assert.deepEqual(await iamPolicySnapshot(pool), migrated);
+
+        // Once the correct file has been admitted, an operator can remove chat alone.
+        await restart({ iam: previous });
+        await restart({ iam: previous });
+        const role = await pool.query<{ permissions: unknown }>(
+          "SELECT permissions FROM occ.iam_roles WHERE id = $1",
+          [`role_config_${owner.id}`],
+        );
+        assert.deepEqual(role.rows, [
+          { permissions: [{ action: "operate", resourceKind: "agent" }] },
+        ]);
+      });
+
       // Exercise both API builders against PostgreSQL while failures at owned Driver seams
       // verify that shutdown and failed startup still release later owners.
       for (const [mode, failure] of [

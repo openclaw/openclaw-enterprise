@@ -404,7 +404,7 @@ export const occApiRoutes = [
     method: "POST",
     path: "/agents/:agentId/chat",
     action: "openclaw.agents.chat",
-    iamAction: "operate",
+    iamAction: "interact",
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary: "Submit an Agent turn and receive native JSON or SSE",

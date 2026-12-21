@@ -392,7 +392,8 @@ test("production image upgrades preserve controller/runtime ownership and wait f
   const bin = join(directory, "bin");
   await mkdir(bin);
   // Evaluate the candidate's Sandbox settings before the generic fixture replies for .id.
-  const dispatchJson = `if [[ "$*" == '-e .drivers.sandbox '* || "$*" == '-e .sandboxNetworkPolicyDefaults '* ||
+  const dispatchJson = `if [[ "$*" == '-cn --slurpfile before '* ||
+    "$*" == '-e .drivers.sandbox '* || "$*" == '-e .sandboxNetworkPolicyDefaults '* ||
     "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
@@ -475,13 +476,16 @@ esac
   await writeCommand(
     bin,
     "python3",
-    `# Run the actual receipt writer with its PATCH response and directory descriptors.
+    `# Bash 3 gives command -p its own PATH. Keep the fixture tools visible to Python subprocesses.
+real_python=$(PATH="$ORIGINAL_TOOL_PATH" command -v python3)
+# Run the actual receipt writer with its PATCH response and directory descriptors.
 if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
     "$3" == "\${2%/*}/current-worker-deployment.json" && "$4" =~ ^[0-9a-f]{64}$ ]]; then
-  command -p python3 "$@"
+  "$real_python" "$@"
   exit $?
 fi
-if [[ "$1" == scripts/upgrade-deployment-identity.py ||
+if [[ ( "$1" == scripts/upgrade-evidence.py && "$2" == agent-chat-policy ) ||
+      "$1" == scripts/upgrade-deployment-identity.py ||
       "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
       "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
       ( "$1" == -I && "$2" == -S && "$3" == - && "$4" =~ ^[0-9]+$ ) ||
@@ -489,11 +493,11 @@ if [[ "$1" == scripts/upgrade-deployment-identity.py ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||
       ( "$#" == 6 && "$1" == - && "$3" == "$UPGRADE_TEST_KUBECONFIG" ) ]]; then
-  command -p python3 "$@"
+  "$real_python" "$@"
 elif (($# == 3)); then
   printf '%s\\n' '${"e".repeat(64)}'
 elif [[ "$1" == "-c" && "$2" != *b64decode* ]]; then
-  command -p python3 "$@"
+  "$real_python" "$@"
 else
   cat >/dev/null
   cat "$LIVE_INSTALLATION_FILE"

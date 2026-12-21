@@ -17,12 +17,14 @@ clusters, and provider services. The workflow collects the selected results in
 
 ## Trigger
 
-Quarter-hour ticks can admit a full run on the current main commit. Automatic
-starts are at least 60 minutes apart and at least 15 minutes after the preceding
-full run finishes. Stale ticks and revisions with verified full execution select
-no lanes. The outer preflight screens ticks before the execution queue. The
-reusable workflow rechecks admission in the queue and confirms its admission
-receipt before starting the full suite. Missing admission metadata fails visibly.
+GitHub schedules Full Integration at 03:07 and 15:07 UTC each day. The workflow
+skips the tests if `main` has moved past the scheduled commit or that commit
+already has verified full coverage. Automatic starts must be at least 60 minutes
+apart and at least 15 minutes after the previous full run finishes.
+
+The workflow checks eligibility before entering the queue. The reusable workflow
+checks again in the queue and confirms the admission receipt before starting
+the full suite. Missing admission metadata fails the check.
 
 Manual dispatch selects one supported `lane` or `all` on `main` and requires the
 dispatcher's [team approval](configuration.md#environments). On a PR, the
@@ -38,8 +40,9 @@ runs do not count toward scheduled coverage.
 
 Dispatch Preflight checks environment policy. For `all`, the
 [planner](../../../scripts/ci/full-integration-plan.ts) selects `full-integ`
-from the approved source. It rejects a difference from that source's `full`
-group before setup. A focused request keeps only the requested caller.
+from the approved source. It checks the resulting `full` group against the
+shared matrix and individual jobs before setup. A focused request keeps
+only the requested caller.
 The `openshell` caller can select several jobs. Logging Collector shares
 the full matrix and has a separate job for a focused request.
 
@@ -51,8 +54,10 @@ keep their [own requests](../ci.md#when-do-separate-integration-workflows-run).
 
 Each job keeps its shared setup and cleanup. Full Integration Aggregate
 requires every selected result in this attempt and checks each job's status.
-A release from [before run tags](https://github.com/openclaw/openclaw-enterprise/pull/8814)
-uses the approved commit's original group, helpers and selectors.
+Older sources keep their saved group order, helpers and selectors. If a source
+has both tags and a saved group, membership must agree. Only approved sources
+from [before run tags](https://github.com/openclaw/openclaw-enterprise/pull/8814)
+can use a saved group alone.
 The workflow and aggregate stay at the trusted workflow commit.
 
 After preflight, the Shipped Installation QA Matrix and Slack Live can run in
@@ -84,6 +89,12 @@ selects two distinct runtime images. It checks continuation through the producti
 upgrade and verifies that the stopped Agent first runs the new image when
 explicitly deployed after the upgrade. Its cancelled turn must stay cancelled.
 The scheduled Production TUI job exercises the regular revision cutover.
+
+### Populated OpenShell upgrade
+
+On an admitted scheduled run on `main`, **Populated OpenShell controller upgrade** installs the first-parent commit on disposable k3d with Helm 4 and PostgreSQL. The previous controller deploys a Dedicated OpenClaw Agent in the bundled OpenShell Sandbox. The Agent writes a unique marker to its workspace. The job runs `occ installation upgrade apply` with the candidate controller and keeps the runtime image fixed. It checks the Installation ID, saved Agent revision, and replacement API and Worker Pods. A fresh session with the same Agent must read the marker.
+
+Read `images.json` in the job artifact for the source commits and image digests. A successful `upgrade.json` records the upgrade duration and the workspace check. If apply fails, `upgrade-failure.json` lists the observed milestones. Check `lifecycle.json` for test counts and cleanup, and the job conclusion for the overall result. The rehearsal runs separately from the release aggregate while we collect timing and reliability data. [Lane manifest](../../../scripts/ci/test-suites/openshell-populated-upgrade.json)
 
 `all` selects the workflow's supported lanes, not every lane registered in the
 repository. [Manually prepared lanes](../manual-tests.md)

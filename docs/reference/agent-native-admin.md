@@ -25,9 +25,9 @@ redirects or transfers access.
 
 ## Who can open it
 
-Console access requires a human session and exact-Agent `operate` or `administer`. `operate` grants chat access;
-`administer` retains administration access and takes precedence when both are
-granted. Agent `read` alone and service API keys grant neither mode.
+A human session needs `agent:interact` for chat or `agent:administer` for
+administration. OCC checks the exact Agent and prefers administration.
+`read`, `operate` and service API keys grant neither mode.
 
 Password and OIDC sign-in support native browser access with shared cookies.
 OIDC also supports the [host-only session exchange](#host-only-session-exchange).
@@ -79,7 +79,7 @@ OpenShell also enables native Agent routing. The first-Agent helper’s
 ## Authorization and availability
 
 `GET /namespaces/:namespaceId/agents/:agentId/native-admin` requires a human
-session, exact Agent existence, and either `operate` or `administer`. OCC checks
+session, exact Agent existence, and either `interact` or `administer`. OCC checks
 this boundary before returning any feature status, including `disabled`.
 Successful access selects `mode: "chat"` or `mode: "admin"`; unsupported narrow
 runtime authority fails closed instead of granting administration.
@@ -99,7 +99,7 @@ the worker records `stopping` or if no record matches the selected predecessor.
 
 A stopped Agent without a selected version returns only `status: "stopped"`,
 including before first deployment and after stop reconciliation. While the Agent is stopping,
-a chat operator also receives only the status. An administrator with a
+a chat user receives only the status. An administrator with a
 selected stopped version receives target fields. Dependency outages, including
 IAM, return `503 DEPENDENCY_UNAVAILABLE`. Malformed requests, IAM denials and
 missing sessions use the protected-route error envelope.
@@ -127,7 +127,7 @@ no Gateway answer, so the Agent UI reconnects. Stopped and unsupported Agents re
 **Agent not responding** (Gateway silent), with a Console link. Callers without
 access get the same `403` in every state; refused WebSocket upgrades close.
 
-The Console’s authenticated `GET /native-admin/return/<key>` operation checks exact Agent `operate` or `administer` access and returns the Namespace and Agent IDs even if the Agent is stopped. Unknown and unauthorized keys receive the same `404`. Recovery ends at Agent detail; opening native chat is a separate action.
+`GET /native-admin/return/<key>` checks Agent `interact` or `administer` and returns Namespace and Agent IDs even when stopped. Unknown and unauthorized keys receive `404`. After sign-in the Console opens Agent details. This page requires `namespace:read` and `agent:read`. Share Agent grants both.
 
 A signed-in person who has neither chat nor administration access to the Agent is never redirected. Their top-level HTML navigation stays HTTP 403 on a page that does not name the Agent; its only link, **Go to your Agents**, points at `/console/agents`.
 
@@ -188,8 +188,8 @@ reconnects, regrants, and redeployments reuse it while native storage persists.
 use verified OCE account details. Commit attribution requires consent.
 
 OCC delegates `operator.admin` for `administer`, or `operator.sessions.write`
-for `operate`. The latter permits conversation operations and implies session
-read. Delegated scopes are both grant and ceiling; native roles and session
+for `interact`. Session write includes read access to shared history,
+including [HTTP turns](agent-http-chat.md#conversations-and-execution). Delegated scopes are both grant and ceiling; native roles and session
 rules can narrow them. Browser headers, static identity grants, and device grants
 cannot widen them. Delegated access issues no reusable device token. OCC audits
 Principal, Agent, mode, and `details.nativeAdmin.subject`; native sessions retain creator/sender attribution.

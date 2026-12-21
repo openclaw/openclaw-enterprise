@@ -1112,8 +1112,21 @@ test("Installation checksum rolls only its consumers", tooling, async () => {
     ...channelEgressValues,
     "controlPlane.installationChecksum": checksum,
   });
+  const check = findResource(
+    after,
+    "Job",
+    "oce-initialization",
+  ).spec.template.spec.initContainers.find(({ name }) => name === "installation-check");
+  assert.equal(check.env.find(({ name }) => name === "OCC_INSTALLATION_CHECKSUM")?.value, checksum);
   for (const component of ["api", "worker"]) {
     const deployment = findResource(after, "Deployment", `openclaw-enterprise-${component}`);
+    const controller = deployment.spec.template.spec.containers.find(
+      ({ name }) => name === component,
+    );
+    assert.equal(
+      controller.env.find(({ name }) => name === "OCC_INSTALLATION_CHECKSUM")?.value,
+      checksum,
+    );
     assert.equal(
       deployment.spec.template.metadata.annotations["openclaw.dev/installation-checksum"],
       checksum,
