@@ -85,10 +85,13 @@ Early returns reduce nesting, not the number of semantic cases. Preserve conditi
 order, effect order, distinct outcomes, and cleanup. Keep acquisition and cleanup
 in their actual scope, using `finally` where needed.
 
-Ordinary two-way conditions, including the text choice above, remain appropriate.
-OpenClaw Enterprise (OCE) uses exhaustive `ts-pattern` matching for tagged unions
-and branches that would otherwise become nested ternaries. Follow that local convention without
-wrapping every `if` in a matcher.
+Make the reason for each action clear. A simple condition can answer a yes/no
+question: `mode !== "oauth"` can hide OAuth controls. It cannot tell you to
+ask for a static key. That requires `mode === "static"`.
+
+When behavior differs by kind, make a new kind require an explicit choice at
+compile time. Prefer `ts-pattern` where supported. The [Console editor](../../apps/controller/src/console/connection-templates.mts)
+uses a typed table of serializers so each authentication method has its own entry.
 
 ## Return expected outcomes as values
 

@@ -109,6 +109,11 @@ navigation, diagrams, or other presentation changes. Run `pnpm format:check`
 when the existing root dependencies match the lockfile. Do not add or run tests
 for documentation changes, including docs-site presentation.
 
+Check each affected [reference cheat sheet](../reference/README.md#cheat-sheets).
+Compare the permissions, database entities and environment variables with
+their owning sources. Update changed entries and summaries in the same change.
+Link to the full reference. Keep test-only settings in `docs/testing/`.
+
 The [HTTP API reference](../reference/api.md) and [API cheat sheet](../reference/cheatsheets/api.md)
 are generated. Edit the owning routes, schemas, or generator; then run
 `pnpm openapi:generate` and `pnpm openapi:check`. Do not edit either page by hand.

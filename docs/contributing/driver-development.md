@@ -31,16 +31,16 @@ IAM lives in `packages/iam/`. Composition lives in `apps/controller/src/composit
 
 ### Keep one contract per capability
 
-Start with a working request for a shared feature. Change only the
-Installation's Driver selection and backend settings. With equivalent
-permissions and resource state, the caller must be able to send the same
-request and get the result the contract guarantees.
+For a shared operation, each Driver must provide the same guarantees given
+equivalent inputs, permissions and resource state. Where the contract lets
+inputs vary, use the selected Driver's declarations. For example, each
+[Channel Driver](../reference/drivers/channel.md#method-directory-context-schema)
+declares which fields a directory lookup accepts in `context`.
 
-- **Reuse the caller's interface.** Keep the same API operations, request
-  and response fields, configuration keys, CLI flags and Console actions.
-  If a setting changes what the caller requests, define it in the shared
-  contract. Keep settings for connecting to and operating the backend
-  in the Driver.
+- **Reuse the caller's interface.** Define shared operations, fields, settings,
+  CLI flags and Console actions once. Switching Drivers must not require a
+  different way to request the same behavior. Keep backend connection and
+  operating settings in the Driver.
 - **Define defaults once.** Share the schema and validation for common
   fields. Specify units, limits, precedence and how to handle omitted,
   empty and null values. Apply defaults in the operation that owns them.
@@ -58,8 +58,9 @@ request and get the result the contract guarantees.
 - **Declare limits.** Use the optional features the Driver declares
   through its contract. Keep provider names out of shared decisions.
   A Driver that cannot meet a required guarantee must not advertise the
-  capability. Reject unsupported requests as soon as the limit is known.
-  Never ignore a field, widen access or silently switch backends.
+  capability. Reject an unsupported operation as soon as you know the limit
+  applies to it. A deployment limit alone does not justify rejecting a valid
+  draft. Never ignore a field, widen access or silently switch backends.
 
 ### Use the contracts in a separate Driver project
 
@@ -133,10 +134,11 @@ backend, access outside the admitted scope, or cancellation where supported.
 ### Compare implementations
 
 Run the same cases against each implementation of the shared feature.
-For the first implementation, record the requests and expected results
-with the contract so the next Driver can reuse them.
+Use the same shared inputs and supply any fields each Driver requires.
+Record the first implementation's requests and expected results with
+the contract so the next Driver can reuse them.
 
-1. Set a field to its default, then omit it. Try empty, null and invalid
+1. Set a shared field to its default, then omit it. Try empty, null and invalid
    values. For each input, compare the effective values, saved state and
    field errors across implementations.
 2. Exercise an allowed request and a denied request. Check the actual
