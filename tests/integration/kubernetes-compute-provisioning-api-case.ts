@@ -144,6 +144,7 @@ async function installTenantBindingReconciler(
   const release = "tenant-" + hash(platformNamespace, 8);
   const reconciler = "openclaw-enterprise-tenant-bindings";
   const clusterName = release + "-openclaw-tenant-bindings";
+  const markerWriter = clusterName + "-namespace-writer";
   const slices = JSON.parse(
     await kubectl(
       "get",
@@ -173,9 +174,10 @@ async function installTenantBindingReconciler(
     },
     { release, namespace: platformNamespace },
   );
-  const tenantRoles = ["tenant-api", "tenant-configuration", "tenant-worker"].map(
-    (name) => release + "-openclaw-" + name,
-  );
+  const tenantApi = release + "-openclaw-tenant-api";
+  const tenantConfiguration = release + "-openclaw-tenant-configuration";
+  const tenantWorker = release + "-openclaw-tenant-worker";
+  const tenantRoles = [tenantApi, tenantConfiguration, tenantWorker];
   const objects = (await parseProductionChart(rendered.stdout)).filter(
     (object) =>
       Check(namedChartResource, object) &&
@@ -197,7 +199,14 @@ async function installTenantBindingReconciler(
   const manifest = join(directory, "resources.json");
   context.after(async () => {
     // Revoke the bind privilege before removing its admission policies.
-    await kubectl("delete", "clusterrolebinding", clusterName, "--ignore-not-found=true");
+    await kubectl(
+      "delete",
+      "clusterrolebinding",
+      clusterName,
+      markerWriter,
+      "--ignore-not-found=true",
+    );
+    await kubectl("delete", "clusterrole", markerWriter, "--ignore-not-found=true");
     await kubectl("delete", "-f", manifest, "-n", platformNamespace, "--ignore-not-found=true");
     await rm(directory, { recursive: true, force: true });
   });
@@ -213,32 +222,47 @@ async function installTenantBindingReconciler(
   );
 
   const actor = "system:serviceaccount:" + platformNamespace + ":" + reconciler;
-  const tenantApi = tenantRoles[0];
-  const rejectedBinding = (namespace: string, account: string) =>
+  const apiSecrets = "openclaw-enterprise-api-secrets";
+  const apiConfiguration = "openclaw-enterprise-api-configuration";
+  const createBinding = (
+    namespace: string,
+    name: string,
+    role: string,
+    account: string,
+    ...flags: string[]
+  ) =>
     kubectl(
       "create",
       "rolebinding",
-      "openclaw-enterprise-api-secrets",
-      "--clusterrole=" + tenantApi,
+      name,
+      "--clusterrole=" + role,
       "--serviceaccount=" + platformNamespace + ":" + account,
       "--namespace",
       namespace,
-      "--as=" + actor,
-      "--dry-run=server",
+      ...flags,
     );
-  // A dry-run verifies that the guard denies even though the ServiceAccount
-  // has the named bind permission. Wait for admission activation before proceeding.
-  await waitFor("tenant binding admission policy", async () => {
-    try {
-      await rejectedBinding(platformNamespace, "openclaw-enterprise-api");
-      return undefined;
-    } catch (error) {
-      return String(error).includes("ValidatingAdmissionPolicy '" + clusterName + "'")
-        ? true
-        : undefined;
-    }
-  });
-  return async (placement: string) => {
+  return async (placement: string, otherPlacement: string) => {
+    // Prove the policies deny requests while the reconciler is still unprivileged.
+    await assert.rejects(
+      kubectl("auth", "can-i", "create", "rolebindings", "-n", platformNamespace, "--as=" + actor),
+      { code: 1, stdout: "no\n" },
+    );
+    await waitFor("tenant binding admission policy", async () => {
+      try {
+        await createBinding(
+          platformNamespace,
+          clusterName + "-admission-probe",
+          tenantApi,
+          "openclaw-enterprise-api",
+          "--dry-run=server",
+        );
+        return undefined;
+      } catch (error) {
+        return String(error).includes("ValidatingAdmissionPolicy '" + clusterName + "'")
+          ? true
+          : undefined;
+      }
+    });
     await waitFor("managed Namespace identity admission policy", async () => {
       try {
         await kubectl(
@@ -258,24 +282,136 @@ async function installTenantBindingReconciler(
           : undefined;
       }
     });
+    await kubectl(
+      "create",
+      "clusterrolebinding",
+      clusterName,
+      "--clusterrole=" + clusterName,
+      "--serviceaccount=" + platformNamespace + ":" + reconciler,
+    );
+
+    // A namespace controller with only subresource permissions can update metadata
+    // unrelated to OCC ownership. The same identity must preserve the OCC markers.
+    await kubectl(
+      "create",
+      "clusterrole",
+      markerWriter,
+      "--verb=update",
+      "--resource=namespaces/status,namespaces/finalize",
+      "--resource-name=" + placement,
+    );
+    await kubectl(
+      "create",
+      "clusterrolebinding",
+      markerWriter,
+      "--clusterrole=" + markerWriter,
+      "--user=" + markerWriter,
+    );
+    const namespaceManifest = join(directory, "namespace.json");
+    for (const subresource of ["status", "finalize"]) {
+      // The finalize endpoint accepts PUT. Send the full Namespace on each
+      // dry-run so the only changes under test are the submitted annotations.
+      const replace = async (annotations: Record<string, string>) => {
+        const current = await resource("namespace", placement);
+        Object.assign(current.metadata.annotations, annotations);
+        await writeFile(namespaceManifest, JSON.stringify(current));
+        await kubectl(
+          "replace",
+          "--raw=/api/v1/namespaces/" + placement + "/" + subresource + "?dryRun=All",
+          "-f",
+          namespaceManifest,
+          "--as=" + markerWriter,
+        );
+      };
+      await replace({ "openclaw.dev/admission-test": "allowed" });
+      await assert.rejects(
+        replace({ "openclaw.dev/namespace-id": "ns_invalid" }),
+        /Only the OCC Worker can change managed Namespace identity markers/,
+      );
+    }
+
     await assert.rejects(
-      rejectedBinding(placement, reconciler),
+      createBinding(
+        placement,
+        apiSecrets,
+        tenantApi,
+        reconciler,
+        "--as=" + actor,
+        "--dry-run=server",
+      ),
       /The reconciler can bind only the chart tenant roles/,
     );
-    const job = "tenant-bindings-" + hash(randomUUID(), 8);
-    await kubectl("create", "job", job, "--from=cronjob/" + reconciler, "-n", platformNamespace);
-    await kubectl(
-      "wait",
-      "job/" + job,
-      "--for=condition=complete",
-      "--timeout=120s",
-      "-n",
-      platformNamespace,
+    const bindingManifest = join(directory, "binding.json");
+    await writeFile(
+      bindingManifest,
+      JSON.stringify({
+        apiVersion: "rbac.authorization.k8s.io/v1",
+        kind: "RoleBinding",
+        metadata: {
+          name: apiSecrets,
+          namespace: placement,
+          finalizers: ["openclaw.dev/admission-test"],
+        },
+        roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: tenantApi },
+        subjects: [
+          { kind: "ServiceAccount", name: "openclaw-enterprise-api", namespace: platformNamespace },
+        ],
+      }),
+    );
+    await assert.rejects(
+      kubectl("create", "-f", bindingManifest, "--as=" + actor, "--dry-run=server"),
+      /The reconciler cannot add or change RoleBinding finalizers/,
+    );
+
+    const runJob = async (condition: "complete" | "failed") => {
+      const job = "tenant-bindings-" + hash(randomUUID(), 8);
+      await kubectl("create", "job", job, "--from=cronjob/" + reconciler, "-n", platformNamespace);
+      await kubectl(
+        "wait",
+        "job/" + job,
+        "--for=condition=" + condition,
+        "--timeout=120s",
+        "-n",
+        platformNamespace,
+      );
+      return job;
+    };
+    // A conflicting immutable role reference blocks one API grant. The Worker
+    // must still lack its grant there, even as a later Namespace gets all three.
+    await createBinding(placement, apiSecrets, tenantApi, "openclaw-enterprise-api");
+    await createBinding(placement, apiConfiguration, tenantApi, "openclaw-enterprise-api");
+    const existingSecrets = await resource("rolebinding", apiSecrets, placement);
+    const failedJob = await runJob("failed");
+    assert.match(
+      await kubectl("logs", "job/" + failedJob, "-n", platformNamespace),
+      new RegExp(`Tenant binding failed: ${placement}/${apiConfiguration}:`),
+    );
+    assert.equal(await missing("rolebinding", "openclaw-enterprise-worker", placement), true);
+    assert.equal(await missing("rolebinding", "openclaw-enterprise-worker", otherPlacement), false);
+    assert.equal(
+      (await resource("rolebinding", apiSecrets, placement)).metadata.resourceVersion,
+      existingSecrets.metadata.resourceVersion,
+    );
+    await kubectl("delete", "rolebinding", apiConfiguration, "-n", placement);
+    await runJob("complete");
+    await assert.rejects(
+      kubectl(
+        "patch",
+        "rolebinding",
+        apiSecrets,
+        "-n",
+        placement,
+        "--as=" + actor,
+        "--type=merge",
+        '--patch={"metadata":{"finalizers":["openclaw.dev/admission-test"]}}',
+        "--dry-run=server",
+      ),
+      /The reconciler cannot add or change RoleBinding finalizers/,
     );
     const expected = [
-      ["openclaw-enterprise-api-secrets", tenantApi, "openclaw-enterprise-api"],
-      ["openclaw-enterprise-api-configuration", tenantRoles[1], "openclaw-enterprise-api"],
-      ["openclaw-enterprise-worker", tenantRoles[2], "openclaw-enterprise-worker"],
+      [apiSecrets, tenantApi, "openclaw-enterprise-api"],
+      [apiConfiguration, tenantConfiguration, "openclaw-enterprise-api"],
+      ["openclaw-enterprise-worker", tenantWorker, "openclaw-enterprise-worker"],
     ] as const;
     for (const [name, role, account] of expected) {
       const observed = await resource("rolebinding", name, placement);
@@ -352,39 +488,43 @@ export async function runProvisioningApiCase(
       const work = await fixture.readWork(workKey);
       return work?.state === "failed_permanent" ? work : undefined;
     });
-  const namespaceResponse = await fixture.requestChecked(
-    NamespaceResponse,
-    201,
-    "POST",
-    "/namespaces",
-    {
+  // Use two real API-created Namespaces so a failed first grant cannot hide
+  // progress for a later Namespace in Kubernetes list order.
+  const namespaces = [];
+  for (let index = 0; index < 2; index++) {
+    const response = await fixture.requestChecked(NamespaceResponse, 201, "POST", "/namespaces", {
       name: `k8s-provision-${randomUUID().slice(0, 8)}`,
-    },
-  );
-
-  const namespaceOwner = namespaceResponse.data;
-  const placement = kubernetesNamespaceName(namespaceOwner.id);
+    });
+    const name = kubernetesNamespaceName(response.data.id);
+    namespaces.push({ name, owner: response.data });
+    context.after(() => deleteNamespaces(name));
+  }
+  namespaces.sort((a, b) => a.name.localeCompare(b.name));
+  const [first, second] = namespaces;
+  assert.ok(first && second);
+  const { name: placement, owner: namespaceOwner } = first;
+  const { name: otherPlacement } = second;
   const namespacePath = `/namespaces/${namespaceOwner.id}`;
-  context.after(() => deleteNamespaces(placement));
-
   const reconcileBindings = await installTenantBindingReconciler(
     context,
     platformNamespace,
     gateway,
   );
   await fixture.startWorker();
-  await waitFor(`worker to create provisioning namespace ${placement}`, async () =>
-    (await missing("namespace", placement))
-      ? undefined
-      : (await resource("namespace", placement)).status.phase === "Active",
-  );
+  for (const { name } of namespaces) {
+    await waitFor(`worker to create provisioning namespace ${name}`, async () =>
+      (await missing("namespace", name))
+        ? undefined
+        : (await resource("namespace", name)).status.phase === "Active",
+    );
+  }
   // The scoped Worker has only namespace authority until the rendered job
   // grants the chart roles. A normal OCC Namespace stays in provisioning.
   assert.equal(
     (await fixture.requestChecked(NamespaceResponse, 200, "GET", namespacePath)).data.status,
     "provisioning",
   );
-  await reconcileBindings(placement);
+  await reconcileBindings(placement, otherPlacement);
   await waitFor("provisioning tenant Namespace to become ready", async () => {
     const observed = await fixture.requestChecked(
       NamespaceResponse,

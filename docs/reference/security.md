@@ -77,19 +77,17 @@ networking implementation that enforces NetworkPolicies.
 
 ## Automatic tenant RoleBindings
 
-The optional Helm CronJob can list namespaces and create or patch RoleBindings.
-Its ClusterRole grants `bind` on the three chart tenant ClusterRoles only.
-Kubernetes ValidatingAdmissionPolicy restricts those bindings to the chart's
-API and Worker ServiceAccounts in active, managed namespaces for the same
-Gateway membership. Another admission policy reserves the managed namespace
-identity markers for the Worker. The job checks the deterministic namespace
-name and verifies that admission denies a dry-run binding in the control-plane
-namespace before creating any binding. It applies bindings without forcing
-conflicts.
+A cluster administrator verifies both admission policies before granting the
+Helm CronJob access. Helm retains the policies and their bindings on rollback
+and removal. Revoke the grant before deleting them.
 
-The Kubernetes administrator must verify existing namespace identity markers
-before enabling the job. The job skips namespaces with external or
-preprovisioned ownership, old managed names, and namespaces that are terminating.
+The job can list namespaces, read the three named RoleBindings, and create or
+patch bindings for the chart tenant roles. Admission restricts writes to the
+correct service accounts and active, Worker-managed namespaces in this release.
+It also prevents the job from changing RoleBinding finalizers. A separate policy
+protects namespace identity markers on the main resource and its `status` and
+`finalize` subresources. The job skips external, preprovisioned, and terminating
+namespaces, and namespaces that use the older managed name.
 Follow the [installation and removal procedure](../guides/deploy/production-agents.md#enable-automatic-tenant-rolebindings).
 
 ## Pod and container hardening

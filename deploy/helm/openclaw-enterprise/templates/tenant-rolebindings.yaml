@@ -5,9 +5,11 @@
 {{- $name := "openclaw-enterprise-tenant-bindings" }}
 {{- $clusterName := printf "%s-openclaw-tenant-bindings" .Release.Name }}
 {{- $markerPolicy := printf "%s-markers" $clusterName }}
+{{- $probeName := printf "%s-admission-probe" $clusterName }}
 {{- $identity := printf "system:serviceaccount:%s:%s" .Release.Namespace $name }}
 {{- $worker := printf "system:serviceaccount:%s:openclaw-enterprise-worker" .Release.Namespace }}
 {{- $membership := include "openclaw.gatewayRouting.routeNamespaceLabel" . }}
+{{/* Keep the Worker binding last. It lets provisioning report the Namespace ready. */}}
 {{- $bindings := list
   (dict "name" "openclaw-enterprise-api-secrets" "role" (printf "%s-openclaw-tenant-api" .Release.Name) "account" "openclaw-enterprise-api")
   (dict "name" "openclaw-enterprise-api-configuration" "role" (printf "%s-openclaw-tenant-configuration" .Release.Name) "account" "openclaw-enterprise-api")
@@ -30,6 +32,13 @@ rules:
     resources: [rolebindings]
     verbs: [create, patch]
   - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    resourceNames:
+      {{- range $bindings }}
+      - {{ .name }}
+      {{- end }}
+    verbs: [get]
+  - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles]
     resourceNames:
       {{- range $bindings }}
@@ -37,24 +46,15 @@ rules:
       {{- end }}
     verbs: [bind]
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ $clusterName }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ $clusterName }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ .Release.Namespace | quote }}
----
+# Retain both guards through rollback or uninstall until the operator has
+# revoked the separately managed ClusterRoleBinding.
 # Only the Worker can establish or change the managed Namespace identity.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ $markerPolicy }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -63,6 +63,10 @@ spec:
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
         resources: [namespaces]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [namespaces/status, namespaces/finalize]
   variables:
     - name: labels
       expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
@@ -99,6 +103,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ $markerPolicy }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   policyName: {{ $markerPolicy }}
   validationActions: [Deny]
@@ -108,6 +114,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ $clusterName }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -117,13 +125,19 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [rolebindings]
   matchConditions:
-    - name: tenant-reconciler
-      expression: "request.userInfo.username == '{{ $identity }}'"
+    - name: tenant-reconciler-or-activation-probe
+      expression: >-
+        request.userInfo.username == '{{ $identity }}' ||
+        (request.dryRun == true && object.metadata.name == '{{ $probeName }}')
   variables:
     - name: labels
       expression: 'namespaceObject != null && has(namespaceObject.metadata.labels) ? namespaceObject.metadata.labels : {}'
     - name: annotations
       expression: 'namespaceObject != null && has(namespaceObject.metadata.annotations) ? namespaceObject.metadata.annotations : {}'
+    - name: finalizers
+      expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers : []'
+    - name: oldFinalizers
+      expression: 'oldObject != null && has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []'
     - name: bindings
       expression: {{ $bindings | toJson | quote }}
   validations:
@@ -150,11 +164,17 @@ spec:
           object.metadata.name == binding.name && object.roleRef.name == binding.role &&
           object.subjects[0].name == binding.account)
       message: The reconciler can bind only the chart tenant roles to their OCC service accounts.
+    - expression: >-
+        request.operation == 'CREATE' ? size(variables.finalizers) == 0 :
+        variables.finalizers == variables.oldFinalizers
+      message: The reconciler cannot add or change RoleBinding finalizers.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ $clusterName }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   policyName: {{ $clusterName }}
   validationActions: [Deny]
@@ -171,7 +191,6 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
-      activeDeadlineSeconds: 120
       template:
         metadata:
           labels:
@@ -201,6 +220,8 @@ spec:
                   value: {{ $membership | quote }}
                 - name: OCC_BINDING_POLICY
                   value: {{ $clusterName | quote }}
+                - name: OCC_BINDING_ADMISSION_PROBE
+                  value: {{ $probeName | quote }}
               securityContext:
                 {{- include "openclaw.containerSecurity" . | nindent 16 }}
               resources:

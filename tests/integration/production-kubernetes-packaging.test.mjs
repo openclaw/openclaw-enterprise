@@ -105,7 +105,7 @@ test("automatic tenant bindings are opt-in and limit bind authority to the chart
   }
   const component = "openclaw-enterprise-tenant-bindings";
   const defaults = await resources((await renderProductionChart()).stdout);
-  assert.ok(!findResource(defaults, "CronJob", component));
+  assert.equal(findResource(defaults, "CronJob", component), undefined);
   const rendered = await resources(
     (
       await renderProductionChart(
@@ -125,6 +125,16 @@ test("automatic tenant bindings are opt-in and limit bind authority to the chart
     },
     {
       apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["rolebindings"],
+      resourceNames: [
+        "openclaw-enterprise-api-secrets",
+        "openclaw-enterprise-api-configuration",
+        "openclaw-enterprise-worker",
+      ],
+      verbs: ["get"],
+    },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
       resources: ["clusterroles"],
       resourceNames: [
         "demo-openclaw-tenant-api",
@@ -134,15 +144,16 @@ test("automatic tenant bindings are opt-in and limit bind authority to the chart
       verbs: ["bind"],
     },
   ]);
-  assert.deepEqual(findResource(rendered, "ClusterRoleBinding", role.metadata.name).subjects, [
-    { kind: "ServiceAccount", name: component, namespace: "tenant-system" },
-  ]);
+  // Helm must leave the grant to the administrator and preserve both guards on rollback.
+  assert.equal(findResource(rendered, "ClusterRoleBinding", role.metadata.name), undefined);
+  for (const kind of ["ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"]) {
+    for (const name of [role.metadata.name, role.metadata.name + "-markers"]) {
+      const guard = findResource(rendered, kind, name);
+      assert.equal(guard?.metadata.annotations?.["helm.sh/resource-policy"], "keep");
+    }
+  }
   const cron = findResource(rendered, "CronJob", component);
   assert.equal(cron.spec.jobTemplate.spec.template.spec.serviceAccountName, component);
-  assert.ok(findResource(rendered, "ValidatingAdmissionPolicyBinding", role.metadata.name));
-  assert.ok(
-    findResource(rendered, "ValidatingAdmissionPolicyBinding", role.metadata.name + "-markers"),
-  );
   const network = findResource(rendered, "NetworkPolicy", component);
   assert.deepEqual(network.spec.egress, [
     { to: [{ ipBlock: { cidr: "10.43.0.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] },

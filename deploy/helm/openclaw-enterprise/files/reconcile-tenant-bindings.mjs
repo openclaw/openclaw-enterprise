@@ -53,7 +53,7 @@ async function api(path, { method = "GET", body, contentType = "application/json
           Accept: "application/json",
           "Content-Type": contentType,
         },
-        timeout: 10_000,
+        signal: AbortSignal.timeout(10_000),
       },
       (res) => {
         const chunks = [];
@@ -69,7 +69,6 @@ async function api(path, { method = "GET", body, contentType = "application/json
       },
     );
     req.on("error", reject);
-    req.on("timeout", () => req.destroy(new Error("Kubernetes API request timed out")));
     req.end(body === undefined ? undefined : JSON.stringify(body));
   });
 }
@@ -109,7 +108,7 @@ function bindingPath(namespace) {
 
 // Do not write bindings until the API server has activated the admission guard.
 const probe = bindingObject(ownNamespace, bindings[0]);
-probe.metadata.name = "occ-tenant-binding-admission-probe";
+probe.metadata.name = process.env.OCC_BINDING_ADMISSION_PROBE;
 const denied = await api(bindingPath(ownNamespace) + "?dryRun=All", {
   method: "POST",
   body: probe,
@@ -127,44 +126,68 @@ const selector = [
   "openclaw-enterprise.io/gateway=" + membership,
 ].join(",");
 const query = new URLSearchParams({ labelSelector: selector, limit: "200" });
-let failed = false;
+// Finish paging before making grants so slow binding requests do not expire the
+// Namespace list continuation token. Admission checks ownership again on writes.
+const namespaces = [];
 do {
   const page = await api("/api/v1/namespaces?" + query);
   if (page.status !== 200) {
     throw new Error("Kubernetes Namespace list failed: HTTP " + page.status);
   }
   for (const namespace of page.data.items) {
-    if (!eligible(namespace)) {
-      continue;
-    }
-    for (const binding of bindings) {
-      const result = await api(
-        bindingPath(namespace.metadata.name) +
-          "/" +
-          binding.name +
-          "?fieldManager=occ-tenant-bindings",
-        {
-          method: "PATCH",
-          contentType: "application/apply-patch+yaml",
-          body: bindingObject(namespace.metadata.name, binding),
-        },
-      );
-      if (result.status !== 200 && result.status !== 201) {
-        console.error(
-          "Tenant binding failed: " +
-            namespace.metadata.name +
-            "/" +
-            binding.name +
-            " HTTP " +
-            result.status,
-        );
-        failed = true;
-      }
+    if (eligible(namespace)) {
+      namespaces.push(namespace.metadata.name);
     }
   }
   query.set("continue", page.data.metadata.continue ?? "");
 } while (query.get("continue"));
 
-if (failed) {
-  process.exitCode = 1;
+async function ensureBinding(namespace, binding) {
+  const path = bindingPath(namespace) + "/" + binding.name;
+  const desired = bindingObject(namespace, binding);
+  const current = await api(path);
+  if (current.status === 200) {
+    if (current.data.metadata.deletionTimestamp) {
+      throw new Error("RoleBinding is terminating");
+    }
+    const { roleRef, subjects } = current.data;
+    const subject = subjects?.[0];
+    if (
+      roleRef.apiGroup === desired.roleRef.apiGroup &&
+      roleRef.kind === desired.roleRef.kind &&
+      roleRef.name === desired.roleRef.name &&
+      subjects?.length === 1 &&
+      subject.kind === "ServiceAccount" &&
+      !subject.apiGroup &&
+      subject.name === binding.account &&
+      subject.namespace === ownNamespace
+    ) {
+      return;
+    }
+  } else if (current.status !== 404) {
+    throw new Error("reading RoleBinding: HTTP " + current.status);
+  }
+  const result = await api(path + "?fieldManager=occ-tenant-bindings", {
+    method: "PATCH",
+    contentType: "application/apply-patch+yaml",
+    body: desired,
+  });
+  if (result.status !== 200 && result.status !== 201) {
+    throw new Error("applying RoleBinding: HTTP " + result.status);
+  }
+}
+
+// Each run visits the full list. CronJob concurrency control prevents overlap,
+// and each request has its own timeout so a failed namespace cannot stall the run.
+for (const namespace of namespaces) {
+  for (const binding of bindings) {
+    try {
+      await ensureBinding(namespace, binding);
+    } catch (error) {
+      console.error(`Tenant binding failed: ${namespace}/${binding.name}: ${error.message}`);
+      process.exitCode = 1;
+      // The Worker grant follows both API grants for this namespace.
+      break;
+    }
+  }
 }

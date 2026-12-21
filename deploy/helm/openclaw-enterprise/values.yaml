@@ -413,6 +413,7 @@ worker:
 
 # Automatically bind the standard tenant roles in Worker-managed namespaces.
 # Requires single-cluster Gateway routing and Kubernetes ValidatingAdmissionPolicy.
+# A cluster administrator verifies the guards and binds the reconciler ClusterRole.
 tenantRoleBindings:
   enabled: false
 

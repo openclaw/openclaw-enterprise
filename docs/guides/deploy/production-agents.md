@@ -25,7 +25,7 @@ Retry only after confirming the original request ended without creating a Namesp
 
 The Worker creates a separate Kubernetes namespace labeled
 `openclaw.dev/namespace=$NAMESPACE_ID`. As soon as that namespace exists, record
-its name. If automatic tenant RoleBindings are disabled, grant the bindings below
+its name. If automatic tenant RoleBindings are inactive, grant the bindings below
 before waiting for the OCC Namespace to report `ready`.
 
 ```bash
@@ -58,32 +58,54 @@ backing namespace belongs to the indicated OCC Namespace. Its
 `openclaw.dev/namespace` label and `openclaw.dev/namespace-id` annotation must
 agree. Resolve any unmatched or stale markers before enabling the add-on.
 
-The Helm chart runs a CronJob each minute. It grants the three tenant
-RoleBindings in active, Worker-managed namespaces with the current deterministic
-name and this release's Gateway membership label. Existing external,
-preprovisioned, and two-cluster namespaces require manual preparation. The
-Worker still creates the namespace infrastructure and reports its readiness.
-The job uses the controller image and the configured Kubernetes API egress
-destination. It has no access to tenant Secret values. See the
-[namespace security controls](../../reference/security.md#automatic-tenant-rolebindings).
-
-If a Namespace remains **Provisioning**, check the latest Job logs in the
-control-plane namespace. Set `CONTROL_PLANE_NAMESPACE` and `RELEASE` to the
-values from the control-plane Helm release. You can also trigger a run immediately:
+Apply the Helm values. Set `RELEASE` and `CONTROL_PLANE_NAMESPACE` from the
+release. Use the backing `TENANT_NAMESPACE` found above, then check admission:
 
 ```bash
-kubectl -n "$CONTROL_PLANE_NAMESPACE" create job tenant-bindings-check \
-  --from=cronjob/openclaw-enterprise-tenant-bindings
-kubectl -n "$CONTROL_PLANE_NAMESPACE" wait --for=condition=complete \
-  job/tenant-bindings-check --timeout=120s
-kubectl -n "$CONTROL_PLANE_NAMESPACE" logs job/tenant-bindings-check
-kubectl -n "$CONTROL_PLANE_NAMESPACE" delete job tenant-bindings-check
+control_kubectl() {
+  kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" "$@"
+}
+BINDING_ROLE="$RELEASE-openclaw-tenant-bindings"
+control_kubectl -n "$CONTROL_PLANE_NAMESPACE" create rolebinding \
+  "$BINDING_ROLE-admission-probe" --clusterrole="$RELEASE-openclaw-tenant-api" \
+  --serviceaccount="$CONTROL_PLANE_NAMESPACE:openclaw-enterprise-api" --dry-run=server
+control_kubectl label namespace "$TENANT_NAMESPACE" \
+  app.kubernetes.io/managed-by=admission-check --overwrite --dry-run=server
 ```
 
-To disable automatic preparation, first delete the
-`$RELEASE-openclaw-tenant-bindings` ClusterRoleBinding. Then set
-`tenantRoleBindings.enabled: false` and apply the Helm values. Previously
-created tenant RoleBindings remain in place.
+The first command must report `Tenant bindings require an active managed Namespace`.
+The second must report `Only the OCC Worker can change managed Namespace identity markers`.
+Wait and retry if a policy has yet to take effect. Confirm both denials on each
+serving API server before activating the CronJob:
+
+```bash
+control_kubectl create clusterrolebinding "$BINDING_ROLE" --clusterrole="$BINDING_ROLE" \
+  --serviceaccount="$CONTROL_PLANE_NAMESPACE:openclaw-enterprise-tenant-bindings"
+```
+
+The CronJob checks [eligible namespaces](../../reference/security.md#automatic-tenant-rolebindings)
+each minute. If a Namespace stays **Provisioning**, check the latest Job logs or
+start a Job:
+
+```bash
+control_kubectl -n "$CONTROL_PLANE_NAMESPACE" create job tenant-bindings-check \
+  --from=cronjob/openclaw-enterprise-tenant-bindings
+```
+
+Read the Job logs when its Pod starts.
+
+Before disabling the add-on, rolling back to a release without it, or uninstalling,
+revoke the grant with `control_kubectl delete clusterrolebinding "$BINDING_ROLE"`.
+Helm retains both admission policies and their policy bindings during these
+operations. After revocation, delete the retained guards if you are removing the
+add-on:
+
+```bash
+control_kubectl delete validatingadmissionpolicybinding "$BINDING_ROLE" "$BINDING_ROLE-markers"
+control_kubectl delete validatingadmissionpolicy "$BINDING_ROLE" "$BINDING_ROLE-markers"
+```
+
+Existing tenant RoleBindings remain in place.
 
 ### Grant tenant RoleBindings
 
