@@ -79,7 +79,7 @@ workflows have their own triggers.
 
 - [Full Integration](ci/full-integration.md#trigger) selects `full-integ` cases from
   [QA Matrix and End2End](ci/full-integration.md#scenarios), including live model and Slack tests.
-  A schedule checks `main` every 15 minutes.
+  The workflow checks `main` twice a day.
   A scheduled run can start only for the current commit without verified full coverage.
   It must start at least 60 minutes after the previous full run started and 15 minutes
   after it finished. A successful schedule check can skip all tests. To run one lane
