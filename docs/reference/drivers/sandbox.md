@@ -340,7 +340,7 @@ any workload it owns. Namespace cleanup follows revision cleanup.
 
 ## Configuration
 
-Sandbox selection is optional. When selecting one, set these fields under
+To select a Sandbox, set these fields under
 `drivers.sandbox` in the Installation startup YAML:
 
 | Setting         | Type   | Requirement | Value, default, and constraints                                                                                                        |
@@ -367,10 +367,11 @@ inputs as Sandbox startup fields.
 
 ## Limits
 
-- Sandbox selection is optional. Only dedicated execution with bundled Kubernetes Compute supports a Sandbox, including one from an installed package.
+- Bundled and installed Sandboxes require dedicated execution on bundled
+  Kubernetes Compute. See [Harness requirements](#admission-and-lifecycle).
 - Supported facets are `networking`, `filesystem`, and `process`. The Sandbox
   does not authorize commands or create a Sandbox for each tool invocation.
-- Each Sandbox reports Harness status, including [Strands](strands-box.md). Compute activates traffic.
+- [`harnessStatus`](#method-harness-status) is optional. Compute activates traffic.
 
 ## Troubleshooting
 
