@@ -1281,6 +1281,14 @@
       "tag": "0162_repository_token_sources",
       "breakpoints": true,
       "sha256": "5a6b63c92484d253823805e8210aacc2c8d717e1abfe51438d58a726edb602e8"
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1787000000163,
+      "tag": "0163_agent_trace_read_restriction",
+      "breakpoints": true,
+      "sha256": "74a2ecf78827d86675249bb174fdc1969438cd775f7bdfcc0da7eae924a7684a"
     }
   ],
   "initialSchemaStates": {

@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: russellb
 ---
 
@@ -67,9 +67,9 @@ selects the endpoint, tenant, CA, and mounted credential file. On OpenShift the
 file holds the OCC service account token for the Tempo tenant. The API
 builds a Tempo adapter only when query configuration is present. It validates
 local settings at startup and contacts the backend on a trace request. The
-Helm chart grants the API egress to the selected endpoint when configured.
-The endpoint and credentials stay server-side. Operators install the add-ons and manage
-trace retention and storage.
+API uses its existing control-plane egress. Configure Tempo ingress to allow the
+OCC API to reach the query gateway. The endpoint and credentials stay server-side.
+Operators install the add-ons and manage trace retention and storage.
 
 ### Architecture
 
@@ -141,7 +141,7 @@ withdrawn. Agent turns continue during Collector or Tempo outages.
 ### APIs
 
 Add two authenticated reads under the Agent deployment route. The list accepts
-a time window and page parameters. The detail takes a trace ID and returns
+a time window and optional end time and returns a bounded batch. The detail takes a trace ID and returns
 timeline data. Add trace-view availability to the Console's Agent permission
 response. Use the existing response envelopes and distinguish a disabled
 integration, an empty result, and an unavailable backend.
@@ -194,8 +194,9 @@ to investigate the same tenant under OpenShift permissions.
 
 ## Delivery and verification
 
-Submit the IAM contract for human review before implementation. The delivery
-plan will cover the query adapter and OCC read operations, the version-scoped
-Console tab, and operator setup and qualification on OpenShift. [PR #8902](https://github.com/openclaw/openclaw-enterprise/pull/8902)
-verified Gateway export through the demo Collector and Tempo. The Console
-reads and Red Hat Operator integration remain to be verified.
+The [RFC review](https://github.com/openclaw/openclaw-enterprise/pull/8993)
+covers the IAM contract. The [implementation plan](../plans/20261221-agent-traces-in-console.md)
+covers the query adapter, Console tab, and OpenShift qualification. [PR #8902](https://github.com/openclaw/openclaw-enterprise/pull/8902)
+verified Gateway export through the demo Collector and Tempo. The
+implementation plan records Console and Tempo checks and the remaining
+Red Hat Operator qualification.

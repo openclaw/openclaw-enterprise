@@ -1,3 +1,4 @@
+import { createTempoTraceReader } from "../backends/agent-traces/tempo.ts";
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
 import { validateAuthSecret } from "../auth/configuration.ts";
 import {
@@ -377,7 +378,9 @@ export async function composeProduction(
     }
 
     phaseCompleted("controller");
+    const agentTraceReader = createTempoTraceReader(installation.observability?.traceView);
     const app = createFastifyApp({
+      ...(agentTraceReader === undefined ? {} : { agentTraceReader }),
       ...(config.consoleTheme === undefined ? {} : { consoleTheme: config.consoleTheme }),
       ...(config.metrics === undefined ? {} : { metrics: config.metrics }),
       controller,

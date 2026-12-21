@@ -8630,3 +8630,70 @@ html:has(#create-agent-form) {
     grid-row: 3;
   }
 }
+
+.agent-trace-controls {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-block: 0.75rem;
+}
+
+.agent-trace-results,
+.agent-trace-waterfall {
+  list-style: none;
+  padding: 0;
+}
+
+.agent-trace-results li + li {
+  margin-block-start: 0.35rem;
+}
+
+.agent-trace-results button {
+  max-inline-size: 100%;
+  white-space: normal;
+  text-align: start;
+}
+
+.agent-trace-results button[aria-pressed="true"] {
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.agent-trace-waterfall li {
+  display: grid;
+  grid-template-columns: minmax(5rem, 1fr) minmax(2rem, 3fr) minmax(5rem, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 2.5rem;
+}
+
+.agent-trace-label small,
+.agent-trace-time small {
+  display: block;
+}
+
+.agent-trace-time {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-trace-track {
+  position: relative;
+  block-size: 0.9rem;
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+
+.agent-trace-bar {
+  position: absolute;
+  inset-inline-start: var(--trace-offset);
+  inline-size: var(--trace-width);
+  min-inline-size: 1px;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--color-link);
+}
+
+.agent-trace-bar[data-outcome="failed"] {
+  background: var(--color-danger, currentColor);
+}

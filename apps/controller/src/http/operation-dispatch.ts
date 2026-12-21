@@ -347,6 +347,7 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
         agentId,
         callerDecision,
         callerMay,
+        traceViewEnabled: runtimeHandlers.traceViewEnabled,
       });
       reply.send({ data, meta: { requestId: request.id } });
       return;

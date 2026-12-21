@@ -39,6 +39,8 @@ const rateLimitCodes: Record<string, string | undefined> = {
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntime: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntimeLogs: "RUNTIME_LOGS_RATE_LIMITED",
+  listAgentDeploymentTraces: "RATE_LIMITED",
+  getAgentDeploymentTrace: "RATE_LIMITED",
   getAgentHarnessStatus: "RUNTIME_LOGS_RATE_LIMITED",
   resolveAgentNativeAdminReturn: "NATIVE_ADMIN_RETURN_RATE_LIMITED",
   discoverAgentModels: "MODEL_DISCOVERY_RATE_LIMITED",

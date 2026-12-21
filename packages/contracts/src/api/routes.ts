@@ -170,6 +170,10 @@ import {
   AgentDeploymentDiagnosticsResponse,
   AgentRuntimeResponse,
   AgentRuntimeLogsResponse,
+  AgentTraceListQuery,
+  AgentTraceListResponse,
+  AgentTraceParams,
+  AgentTraceResponse,
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
   AgentRuntimeCredentialResponse,
@@ -236,6 +240,12 @@ const runtimeReadErrors = {
   429: ErrorResponseRef,
   501: ErrorResponseRef,
   504: ErrorResponseRef,
+} as const;
+
+const traceReadErrors = {
+  ...readErrors,
+  429: ErrorResponseRef,
+  501: ErrorResponseRef,
 } as const;
 
 const nativeChatError = Type.Object({ error: Type.Unknown() }, { additionalProperties: true });
@@ -3060,6 +3070,39 @@ export const occApiRoutes = [
         },
         ...runtimeReadErrors,
       },
+    },
+  },
+
+  {
+    operationId: "listAgentDeploymentTraces",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/deployments/:deploymentId/traces",
+    action: "openclaw.agents.traces.list",
+    iamAction: "read_traces",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "List recent sampled turn traces for an Agent revision",
+    tags: ["Agent deployments"],
+    schema: {
+      querystring: AgentTraceListQuery,
+      params: DeploymentParams,
+      response: { 200: AgentTraceListResponse, ...traceReadErrors },
+    },
+  },
+  {
+    operationId: "getAgentDeploymentTrace",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/deployments/:deploymentId/traces/:traceId",
+    action: "openclaw.agents.traces.read",
+    iamAction: "read_traces",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read the span timeline of a sampled turn for an Agent revision",
+    tags: ["Agent deployments"],
+    schema: {
+      querystring: EmptyQuery,
+      params: AgentTraceParams,
+      response: { 200: AgentTraceResponse, ...traceReadErrors },
     },
   },
 ] as const;

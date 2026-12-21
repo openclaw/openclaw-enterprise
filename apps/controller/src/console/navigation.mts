@@ -131,6 +131,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     "policy",
     "deployment",
     "logs",
+    "traces",
     "access",
   ]);
 

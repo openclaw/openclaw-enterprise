@@ -1,3 +1,4 @@
+import { createTempoTraceReader, type TempoTraceSettings } from "../backends/agent-traces/tempo.ts";
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
 import { closeDriverResources } from "./close-resources.ts";
 import {
@@ -84,6 +85,7 @@ export interface PostgresDevelopmentConfig {
   readonly logger?: OccLogger;
   readonly logging?: LoggingConfiguration;
   readonly observabilityUrl?: string;
+  readonly observabilityTraceView?: TempoTraceSettings;
   readonly trustedDevelopmentBridgeCidr?: string;
   readonly trustedDevelopmentForwarderCidr?: string;
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
@@ -343,7 +345,11 @@ export async function composePostgresDevelopment(
     }
 
     const observabilityUrl = config.observabilityUrl ?? drivers?.installation.observability?.url;
+    const agentTraceReader = createTempoTraceReader(
+      config.observabilityTraceView ?? drivers?.installation.observability?.traceView,
+    );
     const app = createFastifyApp({
+      ...(agentTraceReader === undefined ? {} : { agentTraceReader }),
       ...(config.consoleTheme === undefined ? {} : { consoleTheme: config.consoleTheme }),
       ...(config.metrics === undefined ? {} : { metrics: config.metrics }),
       controller,

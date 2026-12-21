@@ -82,3 +82,45 @@ Set `observability.tracing.enabled: false`, apply the Installation change, and
 deploy new revisions to remove tracing. Disable receiver ingress and its OTLP
 listener to stop accepting spans before redeploying. The backend can retain
 previous traces according to its own retention settings.
+
+## View traces in the OCE Console
+
+With an Installation administrator account, configure a private Tempo query
+endpoint that exposes TraceQL search and the v2 trace API. Use a Tempo tenant
+that receives this Installation's attributed spans. Grant the OCC API's
+identity read access to that tenant. Give the Collector a separate write
+identity. Red Hat documents both grants in
+[Set up tenant access control](https://docs.redhat.com/en/documentation/red_hat_openshift_distributed_tracing_platform/3.11/install-distr_tracing_tempo_configuring_permissions_tenants).
+
+On OpenShift, use the Tempo Gateway tenant query prefix, ending in
+`/api/traces/v1/<tenant>/tempo`. In Helm, set `tracing.queryCaConfigMap` to
+the release Namespace ConfigMap with the gateway's service CA under `ca.crt`.
+The following Installation settings use the existing API Pod service account
+token as the read credential.
+
+```yaml
+observability:
+  traceView:
+    endpoint: https://tempo-example-gateway.telemetry.svc:8080/api/traces/v1/oce/tempo
+    tenant: oce
+    tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    caFile: /etc/openclaw/trace-query/ca.crt
+```
+
+Set `tracing.queryTokenSecret` if the query identity uses an operator-managed
+bearer token. Put it in the Secret's `token` key and set `tokenFile` to
+`/etc/openclaw/trace-query/token`. With a public CA, omit `caFile` and the
+ConfigMap setting. Apply the Installation change to restart the API. Query
+configuration applies to existing revisions and their retained traces.
+
+Grant Agent `read` and `read_traces`, and AgentRevision `read` for the versions
+the user can inspect. To investigate a turn, open a deployed version, choose
+**Traces**, then select a turn. The list shows up to ten sampled traces from
+the selected time range. The timeline shows span phases and timing. On a shared
+Agent this includes captured turns from other users. An empty window can mean
+no sampled turns reached Tempo or the tenant's retention expired.
+
+Omit `traceView` to disable Console querying. If the query service fails, the
+tab reports an unavailable backend and Agent execution continues. The API
+loads optional query credentials when a user reads traces. Check Tempo's
+gateway certificate, tenant read grant and the Collector's export before retrying.

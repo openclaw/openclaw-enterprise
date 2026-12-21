@@ -32,3 +32,15 @@ or go Back inside the preview instead, so the Console keeps the state you are ch
    reads. Scroll up again, focus the log and press **End** to resume. At 320 px, check
    that the full hint is readable. Repeat with a signed-in Console to verify actual
    reads. Storybook responses are simulated.
+
+## Agent turn traces
+
+Open **Pages / Agent detail / Traces**. Select **Traces** on the deployed
+version, wait for the recent turns, and open the completed turn. Compare the
+Model bar with the Harness bar. Select the failed turn and check that a
+permission refusal clears both the turn list and timeline. Reset the story,
+then change the range after the first list to see the empty result.
+
+Open **Traces Unavailable** and select **Refresh traces**. The outage message
+changes to the empty result. In **Traces Operate Only**, the direct link
+opens Agent detail without the trace tab. These fixtures show Console behavior.

@@ -109,6 +109,7 @@ import { renderChannels } from "../channels.mjs";
 import { carryDocument, sameValue } from "../carry.mjs";
 import { renderWorkspaceFiles } from "./workspace.mjs";
 import { renderAgentLogs } from "./logs.mjs";
+import { renderAgentTraces } from "./traces.mjs";
 import { renderAgentAutomations } from "./automations.mjs";
 import { createNetworkProxyFields } from "./network-proxy.mjs";
 import {
@@ -277,9 +278,12 @@ function isEditorModelDelivery(value: unknown): value is NonNullable<Permissions
 export function isAgentPermissionSummary(answer: unknown): answer is Permissions {
   const fields = responseFields(answer);
   const keys = Object.keys(unconfirmedPermissions);
-  const { configurationSecretsOperateDeniedBindings: denied, modelDelivery } = fields;
+  const { configurationSecretsOperateDeniedBindings: denied, modelDelivery, readTraces } = fields;
   return (
-    Object.keys(fields).every((key) => keys.includes(key) || key === "modelDelivery") &&
+    Object.keys(fields).every(
+      (key) => keys.includes(key) || key === "modelDelivery" || key === "readTraces",
+    ) &&
+    (readTraces === undefined || readTraces === true) &&
     (modelDelivery === undefined || isEditorModelDelivery(modelDelivery)) &&
     Array.isArray(denied) &&
     denied.length <= 64 &&
@@ -890,7 +894,7 @@ export async function renderAgentDetail(
   // The newest permission read. Logs compares a remembered status denial with it, so an
   // operate grant read since the page was built applies (finding 1579).
   let latestPermissionsRead = callerPermissionsRead;
-  if (confirmPermissions) {
+  if (confirmPermissions || url.searchParams.get("tab") === "traces") {
     await callerPermissionsRead;
     if (!context.isCurrent()) {
       return null;
@@ -1075,29 +1079,38 @@ export async function renderAgentDetail(
   );
   tabLabels.push(["deployment", "Deployment"]);
   if (selected !== "draft") {
-    tabLabels.push(["logs", "Logs"]);
+    tabLabels.push(["logs", "Logs"], ["traces", "Traces"]);
   }
   if (sharingTab) {
     tabLabels.push(["access", "Access"]);
   }
   const tabsForSelection = new Set(tabLabels.map(([id]) => id));
-  let selectedTab = tab && tabsForSelection.has(tab) ? tab : "configuration";
+  const canViewTraces = () => callerPermissions?.readTraces === true;
+  let selectedTab =
+    tab && tabsForSelection.has(tab) && (tab !== "traces" || canViewTraces())
+      ? tab
+      : "configuration";
   let selectedSnapshotDenied = false;
   // A link to a tab this version or this reader does not have shows Configuration and says why,
   // naming the tab (finding 2552).
   // An empty `tab=` is no tab: it shows Configuration without a note.
   function unavailableTabNotice(requested: string | null) {
-    if (!requested || tabsForSelection.has(requested)) {
+    if (
+      !requested ||
+      (tabsForSelection.has(requested) && (requested !== "traces" || canViewTraces()))
+    ) {
       return "";
     }
     const reason =
-      requested === "access"
-        ? ACCESS_TAB_NEEDS_ADMINISTRATION
-        : requested === "repositories" || requested === "credentials"
-          ? `The ${requested === "credentials" ? "Credentials" : "Repositories"} tab is on the version draft only.`
-          : requested === "logs"
-            ? "The Logs tab is on deployed versions only."
-            : `This Agent has no “${requested.slice(0, 40)}” tab.`;
+      requested === "traces"
+        ? "The Traces tab is available on deployed versions when trace viewing and your access are enabled."
+        : requested === "access"
+          ? ACCESS_TAB_NEEDS_ADMINISTRATION
+          : requested === "repositories" || requested === "credentials"
+            ? `The ${requested === "credentials" ? "Credentials" : "Repositories"} tab is on the version draft only.`
+            : requested === "logs"
+              ? "The Logs tab is on deployed versions only."
+              : `This Agent has no “${requested.slice(0, 40)}” tab.`;
     return `${reason} Showing Configuration.`;
   }
   const tabNotice = statusBlock("info", null, null, [], {
@@ -1965,6 +1978,7 @@ export async function renderAgentDetail(
         tabindex: id === selectedTab ? "0" : "-1",
       },
     );
+    setHidden(control, id === "traces" && !canViewTraces());
     tabControls.set(id, control);
     tabs.append(control);
   }
@@ -2787,6 +2801,9 @@ export async function renderAgentDetail(
       setHidden(headerNewVersion, !draftAvailable());
     }
     const hiddenTabs = new Set<string>();
+    if (!canViewTraces()) {
+      hiddenTabs.add("traces");
+    }
     if (limited) {
       if (unavailable) {
         for (const id of ["configuration", "plugins", "channels", "repositories", "credentials"]) {
@@ -6242,6 +6259,17 @@ export async function renderAgentDetail(
           ...(sandboxLogSource ? { sandboxLogSource } : {}),
         }),
       );
+      state.loading = false;
+      content.style.minHeight = "";
+      return;
+    }
+    if (tab === "traces") {
+      state.reusable = false;
+      if (canViewTraces()) {
+        content.append(
+          renderAgentTraces(tabContext, path + "/deployments/" + selected + "/traces"),
+        );
+      }
       state.loading = false;
       content.style.minHeight = "";
       return;

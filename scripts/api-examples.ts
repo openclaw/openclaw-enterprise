@@ -435,7 +435,18 @@ const linkedTurn = {
   },
 };
 
+const traceId = "11223344556677889900aabbccddeeff";
+const traceSummary = {
+  id: traceId,
+  startedAt: 1797852600000,
+  durationMs: 2450,
+  outcome: "completed",
+};
+
 export const parameterExamples = {
+  hours: "6",
+  before: "1797852600000",
+  traceId,
   ids: role.id,
   resourceKind: binding.resourceKind,
   resourceId: binding.resourceId,
@@ -1072,6 +1083,19 @@ export const responseExamples = {
         unavailableCode: "NO_POD",
         pods: [],
         retention: "Pod lifetime",
+      },
+    ],
+  },
+  listAgentDeploymentTraces: { traces: [traceSummary] },
+  getAgentDeploymentTrace: {
+    ...traceSummary,
+    spans: [
+      {
+        id: "1122334455667788",
+        phase: "turn",
+        offsetMs: 0,
+        durationMs: 2450,
+        outcome: "completed",
       },
     ],
   },

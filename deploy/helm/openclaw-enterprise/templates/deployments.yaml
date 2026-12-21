@@ -4,6 +4,8 @@
 {{- $provider := (default dict .Values.googleWorkloadIdentity).provider }}
 {{- range $component := list "api" "worker" }}
 {{- $google := and (eq $component "api") $provider }}
+{{- $traceQueryCa := and (eq $component "api") $.Values.tracing.queryCaConfigMap }}
+{{- $traceQueryToken := and (eq $component "api") $.Values.tracing.queryTokenSecret }}
 {{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
 {{- $mountOperator := and $.Values.backend.openshell.operatorSecretName (not $omitOperator) }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
@@ -76,6 +78,27 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- if or $traceQueryCa $traceQueryToken }}
+        - name: trace-query
+          projected:
+            sources:
+              {{- if $traceQueryCa }}
+              - configMap:
+                  name: {{ $traceQueryCa | quote }}
+                  optional: true
+                  items:
+                    - {key: ca.crt, path: ca.crt}
+              {{- end }}
+              {{- if $traceQueryToken }}
+              - secret:
+                  name: {{ $traceQueryToken | quote }}
+                  optional: true
+                  items:
+                    - key: token
+                      path: token
+                      mode: 288
+              {{- end }}
+        {{- end }}
         {{- with $.Values.tracing.caConfigMap }}
         - name: trace-ca
           configMap:
@@ -604,6 +627,11 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if or $traceQueryCa $traceQueryToken }}
+            - name: trace-query
+              mountPath: /etc/openclaw/trace-query
+              readOnly: true
+            {{- end }}
             {{- if $.Values.tracing.caConfigMap }}
             - name: trace-ca
               mountPath: /etc/openclaw/trace-ca

@@ -296,6 +296,18 @@ export class AgentRuntimeObservations {
     );
   }
 
+  async authorizeAgentTraceRead(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    deploymentId: string,
+  ): Promise<Readonly<AgentRevision>> {
+    const agent = { kind: "agent" as const, id: agentId, namespaceId };
+    await this.dependencies.authority.authorize(principalId, "read", agent);
+    await this.dependencies.authority.authorize(principalId, "read_traces", agent);
+    return this.dependencies.getRevision(principalId, namespaceId, agentId, deploymentId);
+  }
+
   /**
    * Tier 2: one bounded, redacted page of container output (Agent `read_logs` or
    * `administer`, plus `read`). `admitView` writes the view audit event before the first

@@ -32,6 +32,9 @@ export const SelectImportedRelease = story("pluginImportAgent");
 
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
+export const Traces = story("agentTraces");
+export const TracesUnavailable = story("agentTracesUnavailable");
+export const TracesOperateOnly = story("agentTracesOperateOnly");
 export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const Automations = story("agentAutomations");
 export const AutomationsEmpty = story("agentAutomationsEmpty");
