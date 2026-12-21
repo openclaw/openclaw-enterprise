@@ -959,6 +959,7 @@ export function createControllerComposition(
   const deploymentChannels = createDeploymentChannelChecks({
     credentialPolicy: options,
     sandboxDriver: sandboxPolicyOperations.sandboxDriver,
+    hasRegistryRepositorySource: repositoryPolicy.hasRegistryRepositorySource,
     transactions,
     authority,
     drivers,

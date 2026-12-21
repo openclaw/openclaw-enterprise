@@ -18,6 +18,7 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { composeProduction } from "../helpers/password-hasher.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import {
   narrowOpenShellRepositoryRoutes,
@@ -2361,6 +2362,10 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       tokenController.registerDriver(selected.computeDriver);
       tokenController.selectDriver("compute", selected.computeDriver.id);
       installSelectedSandboxDrivers(tokenController, selected);
+      // An installed Channel Driver triggers credential preflight even when this Agent has no channels.
+      tokenController.installChannelDrivers([
+        { provider: "slack", driver: new SlackChannelDriver() },
+      ]);
       const tokenApp = createApp(tokenController);
       const config = await inject(
         "POST",

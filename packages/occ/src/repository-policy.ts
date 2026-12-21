@@ -994,6 +994,18 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     );
   }
 
+  function hasRegistryRepositorySource(agent: Pick<Agent, "namespaceId" | "repositoryAccess">) {
+    const access = agent.repositoryAccess;
+    if (
+      access?.githubAppClientId ||
+      !access?.repositories.some(({ access: level }) => level !== undefined)
+    ) {
+      return false;
+    }
+    const prepared = prepareRepositorySource(agent);
+    return prepared !== undefined && "sourceId" in prepared;
+  }
+
   function prepareResolvedRepositorySource(
     namespaceId: string,
     access: RepositoryAccess,
@@ -1465,6 +1477,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
 
   return {
     prepareRepositorySource,
+    hasRegistryRepositorySource,
     validateRepositoryDraftSelection,
     namespaceRepositoryNetworkPolicyCeiling,
     bindInstallation,
