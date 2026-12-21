@@ -1,3 +1,4 @@
+import { OpenShellCredentialProxyDriver } from "./drivers/credential-proxy/openshell/driver.ts";
 import { runtimeAuditReference } from "@openclaw-enterprise/audit";
 import {
   admitGitHubRepositoryCredentials,
@@ -354,7 +355,14 @@ function isScopedDeployment(claim: ClaimedWork, revision: Readonly<AgentRevision
 
 function approvedRepositoryMetadata(revision: Readonly<AgentRevision>) {
   const policy = revision.sandboxPolicy?.repositoryNetworkPolicy;
-  return policy && isNativeStagedRepositoryRevision(revision)
+  const binding = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "repository",
+  );
+  return policy &&
+    binding &&
+    isNativeStagedRepositoryRevision(revision) &&
+    revisionCredentialSourceSnapshot(revision, binding.sourceRef.id)?.sourceType ===
+      "github-app-installation"
     ? publicRepositoryMetadataRequests(policy.grants)
     : [];
 }
@@ -1587,6 +1595,7 @@ export class ControllerWorker {
   private readonly maintenanceIntervalMs: number | undefined;
   private readonly harnessExposureSweep: HarnessExposureSweep;
   private claimedLastPass = false;
+  private nextRepositoryTokenCleanup = 0;
   private claimedPassesSinceSweep = 0;
   private readonly nativeRepositorySender: NativeRepositorySender | undefined;
   private readonly repositoryPolicy: RepositoryPolicyDriver | undefined;
@@ -1954,6 +1963,12 @@ export class ControllerWorker {
       this.state,
       {
         role: "worker",
+        repositoryTokenConfirmed: (ref, version) =>
+          this.emit({
+            event: "worker.openshell-git-delivery-confirmed",
+            ...ref,
+            sourceVersion: version,
+          }),
         ...(this.githubAppIssuerOptions && { githubAppIssuerOptions: this.githubAppIssuerOptions }),
       },
     );
@@ -2028,6 +2043,42 @@ export class ControllerWorker {
     this.emit({ event: "worker.stopped" });
   }
 
+  private async sweepRepositoryTokenCopies(): Promise<void> {
+    const proxy = this.credentialDeploymentProxy;
+    if (
+      !(proxy instanceof OpenShellCredentialProxyDriver) ||
+      proxy.nativeSourceOwner ||
+      Date.now() < this.nextRepositoryTokenCleanup
+    ) {
+      return;
+    }
+    this.nextRepositoryTokenCleanup = Date.now() + 60_000;
+    const copies = await this.state.read(({ credentialSources }) =>
+      credentialSources.listInactiveRepositoryTokenCopies(4),
+    );
+    for (const ref of copies) {
+      try {
+        const namespace = await this.state.read(({ namespaces }) =>
+          namespaces.findNamespace(ref.namespaceId),
+        );
+        const placement = namespace && (await this.compute.resolveSandboxNamespace?.(namespace));
+        if (placement?.id === ref.namespaceId) {
+          await proxy.retireInactiveRepositoryToken(
+            placement,
+            ref,
+            AbortSignal.any([this.abort.signal, AbortSignal.timeout(5_000)]),
+          );
+          continue;
+        }
+      } catch {
+        this.emit({ event: "worker.repository-token-retirement-pending", ...ref });
+      }
+      await this.state.transact(({ credentialSources }) =>
+        credentialSources.deferRepositoryTokenRetirement(ref),
+      );
+    }
+  }
+
   private async run(): Promise<void> {
     while (!this.stopping) {
       // Every pass starts here, including back-to-back claims that skip the idle delay.
@@ -2057,6 +2108,7 @@ export class ControllerWorker {
           this.claimedPassesSinceSweep = 0;
           await this.harnessExposureSweep.step();
           await this.sweepConnectionRevocation();
+          await this.sweepRepositoryTokenCopies();
           if (Date.now() >= this.nextClientCleanup) {
             this.nextClientCleanup = Date.now() + 30_000;
             const warnings = await this.provisioningController?.cleanupCredentialClients();
@@ -6724,6 +6776,57 @@ export class ControllerWorker {
     );
   }
 
+  private async renewRepositoryTokenLoan(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+  ): Promise<void> {
+    const binding = revision.credentialDeployment?.bindings.find(
+      (item) =>
+        item.consumer.kind === "repository" &&
+        revisionCredentialSourceSnapshot(revision, item.sourceRef.id)?.sourceType === "static",
+    );
+    if (!binding) {
+      return;
+    }
+    await this.withClaimHeartbeat(claim, async (signal) => {
+      const deployment = await this.authorizedCredentialDeployment(claim, revision, signal);
+      if (!deployment.sources.has(binding.sourceRef.id)) {
+        return;
+      }
+      const proxy = this.credentialDeploymentProxy;
+      const owner = deployment.owner;
+      const namespace = await this.compute.resolveSandboxNamespace?.(deployment.namespace);
+      if (
+        !(proxy instanceof OpenShellCredentialProxyDriver) ||
+        !(owner instanceof OCCTokenServiceDriver) ||
+        namespace?.id !== revision.namespaceId
+      ) {
+        throw new DependencyUnavailableError(
+          "The repository token Sandbox placement is unavailable.",
+        );
+      }
+      const sourceIds = new Set(deployment.sources.keys());
+      const dispatch = <T>(send: () => Promise<T>) =>
+        this.withStagedHandoffFence(claim, revision, true, sourceIds, () => send(), signal);
+      await proxy.renewRepositoryToken(
+        { namespace, revision, signal, dispatchStagedWrite: dispatch },
+        binding,
+        deployment.bindings,
+        async () => {
+          const checkedAt = await dispatch(async () => Date.now());
+          return owner.resolveRepositoryToken(
+            {
+              sourceRef: binding.sourceRef,
+              tokenServiceInstanceId: deployment.instanceId,
+            },
+            checkedAt,
+            signal,
+          );
+        },
+      );
+    });
+  }
+
   private async repairActiveRevision(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -6734,6 +6837,9 @@ export class ControllerWorker {
     let retiredPredecessors: readonly Readonly<AgentRevision>[];
     try {
       const compute = this.compute;
+      if (maintenance) {
+        await this.renewRepositoryTokenLoan(claim, revision);
+      }
       // Publishing the active pointer precedes activation. Reobserve even when
       // periodic maintenance is disabled so recovery verifies current readiness.
       const existingHarnessOnly =
@@ -7999,8 +8105,9 @@ export class ControllerWorker {
         !repository ||
         !grants ||
         !source ||
-        source.type !== "github-app-installation" ||
+        (source.type !== "static" && source.type !== "github-app-installation") ||
         !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver) ||
+        (source.type === "static" && !(owner instanceof OCCTokenServiceDriver)) ||
         !repositoryAccessAuthorizesStagedRevision(
           agent.repositoryAccess,
           revision,
@@ -8050,7 +8157,7 @@ export class ControllerWorker {
           }
         }
       };
-      if (load && discovering) {
+      if (source.type === "github-app-installation" && load && discovering) {
         // Discovery commits confirmed losses independently. A retry or a later
         // reapproval cannot erase the withdrawal recorded for this revision.
         const membership = await this.provisioningController.verifyGitHubMembership(
@@ -8070,24 +8177,27 @@ export class ControllerWorker {
         }
       }
       const live =
-        load &&
-        (await this.state.read(async (view) => {
-          const selected = await load(
-            view,
-            revision.namespaceId,
-            source.credentialClientId,
-            source.scope.installationId,
-          );
-          await checkAssignment(view);
-          if (!selected) {
-            throw new RepositoryCredentialAuthorityError("REPOSITORY_BINDING_UNAVAILABLE");
-          }
-          return selected;
-        }));
+        source.type === "github-app-installation" && load
+          ? await this.state.read(async (view) => {
+              const selected = await load(
+                view,
+                revision.namespaceId,
+                source.credentialClientId,
+                source.scope.installationId,
+              );
+              await checkAssignment(view);
+              if (!selected) {
+                throw new RepositoryCredentialAuthorityError("REPOSITORY_BINDING_UNAVAILABLE");
+              }
+              return selected;
+            })
+          : undefined;
       if (live) {
         this.repositoryCredentials.validate(revision, live.policy);
       }
-      await owner.assertCurrentGitHubAppSourceScope(source);
+      if (source.type === "github-app-installation") {
+        await owner.assertCurrentGitHubAppSourceScope(source);
+      }
       const repositoryInput = {
         namespaceId: revision.namespaceId,
         source,
@@ -8163,12 +8273,12 @@ export class ControllerWorker {
       if (!source || source.tokenServiceInstanceId !== current.instanceId) {
         throw new DependencyUnavailableError("The authorized staged source is unavailable.");
       }
-      await this.withStagedHandoffFence(
+      const authorityCheckedAt = await this.withStagedHandoffFence(
         claim,
         revision,
         false,
         preparedSourceIds,
-        async () => {},
+        async () => Date.now(),
         signal,
       );
       requireOpen();
@@ -8178,13 +8288,18 @@ export class ControllerWorker {
       }
       let value = resolved.get(sourceRef.id);
       if (!value) {
-        value = current.owner.resolveCredential(
-          {
-            sourceRef,
-            tokenServiceInstanceId: current.instanceId,
-          },
-          signal,
-        );
+        const owner = current.owner;
+        const instance = { sourceRef, tokenServiceInstanceId: current.instanceId };
+        const repositoryToken =
+          source.type === "static" &&
+          current.bindings.some(
+            ({ sourceRef: selectedSource, consumer }) =>
+              selectedSource.id === source.id && consumer.kind === "repository",
+          );
+        value =
+          repositoryToken && owner instanceof OCCTokenServiceDriver
+            ? owner.resolveRepositoryToken(instance, authorityCheckedAt, signal)
+            : owner.resolveCredential(instance, signal);
         resolved.set(sourceRef.id, value);
       }
       const credential = await value;

@@ -3,6 +3,9 @@ import {
   ANY_EXECUTABLE,
   injectionRequestMatch,
   isCanonicalRepositoryGrantList,
+  isRepositoryTokenSource,
+  readSourceRepositoryCeiling,
+  SOURCE_REPOSITORIES_CONFIG_KEY,
   sandboxDeploymentNetworkRequests,
   sandboxNetworkGrantsWithinCeiling,
   type AdmittedRepositoryBinding,
@@ -35,6 +38,7 @@ import {
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
+  requireGitHubApp,
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
   GITHUB_CLI,
@@ -88,6 +92,19 @@ export function resolveGitHubRepositorySourceBinding(
   registry: GitHubRepositoryRegistry | undefined,
   { namespaceId, binding, source }: Parameters<ResolveStagedRepositoryBinding>[0],
 ): string | undefined {
+  if (source.type === "static") {
+    if (!registry || !isRepositoryTokenSource(source)) {
+      return undefined;
+    }
+    try {
+      const selected = resolveSelectedRepositoryScope(registry, namespaceId, [binding]);
+      return selected.credentialSource === source.id
+        ? selected.repositories[0]?.repository
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   return resolveGitHubAdmittedRepository(registry, namespaceId, binding, source);
 }
 
@@ -112,12 +129,64 @@ function applyInstallationCeiling(
   });
 }
 
+type StagedRepositorySourceInput = Parameters<
+  NonNullable<ControllerOptions["stagedRepositoryCeiling"]>
+>[0];
+
+function repositoryTokenCeiling(
+  registry: GitHubRepositoryRegistry,
+  { namespaceId, source, bindings, ceiling }: StagedRepositorySourceInput,
+): RepositoryNetworkPolicyCeiling {
+  if (
+    source.type !== "static" ||
+    source.namespaceId !== namespaceId ||
+    source.state !== "ready" ||
+    !isRepositoryTokenSource(source)
+  ) {
+    return [];
+  }
+  const selected = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
+  const configured = source.config[SOURCE_REPOSITORIES_CONFIG_KEY];
+  const contents = selected.permissions.contents;
+  if (
+    selected.credentialSource !== source.id ||
+    selected.nativeGit !== "v1" ||
+    !configured ||
+    (contents !== "read" && contents !== "write")
+  ) {
+    return [];
+  }
+  const available = readSourceRepositoryCeiling(configured);
+  return selected.repositories.flatMap(({ repository }) => {
+    const sourceGrant = available.find((entry) => entry.repository === repository);
+    const limit = repositoryNetworkLimitForSelection(ceiling, repository, false);
+    if (!sourceGrant || !limit) {
+      return [];
+    }
+    return [
+      {
+        repository,
+        access:
+          sourceGrant.access === "write" && limit.access === "write" && contents === "write"
+            ? ("write" as const)
+            : ("read" as const),
+      },
+    ];
+  });
+}
+
 export function githubRepositorySourceCeiling(
   registry: GitHubRepositoryRegistry,
-  input: GitHubRepositorySourceSelection,
+  input: StagedRepositorySourceInput,
 ): RepositoryNetworkPolicyCeiling {
   try {
-    return applyInstallationCeiling(selectedSourceRepositories(registry, input), input.ceiling);
+    const { source } = input;
+    return source.type === "static"
+      ? repositoryTokenCeiling(registry, input)
+      : applyInstallationCeiling(
+          selectedSourceRepositories(registry, { ...input, source }),
+          input.ceiling,
+        );
   } catch {
     return [];
   }
@@ -156,6 +225,35 @@ export function prepareGitHubRepositorySource(
     }
     // GitHub takes one permission map for the entire selection. The Sandbox
     // continues to enforce each repository's individual read and write rules.
+    const sourceId = selected.credentialSource;
+    if (sourceId !== undefined) {
+      return {
+        sourceId,
+        resolveGrants(source: StagedRepositorySourceInput["source"]) {
+          const allowed = repositoryTokenCeiling(registry, {
+            namespaceId,
+            source,
+            bindings,
+            ceiling,
+          });
+          const grants = requested
+            .map(({ repository, access }) => ({
+              repository: repository.repository,
+              access,
+            }))
+            .sort((a, b) => (a.repository < b.repository ? -1 : 1));
+          return grants.every((grant) =>
+            allowed.some(
+              (entry) =>
+                entry.repository === grant.repository &&
+                (entry.access === "write" || entry.access === grant.access),
+            ),
+          )
+            ? grants
+            : undefined;
+        },
+      };
+    }
     const write = requested.some(({ access }) => access === "write");
     const publish = requested.some(
       ({ repository, access }) =>
@@ -201,15 +299,17 @@ export function prepareGitHubRepositorySource(
     return {
       scope: qualifyGitHubAppSourceScopeWithCeiling(
         {
-          appId: registry.appId,
-          installationId: registry.githubInstallationId,
+          ...requireGitHubApp(registry),
           repositories: selected.repositories,
           permissions,
         },
         ceiling,
       ),
-      resolveGrants(source) {
-        if (!isDeepStrictEqual(source.scope.permissions, permissions)) {
+      resolveGrants(source: StagedRepositorySourceInput["source"]) {
+        if (
+          source.type !== "github-app-installation" ||
+          !isDeepStrictEqual(source.scope.permissions, permissions)
+        ) {
           return undefined;
         }
         const verified = selectedSourceRepositories(
@@ -394,7 +494,33 @@ export function admitGitHubRepositoryCredentials(
     ) {
       return undefined;
     }
-    const eligibility = resolveStagedRepositoryEligibility(registry, input);
+    const { source } = input;
+    if (source.type === "static") {
+      if (!registry || !(sandbox instanceof OpenShellSandboxDriver)) {
+        return undefined;
+      }
+      const allowed = repositoryTokenCeiling(registry, input);
+      if (
+        !input.grants.length ||
+        input.grants.length !== input.bindings.length ||
+        input.grants.some(
+          (grant) =>
+            grant.apiLimits !== undefined ||
+            !allowed.some(
+              (entry) =>
+                entry.repository === grant.repository &&
+                (entry.access === "write" || entry.access === grant.access),
+            ),
+        )
+      ) {
+        return undefined;
+      }
+      return {
+        credentialRequests: githubRepositoryGitRequests(input.grants).map(githubCredentialRule),
+        publicRepositoryMetadataRequests: [],
+      };
+    }
+    const eligibility = resolveStagedRepositoryEligibility(registry, { ...input, source });
     if (!eligibility) {
       return undefined;
     }
@@ -427,7 +553,7 @@ export function admitGitHubRepositoryCredentials(
         githubCheckStatusReadRequests("repos", repository, checkStatusScope(repository)),
       ),
       // GitHub's pagination links name the repository by numeric ID.
-      ...input.source.scope.repositories
+      ...source.scope.repositories
         .filter(({ repository }) =>
           input.grants.some((grant) => grant.repository === repository.toLowerCase()),
         )

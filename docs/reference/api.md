@@ -16208,7 +16208,7 @@ Register a managed static Source. If you supply connectionTemplateId, OCC valida
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat. |
+| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries. |
 | `connectionTemplateId` | `string` | No | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `secret` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
@@ -16448,7 +16448,7 @@ Update a Source through its recorded owner
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat. |
+| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries. |
 | `secret` | `string` | No | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
 
 Example request

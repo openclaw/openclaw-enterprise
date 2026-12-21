@@ -21,6 +21,7 @@ import {
   type ConnectionTemplateVersion,
   type CredentialSource,
   type CredentialSourceReference,
+  isRepositoryTokenSource,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
   type PluginReleaseMap,
@@ -269,6 +270,7 @@ export function createAgentCredentialAccess({
     bindings: readonly AgentCredentialSourceBinding[],
     harnessAuth: HarnessAuthBinding | null | undefined,
     lockedModelSource?: Readonly<CredentialSource>,
+    repositorySourceId?: string,
   ): Promise<{
     readonly sources: readonly CredentialSource[];
     readonly directBindings: readonly DirectTemplateCredentialBinding[];
@@ -278,10 +280,16 @@ export function createAgentCredentialAccess({
     for (const { sourceId } of bindings) {
       await authorizeSourceOperate(principalId, namespaceId, sourceId);
     }
-    return qualifyAttachedSources(state, namespaceId, bindings, harnessAuth, async (sourceId) =>
-      lockedModelSource?.id === sourceId
-        ? lockedModelSource
-        : state.credentialSources.lockCredentialSource(namespaceId, sourceId),
+    return qualifyAttachedSources(
+      state,
+      namespaceId,
+      bindings,
+      harnessAuth,
+      async (sourceId) =>
+        lockedModelSource?.id === sourceId
+          ? lockedModelSource
+          : state.credentialSources.lockCredentialSource(namespaceId, sourceId),
+      repositorySourceId,
     );
   }
 
@@ -303,6 +311,7 @@ export function createAgentCredentialAccess({
     bindings: readonly AgentCredentialSourceBinding[],
     harnessAuth: HarnessAuthBinding | null | undefined,
     find: (id: string) => Promise<Readonly<CredentialSource> | undefined>,
+    repositorySourceId?: string,
   ) {
     const sources: CredentialSource[] = [];
     const directBindings: DirectTemplateCredentialBinding[] = [];
@@ -315,6 +324,19 @@ export function createAgentCredentialAccess({
         );
       }
       requireTokenServiceOwner(source.tokenServiceInstanceId);
+      if (source.type === "static" && isRepositoryTokenSource(source)) {
+        if (
+          sourceId !== repositorySourceId ||
+          environment !== undefined ||
+          (harnessAuth?.method === "credential_source" && harnessAuth.sourceId === sourceId)
+        ) {
+          throw new AgentCredentialSourceBindingError(
+            "Select a repository token through Repository access.",
+          );
+        }
+        sources.push(source);
+        continue;
+      }
       if (source.type === "github-app-installation") {
         if (environment !== undefined) {
           throw new AgentCredentialSourceBindingError(
@@ -702,6 +724,7 @@ export function createAgentCredentialAccess({
     releases?: PluginReleaseMap,
     modelSource?: Readonly<CredentialSource>,
     modelTemplate?: ConnectionTemplateVersion,
+    repositorySourceId?: string,
   ) {
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
@@ -723,6 +746,7 @@ export function createAgentCredentialAccess({
             explicit,
             agent.harnessAuth,
             modelSource,
+            repositorySourceId,
           );
     const directTemplates = new Map(
       attached.directBindings.map(({ source, template }) => [source.id, template]),

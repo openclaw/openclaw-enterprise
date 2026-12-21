@@ -7,6 +7,9 @@ also authorize [pull request creation](#pull-request-creation) within Source
 coverage. Branch protection and the prepared broker are outside Credential
 Design 1.0.
 
+A [configured token Source](../../guides/repository-credentials/repository-token.md)
+supports Git fetch and push within its grants. Its Provider has Git routes only.
+
 ## Public Git reads
 
 [Public Git reads](public-git-reads.md) are independent of these access levels

@@ -32,6 +32,15 @@ const CREDENTIAL_SOURCE_COLUMNS = `cs.id, cs.namespace_id, cs.name, cs.type, cs.
 const CREDENTIAL_WITHDRAWAL_COLUMNS = `namespace_id, agent_id, revision_id, credential_source_id,
   state, requested_by, requested_at, completed_at, last_reason, last_attempt_at`;
 
+function repositoryTokenCopyFromRow(row: PostgresRow) {
+  return {
+    namespaceId: text(row, "namespace_id"),
+    credentialSourceId: text(row, "credential_source_id"),
+    agentId: text(row, "agent_id"),
+    revisionId: text(row, "revision_id"),
+  };
+}
+
 function credentialWithdrawalFromRow(row: PostgresRow): Readonly<StoredCredentialWithdrawal> {
   const state = text(row, "state");
   if (state !== "pending" && state !== "revoked") {
@@ -223,6 +232,124 @@ export function postgresCredentialSources(
   };
 
   const credentialSources: CredentialSourceRepository = {
+    async repositoryTokenCopyCanWrite(ref) {
+      return (
+        (
+          await client.query(
+            `SELECT 1 FROM occ.repository_source_copies
+          WHERE namespace_id = $1 AND credential_source_id = $2 AND agent_id = $3 AND revision_id = $4
+            AND retired_at IS NULL AND unknown_write_version IS NULL`,
+            [ref.namespaceId, ref.credentialSourceId, ref.agentId, ref.revisionId],
+          )
+        ).rowCount === 1
+      );
+    },
+    async listInactiveRepositoryTokenCopies(limit) {
+      return decodeQueryRows(
+        await client.query(
+          `SELECT c.namespace_id, c.credential_source_id, c.agent_id, c.revision_id
+           FROM occ.repository_source_copies c
+          WHERE c.retired_at IS NULL
+            AND (c.retirement_attempted_at IS NULL
+              OR c.retirement_attempted_at < clock_timestamp() - interval '5 minutes')
+            AND NOT EXISTS (
+              SELECT 1 FROM occ.agents a
+               WHERE a.namespace_id = c.namespace_id AND a.id = c.agent_id
+                 AND a.active_revision_id = c.revision_id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM occ.controller_work w
+               WHERE w.namespace_id = c.namespace_id AND w.agent_id = c.agent_id
+                 AND w.revision_id = c.revision_id AND w.state IN ('queued', 'claimed')
+            )
+          ORDER BY c.retirement_attempted_at NULLS FIRST, c.recorded_at, c.revision_id LIMIT $1`,
+          [limit],
+        ),
+      ).map(repositoryTokenCopyFromRow);
+    },
+    async findRepositoryTokenCopy(namespaceId, sourceId, onlyUnsettled) {
+      const [row] = decodeQueryRows(
+        await client.query(
+          `SELECT namespace_id, credential_source_id, agent_id, revision_id
+           FROM occ.repository_source_copies
+          WHERE namespace_id = $1 AND credential_source_id = $2 AND retired_at IS NULL
+            AND (NOT $3::boolean OR unknown_write_version IS NOT NULL)
+          ORDER BY recorded_at, revision_id LIMIT 1`,
+          [namespaceId, sourceId, onlyUnsettled],
+        ),
+      );
+      return row && repositoryTokenCopyFromRow(row);
+    },
+    async beginRepositoryTokenWrite(ref, version) {
+      return (
+        (
+          await client.query(
+            `UPDATE occ.repository_source_copies SET unknown_write_version = $5, unknown_write_at = clock_timestamp()
+          WHERE namespace_id = $1 AND credential_source_id = $2 AND agent_id = $3 AND revision_id = $4
+            AND retired_at IS NULL AND unknown_write_version IS NULL`,
+            [ref.namespaceId, ref.credentialSourceId, ref.agentId, ref.revisionId, version],
+          )
+        ).rowCount === 1
+      );
+    },
+    async settleRepositoryTokenWrite(ref, version, provider) {
+      return (
+        (
+          await client.query(
+            `UPDATE occ.repository_source_copies
+            SET unknown_write_version = NULL, unknown_write_at = NULL,
+                provider_name = coalesce($6, provider_name),
+                source_version = CASE WHEN $6 IS NULL THEN source_version ELSE $5 END,
+                installed_at = CASE WHEN $6 IS NULL THEN installed_at ELSE clock_timestamp() END
+          WHERE namespace_id = $1 AND credential_source_id = $2 AND agent_id = $3 AND revision_id = $4
+            AND retired_at IS NULL AND unknown_write_version = $5`,
+            [
+              ref.namespaceId,
+              ref.credentialSourceId,
+              ref.agentId,
+              ref.revisionId,
+              version,
+              provider ?? null,
+            ],
+          )
+        ).rowCount === 1
+      );
+    },
+    async confirmRepositoryTokenCopy(ref, version) {
+      return (
+        (
+          await client.query(
+            `UPDATE occ.repository_source_copies
+            SET confirmed_source_version = $5, confirmed_at = clock_timestamp()
+          WHERE namespace_id = $1 AND credential_source_id = $2 AND agent_id = $3 AND revision_id = $4
+            AND retired_at IS NULL AND unknown_write_version IS NULL AND source_version = $5
+            AND confirmed_source_version IS DISTINCT FROM $5`,
+            [ref.namespaceId, ref.credentialSourceId, ref.agentId, ref.revisionId, version],
+          )
+        ).rowCount === 1
+      );
+    },
+    async deferRepositoryTokenRetirement(ref) {
+      await client.query(
+        `UPDATE occ.repository_source_copies SET retirement_attempted_at = clock_timestamp()
+          WHERE namespace_id = $1 AND credential_source_id = $2 AND agent_id = $3 AND revision_id = $4
+            AND retired_at IS NULL`,
+        [ref.namespaceId, ref.credentialSourceId, ref.agentId, ref.revisionId],
+      );
+    },
+    async retireRepositoryTokenCopy(ref) {
+      return (
+        (
+          await client.query(
+            `UPDATE occ.repository_source_copies
+            SET retired_at = clock_timestamp(), unknown_write_version = NULL, unknown_write_at = NULL
+          WHERE namespace_id = $1 AND credential_source_id = $2 AND agent_id = $3 AND revision_id = $4
+            AND retired_at IS NULL`,
+            [ref.namespaceId, ref.credentialSourceId, ref.agentId, ref.revisionId],
+          )
+        ).rowCount === 1
+      );
+    },
     requestOAuthRevocation: async (namespaceId, sourceId, principalId) => {
       await client.query(
         "UPDATE occ.credential_sources SET oauth_revocation_requested_by=$3 WHERE namespace_id=$1 AND id=$2 AND oauth_revocation_requested_by IS NULL",

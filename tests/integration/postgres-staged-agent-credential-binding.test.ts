@@ -900,6 +900,58 @@ test(
     assert.equal(createdSource.statusCode, 201, createdSource.body);
     assert.deepEqual(sourceCountsBeforeCustody, [0]);
     observer.mock.restore();
+    await t.test(
+      "repository tokens rotate in OCC custody and ordinary delivery refuses their value",
+      async () => {
+        const secret = ["github", "pat", randomUUID()].join("_");
+        const replacement = ["github", "pat", randomUUID()].join("_");
+        material.push(secret, replacement);
+        const input = {
+          name: "Private repository token",
+          type: "static",
+          config: { provider_preset: "github", repositories: "demo/z:write,demo/a:read" },
+          secret,
+        };
+        const refused = remember(
+          await inject("POST", `${base}/credential-sources`, {
+            ...input,
+            secret: invalidMaterial,
+          }),
+        );
+        assert.equal(refused.statusCode, 400, refused.body);
+        assert.deepEqual(refused.json().error.details, [
+          { path: "/secret", code: "INVALID_VALUE" },
+        ]);
+
+        // Enrollment checks the format before custody, and treats the repository purpose as immutable.
+        const enrolled = remember(await inject("POST", `${base}/credential-sources`, input));
+        assert.equal(enrolled.statusCode, 201, enrolled.body);
+        const { id } = enrolled.json().data;
+        const ref = {
+          sourceRef: { kind: "credential_source" as const, namespaceId, id },
+          tokenServiceInstanceId: instanceId,
+        };
+        const path = `${base}/credential-sources/${id}`;
+        assert.deepEqual(enrolled.json().data.config, {
+          provider_preset: "github",
+          repositories: "demo/a:read,demo/z:write",
+        });
+        const before = await owner.currentSourceVersion(ref, AbortSignal.timeout(2_000));
+        const ordinary = () => owner.resolveCredential(ref, AbortSignal.timeout(2_000));
+        await assert.rejects(ordinary, /requires repository delivery/);
+        assert.equal(
+          (await inject("PATCH", path, { config: { provider_preset: "openai" } })).statusCode,
+          409,
+        );
+        assert.equal((await inject("PATCH", path, { secret: invalidMaterial })).statusCode, 400);
+        assert.equal(await owner.currentSourceVersion(ref, AbortSignal.timeout(2_000)), before);
+        const update = remember(await inject("PATCH", path, { secret: replacement }));
+        assert.equal(update.statusCode, 200, update.body);
+        assert.notEqual(await owner.currentSourceVersion(ref, AbortSignal.timeout(2_000)), before);
+        assert.equal(notifications.length, 0);
+        assert.equal((await inject("DELETE", path)).statusCode, 204);
+      },
+    );
     const source = createdSource.json().data;
     const sourceId = source.id;
     // Nor can the application role attach a Template to an existing model-preset Source.

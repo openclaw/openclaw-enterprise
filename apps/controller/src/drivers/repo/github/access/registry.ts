@@ -65,6 +65,7 @@ export interface GitHubRepositoryRegistration {
     /** Operator opt-out of the one-draft-per-grant limit on the OpenShell Git route
      * (finding 2147). Absent means one draft per grant. */
     draftPullLimit?: "none";
+    credentialSource?: string;
   }>[];
 }
 
@@ -85,15 +86,27 @@ export interface GitHubRepositoryRegistry {
   readonly version: 1;
   readonly backendId: string;
   readonly providerInstanceId: string;
-  readonly appId: string;
-  readonly githubInstallationId: string;
+  readonly appId?: string;
+  readonly githubInstallationId?: string;
   readonly maximumDurationSeconds: number;
   readonly allowStandingApprovals?: true;
   readonly repositories: readonly GitHubRepositoryRegistration[];
   readonly installationAccess?: GitHubInstallationAccess;
 }
 
+export function requireGitHubApp(registry: GitHubRepositoryRegistry): {
+  readonly appId: string;
+  readonly installationId: string;
+} {
+  const { appId, githubInstallationId } = registry;
+  if (appId === undefined || githubInstallationId === undefined) {
+    throw new Error("github-app-registry-required");
+  }
+  return { appId, installationId: githubInstallationId };
+}
+
 const selectorPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const sourceIdPattern = /^cs_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const backendPattern = /^(?!\s)(?!.*\s$).{1,200}$/;
 const repositoryPattern = createRepositorySlugPattern();
 const repositoryNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
@@ -216,6 +229,16 @@ export function validateGitHubRepositoryRegistry(
   if (Object.hasOwn(root, "allowStandingApprovals") && root.allowStandingApprovals !== true) {
     return invalid();
   }
+  const hasApp = Object.hasOwn(root, "appId") || Object.hasOwn(root, "githubInstallationId");
+  const app = hasApp
+    ? { appId: numericId(root.appId), githubInstallationId: numericId(root.githubInstallationId) }
+    : undefined;
+  if (
+    !app &&
+    (root.allowStandingApprovals !== undefined || root.installationAccess !== undefined)
+  ) {
+    return invalid();
+  }
   const installationAccess = Object.hasOwn(root, "installationAccess")
     ? validateInstallationAccess(root.installationAccess)
     : undefined;
@@ -236,6 +259,7 @@ export function validateGitHubRepositoryRegistry(
         "transport",
         "pullRequestBase",
         "draftPullLimit",
+        "credentialSource",
       ]);
       const profiles = array(policy.profiles, 4).map(profile).sort();
       unique(profiles);
@@ -315,6 +339,23 @@ export function validateGitHubRepositoryRegistry(
       ) {
         return invalid();
       }
+      const credentialSource = Object.hasOwn(policy, "credentialSource")
+        ? text(policy.credentialSource, sourceIdPattern)
+        : undefined;
+      if (
+        credentialSource === undefined
+          ? !app
+          : options.live ||
+            policy.nativeGit !== "v1" ||
+            !selected ||
+            typeof entry.repository !== "string" ||
+            !entry.repository.includes("/") ||
+            entry.repository.toLowerCase().endsWith(".git") ||
+            apiLimits !== undefined ||
+            Object.keys(permissions ?? {}).some((key) => key !== "metadata" && key !== "contents")
+      ) {
+        return invalid();
+      }
       namespaceRows += 1;
       return Object.freeze({
         namespaceId: text(policy.namespaceId),
@@ -322,6 +363,7 @@ export function validateGitHubRepositoryRegistry(
         ...(permissions && { permissions }),
         ...(policy.nativeGit === "v1" && { nativeGit: "v1" as const }),
         ...(apiLimits && { apiLimits }),
+        ...(credentialSource !== undefined && { credentialSource }),
         ...(policy.allowStandingApproval === true ? { allowStandingApproval: true as const } : {}),
         ...(pushRefAllowlist === undefined ? {} : { pushRefAllowlist }),
         ...(transport === undefined ? {} : { transport }),
@@ -394,8 +436,7 @@ export function validateGitHubRepositoryRegistry(
     providerInstanceId: text(root.providerInstanceId),
     ...(options.live && { live: true as const }),
     ...(options.live && options.repositoryReads && { repositoryReads: true as const }),
-    appId: numericId(root.appId),
-    githubInstallationId: numericId(root.githubInstallationId),
+    ...app,
     maximumDurationSeconds,
     ...(root.allowStandingApprovals === true ? { allowStandingApprovals: true as const } : {}),
     repositories: Object.freeze(repositories),
@@ -891,7 +932,9 @@ export function resolveGitHubRepositoryBinding(
     throw new Error("repository-binding-not-authorized");
   }
   // Policy changes cannot preserve an earlier grant merely by retaining an operator label.
-  const repositoryId = githubRepositoryGrantRepositoryId(repository);
+  const repositoryId = policy.credentialSource
+    ? `github-repository:${repository.repository}`
+    : githubRepositoryGrantRepositoryId(repository);
   const identity = {
     repositoryRef,
     repositoryId,
@@ -919,6 +962,7 @@ export function resolveGitHubRepositoryBinding(
           scopedRest: scopedRestPermissions(policy),
           // Bind restrictions even if they currently permit no routes.
           ...(policy.apiLimits && { apiLimits: policy.apiLimits }),
+          ...(policy.credentialSource && { credentialSource: policy.credentialSource }),
           ...(policy.nativeGit === "v1" && { nativeGit: "v1" as const }),
           capabilityPolicy:
             policy.transport === "git-only"
@@ -992,8 +1036,7 @@ function standingApprovalScope(
   }
   if (installation) {
     return Object.freeze({
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
+      ...requireGitHubApp(registry),
       providerInstanceId: registry.providerInstanceId,
       ...installationGrantPolicy,
       profile: githubInstallationProfile,
@@ -1006,8 +1049,7 @@ function standingApprovalScope(
     return;
   }
   return Object.freeze({
-    appId: registry.appId,
-    installationId: registry.githubInstallationId,
+    ...requireGitHubApp(registry),
     providerInstanceId: registry.providerInstanceId,
     repositorySelection: "repository",
     repositoryId: repository.repositoryId,
@@ -1122,6 +1164,9 @@ export function resolveSelectedRepositoryGrant(
 ): GitHubRepositoryGrant {
   const scope = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
   const repositories = requireRepositoryIds(scope.repositories);
+  if (scope.credentialSource !== undefined) {
+    throw new Error("repository-token-requires-native-credential-delivery");
+  }
   const agentLimited = repositoryNetworkGrants?.some((grant) => grant.apiLimits !== undefined);
   if (repositoryNetworkGrants !== undefined && scope.mixedNativeGit) {
     throw new Error("selected-repository-native-git-differs");
@@ -1147,8 +1192,7 @@ export function resolveSelectedRepositoryGrant(
   return Object.freeze({
     id: bindings[0]!.grant.grantId,
     isolationId: revisionId,
-    appId: registry.appId,
-    installationId: registry.githubInstallationId,
+    ...requireGitHubApp(registry),
     profile: "github-repository",
     repositories,
     permissions,
@@ -1194,6 +1238,11 @@ export function resolveSelectedRepositoryScope(
     const policy = repo.namespaces.find((p) => p.namespaceId === namespaceId)!;
     return { repo, policy };
   });
+  const sources = new Set(selected.map(({ policy }) => policy.credentialSource));
+  if (sources.size !== 1) {
+    throw new Error("selected-repository-credentials-differ");
+  }
+  const [credentialSource] = sources;
   const { permissions, repositories, createIssues } = repositoryCredentialScope(
     registry,
     selected.map(({ repo, policy }) => ({ repository: repo, policy })),
@@ -1207,7 +1256,10 @@ export function resolveSelectedRepositoryScope(
     repositories,
     permissions,
     createIssues,
-    requiresNetworkPolicy: selected.some(({ policy }) => policy.apiLimits !== undefined),
+    ...(credentialSource !== undefined && { credentialSource }),
+    requiresNetworkPolicy:
+      credentialSource !== undefined ||
+      selected.some(({ policy }) => policy.apiLimits !== undefined),
     ...(nativeGitModes.size > 1 && { mixedNativeGit: true }),
     ...(nativeGitModes.size === 1 && nativeGitModes.has("v1") && { nativeGit: "v1" as const }),
     scopedRest: Object.freeze(scopedRest.sort((a, b) => a.repository.localeCompare(b.repository))),
@@ -1236,7 +1288,10 @@ export function resolveGitHubRepositorySourceScope(
       return matchesConfiguredGitHubRepository(entry, requested);
     });
     const resolved = resolveRepositoryNamespacePolicy(registered, namespaceId);
-    if (!resolved?.policy.profiles.includes("github-repository")) {
+    if (
+      !resolved?.policy.profiles.includes("github-repository") ||
+      resolved.policy.credentialSource !== undefined
+    ) {
       throw new Error("repository-binding-not-authorized");
     }
     return resolved;

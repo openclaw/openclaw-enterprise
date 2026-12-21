@@ -121,7 +121,13 @@ test(
   openShellGitCase("live"),
 );
 
-function openShellGitCase(mode: "configured" | "live") {
+test(
+  "repository token admission freezes Git-only grants and records a potential Provider copy",
+  { skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture." },
+  openShellGitCase("token"),
+);
+
+function openShellGitCase(mode: "configured" | "live" | "token") {
   return async (t: TestContext) => {
     // Each Worker must see only this case's revisions. A preceding case leaves queued
     // work whose Gateway and Compute fixtures have already been torn down.
@@ -2296,6 +2302,178 @@ function openShellGitCase(mode: "configured" | "live") {
       url: string,
       body?: unknown,
     ) => inject(method, url, body, app);
+    if (mode === "token") {
+      // Enroll before writing the operator's registry. Its Source ID comes from PostgreSQL custody.
+      const repository = repositories[0]!;
+      const enrolled = await request("POST", `${base}/credential-sources`, {
+        type: "static",
+        name: "Repository token",
+        secret: ["github", "pat", randomUUID()].join("_"),
+        config: { provider_preset: "github", repositories: `${repository.repository}:read` },
+      });
+      assert.equal(enrolled.statusCode, 201, enrolled.body);
+      const sourceId: string = enrolled.json().data.id;
+      const model = await createModel(owner);
+      await writeFile(
+        registryPath,
+        JSON.stringify({
+          version: 1,
+          backendId: backend.id,
+          providerInstanceId: "repository-admission-provider",
+          maximumDurationSeconds: 600,
+          repositories: [
+            {
+              ...repository,
+              namespaces: [
+                {
+                  namespaceId,
+                  profiles: ["github-repository"],
+                  nativeGit: "v1",
+                  permissions: { metadata: "read", contents: "write" },
+                  credentialSource: sourceId,
+                },
+              ],
+            },
+          ],
+        }),
+        { mode: 0o644 },
+      );
+      const selected = await loadRuntime();
+      const tokenDelivery = credentialSourceDeliveryBinding(selected);
+      assert.ok(tokenDelivery);
+      const tokenController = OpenClawController.forInstallation(
+        controller.installation,
+        {
+          state,
+          ...installationControllerOptions(selected),
+          credentialSourceDelivery: tokenDelivery,
+          namespaceLifecycleBindings: selected.namespaceLifecycleBindings,
+          backends: selected.installation.backend,
+        },
+        selected.repositoryAdmission,
+      );
+      for (const capability of ["iam", "configuration", "secret", "token_service"] as const) {
+        const driver = nativeController.selectedDriver(capability);
+        tokenController.registerDriver(driver);
+        tokenController.selectDriver(driver.capability, driver.id);
+      }
+      await tokenController.activateTokenServiceInstance(selectedTokenService.id, storeIdentity);
+      tokenController.registerDriver(selected.computeDriver);
+      tokenController.selectDriver("compute", selected.computeDriver.id);
+      installSelectedSandboxDrivers(tokenController, selected);
+      const tokenApp = createApp(tokenController);
+      const config = await inject(
+        "POST",
+        `${base}/configurations`,
+        {
+          kind: "agent",
+          values: createHarnessConfiguration("codex", "fixture"),
+        },
+        tokenApp,
+      );
+      assert.equal(config.statusCode, 201, config.body);
+
+      const repositoryAccess = (access: "read" | "write") => ({
+        defaultProfile: "github-repository",
+        repositories: [{ repositoryRef: repository.repositoryRef, access }],
+      });
+      const created = await inject(
+        "POST",
+        `${base}/agents`,
+        {
+          name: `Configured token Agent ${randomUUID()}`,
+          executionMode: "dedicated",
+          configurationId: config.json().data.id,
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+        },
+        tokenApp,
+      );
+      assert.equal(created.statusCode, 201, created.body);
+      const agent = created.json().data;
+      const agentPath = `${base}/agents/${agent.id}`;
+      const denied = await inject(
+        "PATCH",
+        agentPath,
+        { repositoryAccess: repositoryAccess("write"), configurationId: agent.configurationId },
+        tokenApp,
+      );
+      assert.equal(denied.statusCode, 409, denied.body);
+      const missingGrant = await inject(
+        "PATCH",
+        agentPath,
+        { repositoryAccess: repositoryAccess("read"), configurationId: agent.configurationId },
+        tokenApp,
+      );
+      assert.equal(missingGrant.statusCode, 403, missingGrant.body);
+      const role = await inject(
+        "POST",
+        `${base}/iam/roles`,
+        {
+          name: "Operate one repository Source",
+          permissions: [{ action: "operate", resourceKind: "credential_source" }],
+        },
+        tokenApp,
+      );
+      assert.equal(role.statusCode, 201, role.body);
+      const grant = await inject(
+        "POST",
+        `${base}/iam/access-bindings`,
+        {
+          subjectKind: "identity",
+          subjectId: agent.servicePrincipalId,
+          roleId: role.json().data.id,
+          resourceKind: "credential_source",
+          resourceId: sourceId,
+        },
+        tokenApp,
+      );
+      assert.equal(grant.statusCode, 201, grant.body);
+      const saved = await inject(
+        "PATCH",
+        agentPath,
+        { repositoryAccess: repositoryAccess("read"), configurationId: agent.configurationId },
+        tokenApp,
+      );
+      assert.equal(saved.statusCode, 200, saved.body);
+      const deployed = await inject("POST", `${agentPath}/deploy`, {}, tokenApp);
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const revisionId: string = deployed.json().data.id;
+      const revision = await state.read(({ revisions }) =>
+        revisions.findRevision(namespaceId, agent.id, revisionId),
+      );
+      assert.deepEqual(revision?.sandboxPolicy?.repositoryNetworkPolicy?.grants, [
+        { repository: repository.repository, access: "read" },
+      ]);
+      const binding = revision?.credentialDeployment?.bindings.find(
+        ({ consumer }) => consumer.kind === "repository",
+      );
+      assert.equal(binding?.sourceRef.id, sourceId);
+      assert.ok(binding.injectionPolicy.allowedRequests.length > 0);
+      assert.ok(
+        binding.injectionPolicy.allowedRequests.every(
+          (rule) =>
+            rule.host === "github.com" && !JSON.stringify(rule).includes("git-receive-pack"),
+        ),
+      );
+
+      // Admission records the potential copy before a Worker can claim deployment.
+      assert.deepEqual(
+        await state.read(({ credentialSources }) =>
+          credentialSources.findRepositoryTokenCopy(namespaceId, sourceId, false),
+        ),
+        { namespaceId, credentialSourceId: sourceId, agentId: agent.id, revisionId },
+      );
+      const retirement = await inject(
+        "DELETE",
+        `${base}/credential-sources/${sourceId}`,
+        undefined,
+        tokenApp,
+      );
+      assert.equal(retirement.statusCode, 409, retirement.body);
+      assert.match(retirement.body, /unretired_repository_source_copy/);
+      return;
+    }
     const catalog = await request("GET", `${base}/agents/repository-options`);
     assert.equal(catalog.statusCode, 200, catalog.body);
     assert.deepEqual(

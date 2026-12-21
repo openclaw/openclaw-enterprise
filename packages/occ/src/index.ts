@@ -301,6 +301,7 @@ export type {
 } from "./live-repository-policy.ts";
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+export type { RepositoryTokenCopyRef } from "./ports/credential-sources.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
 export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
 export { imageReferenceProblem } from "./image-reference.ts";

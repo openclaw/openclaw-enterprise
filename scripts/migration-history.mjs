@@ -420,9 +420,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preJwtBearerTemplates";
   }
   if (count === 159 && completedCount > 159) {
-    return "preWorkspaceLiveWrites";
+    return "preRepositoryTokenSources";
   }
   if (count === 160 && completedCount > 160) {
+    return "preWorkspaceLiveWrites";
+  }
+  if (count === 161 && completedCount > 161) {
     return "preVerifiedRevision";
   }
   if (count === completedCount) {

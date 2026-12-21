@@ -136,6 +136,7 @@ sizes, baseline versions and Namespace readiness, excluding stopped/deleting
 Agents and allowing pending repository cleanup.
 
 `deploymentInventorySnapshot` refuses missing/mismatched work in one snapshot.
+PostgreSQL skips settled revision reconciliations.
 `findRevisionForBrowsing` reports unreadable snapshots as unknown and propagates
 database/identity errors. `readDeploymentInventory` gives Compute 10s outside
 transactions before rechecking fleet authorization and Driver selections; owner

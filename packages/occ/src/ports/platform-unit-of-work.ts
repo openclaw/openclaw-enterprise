@@ -168,6 +168,11 @@ export function bindPlatformUnitOfWork(
     ]),
     credentialSources: bindRepository(repositories.credentialSources, lifetime, [
       ...platformReadMethods.credentialSources,
+      "beginRepositoryTokenWrite",
+      "settleRepositoryTokenWrite",
+      "confirmRepositoryTokenCopy",
+      "deferRepositoryTokenRetirement",
+      "retireRepositoryTokenCopy",
       "requestOAuthRevocation",
       "confirmOAuthRevocation",
       "lockCredentialSource",

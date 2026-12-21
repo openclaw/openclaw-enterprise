@@ -23,6 +23,8 @@ export type RepositoryGrantPolicy = {
 export type RepositoryPolicyResolution = RepositoryCredentialResolution & {
   /** The selected credential has restrictions that only the native network policy can enforce. */
   readonly requiresNetworkPolicy?: boolean;
+  /** The configured native Git owner selected this existing Namespace Source. */
+  readonly credentialSourceId?: string;
   /** The selected registry permits deployment-scoped Git when the Agent saves an ACL. */
   readonly nativeGit?: "v1";
   /** Eligible native API levels, before the Agent narrows access. */

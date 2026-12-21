@@ -1524,7 +1524,9 @@ function stagedAttachedBindings(
   const attached = new Set(providers);
   const activeBindingRefs = new Set(
     bindings
-      .filter((binding) => attached.has(openShellBindingProviderName(binding, nativeSourceOwner)))
+      .filter((binding) =>
+        attached.has(openShellBindingProviderName(binding, nativeSourceOwner, revision)),
+      )
       .map(({ bindingRef }) => bindingRef),
   );
   return {
@@ -3169,6 +3171,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       deployment,
       undefined,
       this.nativeSourceOwner,
+      context.revision,
     ).credentialRoutes;
     const { client, sandbox } = await this.policyTarget(context);
     if (sandbox.id !== sandboxId) {

@@ -1,10 +1,10 @@
 # Database entities cheat sheet
 
-Tables use the `occ` schema, including `occ."user"`. See the
+Tables use the `occ` schema. See the
 [database schema](../../../packages/occ/src/state/postgres-schema.ts),
 [repository credentials](../../../migrations/0025_repository_credentials.sql)
 and [platform repositories](../platform-repositories.md).
-For Drizzle's separate `drizzle.__drizzle_migrations` table, see
+For `drizzle.__drizzle_migrations`, see
 [migration history](../settings/operations.md#migration-history).
 
 ## Platform resources
@@ -131,7 +131,7 @@ See the [workspace setup flow](../../flows/workspace-files.md).
 
 Records live API workspace write names, never content, per Namespace and
 Agent. `verified_revision_id` anchors the revision admitted with verification.
-See the [workspace setup flow](../../flows/workspace-files.md).
+See [workspace setup](../../flows/workspace-files.md).
 
 - `id`
 - `namespace_id`
@@ -245,7 +245,7 @@ Client and GitHub installation.
 
 ### `connection_token_custody`
 
-Tracks the Token Service secret reference, the published access token version and the next refresh time.
+Stores the TokenService Secret reference, published access token version and next refresh.
 
 - `namespace_id`
 - `credential_source_id`
@@ -261,7 +261,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth, Google workload identity and GitHub App installation Sources. For Google workload identity, `config` pins the service account email. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores static, OAuth, Google workload identity and GitHub App installation Sources with their TokenService instance. Google workload identity `config` pins the service account email. OAuth fields record consent and revocation.
 
 - `id`
 - `namespace_id`
@@ -279,6 +279,15 @@ Stores static, OAuth, Google workload identity and GitHub App installation Sourc
 - `state`
 - `created_at`
 
+### `repository_source_copies`
+
+Stores [per-revision token delivery and retirement](../../guides/repository-credentials/repository-token.md).
+
+- `revision_id`, `namespace_id`, `agent_id`, `credential_source_id`, `token_service_instance_id`
+- `recorded_at`, `provider_name`, `source_version`, `installed_at`
+- `confirmed_source_version`, `confirmed_at`, `unknown_write_version`, `unknown_write_at`
+- `retirement_blocked`, `retirement_attempted_at`, `retired_at`
+
 ### `egress_installations`
 
 Retains the authenticated sender, Sandbox and enforcement fingerprint for a
@@ -290,8 +299,7 @@ Retains the authenticated sender, Sandbox and enforcement fingerprint for a
 
 ### `credential_deliveries`
 
-Tracks delivery custody for the exact Namespace, Agent and revision. See the
-[repository flow](../../flows/agent-repository-credentials.md).
+Tracks [credential delivery](../../flows/agent-repository-credentials.md) by Namespace, Agent and revision.
 
 - `revision_id`, `live_revision_id`, `binding_id`, `namespace_id`, `agent_id`, `target`
 - `fence`, `operation_fence`, `settlement`, `worker_instance`, `adopted_at`, `updated_at`

@@ -1,6 +1,7 @@
 import { match } from "ts-pattern";
 import {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+  SOURCE_REPOSITORIES_CONFIG_KEY,
   type AuditEvent,
   type CreateCredentialSourceBody,
   type CredentialSourceMetadata,
@@ -75,11 +76,16 @@ export const credentialSourceHandlers = {
       }))
       .with({ type: "gcp-workload-identity" }, (source) => source)
       .with({ type: "static" }, ({ config, ...source }) => {
-        const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } = config ?? {};
+        const {
+          [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset,
+          [SOURCE_REPOSITORIES_CONFIG_KEY]: repositoryCeiling,
+          ...settings
+        } = config ?? {};
         return {
           ...source,
           lifecycleConfig: { settings },
           ...(providerPreset === undefined ? {} : { providerPreset }),
+          ...(repositoryCeiling === undefined ? {} : { repositoryCeiling }),
         };
       })
       .exhaustive();
@@ -145,19 +151,29 @@ export const credentialSourceHandlers = {
       mutationEvent(resource, undefined, undefined, { reasonCode });
     const config = body?.config as Record<string, string> | undefined;
     const secret = body?.secret as string | undefined;
-    const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } = config ?? {};
-    const presetUpdate = config === undefined ? {} : { providerPreset: providerPreset ?? null };
+    const {
+      [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset,
+      [SOURCE_REPOSITORIES_CONFIG_KEY]: repositoryCeiling,
+      ...settings
+    } = config ?? {};
+    const configUpdate =
+      config === undefined
+        ? {}
+        : {
+            providerPreset: providerPreset ?? null,
+            ...(repositoryCeiling !== undefined && { repositoryCeiling }),
+          };
     const lifecycleUpdate =
       config !== undefined && Object.keys(settings).length > 0
         ? { lifecycleConfig: { settings } }
         : {};
     let input: UpdateManagedCredentialSourceInput;
     if (secret !== undefined) {
-      input = { secret, ...lifecycleUpdate, ...presetUpdate };
+      input = { secret, ...lifecycleUpdate, ...configUpdate };
     } else if (lifecycleUpdate.lifecycleConfig !== undefined) {
-      input = { lifecycleConfig: lifecycleUpdate.lifecycleConfig, ...presetUpdate };
+      input = { lifecycleConfig: lifecycleUpdate.lifecycleConfig, ...configUpdate };
     } else {
-      input = { providerPreset: providerPreset ?? null };
+      input = { ...configUpdate, providerPreset: providerPreset ?? null };
     }
     const updated = await controller.updateManagedCredentialSource(
       context.actorId,
