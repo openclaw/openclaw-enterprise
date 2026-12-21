@@ -68,10 +68,12 @@ The Console uses light appearance and OCC-served fonts. Navigation focuses
 destination headings. **Open navigation** opens a mobile drawer that scrolls
 independently and holds the page until closed.
 
-Click an Agent name or empty row area for details. Version links and Stop or
-Delete buttons retain their actions. In **Search Agents**, Enter opens a single
+**Clear search** refocuses Search; Scope remains.
+
+Click an Agent name or empty row for details. Version links and Stop or
+Delete buttons retain actions. In **Search Agents**, Enter opens its only
 match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
-Escape returns to search. Escape there clears the query. Agent headers show
+Escape returns to search. Escape there clears it. Agent headers show
 **Agent details** until an authorized read supplies the name.
 
 The Agents list hides **Create Agent** when Namespace permissions deny Agent

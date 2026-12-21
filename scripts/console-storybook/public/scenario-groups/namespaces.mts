@@ -94,8 +94,8 @@ export const namespacesScenarios = {
     namespaceRechecks: ["ready"],
     description: "Find a readable Namespace in a long list and return to it from Agents.",
     steps: [
-      "Enter TEAM 22 in Search Namespaces. Check that only Team 22 is visible. Clear search, then paste an ID from a row to find it.",
-      "Enter a name that has no match. Check the no-match message, then use Clear search to show all rows.",
+      "Enter TEAM 22 in Search Namespaces. Check that only Team 22 is visible. Select Clear search inside the field, then paste an ID from a row to find it.",
+      "Enter a name that has no match. Check the no-match message, then select Clear search. The readable rows return and Search Namespaces has focus.",
       "Focus Team 22 and press Enter. Go Back and check that Team 22 is focused and visible.",
       "At phone width, repeat the search and use Clear search. Scroll to check the Ready and Provisioning badges.",
     ],

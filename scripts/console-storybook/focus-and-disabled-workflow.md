@@ -173,6 +173,7 @@ for step 5).
 ## Search Agents with the keyboard
 
 In **Pages / Agents / No search matches**, press Escape and type `assistant`.
+Clear each collection search; check results, focus, and Scope.
 Enter keeps the list open because two Agents match. Down Arrow visits each
 name. Escape returns to search without clearing it. Replace the query with
 `Research` and press Enter. Go back and check that the query remains and the
