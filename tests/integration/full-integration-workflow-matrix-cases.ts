@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
 import { fullIntegrationLanes } from "../../scripts/ci/full-integration-preflight.ts";
-import { previewTestTiers } from "../../scripts/ci/preview-test-tiers.ts";
+import { previewTestTiers, proposeTestTiers } from "../../scripts/ci/preview-test-tiers.ts";
 import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -21,11 +21,7 @@ function summaryIssues(stdout: string) {
   return array(jsonRecord(stdout).issues).map(record);
 }
 
-async function checkScheduledFixtures(
-  directory: string,
-  jobsByLane: Record<string, unknown>,
-  mandatory: string[],
-) {
+function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: string[]) {
   // Compare the proposed schedules with the workflow's actual preflight.
   // Manual all, coordinated releases and the full-integ label still include
   // the mandatory and k3d jobs.
@@ -63,26 +59,28 @@ async function checkScheduledFixtures(
   assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Vault"));
   assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Podman/OpenShell"));
 
-  // A stray Advisory file in a Full lane must fail before it can split a
-  // live fixture or remove that lane's remaining checks.
-  const copy = join(directory, "scripts/ci/test-suites");
-  await cp("scripts/ci/test-suites", copy, { recursive: true });
-  await cp("scripts/ci/test-suites.json", `${copy}.json`);
-  const docker = join(copy, "docker-model.json");
-  const original = jsonRecord(await readFile(docker, "utf8"));
-  const podman = jsonRecord(await readFile(join(copy, "dev-up-podman.json"), "utf8"));
-  for (const [files, reason] of [
-    [[...array(original.files), ...array(podman.files)], /Split fixture: docker-model/],
-    [array(podman.files), /Unexpected overlap: docker-model/],
-  ] as const) {
-    await writeFile(docker, JSON.stringify({ ...original, files }));
-    const invalid = spawnSync(process.execPath, [resolve("scripts/ci/preview-test-tiers.ts")], {
-      cwd: directory,
-      encoding: "utf8",
-    });
-    assert.notEqual(invalid.status, 0);
-    assert.match(invalid.stderr, reason);
-  }
+  // A local source build cannot cover the scheduled test of the same file
+  // with the shared runtime. Fail closed if an expected match disappears.
+  const image = present(live.mandatory.find((row) => row.lane === "images-runtime-startup"));
+  const sourceBuild = live.mandatory.map((row) =>
+    row === image ? { ...row, runtime: "source" } : row,
+  );
+  assert.throws(
+    () => proposeTestTiers({ ...live, mandatory: sourceBuild }),
+    /Missing automatic coverage: images-runtime-startup/,
+  );
+
+  // The same installation files on Docker and Podman are distinct runs.
+  // A copy on the same engine must not silently split a shared fixture.
+  const podman = present(live.quality.find((row) => row.lane === "dev-up-podman"));
+  const docker = { ...podman, lane: "additional-install", engine: "docker" };
+  const withJob = (job: typeof podman) => proposeTestTiers({ ...live, full: [...live.full, job] });
+  assert.ok(withJob(docker).full.includes(docker));
+  assert.throws(() => withJob(podman), /Unexpected overlap: dev-up-podman/);
+  assert.throws(
+    () => withJob({ ...podman, files: [...podman.files, "extra.test.ts"] }),
+    /Split fixture: dev-up-podman/,
+  );
 }
 
 export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
@@ -126,7 +124,7 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   const jobsByLane = jsonRecord(text(outputs.jobs));
   const suites = jsonRecord(await readFile("scripts/ci/test-suites.json", "utf8"));
   const group = taggedGroups(suites).full;
-  await checkScheduledFixtures(directory, jobsByLane, taggedGroups(suites).ci);
+  checkScheduledFixtures(jobsByLane, taggedGroups(suites).ci);
   const partitions = [
     "openshell-policy",
     "openshell-installers",

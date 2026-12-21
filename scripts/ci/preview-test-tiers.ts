@@ -30,6 +30,11 @@ function fixture(manifest: RunnerManifest, job: string, name: string, file?: str
     job,
     lane: name,
     executor: name === fullEnd2EndLane ? "end2end" : "qa-matrix",
+    // For the normal first attempt both image matrices consume the successful
+    // same-run producer. A source build is a different configuration.
+    engine: "docker",
+    runtime:
+      job === "image-lanes" || job === "image-lanes-same-sha" ? "same-run-artifact" : "job-default",
     files: lane.files.map(({ path }) => path),
     fileConcurrency: lane.fileConcurrency,
     parallelStartOrder: startOrder(lane.parallelFiles, manifest.durations),
@@ -61,9 +66,15 @@ function fullRows(manifest: RunnerManifest, jobs: Record<string, string[]>): Row
         row.installations = installations;
         row.configuration = "integration-main/shared-presets";
       } else if (job === "openshell") {
-        row.configuration = "integration-main/image-cache";
+        row.configuration = "integration-main";
+        row.runtime = "openshell-image-cache";
       } else if (name === "gateway-routing") {
-        row.configuration = "integration-main/configured-or-built-images";
+        row.configuration = "integration-main";
+        row.runtime = "configured-or-same-run-artifact";
+      } else if (name === "docker-model" || name === "production-tui") {
+        row.runtime = "same-run-artifact";
+      } else if (name === "dev-up-k3d") {
+        row.runtime = "source";
       }
       return row;
     }),
@@ -79,6 +90,7 @@ function advisoryRows(manifest: RunnerManifest, event: string, label?: string): 
   return Object.entries(jobs).flatMap(([job, requests]) =>
     requests.map((request: (typeof invocations)[number]) => {
       const row: Row = fixture(manifest, job, request.lane, request.file);
+      row.engine = request.podman ? "podman" : "docker";
       if ("matrix" in request) {
         const { installation, preset, scenarios } = request.matrix;
         row.installations = { [installation]: { [preset]: scenarios.split(",") } };
@@ -91,9 +103,10 @@ function advisoryRows(manifest: RunnerManifest, event: string, label?: string): 
           row.configuration = "integration-qa-pr/focused-preset";
         }
       } else if (request.lane === "openshell" || request.lane === "gateway-routing") {
-        row.configuration = consumers.has(request)
-          ? "integration-qa-pr/shared-runtime"
-          : "integration-qa-pr/own-runtime";
+        row.configuration = "integration-qa-pr";
+        row.runtime = consumers.has(request) ? "same-run-artifact" : "source";
+      } else if (request.lane === "dev-up-k3d" || request.lane === "dev-up-podman") {
+        row.runtime = "source";
       }
       return row;
     }),
@@ -103,7 +116,8 @@ function advisoryRows(manifest: RunnerManifest, event: string, label?: string): 
 // These jobs select whole files except for the QA wrapper. Count its selectors
 // once per placement, even when one selector proves two outcomes.
 function selections(row: Row) {
-  const { configuration, installations, files } = row;
+  const { installations, files } = row;
+  const configuration = [row.executor, row.engine, row.runtime, row.configuration];
   if (!installations) {
     return files.map((file) => JSON.stringify([file, configuration]));
   }
@@ -130,6 +144,27 @@ function unique(rows: Row[]) {
   return selected;
 }
 
+type Tiers = { mandatory: Row[]; quality: Row[]; full: Row[] };
+
+export function proposeTestTiers({ mandatory, quality, full }: Tiers) {
+  // Only mandatory lanes and the four independent k3d installations can
+  // leave the Full schedule. Reject a partial match or a new overlap.
+  const faster = unique([...mandatory, ...quality]);
+  unique(full);
+  const duplicated = new Set([...ciLanes, "dev-up-k3d"]);
+  const remaining = full.filter((row) => {
+    const keys = selections(row);
+    const overlap = keys.filter((key) => faster.has(key));
+    assert.ok(!overlap.length || overlap.length === keys.length, `Split fixture: ${row.lane}`);
+    if (overlap.length) {
+      assert.ok(duplicated.delete(row.lane), `Unexpected overlap: ${row.lane}`);
+    }
+    return !overlap.length;
+  });
+  assert.equal(duplicated.size, 0, `Missing automatic coverage: ${[...duplicated].join(", ")}`);
+  return { mandatory, quality, full: remaining };
+}
+
 // Preview full-mode CI and the first eligible tick of each schedule. CI Impact
 // still chooses the actual mandatory subset. The preview never dispatches jobs.
 export function previewTestTiers() {
@@ -151,22 +186,7 @@ export function previewTestTiers() {
   full.push(fixture(hosted, upgrade, upgrade));
   const live = { mandatory, quality, full };
 
-  // Only mandatory lanes and the four independent k3d installations can
-  // leave the Full schedule. Reject a partial match or a new overlap.
-  const faster = unique([...mandatory, ...quality]);
-  unique(full);
-  const duplicated = new Set([...ciLanes, "dev-up-k3d"]);
-  const remaining = full.filter((row) => {
-    const keys = selections(row);
-    const overlap = keys.filter((key) => faster.has(key));
-    assert.ok(!overlap.length || overlap.length === keys.length, `Split fixture: ${row.lane}`);
-    if (overlap.length) {
-      assert.ok(duplicated.delete(row.lane), `Unexpected overlap: ${row.lane}`);
-    }
-    return !overlap.length;
-  });
-  assert.equal(duplicated.size, 0, `Missing automatic coverage: ${[...duplicated].join(", ")}`);
-  const proposed = { mandatory, quality, full: remaining };
+  const proposed = proposeTestTiers(live);
   const focused = Object.fromEntries(
     fullIntegrationLanes
       .filter((lane) => lane !== "all")
