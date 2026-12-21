@@ -210,6 +210,10 @@ export function renderNamespaces(
       };
       const badge = element("span", { className: "badge" });
       const setStatus = (status: Namespace["status"] | undefined) => {
+        badge.classList.toggle(
+          "progress-label",
+          status === "provisioning" || status === "deleting",
+        );
         const presentation =
           status === undefined ? { label: "Status unknown", tone: "warning" } : statuses[status];
         if (badge.textContent !== presentation.label) {
@@ -353,7 +357,7 @@ export function renderNamespaces(
     const cancel = button("Cancel", close);
     const submit = element(
       "button",
-      { type: "submit", className: "button button--primary" },
+      { type: "submit", className: "button button--primary progress-label" },
       "Create Namespace",
     );
     const form = element(

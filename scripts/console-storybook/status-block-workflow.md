@@ -115,11 +115,32 @@ at 390.
    on the help button, switch away and return before the first poll. The
    foreground recheck rebuilds the list and focuses **Search Agents**.
 
+## Check progress indicators
+
+1. Open **Pages / Namespaces / Namespace creation progress** at 1440 and 390.
+   Start a new Namespace named Support. Check the spinner on **Creating…**.
+   When creation is confirmed, select **Done** and check the new row's
+   **Provisioning** badge. Compare it with a **Ready** row.
+2. Open **Pages / Namespaces / Delete request pending** and check
+   **Deleting…** in the confirmation. Open **Delete outcome unknown** and
+   check that **Status unknown** has no spinner and the row offers
+   **Refresh status**.
+3. Open **Pages / Create Agent / Create pending** and **Pages / Agent detail /
+   Deployment in progress**. Check the spinner beside the request status.
+   In **New version in progress, then current**, check that the latest
+   deployment badge loses its spinner when it reads **Completed**.
+4. Open **Components / Stop Agent / Stop pending**. Check the spinner beside
+   **Stopping…**. Repeat a pending story with reduced motion enabled. The
+   indicator stays still and the text stays visible.
+
+These stories simulate requests and status changes.
+
 ## Check Console startup recovery
 
 At 1440 and 390, open `/console/index.html` on the built Storybook server
 directly. Block `/console/view-lifetime.mjs` for that navigation. Check that
-the startup status explains the failure and **Reload page** is beside it.
+the startup status stops spinning, explains the failure and shows **Reload
+page**.
 Unblock the request and activate **Reload page**. The entry module should
 load on the same URL and the recovery action should disappear. This static
 server does not exercise Controller sessions.

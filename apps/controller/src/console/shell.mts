@@ -71,7 +71,7 @@ export const NAMESPACE_ACCESS_REASON_ID = "namespace-access-reason";
 
 export function panel(
   target: HTMLElement,
-  title: string,
+  title: string | HTMLElement,
   description: string,
   actionLabel?: string,
   action?: () => void,
@@ -87,6 +87,10 @@ export function panel(
       action ? button(actionLabel, action) : null,
     ),
   );
+}
+
+export function loadingPanel(target: HTMLElement, description: string) {
+  panel(target, element("span", { className: "progress-label" }, "Loading…"), description);
 }
 
 function menuItems(menu: HTMLElement) {
