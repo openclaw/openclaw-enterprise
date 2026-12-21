@@ -7,9 +7,18 @@ returning login reuses the account. The real Keycloak tests own the admission an
 email-policy matrix. PostgreSQL enrollment tests cover policy changes, returning
 identities, initial grants, concurrency, and transaction rollback.
 
-The fresh-install journey also creates a paused automation through the OCC
-Console as a teammate with Agent `operate`. It checks that an administrator
-can see the same job and ID in the native Control UI, then deletes the job.
+The fresh-install journey shares **Chat** through the Console. The API must
+refuse changes to the Agent and Configuration, Stop, workspace file writes
+and automation creation. The test separately adds `agent:operate` for the
+teammate to create a paused automation, checks that
+an administrator sees the same job ID in the native Control UI, then deletes
+the job and removes `operate` before testing chat.
+
+The Chat recipient must get real model replies through native and HTTP chat.
+A second person with Agent read and `operate` must receive 403 for both chat
+paths. A copied native link and a new WebSocket connection must also fail.
+The operator then stops the same Agent. The test waits for Kubernetes to
+remove its Gateway Pod.
 
 ## Run the combined OIDC journey
 
@@ -72,12 +81,13 @@ Keycloak state variable.
 The browser signs in at the real Keycloak server, returns through the OCC
 callback, creates the account, verifies that a returning login reuses its ID, and opens an Agent with the resulting
 shared session. A disposable IdP Group supplies the signed admission claim. The journey
-checks owner creation/deployment and real owner/operator model responses. Native
+checks owner creation and deployment, then real model responses for the owner
+and the teammate with `agent:interact`. Native
 `users.self`, `sessions.list`, and `chat.history` must show distinct profiles
 with matching session creator and transcript sender identities. The owner's
 attached password method must resolve the same native profile as OIDC.
 
-The operator requests administrator scopes and sends forged reserved identity
+The teammate requests administrator scopes and sends forged reserved identity
 and browser-key headers. HTTP and WebSocket administrative operations must
 still fail. Reconnect and replacement of the test Agent's Gateway Pod with
 retained storage must preserve both profiles and their attribution. After
@@ -85,8 +95,8 @@ enabling verified account details on the existing Agent, the journey checks
 each user's full name and read-only SSO email in Settings → Profile with Git
 co-author credit off. The owner enables Git credit there, and a further Pod
 replacement must retain that consent and the same profile. After
-replacement, the test withdraws the operator's grant, checks that only the
-operator's stream closes, and verifies that regrant restores the same profile.
+replacement, the test withdraws the teammate's chat grant, checks that only the
+teammate's stream closes, and verifies that regrant restores the same profile.
 It also checks that the Gateway refuses access without its delegation Secret
 and recovers when the test restores the Secret.
 It then withdraws the two browser rules from the Agent's HTTPRoute: the
@@ -96,7 +106,7 @@ the test restores the same rules.
 Related `native-admin-k3d-real.test.ts` cases cover administrator access, Agent
 boundaries, workspace persistence, and dedicated redeployment. They require
 withdrawal to close the affected real stream within 30 seconds while another
-person completes a model turn. Regrant as an operator must retain the profile
+person completes a model turn. Regrant with `interact` must retain the profile
 with reduced scopes; session expiry and sign-in must retain the other profile.
 Delegated stock-UI connections must neither enroll devices nor receive reusable
 device tokens. Existing static-human device behavior is a separate native test.

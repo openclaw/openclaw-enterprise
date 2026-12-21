@@ -217,6 +217,20 @@ test(
     // grants, is refused.
     const agentPath = `/namespaces/${namespace.id}/agents/${status.agentId}`;
     assert.equal((await fixture.request("GET", agentPath, { session: alice.session })).status, 200);
+    // At handoff there is no serving revision yet. Only the original requester can
+    // reach the availability check through the exact Owner binding.
+    const chat = `/agents/${status.agentId}/chat`;
+    const turn = { messages: [{ role: "user", content: "Hello" }] };
+    assertApiError(
+      await fixture.request("POST", chat, { session: alice.session, body: turn }),
+      503,
+      "DEPENDENCY_UNAVAILABLE",
+    );
+    assertApiError(
+      await fixture.request("POST", chat, { session: bob.session, body: turn }),
+      404,
+      "NOT_FOUND",
+    );
     assertApiError(
       await fixture.request("GET", agentPath, { session: bob.session }),
       403,

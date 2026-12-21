@@ -37,6 +37,11 @@ export interface InstallationRepository extends InstallationReadRepository {
    * while OCC applies the `iam` configuration, so the two commit one after the other.
    */
   holdIAMConfiguration(mode: "shared" | "exclusive"): Promise<void>;
+  /**
+   * Under the exclusive IAM lock, clear the pending Agent chat migration check in this
+   * transaction. If true, the caller must verify the converted policy or roll back.
+   */
+  consumeAgentInteractCheck(): Promise<boolean>;
   /** Serialize admission of Proxy-backed revisions across the Installation. */
   holdCredentialProxyAdmission(): Promise<void>;
 }

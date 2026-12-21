@@ -580,6 +580,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     update: true,
     deploy: true,
     operate: true,
+    interact: true,
     delete: true,
     administer: true,
     configurationUpdate: true,
@@ -624,6 +625,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     update: false,
     deploy: true,
     operate: false,
+    interact: false,
     delete: false,
     administer: false,
     configurationUpdate: false,
@@ -1967,8 +1969,7 @@ test("public Agent revisions return the selected binding without private credent
   assert.equal(retained.status, 409, JSON.stringify(retained.body));
 });
 
-// Administration remains an exact-Agent permission even when operate admits browser chat.
-test("native browser access accepts operate while administer answers remain exact", async (t) => {
+test("native browser access and permission advice distinguish interact, operate and administer", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Administer answer", { ready: true });
@@ -2028,13 +2029,27 @@ test("native browser access accepts operate while administer answers remain exac
 
   grantMember(fixture, "administer-answer", [["operate", "agent"]]);
   const operatorSummary = await fixture.request("GET", `${otherPath}/permissions`, { session });
-  assert.equal(
-    checkedResponse(fixture, operatorSummary, AgentCallerPermissionsResponse).data.administer,
-    false,
+  const operator = checkedResponse(fixture, operatorSummary, AgentCallerPermissionsResponse).data;
+  assert.equal(operator.operate, true);
+  assert.equal(operator.interact, false);
+  assert.equal(operator.administer, false);
+  assertApiError(
+    await fixture.request("GET", `${otherPath}/native-admin`, { session }),
+    403,
+    "FORBIDDEN",
   );
-  const operatorProbe = await fixture.request("GET", `${otherPath}/native-admin`, { session });
-  assert.equal(operatorProbe.status, 200);
-  assert.deepEqual(operatorProbe.data, { status: "disabled" });
+
+  // A chat-only grant works even when an independent Restriction blocks operations.
+  grantMember(fixture, "administer-answer", [["interact", "agent"]]);
+  restrict(fixture.policy, "operate", "agent", { namespaceId: namespace.id, resourceId: other.id });
+  const chatSummary = await fixture.request("GET", `${otherPath}/permissions`, { session });
+  const chat = checkedResponse(fixture, chatSummary, AgentCallerPermissionsResponse).data;
+  assert.equal(chat.interact, true);
+  assert.equal(chat.operate, false);
+  assert.equal(chat.administer, false);
+  const chatProbe = await fixture.request("GET", `${otherPath}/native-admin`, { session });
+  assert.equal(chatProbe.status, 200);
+  assert.deepEqual(chatProbe.data, { status: "disabled" });
 
   grantMember(fixture, "administer-answer", [["administer", "agent"]]);
   assert.equal(await answer(), true);
@@ -2077,6 +2092,7 @@ test("an IAM failure on any caller permission decision fails the whole answer in
   // The administrator's answers probe every decision; each one fails alone.
   for (const [label, failing] of [
     ["administer", decision("administer", "agent", agent.id)],
+    ["interact", decision("interact", "agent", agent.id)],
     ["configurationUpdate", decision("update", "configuration", agent.configurationId)],
     ["configurationRead", decision("read", "configuration", agent.configurationId)],
     ["agentSourcesOperate", decision("operate", "credential_source", modelId)],

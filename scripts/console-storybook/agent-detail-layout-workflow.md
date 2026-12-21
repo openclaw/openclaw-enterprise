@@ -11,9 +11,9 @@ Verify **Development mode on**. Reopen the draft and check that the box is clear
 Repeat at 390 px. Check the same choice in **Create Agent / Initial deployment
 opens its Agent**.
 
-On desktop and phone, open **Limited Agent Operator**. Follow Policy denials to
-**Workspace files**. Check for one **Operator access** badge. Switch from
-**IDENTITY.md** to **AGENTS.md**. **Open chat** opens a new tab.
+On desktop and mobile, open **Chat without operations or version access**.
+Verify **Chat access**, **Open chat**, read-only **Workspace files** and no Stop.
+In **Share an Agent**, only **Native administration** requires confirmation.
 
 Check **Current Configuration Reader** for **View access**, the snapshot and
 workspace Reload. Check **Runtime Status Only** for Pod status. Compare draft,

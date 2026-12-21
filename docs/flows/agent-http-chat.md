@@ -1,7 +1,7 @@
 ---
 created: "2026-11-16"
-updated: "2026-12-09 10:20"
-last_updated_session: "authoring-run/b59c4237-a62f-46df-922d-c1829589c307"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537"
 ---
 
 # Agent HTTP chat flow
@@ -20,7 +20,7 @@ completes or the relay closes; a disconnect does not undo tool effects.
 - Source: `packages/occ/src/agent-queries.ts:resolveAgentChat`
 - Source: `apps/controller/src/http/agent-chat.ts:relayAgentChat`
 - Assumptions: selected IAM and Compute Drivers, an authenticated session or
-  service key, exact-Agent `operate`, and an enabled private runtime route.
+  non-Agent service key, exact-Agent `interact`, and an enabled private runtime route.
 
 ## Flow
 
@@ -33,9 +33,10 @@ graph TD
   B -->|audit on| R["Append API admission<br/>to PostgreSQL"]
   R -->|write fails| V
   R -->|saved| C
-  B -->|audit off| C["<b>Controller</b><br/>Resolve stored ownership<br/>Authorize exact Agent"]
+  B -->|audit off| C["<b>Controller</b><br/>Resolve stored ownership<br/>Check Agent interact"]
   C -->|access check unavailable| V
-  C --> D{"Compute capability?"}
+  C -->|denied| Z["Return 403 if visible<br/>or 404 otherwise"]
+  C -->|allowed| D{"Compute capability?"}
   D -->|absent| U["Return 501"]
   D -->|present| E{"Running revision<br/>and matching owner?"}
   E -->|no| V["Return 503"]
@@ -72,10 +73,11 @@ session/CSRF or service-key verifier and selected IAM Driver. With Control
 Plane audit on, `requireRequestAuditAdmission` appends
 `openclaw.api.request.admitted` to PostgreSQL before the handler runs.
 The HTTP route has no Namespace input. `packages/occ/src/agent-queries.ts:resolveAgentChat` finds stored
-ownership once per check, enforces a service key's Namespace scope and authorizes `operate`.
-Denial audit uses the error's authoritative resource; the route does not copy
-stored ownership into request parameters.
-A caller with only `read` gets `403`; a hidden or absent Agent gets `404`.
+ownership once per check, enforces a service key's Namespace scope and checks
+`interact` on the exact Agent. The denial audit identifies that action and the
+stored target. Neither `operate` nor `administer` grants this action. A visible
+Agent without a matching grant returns `403`. Hidden, missing and out-of-scope
+Agents return `404`.
 
 ### 2. Select the running revision and private route
 
@@ -95,7 +97,7 @@ in that order. Compute records HTTP-default admission on new revisions; renderin
 and endpoint resolution use that saved decision. A revision without it keeps its
 existing settings until redeployment. `reconcileGatewayRoute` creates a revision-specific Service and HTTPRoute
 for the exact completion POST. The Service selects only that revision. The route
-rewrites the path and supplies the chat scope header. Existing Kubernetes
+rewrites the path and supplies `operator.sessions.write`. Existing Kubernetes
 retirement removes both resources. Core code does not construct Kubernetes paths.
 
 ### 3. Forward one request
@@ -113,15 +115,15 @@ HTTP request once.
 
 `apps/controller/src/http/agent-chat.ts:relayAgentChat` buffers non-streamed
 replies up to 256 KiB before committing headers and streams SSE or larger
-replies with backpressure while retaining up to the last 128 bytes. A timer
-reauthenticates the caller and reauthorizes the pinned revision. For
+replies with backpressure while retaining up to the last 128 bytes. Every 25 seconds,
+OCC reauthenticates the caller, checks `interact` and verifies the pinned revision. For
 `stream: true` with Gateway HTTP 200, OCC requires a `data: [DONE]` line in
 that suffix; a native stream error can also end with this marker. OCC rejects
 Gateway redirects before forwarding any response bytes.
 
 After the Gateway body completes cleanly, OCC rejects a missing required
 `[DONE]` line. It then awaits any pending periodic check and its cleanup before
-starting a fresh bounded caller and revision check. Checks do not overlap, and
+repeating those checks with a five-second deadline. Checks do not overlap, and
 headers (for bounded non-streamed replies) or retained terminal bytes (for
 committed streams and larger replies) stay withheld until the fresh check
 succeeds. A check started before body completion cannot authorize delivery. If
@@ -178,6 +180,7 @@ The hook does not run when the relay sends the Gateway response directly.
 
 ## Changelog
 
+- 2026-12-16 15:07: Trace Agent interact authorization and rechecks. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-09 10:20: Buffer non-streamed replies up to 256 KiB before committing headers, unify 128-byte terminal holdback, and record pre-audit chat interruption telemetry. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 7eece63c20)
 - 2026-12-08 23:44: Explain when chat ends during Gateway replacement.
 - 2026-12-03 06:23: Trace the final access check, result audit and response delivery for streaming and non-streaming chat. (authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63 - 98d95b9ed97ed6f2f5e432fdcff4b02f9f7d076e)
