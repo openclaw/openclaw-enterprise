@@ -7626,6 +7626,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
         agentId: existing.agentId,
       });
       this.revisionExtensionData(existing, snapshot);
+      // Before handoff, check the Worker's trace plugin policy. An existing
+      // revision keeps the trace settings saved with its approved modules.
+      gatewayTraceDocument(
+        existing.configuration,
+        this.traceSettings(this.gatewayTraceSnapshot(existing, snapshot)),
+      );
     }
     const snapshots: PlatformSnapshot[] = [];
     for (const input of inputs) {
@@ -17476,9 +17482,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
         { ...this.gatewayTraceData(admittedRevision), ...extensionData },
       ).data;
     } catch (error) {
-      // No rendered document exists to size. Leave known preparation failures
-      // with the worker and propagate unexpected errors.
       if (error instanceof ConfigurationFailure || error instanceof GatewayProjectionError) {
+        // An extension replacement needs a valid, sized snapshot before handoff.
+        // Preserve the existing Worker failure path for other revisions.
+        if (Object.keys(extensionData).length) {
+          throw new ConfigurationHarnessError("Cannot render the Gateway extension configuration.");
+        }
         return admission;
       }
       throw error;

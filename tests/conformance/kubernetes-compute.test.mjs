@@ -837,6 +837,17 @@ test("dedicated Gateway pins inline Platform modules through admission, projecti
       ConfigurationFailure,
     );
   }
+  // An Installation can require a bundled plugin that the Agent denies.
+  // Refuse the conflict on both sides of the deployment queue before handoff.
+  const deniedTrace = {
+    ...revision,
+    configuration: { ...configuration, plugins: { deny: ["diagnostics-otel"] } },
+  };
+  assert.throws(() => driver.admitRevision(deniedTrace), /Gateway extension configuration/);
+  await assert.rejects(
+    driver.admitPlatform(tenant.id, platform, deniedTrace),
+    /requires the diagnostics-otel Gateway plugin/,
+  );
   // A Worker with stale or missing source must refuse handoff before writing a Deployment.
   for (const missingOrStale of [source.trimEnd(), undefined]) {
     installed = missingOrStale;
