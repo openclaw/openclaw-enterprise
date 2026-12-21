@@ -45,27 +45,39 @@ To retry a scheduled or manual run, start a new approved manual dispatch on
 credentials. Preflight rejects extra branches, tags, incomplete policy metadata,
 and a missing or enabled bypass flag.
 
-For either [First Agent journey](../ci.md#run-first-agent) on a PR, use
-`integration-end2end-pr`. Allow only the custom branch rule `refs/pull/*/merge`.
+For [First Agent](../ci.md#run-first-agent) or
+[Full Integration on a PR](full-integration.md#run-the-full-suite-on-a-pr),
+use `integration-end2end-pr` for approval. Allow only the custom branch rule `refs/pull/*/merge`.
 Set `@openclaw/maintainers-oce` as the sole required reviewer, allow self-review
 and disable administrator bypass. Store only approved test accounts here.
 Reserve the `OCE_PR_` names for this environment. Do not define them at
 organization or repository level. Check the requested merge before approval.
-A label can request an image build. It cannot authorize access to the accounts.
+A label alone cannot authorize access to these accounts.
+
+For Slack Live on a PR, set `OCE_PR_OPENAI_MODEL` as a variable in
+`integration-end2end-pr`. Set `OCE_PR_OPENAI_API_KEY`, `OCE_PR_QA_SLACK_CHANNEL_ID`,
+`OCE_PR_SLACK_APP_TOKEN`, `OCE_PR_SLACK_BOT_TOKEN` and `OCE_PR_SLACK_SENDER_TOKEN`
+as secrets. Use the same approved Slack fixtures as First Agent. The PR caller
+must pass these five names and both QA secret names to the reusable workflow.
+[GitHub returns an empty value for each missing name](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow).
 
 The separate `integration-qa-pr` environment permits `main` and
 `refs/pull/*/merge`. Its [fixed coverage labels](qa-advisory.md#trigger) select full QA, Compose
-OpenShell, Keycloak installation, or OpenClaw model/browser advisory runs. Keep its two secret values separate from `integration-main`.
-Full Integration preflight does not govern this environment.
+OpenShell, Keycloak installation, or OpenClaw model/browser advisory runs.
+Full Integration on a PR uses this environment for other jobs that need
+model credentials. Keep both secrets separate from `integration-main`.
+For Production TUI, set `OCC_TEST_PRODUCTION_NODE_IMAGE` and
+`OCC_TEST_PRODUCTION_POSTGRES_IMAGE` as variables in `integration-qa-pr`.
 
 Full Integration rejects tags and all branch dispatches outside `main`. Check
 the source commit before dispatch and confirm the run's `headSha` matches it.
 
-`dev-up-k3d` and `skipper-prepared-git-installed` need no credential environment,
-but manual runs still require `main` and the dispatcher's team approval. The Skipper job uses synthetic, job-local model and Git credentials for the
+`dev-up-k3d`, `skipper-prepared-git-installed`, `helper-timeout`, `keycloak-oidc-k3d`
+and standalone `logging-collector` need no credential environment.
+Manual dispatches still require `main` and the dispatcher's team approval.
+The Skipper job uses synthetic, job-local model and Git credentials for the
 [installed private Git fixture](../repository-credentials.md#verify-prepared-native-git)
-and a GitHub Actions cache token to build images. `helper-timeout`, `keycloak-oidc-k3d`, and standalone
-`logging-collector` also need no environment, but require `main`.
+and a GitHub Actions cache token to build images.
 
 The table distinguishes secret names from variable names. The common runtime
 image variables are optional `OCC_TEST_KUBERNETES_GATEWAY_IMAGE` and
@@ -82,8 +94,8 @@ image variables are optional `OCC_TEST_KUBERNETES_GATEWAY_IMAGE` and
 | `integration-qa-pr` | QA Matrix Advisory test jobs for Compose, Kubernetes, Podman, gateway routing, and OpenShell | `CODEX_ACCESS_TOKEN`, `OPENAI_API_KEY`                                       | `OCC_TEST_QA_CODEX_MODEL` and `OCC_TEST_OPENAI_MODEL`. Code on `main` and selected trusted PRs receives these credentials.                                                                                                                                            |
 | `integration-main`  | Full Integration: Shipped Installation QA Matrix                                             | `OPENAI_API_KEY`, `CODEX_ACCESS_TOKEN`                                       | `OCC_TEST_QA_OPENAI_MODEL`, `OCC_TEST_QA_CODEX_MODEL`.                                                                                                                                                                                                                |
 
-`NODE_BASE_IMAGE` is a separate variable consumed by selected Full Integration
-jobs; it is not an alias for `CONTAINER_NODE_BASE_IMAGE`. Model/image requirements
+On `main`, selected Full Integration jobs read the separate `NODE_BASE_IMAGE` variable.
+PR jobs use the repository's `CONTAINER_NODE_BASE_IMAGE`. Model/image requirements
 and defaults differ by lane: follow its linked suite guide. Missing required
 inputs fail selected lanes.
 
@@ -102,8 +114,9 @@ until credential migration and hosted verification are complete.
 
 ### Verify PR source before labeling
 
-For [focused QA](qa-advisory.md#trigger) or [First Agent](../ci.md#run-first-agent), read the PR's base
-and head SHAs and GitHub's generated merge commit before adding the label.
+For [focused QA](qa-advisory.md#trigger), [First Agent](../ci.md#run-first-agent)
+or [Full Integration](full-integration.md#run-the-full-suite-on-a-pr), read the PR's
+base and head SHAs and GitHub's generated merge commit before adding the label.
 Replace `OWNER`, `REPO`, and `NUMBER` with the PR's repository and number.
 Use the reported base branch for `BASE` and the SHA of
 `refs/pull/NUMBER/merge` for `MERGE_SHA`.

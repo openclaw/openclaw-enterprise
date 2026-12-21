@@ -5,7 +5,7 @@ inputs:
     description: Lane name passed to the CI runner.
     required: true
   qa-request:
-    description: QA Matrix request from ordinary CI, QA Advisory or the observability demo.
+    description: QA Matrix request from ordinary CI, QA Advisory, Full Integration or the observability demo.
     required: false
     default: ""
   test-file:

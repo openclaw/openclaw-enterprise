@@ -934,6 +934,7 @@
       "path": "tests/conformance/k3d-failure-diagnostics.test.ts",
       "ownership": {
         "cases": {
+          "the queued Gateway keeps its deployment time across separate scheduled retries": "drivers/channel/change-proxy",
           "the retried Gateway must converge to one Ready Pod on the expected binding": "drivers/channel/change-proxy",
           "all serving Gateway endpoints must target the observed Pod": "drivers/channel/change-proxy",
           "a Ready endpoint rechecks a Gateway listed before IP assignment": "network/enforce-egress",
