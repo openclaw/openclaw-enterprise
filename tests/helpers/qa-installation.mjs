@@ -97,6 +97,8 @@ export async function createQaInstallation(
   artifacts,
   {
     repositoryInputs = true,
+    launcherRepository = repository,
+    imageRegistryContainer = /** @type {string | undefined} */ (undefined),
     sandboxDriver: sandbox = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none",
     sandboxNetworkPolicyFile = /** @type {string | undefined} */ (undefined),
     disableNativeAdmin = false,
@@ -127,6 +129,9 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: controlPlane,
+    ...(imageRegistryContainer && {
+      OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER: imageRegistryContainer,
+    }),
     OCC_DEVELOPMENT_SANDBOX_DRIVER: sandbox,
     OCC_DEVELOPMENT_CONTAINER_ENGINE: engine,
     OCC_DEVELOPMENT_COMPOSE_PROJECT: cluster,
@@ -495,7 +500,7 @@ export async function createQaInstallation(
       }
       throw error;
     }
-    await f.run(join(repository, "scripts/dev-down"), [], { timeout: 300_000 });
+    await f.run(join(launcherRepository, "scripts/dev-down"), [], { timeout: 300_000 });
     await f.cleanupRepositoryInputs?.();
   });
   await f.record("ownership", {
@@ -527,7 +532,7 @@ export async function createQaInstallation(
     await f.record("compose-network", { subnet });
   }
   const started = await f.run(
-    join(repository, "scripts/dev-up"),
+    join(launcherRepository, "scripts/dev-up"),
     sandboxNetworkPolicyFile ? ["--sandbox-network-policy-file", sandboxNetworkPolicyFile] : [],
     { timeout: 1_100_000, captureStartupTimings: true },
   );

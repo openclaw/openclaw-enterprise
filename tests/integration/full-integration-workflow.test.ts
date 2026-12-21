@@ -519,7 +519,9 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
       // starts that lane independently.
       assert.equal(
         workflowCondition(job.if, context),
-        event_name === "workflow_dispatch" || name !== "logging-collector",
+        name === "openshell-populated-upgrade"
+          ? event_name === "schedule"
+          : event_name === "workflow_dispatch" || name !== "logging-collector",
         `${name}: first attempt on ${event_name}`,
       );
       if (job.environment) {
@@ -925,6 +927,62 @@ test("workflow gates scheduled and approved manual attempts before starting lane
   assertManualAdmission(workflow);
   await assertPrAdmission(workflow, execution);
   await assertPrSelection(workflow, execution, await temporaryDirectory(t, "full-pr-admission-"));
+
+  // The populated rehearsal needs its own API and Worker and writes a real
+  // Installation. Only an admitted automatic run on main can start it.
+  const rehearsal = present(execution.jobs["openshell-populated-upgrade"]);
+  const github = {
+    repository: "openclaw/openclaw-enterprise",
+    ref: "refs/heads/main",
+    ref_type: "branch",
+    run_attempt: "1",
+    event_name: "schedule",
+  };
+  const preflight = { result: "success", outputs: { run_all: "true", selected_lane: "all" } };
+  for (const [event, admitted, expected] of [
+    [github, preflight, true],
+    [{ ...github, event_name: "workflow_dispatch" }, preflight, false],
+    [{ ...github, event_name: "pull_request" }, preflight, false],
+    [{ ...github, run_attempt: "2" }, preflight, false],
+    [github, { ...preflight, outputs: { run_all: "false", selected_lane: "skip" } }, false],
+  ] as const) {
+    assert.equal(
+      workflowCondition(rehearsal.if, { github: event, needs: { preflight: admitted } }),
+      expected,
+    );
+  }
+  assert.ok(
+    !present(present(execution.jobs["full-aggregate"]).needs).includes(
+      "openshell-populated-upgrade",
+    ),
+  );
+
+  // Without its own deadline the runner stops preparation and the test after 30
+  // minutes. The deadline starts with the job, is longer than the test file's limit,
+  // and ends early enough to clean up and upload the evidence.
+  const steps = present(rehearsal.steps);
+  const deadline = present(steps[0]);
+  assert.equal(deadline.id, "deadline");
+  const output = join(await temporaryDirectory(t, "populated-upgrade-deadline-"), "output");
+  const started = Date.now();
+  assert.equal(
+    spawnSync("bash", ["-e", "-c", text(deadline.run)], {
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output },
+    }).status,
+    0,
+  );
+  const budget = Number(/^ms=(\d+)\n$/.exec(await readFile(output, "utf8"))?.[1]) - started;
+  const lane = record(
+    present(steps.find(({ name }) => name === "Run the populated upgrade and collect its duration"))
+      .env,
+  );
+  assert.equal(lane.CI_RUNNER_DEADLINE_MS, "${{ steps.deadline.outputs.ms }}");
+  const fileTimeout = Number(lane.CI_RUNNER_TEST_TIMEOUT_MS);
+  assert.ok(budget > fileTimeout, "the deadline must be later than the file limit");
+  assert.ok(
+    budget <= (Number(rehearsal["timeout-minutes"]) - 5) * 60_000,
+    "the job must also allow cleanup and the evidence upload",
+  );
 });
 
 test("End2End accepts only approved bootstrap pairs and requires matching proof and teardown", async (t) => {
