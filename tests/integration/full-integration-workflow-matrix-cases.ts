@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 
 import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
 import { fullIntegrationLanes } from "../../scripts/ci/full-integration-preflight.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
@@ -59,7 +60,7 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   assert.equal(outputs.qa_request, "full-integ");
   const jobsByLane = jsonRecord(text(outputs.jobs));
   const suites = jsonRecord(await readFile("scripts/ci/test-suites.json", "utf8"));
-  const group = array(record(suites.groups).full);
+  const group = taggedGroups(suites).full;
   const partitions = [
     "openshell-policy",
     "openshell-installers",
@@ -77,10 +78,24 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
       });
     }
   }
-  // Reject a tag change that would drop a shared job, a private partition or
-  // the End2End journey, and reject a new selection outside the approved group.
+  // Releases from the period with both groups and tags preserve the source's
+  // order even if its tag entries were recorded in a different order.
+  const historical = {
+    ...suites,
+    groups: { full: group },
+    runTags: Object.fromEntries(Object.entries(record(suites.runTags)).reverse()),
+  };
+  assert.deepEqual(fullIntegrationJobs(historical, allRows, "all"), jobsByLane);
+  assert.throws(
+    () => fullIntegrationJobs({ ...historical, groups: { full: group.slice(1) } }, allRows, "all"),
+    /full-integ/,
+  );
+  // A missing tag must not silently drop a job from either plan.
   for (const lane of [
     "logging-collector",
+    "k3d-observability-demo",
+    "runtime-image-fixture",
+    "images-packaging",
     "openshell-private-model",
     "skipper-prepared-git-installed",
   ]) {
@@ -91,7 +106,12 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
     Object.entries(record(suites.runTags)).find(([, tags]) => !array(tags).length),
   )[0];
   const runTags = { ...record(suites.runTags), [extra]: ["full-integ"] };
-  assert.throws(() => fullIntegrationJobs({ ...suites, runTags }, allRows, "all"), /full-integ/);
+  for (const request of ["all", "openshell"]) {
+    assert.throws(
+      () => fullIntegrationJobs({ ...suites, runTags }, allRows, request),
+      /full-integ/,
+    );
+  }
   assert.throws(
     () => fullIntegrationJobs({ ...suites, runTags: undefined }, allRows, "all"),
     /Missing Full Integration run tags/,

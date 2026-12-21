@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-17 17:19"
-last_updated_session: "authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab"
+updated: "2026-12-21 18:33"
+last_updated_session: "authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8"
 ---
 
 # GitHub Actions testing flow
@@ -77,32 +77,33 @@ or `k8s.ts:install`. `result.sh` checks cleanup.
 
 ### 1. Select one source commit and coverage group
 
-`scripts/ci/test-suites.ts:loadTestSuites` reads ordered manifests.
+`scripts/ci/test-suites.ts:loadTestSuites` derives `ci` and `full` in tag order
+or reads older groups.
 [Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require unfocused runs.
 `parseArgs` rejects unknown flags and repeated `--test-name`.
-`selectLane` checks paths and names. `runFile` anchors and escapes names.
+`selectLane` validates paths and names. `runFile` escapes and anchors them.
 
 `CI Impact` installs dependencies. `scripts/ci/check-test-ownership.ts:checkRegistrations` checks
 [owners](../testing/ci.md#register-a-test-under-a-scenario), [tags](../testing/scenario-taxonomy.md#read-the-selection-tags),
-profiles and callers. In full mode, `ci.yml:matrix` matches `require-on-every-merge`
-at the tested commit against `ci` and the runner table. Static checks run separately.
+profiles and callers. For full CI, `ci.yml:matrix` checks `require-on-every-merge`
+against runners and the runtime image fixture.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external credentials.
 
-PRs use the first parent's policy and diff. Match the second parent to the event head.
+PRs use the first parent's policy and diff. The second parent must match the PR head.
 Pushes verify `before`→`after` under the `before` policy. Preserve filename BOMs.
 Force pushes, older policies and missing history require full CI.
 `impact.ts:documentationPath` accepts approved Markdown, `docs/docs.json` and
 `specs/rfcs/**/*.png`. Generated API references, other images, executables and symlinks require full CI.
 
 Registered test edits allow docs and matching manifests. Possible exports in
-either tree require full CI because imports can be computed. `.export()` stays
+either tree require full CI for dynamic imports. `.export()` stays
 eligible. Combine both trees’ lanes with `checks-baseline-2` for TypeScript
 or `checks-baseline-1` for fixtures alone. Other changes and test-only main
 pushes require full CI. Reject unverifiable inputs.
 
 `CI Required` verifies impact (mode, reason, lanes), static checks, selected jobs
 and skips. Full/tests aggregate same-source results. Docs omits test artifacts.
-PRs can edit workflows. `affected-packages` advises on dependents for verified full PRs.
+`affected-packages` reports dependents for verified full PRs.
 
 `qa-advisory.yml:eligibility` preserves file and label scope. Focused PRs verify SHA
 and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
@@ -306,6 +307,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 18:33: Trace selection by run tag. (authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8 - 0fb6b373190798684ee404ee114b565d235d9e66)
 
 - 2026-12-17 17:19: Trace PR approval. (authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab - f58e00fbe26d6541a3de35e1b15d242c9c243fc5)
 

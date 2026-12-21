@@ -234,18 +234,33 @@ function suiteIndex(commit: string) {
     }
     lanes.set(name, `scripts/ci/test-suites/${match[1]}`);
   }
-  const ci = property(index.groups, "ci");
-  if (!Array.isArray(ci)) {
+  // CI runs this policy alone from the trusted base. Read only its tag data
+  // and fall back to full CI if a partial or malformed index could hide a lane.
+  const tags = index.runTags;
+  if (index.groups !== undefined || !isObject(tags) || Object.keys(tags).length !== lanes.size) {
     throw new InspectionError("suite index has an unexpected shape", "manifest_unavailable");
   }
-  const names: unknown[] = ci;
-  if (
-    !names.every((name): name is string => typeof name === "string" && lanes.has(name)) ||
-    !names.includes(fallbackLane)
-  ) {
-    throw new InspectionError("suite index has an unexpected shape", "manifest_unavailable");
+  const ci = new Set<string>();
+  for (const [lane, values] of Object.entries(tags)) {
+    if (!lanes.has(lane) || !Array.isArray(values)) {
+      throw new InspectionError("invalid lane tags", "manifest_unavailable");
+    }
+    if (values.length === 0 || (values.length === 1 && values[0] === "full-integ")) {
+      continue;
+    }
+    if (
+      values.length !== 2 ||
+      values[0] !== "require-on-every-merge" ||
+      values[1] !== "full-integ"
+    ) {
+      throw new InspectionError("invalid lane tags", "manifest_unavailable");
+    }
+    ci.add(lane);
   }
-  return { lanes, ci: new Set(names) };
+  if (!ci.has(fallbackLane)) {
+    throw new InspectionError("missing CI fallback lane", "manifest_unavailable");
+  }
+  return { lanes, ci };
 }
 
 function isLaneFile(file: unknown): file is LaneFile {

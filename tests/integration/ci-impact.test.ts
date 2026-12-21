@@ -27,6 +27,7 @@ import {
 import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-coverage.ts";
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { selectedJobOutputs } from "./full-integration-workflow-fixture.ts";
 
 function present<T>(value: T | null | undefined): T {
@@ -167,16 +168,7 @@ function needsData(value: string) {
 
 function indexData(value: string) {
   const index = jsonRecord(value);
-  const groups = record(index.groups);
-  return {
-    ...index,
-    lanes: textRecord(index.lanes),
-    groups: {
-      ...groups,
-      ci: textArray(groups.ci),
-      full: groups.full === undefined ? [] : textArray(groups.full),
-    },
-  };
+  return { lanes: textRecord(index.lanes), groups: taggedGroups(index) };
 }
 
 function shadowData(value: string) {
@@ -3062,16 +3054,14 @@ function suiteFiles(
         lanes: Object.fromEntries(
           Object.keys(lanes).map((lane) => [lane, `./test-suites/${lane}.json`]),
         ),
-        groups: {
-          ci: [
-            "checks-baseline-1",
-            "checks-baseline-2",
-            "postgres",
-            "k3d-fixture-state",
-            "runtime-image-fixture",
-          ],
-          full: Object.keys(lanes),
-        },
+        runTags: Object.fromEntries(
+          Object.keys(lanes).map((lane) => [
+            lane,
+            lane === "openshell" || Object.hasOwn(additionalFullLanes, lane)
+              ? ["full-integ"]
+              : ["require-on-every-merge", "full-integ"],
+          ]),
+        ),
       },
       null,
       2,
@@ -3591,12 +3581,11 @@ assert.equal(value, 1);
 });
 
 test("unmapped, non-CI, referenced or irregular test files select full", async (t) => {
-  const index = indexData(present(suiteFiles()["scripts/ci/test-suites.json"]));
-  index.groups.ci = ["postgres"];
-  const withoutTypecheck = indexData(present(suiteFiles()["scripts/ci/test-suites.json"]));
-  withoutTypecheck.groups.ci = withoutTypecheck.groups.ci.filter(
-    (lane) => lane !== "checks-baseline-2",
-  );
+  const indexPath = "scripts/ci/test-suites.json";
+  const index = jsonRecord(present(suiteFiles()[indexPath]));
+  const withTags = (changes: object) => ({
+    [indexPath]: JSON.stringify({ ...index, runTags: { ...record(index.runTags), ...changes } }),
+  });
   const editA = editTest("tests/integration/postgres-a.test.mjs");
   const cases: Record<string, FullReasonCase[]> = {
     // Not registered in any lane, or only in a manual lane.
@@ -3604,6 +3593,8 @@ test("unmapped, non-CI, referenced or irregular test files select full", async (
       [({ put }) => put("tests/integration/unlisted.test.mjs", "// new\n")],
       [({ put }) => put("tests/integration/postgres-c.test.ts", "// new\n")],
       [editTest("tests/integration/openshell-real.test.mjs")],
+      // File ownership alone cannot promote an untagged configuration.
+      [editA, withTags({ postgres: [] })],
     ],
     // Another file reads, copies or runs it; Markdown mentions do not count.
     referenced_test: [
@@ -3653,11 +3644,16 @@ test("unmapped, non-CI, referenced or irregular test files select full", async (
     manifest_unavailable: [
       [
         editTest("tests/integration/typed.test.ts"),
-        { "scripts/ci/test-suites.json": JSON.stringify(withoutTypecheck) },
+        withTags({ "checks-baseline-2": ["full-integ"] }),
       ],
       [editA, { "scripts/ci/test-suites/k3d-fixture-state.json": "{not json" }],
-      [editA, { "scripts/ci/test-suites.json": "{}\n" }],
-      [editA, { "scripts/ci/test-suites.json": JSON.stringify(index) }],
+      [editA, { [indexPath]: "{}\n" }],
+      [editA, withTags({ "checks-baseline-1": ["full-integ"] })],
+      // Partial metadata must not let a test-only change bypass full CI.
+      [editA, withTags({ openshell: undefined })],
+      [editA, withTags({ postgres: ["require-on-every-merge"] })],
+      [editA, withTags({ postgres: ["full-integ", "require-on-every-merge"] })],
+      [editA, { [indexPath]: JSON.stringify({ ...index, groups: { ci: ["postgres"] } }) }],
     ],
   };
   await settle([
@@ -3833,14 +3829,7 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   const index = jsonRecord(read("scripts/ci/test-suites.json"));
   const tags = record(index.runTags);
   const postgres = textArray(tags.postgres);
-  const groups = record(index.groups);
   const withTags = (changes: object) => ({ ...index, runTags: { ...tags, ...changes } });
-  // Removing a required lane from both the group and the tags must not
-  // silently reduce coverage. The runner table provides an independent check.
-  const withoutPostgres = {
-    ...withTags({ postgres: ["full-integ"] }),
-    groups: { ...groups, ci: textArray(groups.ci).filter((lane) => lane !== "postgres") },
-  };
   const invalidFull: [string, MatrixInputs][] = [
     ["missing tag index", { index: { ...index, runTags: undefined } }],
     ["missing opt-in entry", { index: withTags({ "dev-up-podman": undefined }) }],
@@ -3849,10 +3838,14 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     ["invalid tag", { index: withTags({ postgres: [...postgres, "other"] }) }],
     ["repeated tag", { index: withTags({ postgres: [...postgres, "full-integ"] }) }],
     ["missing full tag", { index: withTags({ postgres: ["require-on-every-merge"] }) }],
-    ["opt-in added on merge", { index: withTags({ "dev-up-podman": ["require-on-every-merge"] }) }],
+    ["opt-in added on merge", { index: withTags({ "dev-up-podman": postgres }) }],
     ["private model omitted", { index: withTags({ "openshell-private-model": [] }) }],
     ["private model on merge", { index: withTags({ "openshell-private-model": postgres }) }],
-    ["group and tag omission", { index: withoutPostgres }],
+    // A valid-looking tag list can still omit a mandatory runner or one of
+    // the private models. Both must fail before emitting any job matrix.
+    ["missing mandatory tag", { index: withTags({ postgres: ["full-integ"] }) }],
+    ["missing private caller", { index: withTags({ openshell: [] }) }],
+    ["stale groups", { index: { ...index, groups: { ci: ["postgres"] } } }],
     ["duplicate runner", { table: [...table, present(table[0])] }],
     ["wrong source", { sha: "0".repeat(40) }],
   ];

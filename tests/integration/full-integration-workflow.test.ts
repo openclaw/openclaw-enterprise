@@ -12,6 +12,7 @@ import {
   verifyPrRequest,
 } from "../../scripts/ci/end2end/pr-request.ts";
 import { validateFullIntegrationPreflight } from "../../scripts/ci/full-integration-preflight.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { selectQaMatrix } from "../helpers/qa-selection.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -1458,7 +1459,7 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   const triggers = record(dispatcher.on);
   const dispatchInputs = record(record(triggers.workflow_dispatch).inputs);
   const laneOptions = array(record(dispatchInputs.lane).options);
-  const groups = record(jsonRecord(await read("scripts/ci/test-suites.json")).groups);
+  const groups = taggedGroups(jsonRecord(await read("scripts/ci/test-suites.json")));
   assert.ok(laneOptions.includes("dev-up-k3d"));
   assert.equal(triggers.push, undefined);
   assert.equal(array(triggers.schedule).length, 1);
