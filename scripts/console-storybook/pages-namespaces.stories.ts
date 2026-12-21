@@ -10,6 +10,7 @@ export const NamespacesEmpty = { ...story("namespacesEmpty"), name: "Empty" };
 export const NamespacesEmptyMember = { ...story("namespacesEmptyMember") };
 export const NamespacesDenied = { ...story("namespacesDenied"), name: "Access denied" };
 export const CreateNamespace = { ...story("namespaceCreate") };
+export const CreateWithProgress = story("namespaceCreateWithProgress");
 export const CreateNamespaceMobile = { ...story("namespaceCreateMobile") };
 export const CreateRequired = { ...story("namespaceCreateRequired") };
 export const CreateInvalidName = { ...story("namespaceCreateInvalidName") };
