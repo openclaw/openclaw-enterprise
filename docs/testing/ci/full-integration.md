@@ -88,6 +88,12 @@ upgrade and verifies that the stopped Agent first runs the new image when
 explicitly deployed after the upgrade. Its cancelled turn must stay cancelled.
 The scheduled Production TUI job exercises the regular revision cutover.
 
+### Populated OpenShell upgrade
+
+On an admitted scheduled run on `main`, **Populated OpenShell controller upgrade** installs the first-parent commit on disposable k3d with Helm 4 and PostgreSQL. The previous controller deploys a Dedicated OpenClaw Agent in the bundled OpenShell Sandbox. The Agent writes a unique marker to its workspace. The job runs `occ installation upgrade apply` with the candidate controller and keeps the runtime image fixed. It checks the Installation ID, saved Agent revision, and replacement API and Worker Pods. A fresh session with the same Agent must read the marker.
+
+Read `images.json` in the job artifact for the source commits and image digests. A successful `upgrade.json` records the upgrade duration and the workspace check. If apply fails, `upgrade-failure.json` lists the observed milestones. Check `lifecycle.json` for test counts and cleanup, and the job conclusion for the overall result. The rehearsal runs separately from the release aggregate while we collect timing and reliability data. [Lane manifest](../../../scripts/ci/test-suites/openshell-populated-upgrade.json)
+
 `all` selects the workflow's supported lanes, not every lane registered in the
 repository. [Manually prepared lanes](../manual-tests.md)
 remain excluded. QA's default `all` also excludes its four
