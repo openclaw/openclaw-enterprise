@@ -31,7 +31,7 @@
     "@openclaw-enterprise/iam": "workspace:*",
     "@openclaw-enterprise/occ": "workspace:*",
     "@openclaw-enterprise/utils": "workspace:*",
-    "@openclaw/gateway-client": "2026.12.2",
+    "@openclaw/gateway-client": "2026.12.11",
     "@prometheus-io/client": "0.16.1",
     "ajv-formats": "3.0.1",
     "better-auth": "1.7.29",

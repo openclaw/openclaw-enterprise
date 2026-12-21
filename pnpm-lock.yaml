@@ -106,8 +106,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/utils
       '@openclaw/gateway-client':
-        specifier: 2026.12.2
-        version: 2026.12.2
+        specifier: 2026.12.11
+        version: 2026.12.11
       '@prometheus-io/client':
         specifier: 0.16.1
         version: 0.16.1
@@ -820,12 +820,12 @@ packages:
     resolution: {integrity: sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==}
     engines: {node: '>= 20.19.0'}
 
-  '@openclaw/gateway-client@2026.12.2':
-    resolution: {integrity: sha512-UR+kFrBiMZqbHDcJxIJoqOnufuNE+N92WPUggisC+uiWwaD3a7zv+Jkqu4ZFEtdnGbnLW6sXdHkhTya02tIKGA==}
+  '@openclaw/gateway-client@2026.12.11':
+    resolution: {integrity: sha512-/qjeyv96PdFmWVgEU8iD5rJyTkvGUnvXOs7gBg8peVnGKzyP6XhC+3/WR0bAnpRqsCBiMU+p54obGbUgxAVbDw==}
     engines: {node: '>=22.19.0'}
 
-  '@openclaw/gateway-protocol@2026.12.2':
-    resolution: {integrity: sha512-EKSYvXETEMeu7j/iLgiFsgAADwnazdV57SViXiFWlfxn2wHr/W5P4sKzSeILEc5es3Y9P4x97RajGOrHHmiCmw==}
+  '@openclaw/gateway-protocol@2026.12.11':
+    resolution: {integrity: sha512-cyHApDSDAbvj7muc1FyXim1r/kCYDG3DgqbLyoIe5o3pgOt6HWP1h1NB9XlXvhX9/TATSKHejrAF5RTmm8xRRA==}
     engines: {node: '>=22.19.0'}
 
   '@opentelemetry/api@1.9.1':
@@ -2270,8 +2270,8 @@ packages:
     resolution: {integrity: sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==}
     engines: {node: '>= 0.8.0'}
 
-  typebox@1.4.3:
-    resolution: {integrity: sha512-u3nyf7ZciAv1GOijVpI0TDt9At5wmEi7lSHSlRrnjuThv1DcB7fgGBqqrz+fGZ54jAfTpOOX0JXwxSIg3pnxQA==}
+  typebox@1.4.5:
+    resolution: {integrity: sha512-cRcb2hVtmv4XEQlXpKsEHYAjCHMKrhl1DFnCR50JiqUsd54OGkipWGgeedUVbAzBlbIFnQN9AULbcIe2mRuVnA==}
 
   typebox@1.4.7:
     resolution: {integrity: sha512-KonYdBj3gOgG/rH96TlUs/f+eaEDqiKRW7KU4/LE/tEjEnRCcfpYLofBfHfNMBAiBosmY55e4YeCPuE+NXmJtg==}
@@ -2862,19 +2862,19 @@ snapshots:
 
   '@noble/hashes@2.4.0': {}
 
-  '@openclaw/gateway-client@2026.12.2':
+  '@openclaw/gateway-client@2026.12.11':
     dependencies:
       '@noble/hashes': 2.4.0
-      '@openclaw/gateway-protocol': 2026.12.2
+      '@openclaw/gateway-protocol': 2026.12.11
       ipaddr.js: 2.5.0
       ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@openclaw/gateway-protocol@2026.12.2':
+  '@openclaw/gateway-protocol@2026.12.11':
     dependencies:
-      typebox: 1.4.3
+      typebox: 1.4.5
 
   '@opentelemetry/api@1.9.1': {}
 
@@ -4226,7 +4226,7 @@ snapshots:
     dependencies:
       prelude-ls: 1.2.1
 
-  typebox@1.4.3: {}
+  typebox@1.4.5: {}
 
   typebox@1.4.7: {}
 
