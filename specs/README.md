@@ -7,28 +7,28 @@ specs/
   .archive/  Preserved historical specifications
 ```
 
-See the [specification process](../docs/contributing/specifications.md) for
-naming, companion files and review. Browse [implementation plans](plans/) for
-delivery records. Plans can stand alone or link an RFC in `rfc` frontmatter.
-New RFCs use `yyyymmdd-title`. Numeric RFCs retain their names and links.
+The [specification process](../docs/contributing/specifications.md) covers
+naming and review. [Plans](plans/) can stand alone or link an RFC in
+`rfc` frontmatter. New RFCs use `yyyymmdd-title`. Numeric IDs stay valid.
 
 ## RFCs
 
-Rows show `implementation_status` and owner. `status` records the design decision.
+The table shows `implementation_status`. Each RFC's `status` records the design decision.
 
-- ✅ **Implemented:** Agreed scope delivered. See notes for verification limits.
-- 🟡 **Partially implemented:** See notes for remaining work.
-- ❌ **Not implemented:** Absent from `main`.
+- ✅ **Implemented**
+- 🟡 **Partially implemented**
+- ❌ **Not implemented**
 
 The original audit covered [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
 on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 47 implemented · 🟡 28 partially implemented · ❌ 15 not implemented.**
+**✅ 47 implemented · 🟡 28 partially implemented · ❌ 16 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261221-agent-system-prompts: Installation-managed Agent system prompts](rfcs/20261221-agent-system-prompts.md) | ❌ | Include repository access by default at deployment. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261219-resolved-agent-configuration: Resolved Agent configuration](rfcs/20261219-resolved-agent-configuration.md) | ❌ | Review policies before deployment. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ✅ | [Google service account credentials](../docs/reference/credential-sources.md#register-a-source) for models, direct APIs and Plugins in [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913). [Verification limits](plans/20261218-gcp-workload-identity.md#verification). | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261217-codex-native-sandbox-iron: Codex Native Sandbox and Iron Credential Proxy](rfcs/20261217-codex-native-sandbox-iron.md) | ❌ | [Implementation and joint qualification](plans/20261217-codex-native-sandbox-iron.md) proposed. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
