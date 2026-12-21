@@ -46,7 +46,7 @@ Update [ci.md](../../docs/testing/ci.md), the [taxonomy](../../docs/testing/scen
 and [CI flow](../../docs/flows/github-actions-testing.md) with each change.
 
 **Preserve shared setup and teardown for every test.** Before setup, reject
-plans that split tests sharing a live fixture across jobs or tiers. Each request
+plans that split a live fixture across jobs or tiers. Each request
 keeps the original owner, grouping, one setup and one teardown per live fixture.
 Separate requests never share live state.
 Retain immutable image and artifact producers and consumers. Preserve helpers,
@@ -141,8 +141,7 @@ Bootstrap and First Agent stay opt-in until PR 18.
     All 37 passed cleanup. Slack Live passed. k3d Model Runtime and OpenShell
     Policy failed on both the PR and [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/50412189017).
     PR runs cannot qualify releases or scheduled coverage.
-  - [x] All 280 job and request combinations matched. The 15 shared lane
-    calls and 19 installed Skipper steps stayed the same.
+  - [x] Matched 280 combinations, 15 shared lane calls and 19 installed Skipper steps.
   - [x] The [run after the fixes](https://github.com/openclaw/openclaw-enterprise/actions/runs/50681202224)
     on merge `8aee30bd4` (head `0feeabaf8`) ran all 653 selected files.
     All 13,627 tests passed without skips. All 37 lanes passed cleanup.
@@ -181,14 +180,15 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
   - [x] On `bab137413`, [CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50884542554)
     matched 13,450 tests across 619 files. [Advisory](https://github.com/openclaw/openclaw-enterprise/actions/runs/50884643288)
     matched 162 tests across 25 file results. All 21 lanes in each run passed cleanup.
-  - [ ] Compare repeated matched timings and runner costs before merge.
+  - [ ] Repeat matched time and cost comparisons before merge.
 - [ ] **PR 17 — Assign every test and move direct callers.**
   - Reconcile discovery, manifests and [direct callers](../../scripts/ci/direct-test-callers.json).
     Identify each executable case or selector by its implementation and configuration.
     Expand generated cases. Merge aliases. Keep both `bootstrap/k3d` journeys distinct.
     Assign each outcome one scenario and executor. Execute `console-secrets` once for both outcomes.
-  - Group live fixtures across callers before assigning tiers.
-    Preserve shared installations across presets and separate Vault and Podman jobs.
+  - Preserve each caller's live fixtures before assigning tiers.
+    [Full Integration](../../tests/integration/qa-matrix-real.test.mjs) shares installations across presets.
+    [Advisory](../../scripts/ci/qa-advisory.mjs) keeps separate presets, credential rules, Vault and Podman jobs.
     Keep interactive launchers local. Run their checks to completion in approved
     environments with automatic cleanup.
   - Record release, `all`, label and focused selections separately.
