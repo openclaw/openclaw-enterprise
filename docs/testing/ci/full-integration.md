@@ -17,12 +17,14 @@ clusters, and provider services. The workflow collects the selected results in
 
 ## Trigger
 
-Quarter-hour ticks can admit a full run on the current main commit. Automatic
-starts are at least 60 minutes apart and at least 15 minutes after the preceding
-full run finishes. Stale ticks and revisions with verified full execution select
-no lanes. The outer preflight screens ticks before the execution queue. The
-reusable workflow rechecks admission in the queue and confirms its admission
-receipt before starting the full suite. Missing admission metadata fails visibly.
+GitHub schedules Full Integration at 03:07 and 15:07 UTC each day. The workflow
+skips the tests if `main` has moved past the scheduled commit or that commit
+already has verified full coverage. Automatic starts must be at least 60 minutes
+apart and at least 15 minutes after the previous full run finishes.
+
+The workflow checks eligibility before entering the queue. The reusable workflow
+checks again in the queue and confirms the admission receipt before starting
+the full suite. Missing admission metadata fails the check.
 
 Manual dispatch selects one supported `lane` or `all` on `main` and requires the
 dispatcher's [team approval](configuration.md#environments). On a PR, the
