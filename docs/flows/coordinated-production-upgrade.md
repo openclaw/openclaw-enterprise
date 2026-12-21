@@ -139,8 +139,8 @@ failures return unknown.
 
 Before [Agent chat migration](../guides/deploy/one-off-upgrades.md#agent-chat-permissions), qualify readers and finish any channel transition.
 `scripts/upgrade-evidence.py:agent_chat_policy` permits one IAM change. Append `agent:interact`
-once to every Role that grants `agent:operate`. While migration `0163` is pending,
-`check_agent_chat_cutover` requires this conversion for affected Roles. It also requires
+once to every Role that grants `agent:operate`. For pending migration `0163`,
+`check_agent_chat_cutover` requires conversion of affected Roles and
 `--controller-compatibility-results` even without configured Roles.
 `validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane)
 against both controller digests. Preview and preflight warn unless only `current`
