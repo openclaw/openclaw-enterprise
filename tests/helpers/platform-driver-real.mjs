@@ -12,7 +12,11 @@ import {
   kubernetesHash,
 } from "./kubernetes-real.ts";
 import { createPluginDriverRealFixture } from "./plugin-driver-real.ts";
-import { platformExtensions, verifyGatewayTransfer } from "./platform-gateway-extension.mjs";
+import {
+  platformExtensions,
+  verifyFailedExtension,
+  verifyGatewayTransfer,
+} from "./platform-gateway-extension.mjs";
 
 async function until(name, check, seconds = 180) {
   const end = Date.now() + seconds * 1000;
@@ -167,7 +171,8 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   const manifests = {
     "test-credentials": credentials,
     data,
-    observer: { version: 1, sidecars: [observer] },
+    observer: { version: 1, sidecars: [observer], gateway: { extensions: [extensions.publisher] } },
+    "failed-extension": { version: 1, gateway: { extensions: [extensions.failing] } },
     "example-transfer": extensions.manifest,
     lifecycle: cleanupTarget,
     blocked: {
@@ -306,15 +311,31 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     });
     assert.equal(topology.revision.development, false);
     assert.deepEqual(topology.revision.platformDrivers, ids);
-    const verifyRetainedFile = await verifyGateway(
+    const transfer = await verifyGateway(
       topology.gatewayPod,
       topology.harnessPod,
       topology.revision,
       topology.observerPool,
     );
-    const detached = await topology.stopAndDetach();
+    const detached = await transfer.retireDuringWrite(() =>
+      topology.stopAndDetach(() =>
+        verifyFailedExtension({
+          t,
+          k,
+          until,
+          request: topology.request,
+          agentPath: topology.agentPath,
+          gatewayNamespace: topology.gatewayPlacement,
+          harnessNamespace: topology.harnessNamespace,
+          restartWorker: async (timeout) => {
+            await topology.pauseWorker();
+            await topology.resumeWorker(timeout);
+          },
+        }),
+      ),
+    );
     await shell(detached.gateway, "gateway", "test ! -e /runtime-state/extensions");
-    await verifyRetainedFile(detached.harness);
+    await transfer.verifySuccessor(detached.harness);
     t.diagnostic("Stop removed the extension. The detached revision kept the workspace file.");
     return;
   }
@@ -457,7 +478,7 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   assert.equal(owned.filter((n) => n.startsWith("networkpolicy")).length, 1);
   const daemon = pod.spec.initContainers.find((c) => c.restartPolicy === "Always");
   const harness = (await pods(agent, "agent"))[0];
-  await verifyGateway(pod, harness, deployed.revision, f.pool);
+  const transfer = await verifyGateway(pod, harness, deployed.revision, f.pool);
   const verifyChat = async () => {
     // The reference extension sends only its synthetic file. A real Codex
     // turn must remain available, and the broker input stays with the Gateway.
@@ -665,6 +686,21 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     duringOutage,
     artifacts,
     expectAudit,
+    failedExtension: (a) =>
+      verifyFailedExtension({
+        t,
+        k,
+        until,
+        request: f.request,
+        agentPath: path(a),
+        gatewayNamespace: tenant,
+        harnessNamespace: tenant,
+        development: true,
+        restartWorker: async (timeout) => {
+          await f.stopWorker();
+          await f.restartWorker(registrations, timeout);
+        },
+      }),
     afterRecovery: async () => {
       await confirmServing(pendingId);
       t.diagnostic(
@@ -697,8 +733,9 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     return edits.at(-1)?.details.platformDrivers?.length === 0;
   });
   assert.deepEqual(await artifacts(deployed.revision.id), owned);
-  const detached = await f.deployAndWait(agent);
+  const detached = await transfer.retireDuringWrite(() => f.deployAndWait(agent));
   await isolated((await pods(agent))[0], "gateway");
+  await transfer.verifySuccessor((await pods(agent, "agent"))[0]);
   const oldSnapshot = pod.spec.volumes.find((v) => v.name === "openclaw-configuration").configMap
     .name;
   await until(
@@ -807,6 +844,7 @@ async function verifyWithdrawal({
   duringOutage,
   artifacts,
   expectAudit,
+  failedExtension,
   afterRecovery,
 }) {
   const a = await create("revoked");
@@ -951,6 +989,8 @@ async function verifyWithdrawal({
   assert.equal((await withdrawalState()).state, "revoked");
   assert.deepEqual(await artifacts(successor.revision.id), []);
   await expectAudit("platform.cleanup", successor.revision.id, f.adminId, [["lifecycle"]]);
+  const rejected = await failedExtension(a);
+  await expectAudit("platform.cleanup", rejected, f.adminId, [["failed-extension"]]);
   // A failing restartable init must never leave a live deployment behind.
   await select(a, ["blocked"]);
   await f.stopWorker();

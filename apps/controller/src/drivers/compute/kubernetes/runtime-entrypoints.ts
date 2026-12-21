@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
-  bundledGatewayPluginIds,
+  reservedGatewayPluginIds,
   gatewayExtensionConflict,
   EXTENSION_ROOT,
 } from "./gateway-extension-policy.ts";
@@ -2798,7 +2798,7 @@ const extensionDirectory = (id) => ${JSON.stringify(EXTENSION_ROOT)} + "/" + id;
 function configureGatewayExtensions(config, initialConfigPath) {
   // A restart in this Pod can encounter the entries the previous launcher wrote.
   const retained = initialConfigPath === writableOpenClawConfigPath();
-  if (gatewayExtensionConflict(config, gatewayExtensionIds, retained, ${JSON.stringify(bundledGatewayPluginIds())})) {
+  if (gatewayExtensionConflict(config, gatewayExtensionIds, retained, ${JSON.stringify(reservedGatewayPluginIds(ids))})) {
     throw new Error("The Gateway configuration conflicts with a Platform extension.");
   }
   const plugins = config.plugins ??= {};
@@ -3504,7 +3504,7 @@ function replaceOpenClawConfig(config) {
 // live plugin registry ("active", "service-failed", "disabled", "unloaded")
 // and that registry's generation, which every plugin reload replaces. A Gateway
 // that refused its local probe's credentials answers { refused: true, reason }.
-async function openClawFileTransferState() {
+async function ${extensions ? "readGatewayRegistry" : "openClawFileTransferState"}() {
   const port = process.env.OPENCLAW_GATEWAY_PORT;
   const password = process.env.OPENCLAW_GATEWAY_PASSWORD;
   // The SDK's port option targets the child Gateway and ignores URL overrides.
@@ -3719,19 +3719,18 @@ function configureGateway(peerStatus) {
   // A native worker profile, or a Gateway whose controller cannot read its runtime
   // status, receives its node in the environment; the others read the binding file.
   const environmentWorkspaceNodeId = process.env.OPENCLAW_WORKSPACE_NODE_ID;
-  let workspaceNodeId;
+  let workspaceNodeId;${extensions ? "\n  const config = readOpenClawConfig();" : ""}
   if (
     environmentWorkspaceNodeId !== undefined ||
     workspaceNodeBindingPath !== undefined ||
     process.env.APP_SERVER_URL !== undefined ||
     process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined
-  ) {
-    const config = readOpenClawConfig();${
-      inspected
-        ? String.raw`
+  ) {${extensions ? "" : "\n    const config = readOpenClawConfig();"}${
+    inspected
+      ? String.raw`
     configureInspectedWorkspacePairing(config);`
-        : ""
-    }
+      : ""
+  }
     configureManagedMcpPolicy(config, installs);
     // The first pairing records its command grant before a node ID is available.
     // gateway.* changes restart OpenClaw, so this is written only before a spawn.
@@ -3757,16 +3756,15 @@ function configureGateway(peerStatus) {
       configureWorkspaceNodePlugins(config, workspaceNodeId);
       excludeGatewayLocalCodexTools(config);
     }
-    writeOpenClawConfig(config);
-  }
   ${
     extensions
-      ? String.raw`const effective = readOpenClawConfig();
-  configureGatewayExtensions(effective, initialConfigPath);
-  writeOpenClawConfig(effective);
-  `
-      : ""
-  }if (appliesGatewayToolPolicy) configureManagedGatewayTools(gatewayToolPolicyInput, managedMcpGatewayTools);${extensions ? "\n  verifyGatewayExtensionPaths();" : ""}
+      ? String.raw`}
+  configureGatewayExtensions(config, initialConfigPath);
+  writeOpenClawConfig(config);`
+      : String.raw`  writeOpenClawConfig(config);
+  }`
+  }
+  if (appliesGatewayToolPolicy) configureManagedGatewayTools(gatewayToolPolicyInput, managedMcpGatewayTools);${extensions ? "\n  verifyGatewayExtensionPaths();" : ""}
   return { pluginResult, workspaceNodeId };
 }
 
@@ -3783,6 +3781,17 @@ const DELIBERATE_RESTART_EXIT_STATUS = ${DELIBERATE_RESTART_EXIT_STATUS};
 let gatewayGeneration = 0;${
     extensions
       ? String.raw`
+// A readiness check can overlap a workspace poll. Share only a pending
+// request for this Gateway process. A settled read must never confirm a reload.
+let pendingRegistry;
+function openClawFileTransferState() {
+  if (pendingRegistry?.generation === gatewayGeneration) return pendingRegistry.reply;
+  const reply = readGatewayRegistry().finally(() => {
+    if (pendingRegistry?.reply === reply) pendingRegistry = undefined;
+  });
+  pendingRegistry = { generation: gatewayGeneration, reply };
+  return reply;
+}
 gatewayExtensionsReady = async () => {
   const generation = gatewayGeneration;
   const registry = await openClawFileTransferState();

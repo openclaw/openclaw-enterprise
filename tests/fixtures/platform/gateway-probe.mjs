@@ -22,6 +22,20 @@ const rpc = (method) =>
       sharedStateMode: "read-only",
     },
   );
+if (process.argv[1] === "failed-start") {
+  // Probe while the candidate is still starting. The control socket may be
+  // listening before the live plugin registry is available.
+  const result = await rpc("plugins.list").catch(() => undefined);
+  const plugin = result?.plugins?.find((entry) => entry.id === "fail-start");
+  if (
+    plugin?.origin === "config" &&
+    plugin.runtime?.state === "service-failed" &&
+    plugin.runtime.error?.includes("Deliberate startup failure")
+  ) {
+    await new Promise((resolve) => process.stdout.write("service-failed", resolve));
+  }
+  process.exit(0);
+}
 const { plugins } = await rpc("plugins.list");
 for (const { id, sha256 } of JSON.parse(process.argv[1])) {
   assert.equal(plugins.find((plugin) => plugin.id === id)?.runtime?.state, "active", id);

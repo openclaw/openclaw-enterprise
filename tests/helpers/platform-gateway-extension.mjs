@@ -8,6 +8,8 @@ import { retryKubectlRead } from "./kubernetes-real.ts";
 
 const digest = (source) => createHash("sha256").update(source).digest("hex");
 const destination = "media/inbound/openclaw-staged-example/payload.bin";
+const fixture = (name) =>
+  readFile(new URL("../fixtures/platform/" + name, import.meta.url), "utf8");
 
 export async function platformExtensions() {
   const manifest = await exampleTransferManifest();
@@ -20,14 +22,149 @@ export async function platformExtensions() {
       if (api.registrationMode === "full") api.on("gateway_start", () => {})
     }`,
   };
+  const publisher = {
+    id: "write-during-stop",
+    inline: await fixture("write-during-stop.mjs"),
+  };
+  const failing = {
+    id: "fail-start",
+    inline: `export default function register(api) {
+      if (api.registrationMode !== "full") return
+      api.registerService({
+        id: api.id, apiVersion: 2,
+        async start() { throw new Error("Deliberate startup failure") }
+      })
+    }`,
+  };
   return {
     manifest,
     hook,
+    publisher,
+    failing,
     expected: [
       { registrationId: "data", id: hook.id, sha256: digest(hook.inline) },
+      { registrationId: "observer", id: publisher.id, sha256: digest(publisher.inline) },
       { registrationId: "example-transfer", id: sample.id, sha256: digest(sample.inline) },
     ],
   };
+}
+
+export async function verifyFailedExtension({
+  t,
+  k,
+  until,
+  request,
+  agentPath,
+  gatewayNamespace,
+  harnessNamespace,
+  development,
+  restartWorker,
+}) {
+  const api = async (method, suffix, body, status = 200) => {
+    const response = await request(method, agentPath + suffix, body);
+    assert.equal(response.status, status, JSON.stringify(response.error));
+    return response.data;
+  };
+  await api("PATCH", "", { platformDrivers: ["failed-extension"] });
+  const probe = await fixture("gateway-probe.mjs");
+  // Exercise the ordinary deadline and failed-candidate cleanup on a shorter
+  // budget only for this deployment. A deadline alone is not failure evidence.
+  await restartWorker(120000);
+  try {
+    const revision = await api("POST", "/deploy", development ? { development } : undefined, 202);
+    // The managed Harness keeps its Agent labels across revisions. This
+    // candidate launches after explicit Stop and before its successor.
+    const pods = async (namespace) =>
+      JSON.parse(
+        await k(
+          "get",
+          "pods",
+          "-n",
+          namespace,
+          "-l",
+          "openclaw.dev/agent=" + revision.agentId,
+          "-o",
+          "json",
+        ),
+      ).items;
+    const status = async () => {
+      const deployment = await api("GET", "/deployments/" + revision.id);
+      // OCC can select a revision before activation. The deployment result
+      // and the live Gateway determine whether it ever became ready.
+      assert.notEqual(deployment.status, "succeeded", "failed service was admitted");
+      return deployment;
+    };
+    const candidate = await until("live Gateway service failure", async () => {
+      const deployment = await status();
+      assert.notEqual(deployment.status, "failed", JSON.stringify(deployment.error));
+      const pod = (await pods(gatewayNamespace)).find(
+        (item) =>
+          item.metadata.labels["openclaw.dev/workload-role"] === "gateway" &&
+          item.metadata.labels["openclaw.dev/revision"] === revision.id,
+      );
+      const gateway = pod?.status.containerStatuses?.find((c) => c.name === "gateway");
+      if (!gateway?.state.running) {
+        return;
+      }
+      assert.equal(gateway.ready, false);
+      const state = await retryKubectlRead(() =>
+        k(
+          "exec",
+          "-n",
+          gatewayNamespace,
+          pod.metadata.name,
+          "-c",
+          "gateway",
+          "--",
+          "node",
+          "--input-type=module",
+          "-e",
+          probe,
+          "failed-start",
+        ),
+      );
+      return state === "service-failed" && pod;
+    });
+    const snapshot = candidate.spec.volumes.find((v) => v.name === "openclaw-configuration")
+      .configMap.name;
+    const snapshotPresent = async () =>
+      (
+        await k(
+          "get",
+          "configmap",
+          snapshot,
+          "-n",
+          gatewayNamespace,
+          "--ignore-not-found",
+          "-o",
+          "name",
+        )
+      ).trim();
+    assert.ok(await snapshotPresent());
+    await until(
+      "failed extension candidate cleanup",
+      async () => {
+        const deployment = await status();
+        if (deployment.status !== "failed") {
+          return false;
+        }
+        assert.equal(deployment.error?.code, "CONVERGENCE_DEADLINE_EXCEEDED");
+        return (
+          (await api("GET", "")).activeRevisionId === undefined &&
+          !(await pods(gatewayNamespace)).length &&
+          !(await pods(harnessNamespace)).length &&
+          !(await snapshotPresent())
+        );
+      },
+      240,
+    );
+    t.diagnostic(
+      "The live registry reported service-failed. The unready candidate and its snapshot were retired.",
+    );
+    return revision.id;
+  } finally {
+    await restartWorker();
+  }
 }
 
 export async function verifyGatewayTransfer({
@@ -79,10 +216,7 @@ export async function verifyGatewayTransfer({
   }
   // Query the live registry and enrolled device from inside this Gateway. A
   // second CLI registry or a copied module cannot prove the plugin is active.
-  const probe = await readFile(
-    new URL("../fixtures/platform/gateway-probe.mjs", import.meta.url),
-    "utf8",
-  );
+  const probe = await fixture("gateway-probe.mjs");
   const observe = async () =>
     JSON.parse(await retryKubectlRead(() => gateway(probe, JSON.stringify(expected))));
   const first = await observe();
@@ -93,7 +227,7 @@ export async function verifyGatewayTransfer({
   const file = join(root, destination);
 
   // Read the real Harness mount independently of the Gateway and the RPC receipt.
-  const expectBytes = async (hex, stage) => {
+  const expectBytes = async (hex, stage, path = file) => {
     await until(stage + " in the Harness workspace", async () => {
       const current = await retryKubectlRead(() =>
         agent(
@@ -104,7 +238,7 @@ export async function verifyGatewayTransfer({
           const path = process.argv[1];
           if (fs.existsSync(path)) process.stdout.write(fs.readFileSync(path).toString("hex"));
         `,
-          file,
+          path,
         ),
       );
       return current === hex;
@@ -131,10 +265,7 @@ export async function verifyGatewayTransfer({
     changed,
   );
   await expectBytes(changed, "updated Gateway payload");
-  const reconnect = await readFile(
-    new URL("../fixtures/platform/reconnect.py", import.meta.url),
-    "utf8",
-  );
+  const reconnect = await fixture("reconnect.py");
   const observation = JSON.parse(await agent("python3", "-c", reconnect, file));
   assert.equal(observation.writes, 1);
   await expectBytes(changed, "republished Gateway payload");
@@ -153,9 +284,58 @@ export async function verifyGatewayTransfer({
       observation.elapsedMs +
       " ms).",
   );
-  // A detached replacement starts a new Harness on the retained workspace.
-  // A retired publisher must not overwrite the last confirmed file there.
-  return async (replacement) => {
+  // Keep the RFC file separate from the in-flight overwrite. Stop permits
+  // either outcome for that write, but must preserve the confirmed file.
+  const pending = join(root, "media/inbound/openclaw-staged-example/retirement.bin");
+  const retireDuringWrite = async (retire) => {
+    const trigger = (phase) =>
+      gateway(
+        'import {writeFileSync} from "node:fs"; writeFileSync(process.argv[1], "1");',
+        "/tmp/" + phase + "-retirement-write",
+      );
+    await trigger("prepare");
+    await expectBytes(
+      Buffer.from("initial").toString("hex"),
+      "retirement service baseline",
+      pending,
+    );
+    let ended;
+    const lease = agent("python3", "-c", await fixture("hold-write.py"), pending).then(
+      () => {
+        ended = new Error("Write barrier expired before retirement");
+      },
+      (error) => {
+        ended = error;
+      },
+    );
+    const waitForSignal = (state) =>
+      until(
+        "Harness write barrier " + state,
+        async () => {
+          if (ended) {
+            throw ended;
+          }
+          const value = await agent("sh", "-c", "cat /tmp/retirement-write 2>/dev/null || true");
+          return value === state;
+        },
+        35,
+      );
+    await waitForSignal("ready");
+    await trigger("arm");
+    await waitForSignal("pending");
+    if (ended) {
+      throw ended;
+    }
+    // SIGIO means the node's real writable open has reached the Harness.
+    // The lease holder exits with the old Pod or its bounded wait.
+    const successor = await retire();
+    await lease;
+    t.diagnostic("Requested retirement during a dispatched File Transfer overwrite.");
+    return successor;
+  };
+  const verifySuccessor = async (replacement) => {
+    assert.notEqual(replacement.metadata.uid, harness.metadata.uid);
+    await exec(replacement, "agent", "python3", "-c", reconnect, pending, "successor");
     const retained = await exec(
       replacement,
       "agent",
@@ -165,5 +345,7 @@ export async function verifyGatewayTransfer({
       file,
     );
     assert.equal(retained, changed);
+    t.diagnostic("The successor retained the RFC payload and received no retired writes.");
   };
+  return { retireDuringWrite, verifySuccessor };
 }

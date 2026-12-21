@@ -8,6 +8,7 @@ import { WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding } from "../helpers/pl
 import {
   GATEWAY_LOCAL_CODEX_TOOLS,
   codexGatewayConfig,
+  extensionListing,
   launchGateway,
   readConfig,
   field,
@@ -55,16 +56,6 @@ function workspacePoll(intervals: RuntimeInterval[]): RuntimeInterval {
   return poll;
 }
 
-function extensionListing(...ids: string[]) {
-  const plugins = ids.map((id) => ({
-    id,
-    origin: "config",
-    rootDir: "/runtime-state/extensions/" + id,
-    source: "/runtime-state/extensions/" + id + "/index.mjs",
-  }));
-  return { status: 0, stdout: JSON.stringify({ plugins }), stderr: "" };
-}
-
 export function registerWorkspacePollCases() {
   test("Gateway extensions require the active staged plugins and the enrolled workspace node", async (t) => {
     // Both native health endpoints are healthy. The wrapper must still refuse a
@@ -94,7 +85,10 @@ export function registerWorkspacePollCases() {
     };
     let generation = 1;
     let state = "active";
-    const { files, sandbox } = await launchGateway(undefined, [extensionListing(...ids)], {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let delayProbe = false;
+    const { files, calls, sandbox } = await launchGateway(undefined, [extensionListing(...ids)], {
       baseConfig,
       env: {
         APP_SERVER_URL: "ws://harness.example.test:18790",
@@ -105,14 +99,20 @@ export function registerWorkspacePollCases() {
       gatewayEntrypoint: gatewayRuntimeEntrypoint(true, undefined, ids),
       intervals,
       kills,
-      gatewayCall: () => ({
-        generation,
-        plugins: [
-          ...pluginList("active", generation).plugins,
-          { id: "publish-file", origin: "config", runtime: { state } },
-          { id: "observe-start", origin: "config", runtime: { state: "active" } },
-        ],
-      }),
+      async gatewayCall() {
+        if (delayProbe) {
+          started.resolve();
+          await release.promise;
+        }
+        return {
+          generation,
+          plugins: [
+            ...pluginList("active", generation).plugins,
+            { id: "publish-file", origin: "config", runtime: { state } },
+            { id: "observe-start", origin: "config", runtime: { state: "active" } },
+          ],
+        };
+      },
       setTimeout: () => ({ unref() {} }),
     });
     const ready = async (): Promise<unknown> => vm.runInContext("gatewayRuntimeReady()", sandbox);
@@ -137,7 +137,20 @@ export function registerWorkspacePollCases() {
     // cannot confirm this configuration even when both plugins were active.
     state = "active";
     files.set(WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding("enrolled-node"));
-    await tick();
+    delayProbe = true;
+    const prior = calls.length;
+    const checking = ready();
+    assert.equal(
+      await Promise.race([started.promise, checking]),
+      undefined,
+      "read the live registry",
+    );
+    const applying = tick();
+    release.resolve();
+    await applying;
+    assert.equal(await checking, false, "the pre-reload registry cannot confirm a new node");
+    assert.equal(calls.slice(prior).filter((call) => call.method === "plugins.list").length, 1);
+    delayProbe = false;
     assert.deepEqual(transfer().workspaces, {
       main: { nodeId: "enrolled-node", remoteRoot: "/workspace" },
       other: stale,
@@ -171,7 +184,11 @@ export function registerWorkspacePollCases() {
         OPENCLAW_WORKSPACE_NODE_ID: "authorized-node",
       },
     };
-    const plugins = { allow: [], load: { paths: ["/opt/trusted/existing"] } };
+    const ownedPaths = [
+      "/app/oce-plugins/oce-runtime-audit",
+      "/usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy",
+    ];
+    const plugins = { allow: [], load: { paths: ownedPaths } };
     const { files } = await launchGateway(undefined, [extensionListing(id)], {
       ...options,
       baseConfig: { plugins },
@@ -180,7 +197,7 @@ export function registerWorkspacePollCases() {
     assert.deepEqual(field(config, "plugins", "allow"), []);
     assert.deepEqual(field(config, "plugins", "entries", id), { enabled: true });
     assert.deepEqual(field(config, "plugins", "load", "paths"), [
-      "/opt/trusted/existing",
+      ...ownedPaths,
       "/runtime-state/extensions/example-hook",
     ]);
     assert.equal(
@@ -233,6 +250,8 @@ export function registerWorkspacePollCases() {
     for (const conflict of [
       { deny: [" Example-Hook "] },
       { entries: { [id]: { enabled: false } } },
+      { load: { paths: ["/opt/other-name"] } },
+      { load: { paths: ["/runtime-state/extensions/example-hook"] } },
     ]) {
       await assert.rejects(
         launchGateway(undefined, [extensionListing(id)], {
@@ -242,12 +261,22 @@ export function registerWorkspacePollCases() {
         /conflicts with a Platform extension/,
       );
     }
+    for (const alias of ["google-gemini-cli", "minimax-portal-auth"]) {
+      await assert.rejects(
+        launchGateway(undefined, [extensionListing(alias)], {
+          env: options.env,
+          gatewayEntrypoint: gatewayRuntimeEntrypoint(true, undefined, [alias]),
+          baseConfig: {},
+        }),
+        /conflicts with a Platform extension/,
+      );
+    }
     const shadow = { id, origin: "config", rootDir: "/other", source: "/other/index.mjs" };
     await assert.rejects(
       launchGateway(
         undefined,
         [{ status: 0, stdout: JSON.stringify({ plugins: [shadow] }), stderr: "" }],
-        options,
+        { ...options, baseConfig: {} },
       ),
       /could not resolve the staged Platform extension/,
     );

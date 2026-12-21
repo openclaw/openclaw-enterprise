@@ -10,6 +10,12 @@ import struct
 import sys
 import time
 
+successor = len(sys.argv) > 2 and sys.argv[2] == "successor"
+if successor:
+    # The predecessor's dispatched write may have finished or been interrupted.
+    # Both are valid. No later poll may overwrite a successor's own file.
+    Path(sys.argv[1]).write_bytes(b"successor")
+
 # Each overwrite of the existing file closes one writable handle. A content
 # comparison alone would miss an identical write on every five-second poll.
 libc = ctypes.CDLL(None, use_errno=True)
@@ -27,6 +33,11 @@ def wrote(timeout):
         raise RuntimeError("Lost observation of the workspace file")
     return True
 
+
+if successor:
+    if wrote(6) or Path(sys.argv[1]).read_bytes() != b"successor":
+        raise AssertionError("A retired publisher changed the successor's file")
+    sys.exit(0)
 
 if wrote(11):
     raise AssertionError("Acknowledged bytes were resent to the same connection")

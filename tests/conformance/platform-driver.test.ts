@@ -1,5 +1,8 @@
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { exampleTransferManifest } from "../fixtures/platform/example-transfer.ts";
+import { WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding } from "../helpers/plugin-runtime.ts";
+import { extensionListing, launchGateway, readConfig } from "./plugin-runtime-policy-fixture.ts";
+import { gatewayRuntimeEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { withEnvironment } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
@@ -101,8 +104,33 @@ test("the RFC service targets the enrolled node and retries unconfirmed writes a
   // and then lose the reply, or reconnect entirely between successive polls.
   const node = { nodeId: "enrolled", connectedAtMs: 1 };
   const nodes = [{ nodeId: "decoy", connectedAtMs: 1 }];
-  const workspaces: { main?: { nodeId: string; remoteRoot: string } } = {};
-  const entries = { "file-transfer": { config: { workspaces } } };
+  // This connected node still has a valid write grant and appears both in the
+  // saved main and in another revision's binding. Run the actual launcher
+  // before each change in placement so the sample sees its effective config.
+  const prior = { nodeId: "decoy", remoteRoot: "/workspace" };
+  const transfer = {
+    enabled: true,
+    config: {
+      policyVersion: 2,
+      nodes: { decoy: { ask: "off", allowWritePaths: ["/workspace/media/inbound/**"] } },
+      workspaces: { main: prior },
+    },
+  };
+  const launch = async (workspaceNodeId?: string) => {
+    const { files } = await launchGateway(undefined, [extensionListing(sample.id)], {
+      baseConfig: { plugins: { entries: { "file-transfer": transfer } } },
+      env: {
+        APP_SERVER_URL: "ws://harness.example.test:18790",
+        OPENCLAW_REMOTE_WORKSPACE_ROOT: "/workspace",
+      },
+      gatewayEntrypoint: gatewayRuntimeEntrypoint(true, undefined, [sample.id]),
+      files: [[WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding("decoy", "previous-revision")]],
+      workspaceNodeBindingPath: true,
+      workspaceNodeId,
+    });
+    return readConfig(files);
+  };
+  let config = await launch();
   const writes: { nodeId: string; path: string; hex: string }[] = [];
   let loseReply = false;
   const scheduler = new AbortController();
@@ -118,7 +146,7 @@ test("the RFC service targets the enrolled node and retries unconfirmed writes a
         service = value;
       },
       runtime: {
-        config: { current: () => ({ plugins: { entries } }) },
+        config: { current: () => config },
         nodes: {
           list: () => ({ nodes }),
           async invoke({
@@ -162,12 +190,11 @@ test("the RFC service targets the enrolled node and retries unconfirmed writes a
   assert.ok(file);
   const source = join(dir, file);
   await poll();
-  workspaces.main = { nodeId: "stale", remoteRoot: "/workspace" };
+  config = await launch(node.nodeId);
   await poll();
-  assert.equal(writes.length, 0, "a connected decoy must never receive the file");
+  assert.deepEqual(writes, [], "a connected decoy must never receive the file");
 
   nodes.push(node);
-  workspaces.main.nodeId = node.nodeId;
   await poll();
   await poll();
   const initial = {
@@ -207,7 +234,7 @@ test("the RFC service targets the enrolled node and retries unconfirmed writes a
   reply.resolve();
   await pending;
   inFlight = undefined;
-  workspaces.main.nodeId = "decoy";
+  config = await launch("decoy");
   writeFileSync(source, Buffer.from([0xfc]));
   await poll();
   assert.deepEqual(writes, [...restored, initial, { ...initial, hex: "fd" }]);

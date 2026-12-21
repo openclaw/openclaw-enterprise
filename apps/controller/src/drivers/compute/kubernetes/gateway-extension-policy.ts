@@ -1,13 +1,24 @@
+import { createRequire } from "node:module";
 import { loadRuntimeConfigurationSchema } from "../../../admission/runtime-configuration-schema.ts";
 
 // Configured plugins take precedence over bundled ones, even when the
 // bundled plugin has no explicit entry. Use the pinned runtime's inventory.
-export function bundledGatewayPluginIds(): string[] {
+export function reservedGatewayPluginIds(ids: readonly string[]): string[] {
+  // The standalone launcher renderer has no workspace dependencies. Load OCC
+  // only on the controller when rendering or admitting selected extensions.
+  const { pluginPolicyId } = createRequire(import.meta.url)(
+    "@openclaw-enterprise/occ/browser",
+  ) as typeof import("@openclaw-enterprise/occ/browser");
   const { schema } = loadRuntimeConfigurationSchema();
   const root = schema as {
     properties: { plugins: { properties: { entries: { properties: Record<string, unknown> } } } };
   };
-  return Object.keys(root.properties.plugins.properties.entries.properties);
+  return [
+    ...Object.keys(root.properties.plugins.properties.entries.properties),
+    "oce-runtime-audit",
+    "oce-managed-mcp-policy",
+    ...ids.filter((id) => pluginPolicyId(id) !== id),
+  ];
 }
 
 export const EXTENSION_ROOT = "/runtime-state/extensions";
@@ -18,7 +29,7 @@ export function gatewayExtensionConflict(
   config: unknown,
   ids: readonly string[],
   staged: boolean,
-  bundled: readonly string[],
+  reserved: readonly string[],
 ): boolean {
   const plugins = (
     config as {
@@ -31,7 +42,7 @@ export function gatewayExtensionConflict(
       };
     }
   ).plugins;
-  const occupied = new Set([...bundled, "oce-runtime-audit", "oce-managed-mcp-policy"]);
+  const occupied = new Set(reserved);
   for (const id of plugins?.deny ?? []) {
     occupied.add(id.trim().toLowerCase());
   }
@@ -40,20 +51,16 @@ export function gatewayExtensionConflict(
   }
   const paths = plugins?.load?.paths ?? [];
   const root = "/runtime-state/extensions";
-  for (const raw of paths) {
-    const path = raw.trim().replace(/\/+$/u, "");
-    if (staged && ids.some((id) => raw === root + "/" + id)) {
-      continue;
-    }
-    if (path === root || path.startsWith(root + "/") || root.startsWith(path + "/")) {
+  // A directory can export any manifest ID. Only OCE's image paths and our
+  // own retained mounts have known identities before taking down a predecessor.
+  for (const path of paths) {
+    if (
+      path !== "/app/oce-plugins/oce-runtime-audit" &&
+      path !== "/usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy" &&
+      !(staged && ids.some((id) => path === root + "/" + id))
+    ) {
       return true;
     }
-    occupied.add(
-      path
-        .slice(path.lastIndexOf("/") + 1)
-        .replace(/\.[cm]?js$/u, "")
-        .toLowerCase(),
-    );
   }
   for (const [id, entry] of Object.entries(plugins?.entries ?? {})) {
     if (staged && entry?.enabled === true && paths.includes(root + "/" + id)) {
