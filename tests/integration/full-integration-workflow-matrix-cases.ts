@@ -35,6 +35,23 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
     [...Object.values(jobsByLane).flat(), scheduled],
   );
   assert.deepEqual(proposed.mandatory.map((row) => row.lane).sort(), [...mandatory].sort());
+  // Full CI also uses the shared runtime for one Smoke installation. Its
+  // result protects publication outside CI Required and the Full schedule.
+  for (const { fullCi, full } of [live, proposed]) {
+    assert.equal(fullCi.jobs, mandatory.length + 1);
+    assert.deepEqual(
+      fullCi.outsideGate.map((row) => row.job),
+      ["first-agent-smoke"],
+    );
+    const smoke = present(fullCi.outsideGate[0]);
+    assert.equal(smoke.runtime, "same-run-artifact");
+    assert.deepEqual(Object.values(smoke.scenarios).sort(), [
+      "agent/deploy",
+      "drivers/channel/change-proxy",
+      "drivers/repo/revoke-reader",
+    ]);
+    assert.ok(!full.some((row) => row.job === smoke.job));
+  }
   const covered = new Set([...mandatory, "dev-up-k3d"]);
   assert.deepEqual(
     proposed.full,

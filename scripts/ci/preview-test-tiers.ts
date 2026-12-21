@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 import { selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
 import { directTestPlan } from "./direct-tests.ts";
+import smokeScenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
 import matrix from "./full-integration-lanes.json" with { type: "json" };
 import { fullEnd2EndLane, fullIntegrationJobs } from "./full-integration-plan.ts";
 import { fullIntegrationLanes } from "./full-integration-preflight.ts";
@@ -199,9 +200,24 @@ export function previewTestTiers() {
     "qa-keycloak-installation",
     "qa-openclaw-model-ui",
   ];
+  const direct = directTestPlan();
+  // Smoke runs only in full CI. It shares the image producer with the image
+  // lanes, but owns a single installation and a separate publication check.
+  const smoke = direct.find(({ id }) => id === "first-agent-smoke");
+  assert.ok(smoke && smoke.executor === "qa-matrix" && !smoke.tags.length);
+  const outsideGate = [
+    {
+      job: smoke.id,
+      executor: smoke.executor,
+      runtime: "same-run-artifact",
+      fixture: smoke.selection,
+      scenarios: smokeScenarios,
+    },
+  ];
+  const fullCi = { jobs: mandatory.length + outsideGate.length, outsideGate };
   return {
-    live,
-    proposed,
+    live: { ...live, fullCi },
+    proposed: { ...proposed, fullCi },
     explicit: {
       all,
       // A coordinated release at this checkout. The trusted preflight
@@ -217,7 +233,7 @@ export function previewTestTiers() {
         ),
       },
     },
-    direct: directTestPlan(),
+    direct,
     selectors: selectorConfigurations(),
   };
 }
@@ -226,8 +242,9 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   assert.ok(!args.length || (args.length === 1 && args[0] === "--summary"));
   const preview = previewTestTiers();
-  const counts = (tiers: typeof preview.live) =>
-    Object.fromEntries(
+  const counts = ({ fullCi, ...tiers }: typeof preview.live) => ({
+    fullCi: { jobs: fullCi.jobs, outsideGate: fullCi.outsideGate.map((row) => row.job) },
+    ...Object.fromEntries(
       Object.entries(tiers).map(([tier, rows]) => [
         tier,
         {
@@ -236,7 +253,8 @@ if (import.meta.main) {
           selectorRuns: rows.filter((row) => row.installations).flatMap(selections).length,
         },
       ]),
-    );
+    ),
+  });
   const report = args.length
     ? {
         live: counts(preview.live),
