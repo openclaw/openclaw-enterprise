@@ -1455,6 +1455,12 @@ export const RepositoryOptionSchema = Type.Object(
           ...RepositoryNetworkGrantSchema.properties,
           sourceId: CredentialSourceId,
           sourceName: Name,
+          permissionGroup: Type.String({
+            pattern: "^[a-f0-9]{64}$",
+            readOnly: true,
+            description:
+              "Opaque group for the configured registry permissions. Select repositories with the same Source and permission group. Their effective Git access ceilings can differ.",
+          }),
         },
         { additionalProperties: false },
       ),

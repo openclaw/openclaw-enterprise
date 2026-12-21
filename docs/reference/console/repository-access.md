@@ -123,8 +123,9 @@ An expired session returns you to sign-in.
 In a saved Agent draft, select **GitHub repository token** under **Repository
 access mode**. The picker lists repositories whose configured Source you can
 read. The editor and Agent service principal need Source `operate` to save.
-The Source and Installation ceilings limit Read and Write. See [the setup
-procedure](../../guides/repository-credentials/repository-token.md).
+Select repositories with the same Source and registry permissions. Each repository
+keeps its own Read or Write ceiling. To switch to GitHub App access, remove
+the PAT repositories before saving. See [the setup procedure](../../guides/repository-credentials/repository-token.md).
 
 ## Use repositories and Slack on the same Agent
 

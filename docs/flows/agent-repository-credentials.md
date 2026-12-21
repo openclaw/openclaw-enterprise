@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-21"
-last_updated_session: "authoring-run/9835ec89-e189-4053-a609-1703f8f78f86"
+last_updated_session: "authoring-run/5b18ffd9-f21d-4a0e-bf5a-91cbc3bdf968"
 ---
 
 # Agent repository credential flow
@@ -126,8 +126,8 @@ selects Write and the App permits it. Unedited grants keep their saved limits.
 `repositories.mts:createRepositoryFields` offers one [Git access choice](../reference/console/repository-access.md).
 `sharedWriteLimit` checks Git and PR limits; `keepSharedRead` prevents automatic
 upgrades. `accessIntent` preserves per-repository grants and reviews.
-If preflight finds a changed assignment, the Console offers **Reload draft**.
-Otherwise Save and Clear send the saved version. Unassigned Agents have none.
+The Console offers **Reload draft** after an assignment change. Save and Clear
+send the saved assignment version when present.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
 server's assignment version before discovery.
 At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
@@ -143,22 +143,22 @@ On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHub
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
 
-`listRepositoryOptions` requires Agent `create` or exact Agent `update`.
+`listRepositoryOptions` requires Agent `create` or exact `update`.
 [PAT choices](../guides/repository-credentials/repository-token.md) require exact
-Source `read` and fit the Source and Installation ceilings. Discovery failure
-returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
+Source `read`. They carry a registry permission group and an effective ceiling.
+The picker blocks incompatible selections. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
-The editor allows 16 selections. `repositorySettings` resolves explicit and inherited grants.
-PostgreSQL checks bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save,
-reread the Agent and Configuration.
+The editor allows 16 selections. `repositorySettings` resolves grants. PostgreSQL
+checks bindings. OCC rejects `github-installation` and accepts empty drafts during
+outages. After an uncertain save, reread the Agent and Configuration.
 
-Requests carry refs and optional profiles. TokenService Git saves the Client and
-per-repository access. Legacy GitHub defaults to `git-write`.
+TokenService Git saves the Client and repository access. Legacy GitHub defaults
+to `git-write`.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:resolveGitHubRepositoryBinding`
-requires an exact Namespace/ref/profile. Each binding’s grant fingerprint covers provider, App, installation, repository, duration, full
-Namespace profile policy, exact permissions and optional normalized push-ref
-allowlist. Omitted selections persist. `[]` clears them.
+requires an exact Namespace, ref and profile. The grant fingerprint covers
+provider, App, installation, repository, duration, Namespace profile policy,
+permissions and normalized push refs. Omitted selections persist. `[]` clears them.
 
 <a id="2-freeze-a-deployable-revision" class="anchor-alias"></a>
 
@@ -403,6 +403,8 @@ and Pod generation without printing credentials.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 16:35: Trace picker checks for configured PAT selections. (authoring-run/5b18ffd9-f21d-4a0e-bf5a-91cbc3bdf968 - 4c78cc4f00)
 
 - 2026-12-21 15:30: Trace PAT delivery in channel preflight. (authoring-run/9835ec89-e189-4053-a609-1703f8f78f86 - 2d0ee0282949761e53f88a7f065c030c8f5c07fa)
 

@@ -9,6 +9,12 @@
    repository token** and check **example/handbook**. Check that **Read-only
    Git** is available and the GitHub App Client field is absent.
 4. Save repository access. Check the saved state and the read selection.
+5. Add **example/runbooks**. Check that different registry permissions disable
+   Save. Replace it with **example/examples**. Confirm Save becomes available
+   even though the repositories have different Git access ceilings.
+6. Switch to **Per-repository access** and select **Repository automation**.
+   Check that the PAT selections stay visible and disable Save. Remove them and
+   select **example/website** to save with the App.
 
 These fixtures simulate Source enrollment and repository selection. The
 repository admission suite checks the real API and PostgreSQL. A private Git

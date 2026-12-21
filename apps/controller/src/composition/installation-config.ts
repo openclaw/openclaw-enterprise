@@ -1,6 +1,7 @@
 import {
   admitGitHubRepositoryCredentials,
   githubRepositorySourceCeiling,
+  githubRepositoryTokenChoice,
   prepareGitHubRepositorySource,
   resolveGitHubRepositorySourceBinding,
 } from "./github-repository-admission.ts";
@@ -276,6 +277,7 @@ export function installationControllerOptions(
   | "repositoryCredentialAdmission"
   | "registeredRepositorySource"
   | "stagedRepositoryCeiling"
+  | "repositoryTokenChoice"
   | "prepareStagedRepositorySource"
   | "resolveStagedRepositoryBinding"
   | "supportsStagedRepositoryRecipient"
@@ -313,6 +315,7 @@ export function installationControllerOptions(
           ),
         ),
       stagedRepositoryCeiling: (input) => githubRepositorySourceCeiling(repositoryRegistry, input),
+      repositoryTokenChoice: (input) => githubRepositoryTokenChoice(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
         prepareGitHubRepositorySource(repositoryRegistry, input),
       resolveStagedRepositoryBinding: (input) =>

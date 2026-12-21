@@ -29918,6 +29918,12 @@
                                   { "const": "write", "type": "string" }
                                 ]
                               },
+                              "permissionGroup": {
+                                "description": "Opaque group for the configured registry permissions. Select repositories with the same Source and permission group. Their effective Git access ceilings can differ.",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "readOnly": true,
+                                "type": "string"
+                              },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
                                 "not": { "pattern": "\\.git$|\\s", "type": "string" },
@@ -29935,7 +29941,13 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["repository", "access", "sourceId", "sourceName"],
+                            "required": [
+                              "repository",
+                              "access",
+                              "sourceId",
+                              "sourceName",
+                              "permissionGroup"
+                            ],
                             "type": "object"
                           },
                           "repositoryRef": {
@@ -45450,6 +45462,12 @@
                                   { "const": "write", "type": "string" }
                                 ]
                               },
+                              "permissionGroup": {
+                                "description": "Opaque group for the configured registry permissions. Select repositories with the same Source and permission group. Their effective Git access ceilings can differ.",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "readOnly": true,
+                                "type": "string"
+                              },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
                                 "not": { "pattern": "\\.git$|\\s", "type": "string" },
@@ -45467,7 +45485,13 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["repository", "access", "sourceId", "sourceName"],
+                            "required": [
+                              "repository",
+                              "access",
+                              "sourceId",
+                              "sourceName",
+                              "permissionGroup"
+                            ],
                             "type": "object"
                           },
                           "repositoryRef": {

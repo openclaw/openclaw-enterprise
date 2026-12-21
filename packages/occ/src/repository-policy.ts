@@ -120,6 +120,10 @@ export type StagedRepositoryCeiling = (input: {
   readonly ceiling: RepositoryNetworkPolicyCeiling;
 }) => RepositoryNetworkPolicyCeiling;
 
+export type RepositoryTokenChoice = (
+  input: Parameters<StagedRepositoryCeiling>[0],
+) => (RepositoryNetworkGrant & { readonly permissionGroup: string }) | undefined;
+
 export type PrepareStagedRepositorySource = (input: {
   readonly namespaceId: string;
   readonly access: RepositoryAccess;
@@ -165,6 +169,7 @@ export interface RepositoryPolicyDependencies {
   readonly supportsStagedRepositoryRecipient: SupportsStagedRepositoryRecipient | undefined;
   readonly repositoryCredentialAdmission: StagedRepositoryCredentialAdmission | undefined;
   readonly stagedRepositoryCeiling: StagedRepositoryCeiling | undefined;
+  readonly repositoryTokenChoice: RepositoryTokenChoice | undefined;
   readonly prepareStagedRepositorySource: PrepareStagedRepositorySource | undefined;
   readonly resolveStagedRepositoryBinding: ResolveStagedRepositoryBinding | undefined;
   readonly validateDeploymentGitHubAppClient: (
@@ -460,14 +465,13 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     ) {
       return null;
     }
-    const ceiling = dependencies.stagedRepositoryCeiling?.({
+    const choice = dependencies.repositoryTokenChoice?.({
       namespaceId,
       source,
       bindings: resolved.resolution.bindings,
       ceiling: dependencies.repositoryNetworkPolicyCeiling,
     });
-    const grant = ceiling?.[0];
-    return grant ? { ...grant, sourceId, sourceName: source.name } : null;
+    return choice ? { ...choice, sourceId, sourceName: source.name } : null;
   }
 
   async function listRepositoryOptions(
@@ -600,7 +604,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         string,
         Awaited<ReturnType<typeof configuredRepositoryTokenOption>>
       >();
-      if (admission && dependencies.stagedRepositoryCeiling) {
+      if (admission && dependencies.repositoryTokenChoice) {
         for (const option of result.options) {
           if (
             "githubRepository" in option &&
@@ -640,6 +644,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
           }
           // Never accept a provider-supplied limit or infer identity from display names.
           const githubAccess =
+            !githubTokenSelection &&
             "githubRepository" in provider &&
             typeof provider.githubRepository === "string" &&
             profiles.includes("github-repository")

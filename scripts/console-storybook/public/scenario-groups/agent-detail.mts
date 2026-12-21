@@ -5308,26 +5308,41 @@ export function createAgentDetailRepositoryScenarios(
   const repositoryTokenEditor = {
     ...repositoryEditor,
     name: "Use a GitHub repository token",
+    oauthCatalog: "ready",
     repositoryAccess: { defaultProfile: "git-full", repositories: [] },
     repositoryOptions: [
-      {
-        repositoryRef: "handbook",
-        displayName: "example/handbook",
-        allowedProfiles: ["github-repository"],
+      ...(
+        [
+          { name: "handbook", access: "read", permissionGroup: "a".repeat(64) },
+          { name: "runbooks", access: "read", permissionGroup: "b".repeat(64) },
+          { name: "examples", access: "write", permissionGroup: "a".repeat(64) },
+        ] as const
+      ).map(({ name, access, permissionGroup }) => ({
+        repositoryRef: name,
+        displayName: `example/${name}`,
+        allowedProfiles: ["github-repository" as const],
         githubTokenSelection: {
-          repository: "example/handbook",
-          access: "read",
+          repository: `example/${name}`,
+          access,
           sourceId: "cs_00000000-0000-4000-8000-000000000018",
-          sourceName: "Handbook token",
+          sourceName: "Engineering token",
+          permissionGroup,
         },
+      })),
+      {
+        repositoryRef: "website",
+        displayName: "example/website",
+        allowedProfiles: ["github-repository"],
+        githubAccess: { repository: "example/website", access: "read" },
       },
     ],
     description:
-      "Select Read-only Git through a configured PAT Source. Saving sends the repository selection without a GitHub App.",
+      "Choose repositories that use the same PAT Source and registry permissions. Changing to GitHub App access keeps the PAT selections visible for removal.",
     steps: [
       "Select GitHub repository token under Repository access mode.",
-      "Select example/handbook and check that Read-only Git is the only access available.",
-      "Select Save repository access and confirm the saved draft.",
+      "Select example/handbook and example/runbooks. Check that Save is disabled and the editor explains the registry permissions conflict.",
+      "Remove example/runbooks and select example/examples. Check that Save is available even though the repositories have different access ceilings.",
+      "Switch to Per-repository access and select Repository automation. Check that the PAT selections remain visible and block Save. Remove them and select example/website to save with the App.",
     ],
     gap: "Simulated API state. This preview does not exercise runtime Git.",
   } satisfies AgentDetailScenario;

@@ -189,6 +189,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
   readonly supportsCredentialDeployment?: SupportsCredentialDeployment;
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
+  readonly repositoryTokenChoice?: import("./repository-policy.ts").RepositoryTokenChoice;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;
   readonly resolveStagedRepositoryBinding?: import("./repository-credential-validation.ts").ResolveStagedRepositoryBinding;
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
@@ -755,6 +756,7 @@ export function createControllerComposition(
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     repositoryCredentialAdmission: options.repositoryCredentialAdmission,
     stagedRepositoryCeiling: options.stagedRepositoryCeiling,
+    repositoryTokenChoice: options.repositoryTokenChoice,
     prepareStagedRepositorySource: options.prepareStagedRepositorySource,
     resolveStagedRepositoryBinding: options.resolveStagedRepositoryBinding,
     validateDeploymentGitHubAppClient: managedCredentialSources.validateDeploymentGitHubAppClient,

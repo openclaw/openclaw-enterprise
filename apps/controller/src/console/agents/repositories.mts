@@ -618,6 +618,9 @@ export function createRepositoryFields(
     if (usesRepositoryToken()) {
       return entry.githubTokenSelection;
     }
+    if (entry.githubTokenSelection) {
+      return undefined;
+    }
     if (installations) {
       const selection = entry.githubSelection;
       return selection?.repository &&
@@ -1144,8 +1147,8 @@ export function createRepositoryFields(
             : !small &&
                 !searchState.browsing &&
                 matches.some((entry) => recent.includes(entry.repositoryRef))
-              ? `Recently used · ${state.options.length} total`
-              : `${state.options.length} total`,
+              ? `Recently used · ${available.length} total`
+              : `${available.length} total`,
         ),
       ),
     );
@@ -1416,9 +1419,11 @@ export function createRepositoryFields(
               ? element(
                   "p",
                   { className: "hint" },
-                  entry
-                    ? "GitHub policy is unavailable or the repository changed. Remove this selection and choose a current GitHub repository."
-                    : unlistedSelectionText(),
+                  entry?.githubTokenSelection && !usesRepositoryToken()
+                    ? "This repository requires GitHub repository token mode. Remove it to use a GitHub App."
+                    : entry
+                      ? "GitHub policy is unavailable or the repository changed. Remove this selection and choose a current GitHub repository."
+                      : unlistedSelectionText(),
                 )
               : installations
                 ? null
@@ -1948,6 +1953,9 @@ export function createRepositoryFields(
       if (new Set(selections.map(({ sourceId }) => sourceId)).size > 1) {
         return "Choose repositories that use the same GitHub repository token.";
       }
+      if (new Set(selections.map(({ permissionGroup }) => permissionGroup)).size > 1) {
+        return "Choose repositories with matching permissions in the registry.";
+      }
     }
     if (!installations || withdrawing()) {
       return;
@@ -1986,11 +1994,13 @@ export function createRepositoryFields(
   }
 
   function showReadyStatus() {
-    if (installations) {
-      status.textContent = accountStatus(installations);
+    if (installations || usesRepositoryToken()) {
       const conflict = permissionConflict();
       validation.textContent = conflict ?? "";
       validation.hidden = !conflict;
+    }
+    if (installations) {
+      status.textContent = accountStatus(installations);
     } else if (
       usesRepositoryToken() &&
       !state.options.some(({ githubTokenSelection }) => githubTokenSelection)

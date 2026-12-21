@@ -10008,6 +10008,7 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].githubTokenSelection` | `object` | No | — |
 | `data[].githubTokenSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubTokenSelection.permissionGroup` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Opaque group for the configured registry permissions. Select repositories with the same Source and permission group. Their effective Git access ceilings can differ. |
 | `data[].githubTokenSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubTokenSelection.sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].githubTokenSelection.sourceName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -13273,6 +13274,7 @@ List approved repository choices for updating one Agent
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].githubTokenSelection` | `object` | No | — |
 | `data[].githubTokenSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubTokenSelection.permissionGroup` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Opaque group for the configured registry permissions. Select repositories with the same Source and permission group. Their effective Git access ceilings can differ. |
 | `data[].githubTokenSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubTokenSelection.sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].githubTokenSelection.sourceName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
