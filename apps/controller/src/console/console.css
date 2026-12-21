@@ -1241,8 +1241,26 @@ form[aria-busy="true"] button.progress-label[type="submit"]::before {
   gap: var(--space-3);
   margin-block: var(--space-5);
 }
-.collection-toolbar > input[type="search"] {
+.collection-search {
+  position: relative;
+  width: 100%;
   max-width: 360px;
+}
+.collection-search > input::-webkit-search-cancel-button {
+  display: none;
+}
+.collection-search > button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 1px;
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  padding: 0;
+  color: var(--color-text-muted);
+}
+.collection-search > input:placeholder-shown + button {
+  display: none;
 }
 .plugin-directory-toolbar {
   justify-content: flex-start;
@@ -1343,7 +1361,7 @@ form[aria-busy="true"] button.progress-label[type="submit"]::before {
   border-radius: var(--radius-sm);
 }
 @container (min-width: 760px) {
-  input:focus + .agent-search-keys:not([hidden]),
+  .collection-search:has(input:focus) + .agent-search-keys:not([hidden]),
   .agent-list-toolbar:has(~ div .agent-table td:first-child > a:focus-visible) .agent-name-keys {
     display: flex;
   }
@@ -3111,7 +3129,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .form-field input,
 .form-field select,
 .form-field textarea,
-.collection-toolbar > input[type="search"],
+.collection-search > input,
 .plugin-directory-toolbar > select,
 .sandbox-policy input[type="search"],
 .sandbox-rule-collection > input[type="search"],
@@ -3136,13 +3154,19 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .field :is(input, select, textarea):is(:disabled, [readonly]),
 .form-field :is(input, select, textarea):is(:disabled, [readonly]),
-.collection-toolbar > input[type="search"]:is(:disabled, [readonly]),
+.collection-search > input:is(:disabled, [readonly]),
 .sandbox-policy :is(input[type="search"], select):is(:disabled, [readonly]),
 .plugin-control select:disabled,
 .plugin-json textarea:is(:disabled, [readonly]),
 .revision-selector select:disabled,
 .slack-approver-field select:disabled {
   box-shadow: none;
+}
+.collection-search > input {
+  min-height: max(var(--control-h), 44px);
+}
+.collection-search > input:not(:placeholder-shown) {
+  padding-inline-end: 45px;
 }
 /* A fixed value (the inline Create Secret dialog's Binding key) reads as text, not as a field
    the reader could edit (finding 2370). */
@@ -3187,13 +3211,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   justify-content: flex-end;
   flex-wrap: wrap;
   margin-top: var(--space-5);
-}
-.namespace-search {
-  justify-content: flex-start;
-}
-.namespace-search > input[type="search"] {
-  flex: 1 1 190px;
-  min-width: 0;
 }
 .namespace-toolbar {
   display: flex;

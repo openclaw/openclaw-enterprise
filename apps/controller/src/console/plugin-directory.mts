@@ -2,7 +2,14 @@ import type { AgentRead, PluginDirectory } from "@openclaw-enterprise/contracts"
 import { link, namespacePath } from "./agents/list.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { openConnectionTemplateEditor } from "./connection-templates.mjs";
-import { button, dismissOnBackdrop, element, statusBlock, withRequestId } from "./dom.mjs";
+import {
+  button,
+  collectionSearch,
+  dismissOnBackdrop,
+  element,
+  statusBlock,
+  withRequestId,
+} from "./dom.mjs";
 import { connectionTemplatesPage } from "./navigation.mjs";
 import { pluginTemplateExamples } from "./mcp-template-editor.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -80,8 +87,7 @@ function scopeName(scope: PublicationScope) {
 
 export function renderPluginDirectory(context: ConsolePageContext) {
   const { view, namespace } = context;
-  const search = element("input", {
-    type: "search",
+  const { search, field: searchField } = collectionSearch({
     "aria-label": "Search plugins",
     placeholder: "Search plugins, sources, skills or MCPs",
   });
@@ -155,7 +161,7 @@ export function renderPluginDirectory(context: ConsolePageContext) {
     element(
       "div",
       { className: "collection-toolbar plugin-directory-toolbar" },
-      search,
+      searchField,
       scope,
       publish,
     ),
