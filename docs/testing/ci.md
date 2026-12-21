@@ -77,13 +77,16 @@ ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-acti
 Ordinary CI in `full` mode does not start Full Integration. These separate
 workflows have their own triggers.
 
-- [Full Integration](ci/full-integration.md#trigger) includes live model and Slack tests.
-  A schedule checks `main` every 15 minutes.
+- [Full Integration](ci/full-integration.md#trigger) selects `full-integ` cases from
+  [QA Matrix and End2End](ci/full-integration.md#scenarios), including live model and Slack tests.
+  The workflow checks `main` twice a day.
   A scheduled run can start only for the current commit without verified full coverage.
   It must start at least 60 minutes after the previous full run started and 15 minutes
   after it finished. A successful schedule check can skip all tests. To run one lane
   or the full suite manually on `main`, the dispatcher must be a member of
   the [required reviewer team](ci/configuration.md#environments) and approve the run.
+  The same team can [run the full suite on a PR](ci/full-integration.md#run-the-full-suite-on-a-pr)
+  with the `full-integ` label and team approval. PR results cannot qualify a release.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
@@ -92,7 +95,7 @@ workflows have their own triggers.
   records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
-- End2End runs [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
+- Direct End2End requests run [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
   on an approved manual request. Only the First Agent journeys accept reviewed PR labels.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
@@ -259,8 +262,8 @@ files into an issue.
 <a id="run-a-protected-integration-lane"></a>
 <a id="run-the-hosted-local-installation-lane"></a>
 
-- [Dispatch Full Integration](ci/full-integration.md#execution): select a hosted lane
-  or run the local installation rehearsal.
+- [Run Full Integration](ci/full-integration.md#execution) on a reviewed PR
+  or select a hosted lane on `main`.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
 
@@ -326,9 +329,11 @@ node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
 `CI Required` includes both checks. The first checks file registration.
 The second checks owners, [run tags](scenario-taxonomy.md#read-the-selection-tags), matrix
 configurations, new registrations and fixture sharing. For a new lane, set
-`runTags` to match its callers, including an explicit `[]` if neither group
-applies. The `openshell` caller also selects `openshell-private-model`.
-Register mandatory runners in [CI](../../.github/workflows/ci.yml).
+[`runTags`](../../scripts/ci/test-suites.json) to match its callers. Use
+`[]` for a lane outside both groups. The [selector](../../scripts/ci/suite-selection.ts)
+builds `ci` and `full` in tag order. The `openshell` caller also selects
+`openshell-private-model`. Register mandatory runners in [CI](../../.github/workflows/ci.yml)
+and check [Full Integration jobs](ci/full-integration.md#scenarios).
 For a [direct call](../../scripts/ci/direct-test-callers.json), record the
 source, command (`entry`), configuration and tags. Identify the scenario,
 owner file or selected files. Check generated rows and cleanup in the run.

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { qaSelectors, selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
 import { runtimeImageSmokeTests } from "./container-release/native-smoke.ts";
 import smokeScenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
+import { fullEnd2EndLane, fullIntegrationJobs } from "./full-integration-plan.ts";
 import { planAdvisory } from "./qa-advisory.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import catalog from "./qa-scenarios.json" with { type: "json" };
@@ -460,8 +461,7 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
   return changes;
 }
 
-// Groups still control execution. Tags describe the existing lane
-// invocation, never all uses of the same file.
+// Check workflow ownership before and after splitting the hosted OpenShell jobs.
 function checkRunTags(suites: Record<string, unknown>, lanes: Record<string, Lane>) {
   const tags = record(suites.runTags);
   const { ci, full } = record(suites.groups);
@@ -488,10 +488,17 @@ function checkRunTags(suites: Record<string, unknown>, lanes: Record<string, Lan
     }
     // The OpenShell caller also runs the private model files on their own runners.
     if (full.includes(lane) || (lane === "openshell-private-model" && full.includes("openshell"))) {
+      assert.ok(
+        files.every(
+          (file) => (file.ownership?.targetWorkflow === "end2end") === (lane === fullEnd2EndLane),
+        ),
+        `Wrong Full Integration workflow for ${lane}`,
+      );
       expected.push("full-integ");
     }
-    assert.deepEqual(tags[lane], expected, `${lane}: run tags must match the existing groups`);
+    assert.deepEqual(tags[lane], expected, `${lane}: run tags must match the selected groups`);
   }
+  return full;
 }
 
 // A native image or staging caller can reuse a file's owners while
@@ -613,7 +620,18 @@ function checkRegistrations(base: string) {
   checkRunTags(suites, lanes);
   if (lanes.openshell) {
     const full = record(loadTestSuites(manifest, "full-integration"));
-    checkRunTags(full, full.lanes as Record<string, Lane>);
+    const expected = checkRunTags(full, full.lanes as Record<string, Lane>);
+    // Check the tagged source against the actual job table, independently
+    // of the runner's expansion of the OpenShell files.
+    const source = record(JSON.parse(readFileSync(manifest, "utf8")));
+    if (source.groups === undefined) {
+      const matrix: unknown = JSON.parse(
+        readFileSync("scripts/ci/full-integration-lanes.json", "utf8"),
+      );
+      const jobs = fullIntegrationJobs(source, matrix, "all");
+      const results = Object.values(jobs).flat();
+      assert.deepEqual(results.sort(), [...expected].sort(), "Full Integration job mismatch");
+    }
   }
   const files = index(lanes);
   checkDirectCallers(base, files, record(suites.runTags));

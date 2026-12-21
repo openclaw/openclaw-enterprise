@@ -576,7 +576,7 @@ test(
     let worker = startWorker(await loadDrivers());
     context.after(() => worker.stop());
     await worker.start();
-    const prepareNamespace = async (id: string, placement = kubernetesNamespaceName(id)) => {
+    const waitForBackingNamespace = async (id: string, placement = kubernetesNamespaceName(id)) => {
       placements.push(placement);
       assert.notEqual(placement, "default");
       await fixture.waitFor(
@@ -593,6 +593,9 @@ test(
             ),
           ).trim() || undefined,
       );
+      return placement;
+    };
+    const grantTenantAccess = async (placement: string) => {
       await fixture.kubectl(
         "create",
         "rolebinding",
@@ -612,10 +615,10 @@ test(
         `--clusterrole=${identity.apiSecretRole}`,
         `--serviceaccount=${platformNamespace}:${identity.apiIdentity.account}`,
       );
-      return placement;
     };
     const ready = async (id: string) => {
-      const placement = await prepareNamespace(id);
+      const placement = await waitForBackingNamespace(id);
+      await grantTenantAccess(placement);
       assert.equal((await request("GET", `/namespaces/${id}`)).data.status, "provisioning");
       // The operator installs the Gateway while the Namespace is still provisioning.
       // A successor worker must finish the Workspace operation after that prerequisite arrives.
@@ -1010,8 +1013,10 @@ test(
     );
     await waitForCreateDenial(queuedAccount.data.principalId, revoked.data.id);
 
-    const remove = async (id: string, { retainBackingNamespace = false } = {}) => {
+    const requestRemoval = async (id: string) => {
       assert.equal((await request("DELETE", `/namespaces/${id}`)).status, 202);
+    };
+    const waitForRemoval = async (id: string, { retainBackingNamespace = false } = {}) => {
       await fixture.waitFor("Namespace cleanup completes through the worker", async () => {
         if ((await request("GET", `/namespaces/${id}`)).status === 404) {
           return true;
@@ -1046,6 +1051,23 @@ test(
         "",
       );
     };
+    const verifyNeverReadyRemoval = async (id: string) => {
+      await waitForRemoval(id);
+      const cleanup = await waitFor("never-ready Namespace deletion audit", async () => {
+        const result = await pool.query(
+          `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
+           FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
+           WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
+             AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
+          [id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      });
+      assert.equal(cleanup.rowCount, 1);
+      assert.ok(cleanup.rows[0].deleted_at instanceof Date);
+      assert.equal(cleanup.rows[0].cleanup_skip, "never-ready");
+    };
+
     // The scoped worker can create and delete its Kubernetes namespace. Without a tenant
     // RoleBinding it cannot prepare tenant resources or run OpenShell cleanup there.
     const unprovisioned = await request("POST", "/namespaces", { name: "tenant-access-missing" });
@@ -1059,31 +1081,26 @@ test(
       (await request("GET", `/namespaces/${unprovisionedId}`)).data.status,
       "provisioning",
     );
-    await remove(unprovisionedId);
-    const unprovisionedCleanup = await waitFor("never-ready Namespace deletion audit", async () => {
-      const result = await pool.query(
-        `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
-         FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
-         WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
-           AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
-        [unprovisionedId],
-      );
-      return result.rows.length > 0 ? result : undefined;
-    });
-    assert.equal(unprovisionedCleanup.rowCount, 1);
-    assert.ok(unprovisionedCleanup.rows[0].deleted_at instanceof Date);
-    assert.equal(unprovisionedCleanup.rows[0].cleanup_skip, "never-ready");
+    await requestRemoval(unprovisionedId);
+    await verifyNeverReadyRemoval(unprovisionedId);
     testContext.diagnostic(
       "OpenShell Namespace proof: no tenant grants, Kubernetes namespace removed, OCC tombstone committed",
     );
 
-    // No Gateway is installed for this tenant. Deletion of the never-ready Namespace
-    // must not depend on reaching an OpenShell endpoint for a Workspace that never existed.
+    // Stop the worker before granting access. Once Compute finishes, the worker records
+    // that participants may have run, even during provisioning. Cleanup would then
+    // require the Gateway that this tenant never installs.
     const cold = await request("POST", "/namespaces", { name: "gateway-never-started" });
     assert.equal(cold.status, 201);
-    await prepareNamespace(cold.data.id);
-    assert.notEqual((await request("GET", `/namespaces/${cold.data.id}`)).data.status, "ready");
-    await remove(cold.data.id);
+    const coldId = cold.data.id;
+    const coldPlacement = await waitForBackingNamespace(coldId);
+    await worker.stop();
+    await grantTenantAccess(coldPlacement);
+    assert.equal((await request("GET", `/namespaces/${coldId}`)).data.status, "provisioning");
+    await requestRemoval(coldId);
+    worker = startWorker(await loadDrivers());
+    await worker.start();
+    await verifyNeverReadyRemoval(coldId);
 
     await worker.stop();
     const externalPlacement = `ext-${randomUUID().slice(0, 8)}`;
@@ -1120,7 +1137,8 @@ test(
       existingNamespace: externalPlacement,
     });
     assert.equal(external.status, 201);
-    await prepareNamespace(external.data.id, externalPlacement);
+    await waitForBackingNamespace(external.data.id, externalPlacement);
+    await grantTenantAccess(externalPlacement);
     worker = startWorker(await loadDrivers());
     await worker.start();
     // An incompatible operator Pod Security setting refuses adoption before ownership is claimed.
@@ -1154,7 +1172,8 @@ test(
       ),
       undefined,
     );
-    await remove(external.data.id, { retainBackingNamespace: true });
+    await requestRemoval(external.data.id);
+    await waitForRemoval(external.data.id, { retainBackingNamespace: true });
     assert.equal((await resourceMetadata("namespace", externalPlacement)).uid, externalUid);
     assert.equal(
       (await resourceMetadata("configmap", "operator-sentinel", externalPlacement)).uid,
@@ -1181,7 +1200,8 @@ test(
         ),
       ),
     );
-    await remove(later.data.id);
+    await requestRemoval(later.data.id);
+    await waitForRemoval(later.data.id);
     const removedPlacement = kubernetesNamespaceName(later.data.id);
     await checkGateway(removedPlacement);
     assert.equal(await readWorkspace(removedPlacement), undefined);

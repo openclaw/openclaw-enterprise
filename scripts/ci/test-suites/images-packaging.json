@@ -293,6 +293,7 @@
           "Collector exporter ports preserve decimal meaning in Kubernetes YAML": "observability/read-controller-logs",
           "OpenShell management and operator TLS mount only in the selected control plane processes": "drivers/sandbox/openshell/provision",
           "a preprovisioned Namespace gets named read access and no initialization Job": "installation/create-namespace",
+          "Helm limits Worker Namespace writes to the selected tenant": "installation/upgrade",
           "the repository registry mounts independently from broker custody": "drivers/repo/manage-session",
           "the production chart refuses retired credential delivery settings": "installation/upgrade",
           "gateway routing service type is limited to the EnvoyProxy service types": "network/change-routing",

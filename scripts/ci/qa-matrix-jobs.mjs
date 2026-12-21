@@ -81,19 +81,29 @@ export function selectedAdvisoryJob(env) {
   return job;
 }
 
-function resolveJob(env) {
+async function resolveJob(env) {
   if (env.CI_QA_REQUEST === "advisory") {
     return selectedAdvisoryJob(env);
   }
-  // Ordinary CI and the demo run a complete lane. Neither request may
-  // acquire a focused file or select another caller's configuration.
+  // These callers run a complete lane. They cannot select a focused file
+  // or use another caller's configuration.
   const lane = env.CI_SELECTED_LANE;
   assert.equal(env.CI_SELECTED_TEST_FILE, "");
   assert.equal(env.CI_ADVISORY_PATHS, "");
   const suites = read("scripts/ci/test-suites.json");
-  if (env.CI_QA_REQUEST === "ci") {
-    assert.ok(suites.runTags[lane]?.includes("require-on-every-merge"));
-    assert.ok(suites.groups.ci.includes(lane));
+  if (env.CI_QA_REQUEST === "full-integ") {
+    const { fullEnd2EndLane, fullIntegrationJobs } = await import("./full-integration-plan.ts");
+    const request = read(env.GITHUB_EVENT_PATH).inputs?.lane ?? "all";
+    const jobs = fullIntegrationJobs(
+      suites,
+      read("scripts/ci/full-integration-lanes.json"),
+      request,
+    );
+    assert.notEqual(env.GITHUB_JOB, fullEnd2EndLane);
+    assert.ok(jobs[env.GITHUB_JOB]?.includes(lane));
+  } else if (env.CI_QA_REQUEST === "ci") {
+    const { taggedGroups } = await import("./suite-selection.ts");
+    assert.ok(taggedGroups(suites).ci.includes(lane));
     if (lane === "runtime-image-fixture") {
       assert.equal(env.GITHUB_JOB, lane);
     } else {
@@ -115,7 +125,7 @@ function resolveJob(env) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const job = resolveJob(process.env);
+    const job = await resolveJob(process.env);
     console.log(`QA Matrix selection: ${job.lane} (${job.file || "whole lane"})`);
   } catch (error) {
     // Never print event fields, assertion values or filesystem paths.

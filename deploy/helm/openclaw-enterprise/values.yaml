@@ -41,6 +41,11 @@ logging:
     tmp:
       sizeLimit: 64Mi
 
+tracing:
+  # Public CA ConfigMap in the release namespace, with a ca.crt key.
+  # Enable tracing in the trusted Installation YAML.
+  caConfigMap: ""
+
 installation:
   # For the experimental Argo CD workflow only. Omit for occ and Helm releases.
   # Set phase in the site values. Pin installationId in the Application.
@@ -416,6 +421,11 @@ worker:
 # A cluster administrator verifies the guards and binds the reconciler ClusterRole.
 tenantRoleBindings:
   enabled: false
+
+# After bootstrap, limit Worker Namespace writes to this existing tenant's Kubernetes name.
+# Empty lets the Worker create, patch and delete Namespaces.
+namespaceWorker:
+  tenantNamespace: ""
 
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.

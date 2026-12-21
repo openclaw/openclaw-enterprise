@@ -192,7 +192,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   const loggingReceipt = await readFile(loggingPath, "utf8");
   const policyReceipt = join(fixtureRoot, "results/openshell-policy.json");
   const needsPath = join(fixtureRoot, "needs.json");
-  const execution = await readWorkflow("full-integration-execution");
+  const execution = await readWorkflow("qa-matrix-full");
   const aggregate = present(execution.jobs["full-aggregate"]);
   const qualified = present(aggregate.steps?.find((step) => step.id === "qualified"));
   let serial = 0;
@@ -223,6 +223,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     // passing full aggregate can supply the release workflow with evidence.
     const outputs = expectedMarker ? { full_coverage_exercised: "true" } : {};
     const eligible = workflowCondition(qualified.if, {
+      github: { ref: env.GITHUB_REF ?? "refs/heads/main" },
       success: () => result.status === 0,
       needs: { preflight: { outputs: { selected_lane: "all" } } },
       steps: {
@@ -636,7 +637,7 @@ test("release qualification runs and aggregates the selected ancestor after main
   env.GITHUB_SHA = dispatch;
   env.GITHUB_WORKFLOW_SHA = dispatch;
   env.DISPATCH_SOURCE = selected;
-  const workflow = await readWorkflow("full-integration-execution");
+  const workflow = await readWorkflow("qa-matrix-full");
   const verify = text(
     present(workflow.jobs.preflight?.steps?.find((step) => step.id === "source")).run,
   );

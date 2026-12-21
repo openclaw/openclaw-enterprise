@@ -1,7 +1,30 @@
-name: Full Integration Execution
+name: QA Matrix for Full Integration
 
 on:
   workflow_call:
+    secrets:
+      # The PR caller passes only these seven names from its test environments.
+      OPENAI_API_KEY:
+        required: false
+      CODEX_ACCESS_TOKEN:
+        required: false
+      OCE_PR_OPENAI_API_KEY:
+        required: false
+      OCE_PR_QA_SLACK_CHANNEL_ID:
+        required: false
+      OCE_PR_SLACK_SENDER_TOKEN:
+        required: false
+      OCE_PR_SLACK_APP_TOKEN:
+        required: false
+      OCE_PR_SLACK_BOT_TOKEN:
+        required: false
+      # Only main and release inherit the protected Slack credentials.
+      SLACK_SENDER_TOKEN:
+        required: false
+      SLACK_APP_TOKEN:
+        required: false
+      SLACK_BOT_TOKEN:
+        required: false
     outputs:
       full_suite:
         description: Successful full-suite result bound to its source SHA, run and attempt.
@@ -26,23 +49,37 @@ env:
 
 jobs:
   preflight:
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    if: >-
+      ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' &&
+        ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) ||
+         (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+          github.event.label.name == 'full-integ' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' &&
+          !github.event.pull_request.draft && github.event.pull_request.user.type == 'User' &&
+          github.event.sender.type == 'User' &&
+          github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+          github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@{0}', github.ref) &&
+          github.workflow_sha == github.sha && inputs.source_sha == '' && inputs.lane == 'all')) }}
     # Recheck cadence and current main after acquiring the execution queue.
     # Serialize full admission with approved manual full runs until receipt upload.
     concurrency:
-      group: ${{ (github.event_name == 'schedule' || inputs.lane == 'all') && 'full-integration-admission' || format('full-integration-target-{0}', github.run_id) }}
+      group: ${{ github.event_name != 'pull_request' && (github.event_name == 'schedule' || inputs.lane == 'all') && 'full-integration-admission' || format('full-integration-target-{0}', github.run_id) }}
       queue: max
       cancel-in-progress: false
     name: Dispatch Preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      pr_rehearsal: ${{ steps.select.outputs.pr_rehearsal }}
       run_all: ${{ steps.select.outputs.run_all }}
       selected_lane: ${{ steps.select.outputs.selected_lane }}
       tested_sha: ${{ steps.source.outputs.sha }}
       openshell_lanes: ${{ steps.source-lanes.outputs.openshell_lanes }}
       has_keycloak_oidc_k3d: ${{ steps.source-lanes.outputs.has_keycloak_oidc_k3d }}
       matrix: ${{ steps.fresh-plan.outputs.matrix }}
+      jobs: ${{ steps.fresh-plan.outputs.jobs }}
+      qa_request: ${{ steps.fresh-plan.outputs.qa_request }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -81,37 +118,26 @@ jobs:
             [[ -z "$SELECTED_SOURCE" ]] || exit 1
           fi
           echo "sha=$source" >> "$GITHUB_OUTPUT"
-      - name: Prepare full lane matrix
+      - name: Select full-integ jobs from the approved source
         id: fresh-plan
-        if: steps.select.outputs.run_all == 'true'
+        if: steps.select.outputs.selected_lane != 'skip'
         env:
           TEST_SOURCE: ${{ steps.source.outputs.sha }}
-        run: |
-          git show "$TEST_SOURCE:scripts/ci/full-integration-lanes.json" > "$RUNNER_TEMP/selected-lanes.json"
-          node <<'NODE'
-          const fs = require("fs");
-          const matrix = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/selected-lanes.json`, "utf8"));
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\n`);
-          NODE
+          SELECTED_LANE: ${{ steps.select.outputs.selected_lane }}
+        run: node scripts/ci/full-integration-plan.ts
+      # Schedule history uses this step and the admission marker to identify skipped runs.
       - name: Inspect selected full-suite manifest
         id: source-lanes
         if: steps.select.outputs.run_all == 'true' || steps.select.outputs.selected_lane == 'openshell'
         env:
-          TEST_SOURCE: ${{ steps.source.outputs.sha }}
+          JOBS: ${{ steps.fresh-plan.outputs.jobs }}
         run: |
-          git show "$TEST_SOURCE:scripts/ci/test-suites.json" > "$RUNNER_TEMP/selected-test-suites.json"
-          node <<'NODE'
-          const fs = require("fs");
-          const suites = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/selected-test-suites.json`, "utf8"));
-          const { fullIntegrationOpenShellLanes } = require("./scripts/ci/openshell-full-integration.ts");
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `openshell_lanes=${JSON.stringify(fullIntegrationOpenShellLanes(suites.lanes))}\n`);
-          const hasLane = Array.isArray(suites.groups?.full) && suites.groups.full.includes("keycloak-oidc-k3d");
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_keycloak_oidc_k3d=${hasLane ? "true" : "false"}\n`);
-          NODE
+          jq -ce '.openshell' <<< "$JOBS" | sed 's/^/openshell_lanes=/' >> "$GITHUB_OUTPUT"
+          jq -r 'has("keycloak-oidc-k3d")' <<< "$JOBS" | sed 's/^/has_keycloak_oidc_k3d=/' >> "$GITHUB_OUTPUT"
       - name: Prepare full admission marker
         id: prepare-admission-marker
         # The scheduled dispatcher reads markers from its own workflow history.
-        if: github.workflow == 'Full Integration' && steps.select.outputs.run_all == 'true' && github.run_attempt == '1'
+        if: github.ref == 'refs/heads/main' && github.workflow == 'Full Integration' && steps.select.outputs.run_all == 'true' && github.run_attempt == '1'
         continue-on-error: true
         run: printf '1\n' > "$RUNNER_TEMP/full-integration-admitted"
       - name: Upload full admission marker
@@ -140,7 +166,7 @@ jobs:
     # k3d kernel and the Chromium sandbox in PostgreSQL Authentication and Keycloak.
     runs-on: ${{ (startsWith(matrix.lane, 'checks-browser') || (startsWith(matrix.lane, 'k3d-fixture-') && matrix.lane != 'k3d-fixture-network' && matrix.lane != 'k3d-fixture-plugins' && matrix.lane != 'k3d-fixture-configuration') || startsWith(matrix.lane, 'images-') || matrix.lane == 'postgres-application' || matrix.lane == 'postgres-platform' || startsWith(matrix.lane, 'checks-baseline-')) && 'blacksmith-8vcpu-ubuntu-2404' || (matrix.lane == 'postgres-auth' || matrix.lane == 'keycloak-oidc' || matrix.lane == 'k3d-fixture-network' || matrix.lane == 'k3d-fixture-plugins' || matrix.lane == 'k3d-fixture-configuration' || matrix.lane == 'k3d-observability' || matrix.lane == 'k3d-observability-demo') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -163,6 +189,7 @@ jobs:
           lane: ${{ matrix.lane }}
           profile: ${{ matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: ${{ matrix.timeout }}
       - name: Upload repository credential image identities
@@ -177,11 +204,11 @@ jobs:
   gateway-image-selection:
     name: Select Gateway images
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'gateway-routing') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'gateway-routing') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     outputs:
       gateway-image: ${{ steps.select.outputs.gateway-image }}
       agent-image: ${{ steps.select.outputs.agent-image }}
@@ -203,7 +230,7 @@ jobs:
   runtime-artifact:
     name: Shared Runtime Image
     needs: [preflight, gateway-image-selection]
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true' || (needs.preflight.outputs.selected_lane == 'gateway-routing' && needs.gateway-image-selection.outputs.use-runtime-artifact == 'true') || needs.preflight.outputs.selected_lane == 'production-tui') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true' || (needs.preflight.outputs.selected_lane == 'gateway-routing' && needs.gateway-image-selection.outputs.use-runtime-artifact == 'true') || needs.preflight.outputs.selected_lane == 'production-tui') }}
     uses: ./.github/workflows/ci-runtime-artifact.yml
     with:
       source_sha: ${{ inputs.source_sha }}
@@ -212,7 +239,7 @@ jobs:
     name: Same-SHA ${{ matrix.title }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     needs: [preflight, runtime-artifact]
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && needs.runtime-artifact.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && needs.runtime-artifact.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -249,6 +276,7 @@ jobs:
           lane: ${{ matrix.lane }}
           profile: ${{ (matrix.lane == 'images-runtime-startup-2' || matrix.lane == 'images-runtime-startup-3') && inputs.source_sha == '' && needs.runtime-artifact.outputs.artifact-id != '' && 'docker-only' || matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: ${{ matrix.timeout }}
           runtime-artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
@@ -261,7 +289,7 @@ jobs:
     name: Runtime Image Fixture
     runs-on: ubuntu-22.04
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -280,6 +308,7 @@ jobs:
           lane: runtime-image-fixture
           profile: postgres
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 60
       - name: Show Docker Hub pull endpoints
@@ -290,14 +319,14 @@ jobs:
     name: Docker Model Runtime
     runs-on: ubuntu-24.04
     needs: [preflight, runtime-artifact]
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'docker-model') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'docker-model') }}
     timeout-minutes: 40
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
       OCC_DOCKER_RUNTIME_IMAGE: ${{ !inputs.source_sha && vars.OCC_DOCKER_RUNTIME_IMAGE || '' }}
-      NODE_BASE_IMAGE: ${{ vars.NODE_BASE_IMAGE }}
+      NODE_BASE_IMAGE: ${{ vars[github.event_name == 'pull_request' && 'CONTAINER_NODE_BASE_IMAGE' || 'NODE_BASE_IMAGE'] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -318,6 +347,7 @@ jobs:
           lane: docker-model
           profile: images
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 40
           runtime-artifact-id: ${{ needs.runtime-artifact.result == 'success' && needs.runtime-artifact.outputs.artifact-id || '' }}
@@ -330,16 +360,16 @@ jobs:
     name: k3d Model Runtime
     runs-on: blacksmith-8vcpu-ubuntu-2404
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'k3d-model') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'k3d-model') }}
     timeout-minutes: 120
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     env:
       CI_RUNNER_TEST_TIMEOUT_MS: "5400000"
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_GATEWAY_IMAGE || '' }}
       OCC_TEST_KUBERNETES_AGENT_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_AGENT_IMAGE || '' }}
-      NODE_BASE_IMAGE: ${{ vars.NODE_BASE_IMAGE }}
+      NODE_BASE_IMAGE: ${{ vars[github.event_name == 'pull_request' && 'CONTAINER_NODE_BASE_IMAGE' || 'NODE_BASE_IMAGE'] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -355,6 +385,7 @@ jobs:
           lane: k3d-model
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 120
 
@@ -362,10 +393,10 @@ jobs:
     name: Gateway Routing
     runs-on: blacksmith-8vcpu-ubuntu-2404
     needs: [preflight, gateway-image-selection, runtime-artifact]
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && needs.gateway-image-selection.result == 'success' && (needs.gateway-image-selection.outputs.use-runtime-artifact == 'false' || needs.runtime-artifact.result == 'success') && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'gateway-routing') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && needs.gateway-image-selection.result == 'success' && (needs.gateway-image-selection.outputs.use-runtime-artifact == 'false' || needs.runtime-artifact.result == 'success') && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'gateway-routing') }}
     # Budget 30 minutes for setup and earlier files, 30 for the Platform test and 5 for cleanup and reporting.
     timeout-minutes: 65
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
@@ -407,6 +438,7 @@ jobs:
           lane: gateway-routing
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 65
           runtime-artifact-id: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.runtime-artifact.outputs.artifact-id || '' }}
@@ -419,9 +451,9 @@ jobs:
     name: Production TUI
     runs-on: ubuntu-24.04
     needs: [preflight, runtime-artifact]
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && needs.runtime-artifact.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'production-tui') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && needs.runtime-artifact.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'production-tui') }}
     timeout-minutes: 50
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
@@ -429,7 +461,7 @@ jobs:
       OCC_TEST_KUBERNETES_RUNTIME_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_RUNTIME_IMAGE || '' }}
       OCC_TEST_PRODUCTION_POSTGRES_IMAGE: ${{ vars.OCC_TEST_PRODUCTION_POSTGRES_IMAGE }}
       OCC_TEST_PRODUCTION_NODE_IMAGE: ${{ vars.OCC_TEST_PRODUCTION_NODE_IMAGE }}
-      NODE_BASE_IMAGE: ${{ vars.NODE_BASE_IMAGE }}
+      NODE_BASE_IMAGE: ${{ vars[github.event_name == 'pull_request' && 'CONTAINER_NODE_BASE_IMAGE' || 'NODE_BASE_IMAGE'] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -449,6 +481,7 @@ jobs:
           lane: production-tui
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 50
           runtime-artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
@@ -465,19 +498,20 @@ jobs:
       cancel-in-progress: false
       queue: max
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'slack') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'slack') }}
     timeout-minutes: 50
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-end2end-pr' || 'integration-main' }}
     env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+      # Reference each secret by name. A missing PR credential must stay empty.
+      OPENAI_API_KEY: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_OPENAI_API_KEY || github.event_name != 'pull_request' && secrets.OPENAI_API_KEY || '' }}
+      OCC_TEST_OPENAI_MODEL: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_OPENAI_MODEL' || 'OCC_TEST_OPENAI_MODEL'] }}
       NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_GATEWAY_IMAGE || '' }}
       OCC_TEST_KUBERNETES_AGENT_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_AGENT_IMAGE || '' }}
-      OCC_TEST_SLACK_CHANNEL_ID: ${{ vars.OCC_TEST_QA_SLACK_CHANNEL_ID }}
-      OCC_TEST_SLACK_SENDER_BOT_TOKEN: ${{ secrets.SLACK_SENDER_TOKEN }}
-      SLACK_APP_TOKEN: ${{ secrets.SLACK_APP_TOKEN }}
-      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      OCC_TEST_SLACK_CHANNEL_ID: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_QA_SLACK_CHANNEL_ID || github.event_name != 'pull_request' && vars.OCC_TEST_QA_SLACK_CHANNEL_ID || '' }}
+      OCC_TEST_SLACK_SENDER_BOT_TOKEN: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_SENDER_TOKEN || github.event_name != 'pull_request' && secrets.SLACK_SENDER_TOKEN || '' }}
+      SLACK_APP_TOKEN: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_APP_TOKEN || github.event_name != 'pull_request' && secrets.SLACK_APP_TOKEN || '' }}
+      SLACK_BOT_TOKEN: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_BOT_TOKEN || github.event_name != 'pull_request' && secrets.SLACK_BOT_TOKEN || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -493,16 +527,125 @@ jobs:
           lane: slack
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 50
+
+  openshell-populated-upgrade:
+    name: Populated OpenShell controller upgrade
+    needs: preflight
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && needs.preflight.result == 'success' && needs.preflight.outputs.run_all == 'true' && needs.preflight.outputs.selected_lane == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
+    permissions:
+      contents: read
+    steps:
+      # First, so the deadline also counts the installs and image builds. The last ten
+      # minutes of the job stay free for cleanup, registry removal and the evidence upload.
+      - id: deadline
+        name: Set the rehearsal deadline
+        run: printf 'ms=%s\n' "$(( $(date +%s%3N) + 140 * 60000 ))" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: Prepare hosted disk for source images
+        env:
+          OPENCLAW_CI_HEADROOM_LANE: k3d-quickstart
+        run: node scripts/ci/repository-platform-headroom.ts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/setup-pnpm-store-cache
+      - name: Configure the Docker mirror
+        run: bash scripts/ci/docker-hub-mirror.sh setup
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Install cluster tools and prepare both source checkouts
+        run: |
+          set -euo pipefail
+          bash scripts/ci/setup-tools.sh k3d
+          sudo apt-get install --no-install-recommends -y libnss3-tools skopeo
+          sudo modprobe br_netfilter
+          sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
+          # This rehearsal requires a release installed with Helm 4 server-side apply.
+          helm4="$RUNNER_TEMP/upgrade-helm4"
+          mkdir -m 700 "$helm4"
+          bash scripts/ci/download-pinned.sh https://get.helm.sh/helm-v4.3.0-linux-amd64.tar.gz "$helm4/helm.tar.gz" 86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb
+          tar -xzf "$helm4/helm.tar.gz" -C "$helm4" --strip-components=1 linux-amd64/helm
+          test "$("$helm4/helm" version --template '{{.Version}}')" = v4.3.0
+          echo "$helm4" >> "$GITHUB_PATH"
+          prev="$RUNNER_TEMP/openshell-upgrade-incumbent"
+          git worktree add --detach "$prev" HEAD^1
+          for root in "$prev" "$GITHUB_WORKSPACE"; do
+            (cd "$root" && pnpm install --frozen-lockfile --ignore-scripts && go build -trimpath -o bin/occ ./cmd/occ)
+          done
+          k3s=$(node --input-type=module -e 'import { defaultK3sImage } from "./scripts/ci/prepare.ts"; console.log(defaultK3sImage)')
+          [[ "$k3s" =~ @sha256:[a-f0-9]{64}$ ]]
+          printf 'OCC_DEVELOPMENT_K3S_IMAGE=%s\n' "$k3s" >> "$GITHUB_ENV"
+          mkdir -m 700 "$RUNNER_TEMP/openshell-upgrade-evidence"
+          printf 'OCC_TEST_UPGRADE_INCUMBENT_SOURCE=%s\nOCC_TEST_UPGRADE_EVIDENCE=%s\n' "$prev" "$RUNNER_TEMP/openshell-upgrade-evidence" >> "$GITHUB_ENV"
+      - name: Build and verify the two controllers and the held runtime
+        id: images
+        run: node scripts/ci/openshell-upgrade-images.ts
+      - name: Run the populated upgrade and collect its duration
+        env:
+          MODEL_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OCC_TEST_QA_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+          OCC_TEST_OPENSHELL_POPULATED_UPGRADE: "1"
+          # Without a deadline, the runner stops preparation and the test after 30 minutes.
+          # The file limit is five minutes above the test's own 90-minute timeout, so the
+          # test reports that timeout and removes its cluster before the runner stops it.
+          CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
+          CI_RUNNER_TEST_TIMEOUT_MS: "5700000"
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${MODEL_KEY:?Missing OpenAI key}" "${OCC_TEST_QA_OPENAI_MODEL:?Missing selected model}"
+          export OCC_TEST_QA_OPENAI_KEY_FILE="$RUNNER_TEMP/upgrade-model-key"
+          trap 'rm -f -- "$OCC_TEST_QA_OPENAI_KEY_FILE"' EXIT
+          printf '%s' "$MODEL_KEY" > "$OCC_TEST_QA_OPENAI_KEY_FILE"
+          unset MODEL_KEY
+          node scripts/ci/run-tests.ts run openshell-populated-upgrade --lifecycle complete --attempt "$OCC_TEST_UPGRADE_EVIDENCE/attempt"
+      - name: Remove the run-owned image registry
+        if: always() && steps.images.outcome != 'skipped' && steps.images.outcome != ''
+        run: bash scripts/ci/end2end/cleanup-registry.sh
+      - name: Record the outcome and phase times
+        if: always() && steps.images.outcome == 'success'
+        run: |
+          set -euo pipefail
+          jq '{sourceSha, status, counts, startedAt, endedAt, phases: (.lifecycle.phases | map_values({status, startedAt, endedAt}))}' \
+            "$OCC_TEST_UPGRADE_EVIDENCE/attempt/result.json" > "$OCC_TEST_UPGRADE_EVIDENCE/lifecycle.json"
+      - name: Retain upgrade evidence
+        if: always() && steps.images.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: populated-openshell-upgrade-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/openshell-upgrade-evidence/images.json
+            ${{ runner.temp }}/openshell-upgrade-evidence/upgrade.json
+            ${{ runner.temp }}/openshell-upgrade-evidence/upgrade-failure.json
+            ${{ runner.temp }}/openshell-upgrade-evidence/lifecycle.json
+          if-no-files-found: error
+          retention-days: 7
 
   openshell-build-inputs:
     name: OpenShell Build Inputs
     runs-on: ubuntu-24.04
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'openshell') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'openshell') }}
     permissions: {}
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     timeout-minutes: 5
     outputs:
       node-base-image: ${{ steps.inputs.outputs.node-base-image }}
@@ -519,7 +662,7 @@ jobs:
   openshell-image-cache:
     name: OpenShell Image Cache
     needs: [preflight, openshell-build-inputs]
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'openshell') && needs.openshell-build-inputs.result == 'success' }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'openshell') && needs.openshell-build-inputs.result == 'success' }}
     uses: ./.github/workflows/ci-image-cache.yml
     with:
       source_sha: ${{ inputs.source_sha }}
@@ -530,9 +673,9 @@ jobs:
     name: OpenShell (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     needs: [preflight, openshell-build-inputs, openshell-image-cache]
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'openshell') && needs.openshell-image-cache.result == 'success' && needs.openshell-image-cache.outputs.source-sha == (inputs.source_sha || github.sha) }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'openshell') && needs.openshell-image-cache.result == 'success' && needs.openshell-image-cache.outputs.source-sha == (inputs.source_sha || github.sha) }}
     timeout-minutes: 150
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     strategy:
       fail-fast: false
       matrix:
@@ -567,6 +710,7 @@ jobs:
           suite-view: full-integration
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 150
 
@@ -574,15 +718,15 @@ jobs:
     name: k3d OTEL
     runs-on: blacksmith-8vcpu-ubuntu-2404
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'k3d-otel') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'k3d-otel') }}
     timeout-minutes: 65
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_GATEWAY_IMAGE || '' }}
       OCC_TEST_KUBERNETES_AGENT_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_AGENT_IMAGE || '' }}
-      NODE_BASE_IMAGE: ${{ vars.NODE_BASE_IMAGE }}
+      NODE_BASE_IMAGE: ${{ vars[github.event_name == 'pull_request' && 'CONTAINER_NODE_BASE_IMAGE' || 'NODE_BASE_IMAGE'] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -598,6 +742,7 @@ jobs:
           lane: k3d-otel
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 65
 
@@ -605,7 +750,7 @@ jobs:
     name: Keycloak Multi-OIDC Helm on k3d
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && ((needs.preflight.outputs.selected_lane == 'all' && needs.preflight.outputs.has_keycloak_oidc_k3d == 'true') || needs.preflight.outputs.selected_lane == 'keycloak-oidc-k3d') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && ((needs.preflight.outputs.selected_lane == 'all' && needs.preflight.outputs.has_keycloak_oidc_k3d == 'true') || needs.preflight.outputs.selected_lane == 'keycloak-oidc-k3d') }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -622,6 +767,7 @@ jobs:
           lane: keycloak-oidc-k3d
           profile: k3d
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 35
 
@@ -629,7 +775,7 @@ jobs:
     name: Helper Timeout
     runs-on: ubuntu-24.04
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'helper-timeout') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'helper-timeout') }}
     # Its one test spends 300 s; the lane deadline stops tests five minutes before this.
     timeout-minutes: 15
     steps:
@@ -647,6 +793,7 @@ jobs:
           lane: helper-timeout
           profile: baseline
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 15
 
@@ -654,7 +801,7 @@ jobs:
     name: Logging Collector
     runs-on: ubuntu-24.04
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'logging-collector') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'logging-collector') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -671,6 +818,7 @@ jobs:
           lane: logging-collector
           profile: baseline
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 30
 
@@ -682,7 +830,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'dev-up-k3d') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'dev-up-k3d') }}
     timeout-minutes: 180
     env:
       NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
@@ -703,6 +851,7 @@ jobs:
           lane: dev-up-k3d
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 180
       - name: Show Docker Hub pull endpoints
@@ -710,138 +859,15 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh report
 
   skipper-prepared-git-installed:
-    name: Installed Skipper private Git and live withdrawal
-    concurrency:
-      group: full-integration-skipper-prepared-git-installed-${{ github.ref }}
-      cancel-in-progress: false
-      queue: max
+    name: End2End
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'skipper-prepared-git-installed') }}
-    # The First Agent Smoke runner supports the packaged Codex sandbox and k3d policy.
-    # Only synthetic, job-local model and private Git credentials enter this installation.
-    runs-on: ubuntu-22.04
-    # Image builds and the installed proof share this job budget.
-    timeout-minutes: 120
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'skipper-prepared-git-installed') }}
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Select the approved release checkout
-        if: inputs.source_sha != ''
-        uses: ./.github/actions/select-integration-source
-        with:
-          source-sha: ${{ needs.preflight.outputs.tested_sha }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: ./.github/actions/setup-pnpm-store-cache
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache-mode: restore
-      - run: pnpm install --frozen-lockfile
-      - name: Set up CI tools
-        run: bash scripts/ci/setup-tools.sh k3d
-      # Pull Docker Hub images through mirror.gcr.io without the runner's
-      # Docker Hub sign-in (finding 973). This restarts the Engine, so it runs
-      # before Buildx starts its builder container.
-      - name: Pull Docker Hub images through a mirror
-        run: bash scripts/ci/docker-hub-mirror.sh setup
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          cleanup: false
-          # The builder container pulls base images itself, not through the engine.
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-      - name: Enable Kubernetes bridge packet filtering
-        run: |
-          if [[ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
-            sudo modprobe br_netfilter
-          fi
-          sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
-      - name: Build OCC CLI
-        run: go build -trimpath -o bin/occ ./cmd/occ
-      - name: Expose image cache credentials
-        id: image-cache
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN;
-            const url = process.env.ACTIONS_RESULTS_URL;
-            if (!token || !url) {
-              throw new Error('GitHub Actions cache credentials are unavailable');
-            }
-            core.setSecret(token);
-            core.setOutput('token', token);
-            core.setOutput('url', url);
-      - name: Build checkout images
-        env:
-          ACTIONS_RUNTIME_TOKEN: ${{ steps.image-cache.outputs.token }}
-          ACTIONS_RESULTS_URL: ${{ steps.image-cache.outputs.url }}
-        run: node scripts/ci/first-agent-smoke.ts prepared-git-images
-      - name: Record independent checkout image selection
-        timeout-minutes: 1
-        run: node scripts/ci/first-agent-smoke.ts release-selection "$RUNNER_TEMP/skipper-release-selection.json"
-      - name: Prove native private Git and withdrawal on the same installed Agent
-        id: installed-skipper-proof
-        env:
-          OCC_DEVELOPMENT_K3S_IMAGE: docker.io/rancher/k3s:v1.35.9-k3s1@sha256:ec9868c6a38d4e8c1869832fb5fd1eb8473c39794a0b44d2b952e7ba911951bc
-        run: |
-          host=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
-          OCC_DEVELOPMENT_PREPARED_GIT_HOST_IP="$host" \
-            node scripts/qualification/skipper-private-git-fixture.mjs --team-review -- node scripts/ci/skipper-prepared-git-installed.mjs
-          echo 'Private Git origin, synthetic issuer and credential inputs removed.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Record sanitized installed Skipper failure
-        id: installed-skipper-failure
-        if: ${{ !cancelled() && steps.installed-skipper-proof.outcome == 'failure' }}
-        env:
-          SKIPPER_PROOF_OUTCOME: ${{ steps.installed-skipper-proof.outcome }}
-          SKIPPER_STAGE: ${{ steps.installed-skipper-proof.outputs.skipper_stage }}
-          SKIPPER_STARTUP_STAGE: ${{ steps.installed-skipper-proof.outputs.skipper_startup_stage }}
-          SKIPPER_TEST_OPERATION: ${{ steps.installed-skipper-proof.outputs.skipper_test_operation }}
-          SKIPPER_GATEWAY_EXEC_EXIT_CODE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_exit_code }}
-          SKIPPER_GATEWAY_EXEC_SIGNAL: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_signal }}
-          SKIPPER_GATEWAY_EXEC_CODE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_code }}
-          SKIPPER_GATEWAY_EXEC_HELPER_ENTERED: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_helper_entered }}
-          SKIPPER_GATEWAY_CHAT_PHASE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_chat_phase }}
-          SKIPPER_HTTP_STATUS: ${{ steps.installed-skipper-proof.outputs.skipper_http_status }}
-          SKIPPER_GATEWAY_CATEGORY: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_category }}
-          SKIPPER_GATEWAY_FETCH_ELAPSED_MS: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_fetch_elapsed_ms }}
-          SKIPPER_GATEWAY_TRANSPORT_CAUSE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_transport_cause }}
-          SKIPPER_GATEWAY_LISTENER: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_listener }}
-          SKIPPER_RUNTIME_SIGNAL: ${{ steps.installed-skipper-proof.outputs.skipper_runtime_signal }}
-          SKIPPER_MODEL_FIXTURE_SELECTED_TERMINAL_SUCCESS: ${{ steps.installed-skipper-proof.outputs.skipper_model_fixture_selected_terminal_success }}
-          SKIPPER_MODEL_REQUEST_OBSERVATION: ${{ steps.installed-skipper-proof.outputs.skipper_model_request_observation }}
-          SKIPPER_LAST_TEST_CHECKPOINT: ${{ steps.installed-skipper-proof.outputs.skipper_last_test_checkpoint }}
-          SKIPPER_INSTALLED_CLEANUP: ${{ steps.installed-skipper-proof.outputs.skipper_installed_cleanup }}
-        run: node scripts/ci/skipper-failure-receipt.ts "$RUNNER_TEMP/skipper-installed-failure.json"
-      - name: Upload sanitized installed Skipper failure
-        if: ${{ !cancelled() && steps.installed-skipper-failure.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: attempt-${{ github.run_attempt }}-full-failure-skipper-prepared-git-installed
-          path: ${{ runner.temp }}/skipper-installed-failure.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Qualify installed Skipper image selection
-        timeout-minutes: 1
-        run: node scripts/ci/run-tests.ts aggregate skipper-prepared-git-installed --release-selection "$RUNNER_TEMP/skipper-release-selection.json" --results-dir "$RUNNER_TEMP/results"
-      # The runner writes only verified test metadata here, after checking proof and cleanup.
-      - name: Upload selected test and cleanup outcome
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: full-results-skipper-prepared-git-installed
-          path: ${{ runner.temp }}/results/skipper-prepared-git-installed.json
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/end2end-full.yml
+    with:
+      lane: ${{ needs.preflight.outputs.selected_lane }}
+      source_sha: ${{ inputs.source_sha }}
 
   full-aggregate:
     name: Full Integration Aggregate
@@ -900,34 +926,17 @@ jobs:
           const fs = require("fs");
           const needs = JSON.parse(process.env.NEEDS_JSON);
           const lane = process.env.SELECTED_LANE;
-          const out = { preflight: needs.preflight };
+          const out = { preflight: { result: needs.preflight.result } };
           if (lane === "all" || lane === "gateway-routing") {
             out["gateway-image-selection"] = needs["gateway-image-selection"] ?? { result: "missing" };
           }
-          if (lane === "production-tui" || (lane === "gateway-routing" && needs["gateway-image-selection"]?.outputs?.["use-runtime-artifact"] === "true")) {
+          if (lane === "all" || lane === "production-tui" || (lane === "gateway-routing" && needs["gateway-image-selection"]?.outputs?.["use-runtime-artifact"] === "true")) {
             out["runtime-artifact"] = needs["runtime-artifact"] ?? { result: "missing" };
           }
-          if (lane === "all") {
-            out["runtime-artifact"] = needs["runtime-artifact"] ?? { result: "missing" };
-            out["runtime-image-fixture"] = needs["runtime-image-fixture"] ?? { result: "missing" };
-            for (const name of ["checks-baseline-1", "checks-baseline-2", "checks-browser", "checks-browser-2", "postgres", "postgres-application", "postgres-auth", "postgres-platform", "images-packaging", "images-runtime-startup", "images-runtime-startup-2", "images-runtime-startup-3", "k3d-fixture-configuration", "k3d-fixture-state", "k3d-fixture-network", "k3d-fixture-plugins", "k3d-observability", "k3d-observability-demo", "logging-collector", "repository-credentials-container", "keycloak-oidc"]) {
-              const job = name.startsWith("images-") ? "image-lanes-same-sha" : "pr-safe-same-sha";
-              out[job] ??= { result: needs[job]?.result ?? "missing", lanes: [] };
-              out[job].lanes.push(name);
-            }
-          } else if (lane === "logging-collector") {
-            out["logging-collector"] = needs["logging-collector"] ?? { result: "missing" };
-          }
-          for (const name of ["qa-matrix", "dev-up-k3d", "skipper-prepared-git-installed", "docker-model", "k3d-model", "gateway-routing", "production-tui", "slack", "openshell", "helper-timeout", "k3d-otel", "keycloak-oidc-k3d"]) {
-            if (name === "keycloak-oidc-k3d" && lane === "all" && needs.preflight?.outputs?.has_keycloak_oidc_k3d === "false") {
-              continue;
-            }
-            if (lane === "all" || lane === name) {
-              out[name] = needs[name] ?? { result: "missing" };
-            }
-          }
-          if (lane === "all" || lane === "openshell") {
-            out.openshell = { ...out.openshell, lanes: JSON.parse(needs.preflight.outputs.openshell_lanes) };
+          const jobs = JSON.parse(needs.preflight.outputs.jobs);
+          for (const [name, lanes] of Object.entries(jobs)) {
+            const result = needs[name]?.result ?? "missing";
+            out[name] = lanes.length === 1 && lanes[0] === name ? { result } : { result, lanes };
           }
           fs.writeFileSync(`${process.env.RUNNER_TEMP}/needs.json`, JSON.stringify(out));
           NODE
@@ -959,7 +968,7 @@ jobs:
             --full-coverage-marker "$RUNNER_TEMP/full-integration-exercised"
       - name: Upload full coverage marker
         id: coverage-marker
-        if: ${{ !cancelled() && github.workflow == 'Full Integration' && steps.aggregate-full.outputs.full_coverage_exercised == 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.workflow == 'Full Integration' && steps.aggregate-full.outputs.full_coverage_exercised == 'true' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -972,7 +981,7 @@ jobs:
         run: echo 'Recorded complete full-suite coverage.'
       - name: Record successful full suite
         id: qualified
-        if: ${{ success() && needs.preflight.outputs.selected_lane == 'all' && steps.aggregate-full.outcome == 'success' && steps.aggregate-full.outputs.full_coverage_exercised == 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.preflight.outputs.selected_lane == 'all' && steps.aggregate-full.outcome == 'success' && steps.aggregate-full.outputs.full_coverage_exercised == 'true' }}
         env:
           TEST_SOURCE: ${{ needs.preflight.outputs.tested_sha }}
         run: printf 'full_suite=all:%s:%s:%s\n' "$TEST_SOURCE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -986,9 +995,9 @@ jobs:
       cancel-in-progress: false
       queue: max
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'qa-matrix') }}
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' && ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && needs.preflight.outputs.pr_rehearsal == 'true')) && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'qa-matrix') }}
     timeout-minutes: 240
-    environment: integration-main
+    environment: ${{ github.event_name == 'pull_request' && 'integration-qa-pr' || 'integration-main' }}
     env:
       NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
       # The Compose launcher otherwise resolves the +v1.35 K3s channel online (update.k3s.io).
@@ -1032,6 +1041,7 @@ jobs:
           lane: qa-matrix
           profile: full
           node-version: ${{ env.NODE_VERSION }}
+          qa-request: ${{ needs.preflight.outputs.qa_request }}
           artifact-prefix: full-results
           job-timeout-minutes: 240
       - name: Retain QA outcomes

@@ -4,12 +4,14 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
+import { fullIntegrationLanes } from "../../scripts/ci/full-integration-preflight.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
 import {
   jobStateProgram,
-  openShellOutputs,
   parseWorkflow,
   workflowCondition,
 } from "./full-integration-workflow-fixture.ts";
@@ -21,7 +23,7 @@ function summaryIssues(stdout: string) {
 export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   const directory = await temporaryDirectory(t, "full-integration-matrix-");
   const workflow = await readFile(
-    new URL("../../.github/workflows/full-integration-execution.yml", import.meta.url),
+    new URL("../../.github/workflows/qa-matrix-full.yml", import.meta.url),
     "utf8",
   );
   const execution = parseWorkflow(workflow);
@@ -39,11 +41,85 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
       ...process.env,
       GITHUB_OUTPUT: freshOutput,
       RUNNER_TEMP: directory,
+      GITHUB_SHA: "HEAD",
       TEST_SOURCE: "HEAD",
+      SELECTED_LANE: "all",
     },
   });
   assert.equal(fresh.status, 0, fresh.stderr);
-  const freshMatrix = (await readFile(freshOutput, "utf8")).trim().slice("matrix=".length);
+  const outputs = Object.fromEntries(
+    (await readFile(freshOutput, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const separator = line.indexOf("=");
+        return [line.slice(0, separator), line.slice(separator + 1)];
+      }),
+  );
+  const freshMatrix = text(outputs.matrix);
+  assert.equal(outputs.qa_request, "full-integ");
+  const jobsByLane = jsonRecord(text(outputs.jobs));
+  const suites = jsonRecord(await readFile("scripts/ci/test-suites.json", "utf8"));
+  const group = taggedGroups(suites).full;
+  const partitions = [
+    "openshell-policy",
+    "openshell-installers",
+    "openshell-private-model-codex",
+    "openshell-private-model-openclaw",
+  ];
+  assert.deepEqual(
+    Object.values(jobsByLane).flat().sort(),
+    group.flatMap((lane) => (lane === "openshell" ? partitions : [lane])).sort(),
+  );
+  for (const lane of fullIntegrationLanes) {
+    if (lane !== "all") {
+      assert.deepEqual(fullIntegrationJobs(suites, allRows, lane), {
+        [lane]: lane === "openshell" ? partitions : [lane],
+      });
+    }
+  }
+  // Releases from the period with both groups and tags preserve the source's
+  // order even if its tag entries were recorded in a different order.
+  const historical = {
+    ...suites,
+    groups: { full: group },
+    runTags: Object.fromEntries(Object.entries(record(suites.runTags)).reverse()),
+  };
+  assert.deepEqual(fullIntegrationJobs(historical, allRows, "all"), jobsByLane);
+  assert.throws(
+    () => fullIntegrationJobs({ ...historical, groups: { full: group.slice(1) } }, allRows, "all"),
+    /full-integ/,
+  );
+  // A missing tag must not silently drop a job from either plan.
+  for (const lane of [
+    "logging-collector",
+    "k3d-observability-demo",
+    "runtime-image-fixture",
+    "images-packaging",
+    "openshell-private-model",
+    "skipper-prepared-git-installed",
+  ]) {
+    const runTags = { ...record(suites.runTags), [lane]: [] };
+    assert.throws(() => fullIntegrationJobs({ ...suites, runTags }, allRows, "all"), /full-integ/);
+  }
+  const extra = present(
+    Object.entries(record(suites.runTags)).find(([, tags]) => !array(tags).length),
+  )[0];
+  const runTags = { ...record(suites.runTags), [extra]: ["full-integ"] };
+  for (const request of ["all", "openshell"]) {
+    assert.throws(
+      () => fullIntegrationJobs({ ...suites, runTags }, allRows, request),
+      /full-integ/,
+    );
+  }
+  assert.throws(
+    () => fullIntegrationJobs({ ...suites, runTags: undefined }, allRows, "all"),
+    /Missing Full Integration run tags/,
+  );
+  assert.throws(
+    () => fullIntegrationJobs(suites, [...array(allRows), array(allRows)[0]], "all"),
+    /Duplicate full matrix lane/,
+  );
   assert.deepEqual(JSON.parse(freshMatrix), allRows);
   assert.equal(
     workflowCondition(record(present(execution.jobs.preflight).outputs).matrix, {
@@ -105,7 +181,7 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
         SELECTED_LANE: "all",
         NEEDS_JSON: JSON.stringify({
           ...Object.fromEntries(jobs.map((name) => [name, { result: "success" }])),
-          preflight: { result: "success", outputs: openShellOutputs },
+          preflight: { result: "success", outputs },
           "pr-safe-same-sha": { result },
         }),
       },

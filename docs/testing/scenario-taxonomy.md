@@ -29,10 +29,12 @@ Each test inherits its lane's [`runTags`](../../scripts/ci/test-suites.json)
 for that configuration. A tag cannot grant access to credentials.
 
 - `require-on-every-merge` selects the 21 ordinary lanes in `full` CI mode.
-  The tags, `ci` group and runner table must agree. Keep
+  These lanes form the `ci` group. They must match the runner table
+  and runtime image fixture. Keep
   [PR impact selection and docs exceptions](ci.md#when-does-ordinary-ci-run-integration-tests).
-- `full-integ` identifies Full Integration cases, including protected
-  End2End cases. The `full` group and the approved request still select them.
+- `full-integ` selects [Full Integration cases](ci/full-integration.md#scenarios)
+  across QA Matrix and End2End. The [selector](../../scripts/ci/suite-selection.ts)
+  builds the `full` group in tag order. A focused request selects one caller.
 - `[]` means neither group. The existing caller selects the test, for
   example a local command or an Advisory label.
 

@@ -9,8 +9,10 @@ each story at 1440 and at 390.
 1. Open **Pages / Create Agent / Preset required fields**. Use the Preset with
    empty variables. Each required field shows its own error and focus moves to
    the first one. Enter a name and use the Preset again to check the next field.
-2. Open **Pages / Agent detail / Share Agent required fields**. The Principal
-   ID and acknowledgement show their errors beside the controls.
+2. Open **Pages / Agent detail / Share Agent required fields**. Native
+   administration shows an error for the missing Principal ID and confirmation.
+   Choose **Chat**. The confirmation and its error disappear. Switch back to
+   **Native administration**. The box must be empty.
 3. Open **Pages / Agent detail / Plugin selections JSON error**. Check that
    invalid JSON opens the editor, places focus at the problem, and preserves the
    draft. Use **Configure plugins** to inspect the same refusal without saving.

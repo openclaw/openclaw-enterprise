@@ -1,7 +1,8 @@
-import { containsInlineCredential } from "../drivers/inline-credential.ts";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
+import { containsInlineCredential } from "../drivers/inline-credential.ts";
 import { type LoggingConfiguration, operationalLoggingConfiguration } from "../logging.ts";
 import { closed, nonempty, object, type ConfigurationRecord } from "./installation-fields.ts";
 
@@ -68,8 +69,9 @@ export async function startupConfiguration(
 ): Promise<LoadedStartupConfiguration> {
   const environment = options.environment ?? process.env;
   const path = environment.OCC_CONFIG_PATH;
+  const checksum = environment.OCC_INSTALLATION_CHECKSUM;
   if (path === undefined) {
-    if (!required) {
+    if (!required && checksum === undefined) {
       return {};
     }
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
@@ -81,11 +83,14 @@ export async function startupConfiguration(
     throw new Error("OCC_CONFIG_PATH must identify an absolute Installation startup YAML path.");
   }
 
-  let contents: string;
+  let contents: Buffer;
   try {
-    contents = await readFile(path, "utf8");
+    contents = await readFile(path);
   } catch {
     throw new Error("The configured Installation startup YAML is unavailable.");
+  }
+  if (checksum !== undefined && createHash("sha256").update(contents).digest("hex") !== checksum) {
+    throw new Error("The Installation startup YAML does not match OCC_INSTALLATION_CHECKSUM.");
   }
 
   // Imported on first use, so commands that run without a startup file (the migration command in CI
@@ -93,7 +98,7 @@ export async function startupConfiguration(
   const { loadYaml } = await import("@kubernetes/client-node");
   let parsed: unknown;
   try {
-    parsed = loadYaml(contents);
+    parsed = loadYaml(contents.toString("utf8"));
   } catch {
     throw new Error("The configured Installation startup file must contain valid YAML.");
   }

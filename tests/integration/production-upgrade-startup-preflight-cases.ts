@@ -691,6 +691,22 @@ exec "$0.fixture" "$@"
           /MIGRATION_SANDBOX_NETWORK_POLICY_PENDING.*No Agent or OCC writer was stopped.*original Worker.*new revisions from reviewed settings/,
         ],
         [
+          "Agent chat cutover without a qualified reader",
+          {
+            phase: "Succeeded",
+            log: '{"event":"migration.checked-for-installation","history":"preAgentInteract","agentInteractPending":true}\n',
+          },
+          /Agent chat migration requires --controller-compatibility-results/,
+        ],
+        [
+          "invalid Agent chat policy",
+          {
+            phase: "Failed",
+            log: '{"event":"migration.failed","code":"MIGRATION_AGENT_INTERACT_INVALID","message":"private detail"}\n',
+          },
+          /MIGRATION_AGENT_INTERACT_INVALID.*IAM Role permissions.*No OCC writer was stopped/,
+        ],
+        [
           "credential cutover blocked",
           { phase: "Failed", log: "diagnostic\n" + cutover },
           /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
@@ -783,6 +799,7 @@ exec "$0.fixture" "$@"
               scenario === "old Configuration binding" ||
               scenario === "old authenticated channel proxy" ||
               scenario === "incompatible sandbox network policy" ||
+              scenario === "invalid Agent chat policy" ||
               scenario === "credential cutover blocked" ||
               scenario === "pending device login" ||
               scenario === "confidential OAuth Client" ||
@@ -2921,6 +2938,8 @@ exec "$0.fixture" "$@"
         '{"event":"migration.checked","history":"providerCompleted"}\n',
       '{"event":"migration.checked","history":"completed"}\n' +
         '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"preAgentInteract"}\n',
+      '{"event":"migration.checked","history":"completed","agentInteractPending":true}\n',
       '{"event":"migration.checked","history":" "}\n',
       '{"event":"migration.checked","history":null}\n',
       '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +

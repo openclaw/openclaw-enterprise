@@ -17,25 +17,49 @@ clusters, and provider services. The workflow collects the selected results in
 
 ## Trigger
 
-Quarter-hour ticks can admit a full run on the current main commit. Automatic
-starts are at least 60 minutes apart and at least 15 minutes after the preceding
-full run finishes. Stale ticks and revisions with verified full execution select
-no lanes. The outer preflight screens ticks before the execution queue. The
-reusable workflow rechecks admission in the queue and confirms its admission
-receipt before starting the full suite. Missing admission metadata fails visibly.
+GitHub schedules Full Integration at 03:07 and 15:07 UTC each day. The workflow
+skips the tests if `main` has moved past the scheduled commit or that commit
+already has verified full coverage. Automatic starts must be at least 60 minutes
+apart and at least 15 minutes after the previous full run finishes.
+
+The workflow checks eligibility before entering the queue. The reusable workflow
+checks again in the queue and confirms the admission receipt before starting
+the full suite. Missing admission metadata fails the check.
 
 Manual dispatch selects one supported `lane` or `all` on `main` and requires the
-dispatcher's [team approval](configuration.md#environments). The ordinary PR
-and merge-group checks still provide targeted premerge feedback. QA Advisory
-has its own schedule. To qualify a full release, [Release OCE](../../release/README.md) calls Full Integration
+dispatcher's [team approval](configuration.md#environments). On a PR, the
+`full-integ` label requests [the full suite on the merge commit](#run-the-full-suite-on-a-pr).
+Ordinary CI and QA Advisory keep their own triggers.
+
+To qualify a full release, [Release OCE](../../release/README.md) calls Full Integration
 with `lane=all` for the selected commit in protected `main` history and
 requires a successful aggregate for that SHA in its own run. Release
 runs do not count toward scheduled coverage.
 
 ## Scenarios
 
-Dispatch Preflight checks environment policy. Each selected lane runs in
-this attempt. Full Integration Aggregate requires all selected results.
+Dispatch Preflight checks environment policy. For `all`, the
+[planner](../../../scripts/ci/full-integration-plan.ts) selects `full-integ`
+from the approved source. It checks the resulting `full` group against the
+shared matrix and individual jobs before setup. A focused request keeps
+only the requested caller.
+The `openshell` caller can select several jobs. Logging Collector shares
+the full matrix and has a separate job for a focused request.
+
+[QA Matrix](../../../.github/workflows/qa-matrix-full.yml) runs the selected
+feature tests. It calls [End2End](../../../.github/workflows/end2end-full.yml)
+only for `repository/withdraw-during-fetch`. That job gets read access to
+repository contents and no inherited secrets. Bootstrap and First Agent
+keep their [own requests](../ci.md#when-do-separate-integration-workflows-run).
+
+Each job keeps its shared setup and cleanup. Full Integration Aggregate
+requires every selected result in this attempt and checks each job's status.
+Older sources keep their saved group order, helpers and selectors. If a source
+has both tags and a saved group, membership must agree. Only approved sources
+from [before run tags](https://github.com/openclaw/openclaw-enterprise/pull/8814)
+can use a saved group alone.
+The workflow and aggregate stay at the trusted workflow commit.
+
 After preflight, the Shipped Installation QA Matrix and Slack Live can run in
 parallel on ordinary `main` runs. Release QA shares the Slack Live queue, which
 prevents overlap with Slack Live and serializes Slack jobs across runs.
@@ -66,6 +90,12 @@ upgrade and verifies that the stopped Agent first runs the new image when
 explicitly deployed after the upgrade. Its cancelled turn must stay cancelled.
 The scheduled Production TUI job exercises the regular revision cutover.
 
+### Populated OpenShell upgrade
+
+On an admitted scheduled run on `main`, **Populated OpenShell controller upgrade** installs the first-parent commit on disposable k3d with Helm 4 and PostgreSQL. The previous controller deploys a Dedicated OpenClaw Agent in the bundled OpenShell Sandbox. The Agent writes a unique marker to its workspace. The job runs `occ installation upgrade apply` with the candidate controller and keeps the runtime image fixed. It checks the Installation ID, saved Agent revision, and replacement API and Worker Pods. A fresh session with the same Agent must read the marker.
+
+Read `images.json` in the job artifact for the source commits and image digests. A successful `upgrade.json` records the upgrade duration and the workspace check. If apply fails, `upgrade-failure.json` lists the observed milestones. Check `lifecycle.json` for test counts and cleanup, and the job conclusion for the overall result. The rehearsal runs separately from the release aggregate while we collect timing and reliability data. [Lane manifest](../../../scripts/ci/test-suites/openshell-populated-upgrade.json)
+
 `all` selects the workflow's supported lanes, not every lane registered in the
 repository. [Manually prepared lanes](../manual-tests.md)
 remain excluded. QA's default `all` also excludes its four
@@ -82,6 +112,27 @@ with an account that supports custom profiles can select all three scenarios.
 <a id="run-it"></a>
 
 ## Execution
+
+### Run the full suite on a PR
+
+A member of `@openclaw/maintainers-oce` can request `lane=all` on an open,
+ready PR from this repository to `main`. The PR author must be a person.
+The merge commit supplies the workflow and test code. The run uses live
+test accounts and sends messages in the test Slack channel.
+
+1. [Verify both merge parents](configuration.md#verify-pr-source-before-labeling).
+   Review all code that can access the [PR test accounts](configuration.md#environments).
+2. Apply the `full-integ` label. In **Review deployments**, check the workflow,
+   requester and merge SHA. The member who applied the label must approve
+   `integration-end2end-pr`. Repeat the check if Slack Live requests approval.
+   Reject any mismatch.
+3. Check [results and cleanup](#results-and-limits) for every lane at the
+   reviewed merge SHA. Keep the label until the run ends, then remove it.
+
+The workflow checks the current label, base, head and merge after approval.
+Only the first attempt can run. For a retry or a changed commit, review the
+current merge and apply the label again. PR runs cannot select a release source,
+qualify a release or change scheduled coverage.
 
 ### Run a protected integration lane
 
@@ -113,11 +164,12 @@ Retry a scheduled failure through a new approved manual dispatch.
 ## Results and limits
 
 Check `Execute / Full Integration Aggregate`, the selected job conclusions, and their
-`full-results` artifacts for the dispatch commit. Apply the shared
+`full-results` artifacts for the tested commit. Apply the shared
 [result and cleanup requirements](run-lanes.md#results-and-cleanup) to each selected lane.
 
-The first attempt of a full run can publish two receipts. The admission receipt,
-`full-integration-admitted-v1`, expires after one day. The preflight uploads it
+Only the first attempt of a full run on `main` can publish the two schedule
+receipts. The admission receipt, `full-integration-admitted-v1`, expires after
+one day. The preflight uploads it
 after the run acquires the execution queue and repeats source and environment
 validation. It records admission before the lanes run, only when all are selected.
 
@@ -185,8 +237,8 @@ Checkout image-build failures identify each failed role (controller or runtime),
 The `openshell` dispatch runs policy, installers, and the two
 [private inference tests](../openshell-coverage.md#private-inference) on separate VMs.
 Older releases without the private tests keep their two original lanes.
-The protected environment selects the controller base image. Before the jobs
-start, the shared cache warmer exports both image caches from the selected commit.
+Before the jobs start, the shared cache warmer exports both image caches
+from the selected commit. A PR can write only to its own merge ref's cache.
 A failed export or cleanup blocks the jobs. Each job still builds from source.
 Another export, eviction, or import failure can cause a cache miss. The aggregate
 requires a result from each selected lane. QA Advisory uses
@@ -200,8 +252,8 @@ caches and preparation within each job still apply.
 ## Files
 
 - [Full Integration workflow](../../../.github/workflows/full-integration.yml): events, approval, preflight, and execution queue admission.
-- [Execution workflow](../../../.github/workflows/full-integration-execution.yml): same-commit revalidation, selectable lanes, dependencies, and aggregate.
 - [Dispatch preflight](../../../scripts/ci/full-integration-preflight.ts): lane and environment policy.
+- [PR approval](../../../scripts/ci/end2end/pr-request.ts) verifies the reviewer and merge commit.
 - [Suite index](../../../scripts/ci/test-suites.json): group membership; exact manifests are linked in Scenarios.
 - [Test runner](../../../scripts/ci/run-tests.ts): expected-case and result checks.
 - [Lane action](../../../.github/actions/run-ci-lane/action.yml): preparation and cleanup.

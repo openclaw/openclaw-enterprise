@@ -15,13 +15,22 @@ async function warmImageCache({
   nodeBaseImage,
 }: WarmImageCacheRequest) {
   const { GITHUB_REF, GITHUB_EVENT_NAME, GITHUB_REPOSITORY } = process.env;
-  if (
-    GITHUB_REF !== "refs/heads/main" ||
-    (GITHUB_EVENT_NAME !== "push" &&
-      GITHUB_EVENT_NAME !== "schedule" &&
-      GITHUB_EVENT_NAME !== "workflow_dispatch")
-  ) {
-    throw new Error("Only a push, schedule or dispatch on main may warm the image cache.");
+  const mainBuild =
+    GITHUB_REF === "refs/heads/main" &&
+    (GITHUB_EVENT_NAME === "push" ||
+      GITHUB_EVENT_NAME === "schedule" ||
+      GITHUB_EVENT_NAME === "workflow_dispatch");
+  const prExport =
+    requireCacheExport &&
+    GITHUB_EVENT_NAME === "pull_request" &&
+    process.env.GITHUB_RUN_ATTEMPT === "1" &&
+    /^refs\/pull\/[1-9]\d*\/merge$/u.test(GITHUB_REF ?? "") &&
+    process.env.GITHUB_WORKFLOW_REF ===
+      `${GITHUB_REPOSITORY}/.github/workflows/full-integration.yml@${GITHUB_REF}` &&
+    /^[a-f0-9]{40}$/u.test(process.env.GITHUB_SHA ?? "") &&
+    process.env.GITHUB_WORKFLOW_SHA === process.env.GITHUB_SHA;
+  if (!mainBuild && !prExport) {
+    throw new Error("Expected a main build or required Full Integration PR export.");
   }
   if (requireCacheExport) {
     if (GITHUB_REPOSITORY !== "openclaw/openclaw-enterprise") {
@@ -48,6 +57,10 @@ async function warmImageCache({
   }
   if (runtime.status === "rejected") {
     throw runtime.reason;
+  }
+  if (prExport) {
+    // Keep both PR image tags under the existing cleanup owner's control.
+    return;
   }
 
   // The hosted runner keeps tagged images. Use a separate local tag named by

@@ -1882,6 +1882,8 @@ async function prepareLane({
         OCC_TEST_OBSERVABILITY_GRAFANA_IMAGE: demo.images.grafana,
         OCC_TEST_OBSERVABILITY_PROMETHEUS_IMAGE: demo.images.prometheus,
         OCC_TEST_OBSERVABILITY_LOKI_IMAGE: demo.images.loki,
+        OCC_TEST_OBSERVABILITY_TEMPO_IMAGE: demo.images.tempo,
+        OCC_TEST_OBSERVABILITY_COLLECTOR_IMAGE: demo.images.traceCollector,
         OCC_TEST_PRODUCTION_NODE_IMAGE: inputs.NODE_BASE_IMAGE,
       };
       const [cluster] = await timedPreparation(name, "cluster-and-pulls", () =>

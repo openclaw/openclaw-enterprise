@@ -2014,23 +2014,24 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   const chat = await grant(
     person.principal.id,
     "Research chat",
-    [{ action: "operate", resourceKind: "agent" }],
+    [{ action: "interact", resourceKind: "agent" }],
     agent.id,
   );
-  // A familiar role name and an operate grant on another Agent do not authorize native chat here.
+  // A familiar role name and a chat grant on another Agent do not authorize native chat here.
   const editing = await grant(
     reader.principal.id,
     "Open chat",
     [
       { action: "read", resourceKind: "agent" },
       { action: "update", resourceKind: "agent" },
+      { action: "operate", resourceKind: "agent" },
     ],
     agent.id,
   );
   await grant(
     reader.principal.id,
     "Other Agent chat",
-    [{ action: "operate", resourceKind: "agent" }],
+    [{ action: "interact", resourceKind: "agent" }],
     sibling.id,
   );
   await grant(
@@ -2087,6 +2088,8 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   const readerRow = principals.locator(":scope > li > details[open]");
   await readerRow.getByText("agent:update", { exact: true }).waitFor();
   await readerRow.getByText(/Edit Agent/).waitFor();
+  await readerRow.getByText(/Stop Agent/).waitFor();
+  assert.equal(await readerRow.getByText(/Chat access/).count(), 0);
   assert.equal(await readerRow.locator(".agent-access-subject-id").isVisible(), false);
   await readerSummary.click();
   const otherSubjects = panel.getByRole("list", { name: "Other binding subjects", exact: true });
@@ -2094,7 +2097,8 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   await serviceRow.waitFor();
   assert.doesNotMatch(await serviceRow.innerText(), /Open chat|Open Agent UI/);
   await serviceRow.click();
-  assert.equal(await otherSubjects.getByText("Operate Agent", { exact: true }).count(), 2);
+  assert.equal(await otherSubjects.getByText("Operate Agent", { exact: true }).count(), 1);
+  assert.equal(await otherSubjects.getByText("Chat access", { exact: true }).count(), 1);
 
   await summary.focus();
   await page.keyboard.press("Enter");
@@ -2111,11 +2115,12 @@ test("Access groups exact Agent grants and removes only the selected binding", a
     .filter({ hasText: "Runtime administration" });
   const researchChat = bindingRows.getByRole("listitem").filter({ hasText: "Research chat" });
   await administration.getByText("Administer Agent", { exact: true }).waitFor();
-  await researchChat.getByText("Chat access · Stop Agent", { exact: true }).waitFor();
+  await researchChat.getByText("Chat access", { exact: true }).waitFor();
+  assert.equal(await researchChat.getByText(/Stop Agent/).count(), 0);
   assert.equal(await bindingRows.getByText("View Agent in OCC", { exact: true }).count(), 0);
   // Exact permissions are readable before opening the IDs disclosure.
   await administration.getByText("agent:administer", { exact: true }).waitFor();
-  await researchChat.getByText("agent:operate", { exact: true }).waitFor();
+  await researchChat.getByText("agent:interact", { exact: true }).waitFor();
   await administration.getByText("Role and binding IDs", { exact: true }).click();
   await researchChat.getByText("Role and binding IDs", { exact: true }).click();
   await administration.getByText(admin.roleId, { exact: true }).waitFor();
@@ -2142,7 +2147,7 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   assert.equal((await deleted).status(), 204);
   await panel.getByText("Binding removed.", { exact: false }).waitFor();
   const summaryLabel = row.locator(":scope > summary");
-  await summaryLabel.getByText("Chat access · operate", { exact: true }).waitFor();
+  await summaryLabel.getByText("Chat access · interact", { exact: true }).waitFor();
   assert.equal(await summaryLabel.getByRole("link").count(), 0);
   await researchChat.getByText(chat.bindingId, { exact: true }).waitFor();
   assert.equal(await administration.count(), 0);
@@ -2209,6 +2214,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   const recipient = fixture.provisionedAccounts[0];
   assert.ok(recipient);
   await panel.getByLabel("Existing person’s Principal ID").fill(recipient.principal.id);
+  await panel.getByLabel("Access level").selectOption("administer");
   await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await shared.waitFor();
@@ -2357,6 +2363,7 @@ async function shareRefusedAfterRevoke(
   const audited = authorizationDenials(fixture.auditSink).length;
   const sent = requests.length;
   await panel.getByLabel("Existing person’s Principal ID").fill(principalId);
+  await panel.getByLabel("Access level").selectOption("administer");
   await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await panel
@@ -2388,6 +2395,7 @@ test("Retry after administration is granted again rereads access, then the polic
   assert.equal(await accessTab.getAttribute("aria-selected"), "true");
   for (const control of [
     panel.getByLabel("Existing person’s Principal ID"),
+    panel.getByLabel("Access level"),
     panel.getByRole("checkbox"),
     panel.getByRole("button", { name: "Share Agent", exact: true }),
   ]) {

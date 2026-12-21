@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 
-import { fullIntegrationOpenShellLanes } from "../../scripts/ci/openshell-full-integration.ts";
+import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { array, present, record, text } from "./full-integration-json-fixture.ts";
 
 const kubernetes: unknown = createRequire(
@@ -73,10 +74,21 @@ export async function readLaneAction(name = "run-ci-lane") {
   return steps;
 }
 
-const suites = record(createRequire(import.meta.url)("../../scripts/ci/test-suites.json"));
-export const openShellOutputs = {
-  openshell_lanes: JSON.stringify(fullIntegrationOpenShellLanes(record(suites.lanes))),
-};
+export function selectedJobOutputs(selection: string, historical = false) {
+  const read = createRequire(import.meta.url);
+  const suites = structuredClone(record(read("../../scripts/ci/test-suites.json")));
+  if (historical) {
+    // This source predates tags, Keycloak on k3d and both private model partitions.
+    const groups = taggedGroups(suites);
+    delete suites.runTags;
+    const lanes = record(suites.lanes);
+    delete lanes["keycloak-oidc-k3d"];
+    delete lanes["openshell-private-model"];
+    suites.groups = { ...groups, full: groups.full.filter((lane) => lane !== "keycloak-oidc-k3d") };
+  }
+  const rows: unknown = read("../../scripts/ci/full-integration-lanes.json");
+  return { jobs: JSON.stringify(fullIntegrationJobs(suites, rows, selection, historical)) };
+}
 
 export function jobStateProgram(workflow: string) {
   const step = present(workflow.split("- name: Write selected job state")[1]);
@@ -90,6 +102,11 @@ export function workflowCondition(expression: unknown, context: Record<string, u
       .replace(/\b(needs|steps)\.([a-z][a-z0-9-]*)/g, '$1["$2"]')
       .replace(/\.outputs\.([a-z][a-z0-9_-]*)/g, '.outputs["$1"]')
       .replace(/\.([a-z][a-z0-9]*-[a-z0-9-]+)/g, '["$1"]'),
-    { cancelled: () => false, inputs: {}, ...context },
+    {
+      cancelled: () => false,
+      inputs: {},
+      format: (template: string, value: string | number) => template.replace("{0}", String(value)),
+      ...context,
+    },
   );
 }

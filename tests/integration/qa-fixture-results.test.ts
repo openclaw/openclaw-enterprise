@@ -482,7 +482,7 @@ test("Full QA exposes only fixed failure labels and keeps blocked work separate"
   const evidence = join(directory, "qa-matrix-evidence");
   const output = join(directory, "output");
   const summary = join(directory, "summary");
-  const workflow = await readWorkflow("full-integration-execution");
+  const workflow = await readWorkflow("qa-matrix-full");
   const observer = workflow.jobs["qa-matrix"]?.steps?.find((step) => step.id === "snapshot");
   assert.ok(observer && typeof observer.run === "string");
   const command = observer.run;

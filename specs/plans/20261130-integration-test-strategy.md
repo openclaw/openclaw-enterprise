@@ -5,59 +5,54 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–12 and three follow-ups merged. PR 13 adds First Agent by Console. PR 14 is planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–14 and three follow-ups merged. PR 15 is in progress. PRs 16–19 are planned.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
 
 ## Problem and Decision
 
-Keep **14 PRs in five stages**. Put feature tests in one QA Advisory
-catalog. QA Matrix runs the selected scenarios. End2End runs complete use
-cases. **Keep the same tests for each trigger.** A merge selects the
-mandatory checks. It must never select the entire Advisory catalog by default.
+The original five stages assign tests and preserve existing callers.
+Stage 6 completes the move to two test workflows. QA Matrix runs feature
+scenarios. End2End runs use cases. An ordinary merge selects mandatory
+checks. Extra scenarios require an explicit request.
 
 ## Selection labels
 
-Assign each test and configuration one scenario, one workflow, its current
-callers and an explicit list of [run tags](../rfcs/20261130-integration-test-strategy/merge.md#selection-tags).
-PR 9 records what runs today. PR 10 uses the mandatory tag in full CI mode.
-Tags do not grant access or change which failures block publication.
+Each test configuration has one scenario, one workflow, named callers and
+[run tags](../rfcs/20261130-integration-test-strategy/merge.md#selection-tags).
+Tags grant no credential access and change no publication rules.
 
-| Run tags | Existing lanes | Selection |
+| Run tags | Lanes | Selection |
 | --- | ---: | --- |
-| `require-on-every-merge` and `full-integ` | 21 | Mandatory QA Advisory checks that also run in Full Integration. |
-| `full-integ` | 14 | Additional Full Integration checks from QA Advisory or End2End. Keep other callers where applicable. |
-| `[]` | 22 | Neither group. Name the existing trigger or local command for each configuration. |
+| `require-on-every-merge` and `full-integ` | 21 | Full CI and Full Integration. |
+| `full-integ` | 14 | Additional Full Integration lanes. |
+| `[]` | 22 | Existing caller or local command. |
 
-The [original inventory](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes)
-had 56 lanes. [Private model tests](https://github.com/openclaw/openclaw-enterprise/pull/8785)
-bring the total to 57. The 34 Full Integration callers select 35 source lanes.
-OpenShell runs policy, installers and two private model jobs when the source
-has those tests. A request that matches both tags runs the case once
-per selected configuration. Separate requests can require fresh results.
-Keep [direct callers](../rfcs/20261130-integration-test-strategy/routing.md#callers-outside-the-lane-list)
-such as First Agent Smoke on their current triggers.
-Choose high-value, low-cost checks for future additions to the mandatory set.
-Do not remove or add tests to meet a time target during this migration.
+[Private model tests](https://github.com/openclaw/openclaw-enterprise/pull/8785)
+increased the [inventory](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes)
+from 56 to 57 lanes. Full Integration has 34 callers and 35 source lanes.
+OpenShell splits two lanes into four jobs, giving 37 results. Run each
+configuration once per request. Separate requests can require fresh results.
+[Direct callers](../rfcs/20261130-integration-test-strategy/routing.md#callers-outside-the-lane-list)
+such as First Agent Smoke keep their conditions.
 
 ## Scope
 
-Move all tests, including direct scripts and release tests. Keep other operations
-and product interfaces in place. Keep the existing schedules, labels, manual
-requests, release conditions and exceptions for documentation changes.
+Include scripts and release tests. Preserve schedules, labels, manual
+requests, release rules and documentation exceptions. Choose low-cost,
+high-value mandatory additions separately. Never cut coverage to meet a deadline.
 
 ## Contract
 
-Use [one owner per test](../rfcs/20261130-integration-test-strategy/index.md#contract). Keep `ci.yml` as the final
-QA Matrix workflow to preserve [publication checks](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/scripts/ci/container-release/admission.ts#L56-L105).
-Add `end2end.yml` for use cases. Release and build workflows may call these
-owners and verify results. They must stop executing their own tests.
+Keep `ci.yml` for QA Matrix and [publication checks](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/scripts/ci/container-release/admission.ts#L56-L105).
+Keep `end2end.yml` for journeys. Build and release workflows can request
+tests and verify results. After PR 18, only QA Matrix and End2End execute hosted tests.
 
-For **every existing test**, preserve shared setup and teardown through all
-five stages. Before each move, compare cases and [fixture lifetimes](../rfcs/20261130-integration-test-strategy/merge.md#stage-2-exit-criteria)
-at the same source SHA. Record changes to triggers, credentials, configurations,
-proof and failure consequences in [ci.md](../../docs/testing/ci.md) and the [CI flow](../../docs/flows/github-actions-testing.md).
+**Every move must preserve shared setup and teardown for every test.**
+Compare the same source and inputs. Keep fixture owners, lifetime,
+concurrency, cleanup retries and failure recovery. Update [ci.md](../../docs/testing/ci.md)
+and the [CI flow](../../docs/flows/github-actions-testing.md) with each caller change.
 
 ## Implementation
 
@@ -92,99 +87,121 @@ not establish performance.
 
 ### 4. Consolidate other CI tests in the same format
 
-- [x] **PR 7 — Merged.** [Baseline checks](https://github.com/openclaw/openclaw-enterprise/pull/8795)
-  - [x] Assign Node, Go, browser, docs tooling, interface sketch and conformance
-    tests by caller. Stop [Full Integration result reuse](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
-    before changing the lane table.
-  - [x] Resolve the conflicts with `main` and recheck ownership and CI.
-  - [x] [Check CI on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49643020903) after the merge.
-- [x] **PR 8 — Merged.** [Installed tests](https://github.com/openclaw/openclaw-enterprise/pull/8804)
-  - [x] Assign PostgreSQL, images, Kubernetes, the demo and the three Smoke
-    flows. Compare the 17 ordinary installed lanes and shared cleanup.
-  - [x] Resolve the conflicts with the updated PR 7. Compare the new CI results.
-  - [x] Verify the new base after PR 7 merges. [Check CI on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648219600) after PR 8 merges.
-- [x] **PR 9 — Merged.** [Label every test and configuration](https://github.com/openclaw/openclaw-enterprise/pull/8814)
-  - [x] Add the remaining scenario owners. Mark mandatory QA Advisory cases
-    `require-on-every-merge`. Mark Full Integration cases in both QA Advisory
-    and End2End `full-integ`. Record direct calls, native images and staging.
-  - [x] Check [run tags](../../docs/testing/scenario-taxonomy.md#read-the-selection-tags)
-    against the existing groups and matrix configurations. Reject missing
-    owners, duplicate registrations and changes to shared fixture boundaries
-    without an explanation. Keep existing triggers and execution.
-  - [x] Compare the runner inputs, Advisory selections, ordinary CI results,
-    Smoke phases and demo cleanup with PR 8. See the [delivery record](#implemented-and-open).
-  - [x] Recheck the final base after PR 8 merges. [PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648581690)
-    matched all 13,312 ordinary results, 39 Smoke phases and 12 demo results.
-    The 319 Advisory inputs selected the same jobs and shared fixtures.
-- [x] **PR 10 — Merged.** [Select mandatory tests by tag](https://github.com/openclaw/openclaw-enterprise/pull/8822).
-  - [x] In `ci.yml`, select `require-on-every-merge` for full CI. Keep static checks,
-    docs exceptions, PR impact selection, Smoke and one `CI Required` result.
-  - [x] Check CI, Advisory and demo requests in the same QA Matrix lane action.
-    Keep trigger workflows separate. Preserve job names, credentials, coverage
-    recording and shared setup and teardown. Leave broad QA off by default.
-  - [x] Compare the selected jobs, runner settings and shared images with PR 9.
-  - [x] Compare the first hosted run with PR 9, including results and cleanup.
-  - [x] Compare with [PR 9 on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49654253084)
-    and recheck [CI on main after PR 10](https://github.com/openclaw/openclaw-enterprise/actions/runs/49661574824).
-  - [ ] Verify live cleanup after failure, runner capacity, account isolation
-    and [cold-start and seven-push timing](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
-    On 2026-12-15 the maintainer waived these prerequisites for the PR 10
-    merge only. The 20-minute target remains unverified.
-
-**Future option, outside PRs 9 and 10.** A separate GitHub Action can request
-[extra scenarios for a merge](../rfcs/20261130-integration-test-strategy/merge.md#ad-hoc-requests).
-No request means no extra tests. Keep this action disabled during migration.
+- [x] **[PR 7](https://github.com/openclaw/openclaw-enterprise/pull/8795)** assigned Node, Go, browser, docs tooling,
+  interface sketch and conformance cases. Stopped [result reuse](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
+  before changing the lane table. Resolved conflicts and checked [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49643020903).
+- [x] **[PR 8](https://github.com/openclaw/openclaw-enterprise/pull/8804)** assigned installed lanes, the demo and three Smoke flows.
+  Compared shared cleanup after resolving conflicts. Checked [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648219600).
+- [x] **[PR 9](https://github.com/openclaw/openclaw-enterprise/pull/8814)** recorded remaining owners, [tags](../../docs/testing/scenario-taxonomy.md#read-the-selection-tags),
+  direct calls, native images and staging. Checks reject missing owners,
+  duplicates and unexplained fixture changes. The [final comparison](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648581690)
+  matched PR 8 on 13,312 ordinary results, 39 Smoke phases, 12 demo results
+  and 319 Advisory inputs.
+- [x] **[PR 10](https://github.com/openclaw/openclaw-enterprise/pull/8822)** selected mandatory lanes by tag in full CI.
+  CI, Advisory and the demo share the lane action and retain separate triggers.
+  Compared jobs, images, results and cleanup with [PR 9 on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49654253084).
+  Checked [main after merge](https://github.com/openclaw/openclaw-enterprise/actions/runs/49661574824).
+- [ ] Verify mandatory cleanup after failure, runner capacity, isolated accounts
+  and [merge timings](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
+  The waiver on 2026-12-15 applied only to merging PR 10. See PR 19.
 
 ### 5. Deliver End2End and switch release qualification
 
-- [ ] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) — Merged. Cleanup after failure pending.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
-  - [x] Add a protected caller for [both paths](../rfcs/20261130-integration-test-strategy/end2end.md#bootstrap).
-    Reject unsupported targets before setup. Keep both untagged.
-  - [x] Reuse local setup through operator sign-in and the production Helm
-    installer on a separate Kubernetes host. Preserve existing callers,
-    selections, shared setup and teardown.
-  - [x] [Local k3d](https://github.com/openclaw/openclaw-enterprise/actions/runs/50123042095/job/154551348278)
-    on protected `main` at `109e4b4be` verified API access and Console sign-in.
-    Cleanup removed the cluster and left the default kubeconfig unchanged.
-  - [x] [Standalone K3s](https://github.com/openclaw/openclaw-enterprise/actions/runs/50122974830/job/154551396391)
-    on protected `main` at `109e4b4be` verified operator access, tenant
-    permissions and allowed and denied API traffic. The same host responded
-    after the test removed the installation.
-  - [ ] Verify cleanup after a partial installation on each path.
-- [ ] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) — Merged. Main verification pending.** [First Agent by API](../../docs/testing/ci.md#run-first-agent).
-  - [x] Add an approved manual request for one dedicated Codex Agent on
-    k3d with OpenShell. Reuse installation, deployment, Slack and cleanup
-    helpers. Keep existing selections and both run tags unchanged.
-  - [x] Allow one exception to the [PR label rule](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
-    The OCE team can request `first-agent/api` on a reviewed PR merge with
-    `e2e-first-agent-api`. Require the same member to approve the separate
-    test environment. Use the existing test App for PRs. Verify the read-only
-    Agent grant and observer token separately from the App's write permissions.
-    Keep release credentials and bootstrap on protected `main`.
-  - [x] The [protected PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/49944985209/job/153942748131) verified both services in Slack, recall and cleanup with the [catalog fix](https://github.com/openclaw/openclaw-enterprise/pull/8879). This run cannot qualify a release.
-  - [ ] Before a protected run on `main`, confirm the catalog fix, the
-    [read-only GitHub App and account settings](../../docs/testing/ci.md#run-first-agent).
-  - [ ] On protected `main`, verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
-    on the same Agent. Check denial, the combined reply, recall and cleanup
-    after success and partial failure.
-- [ ] **[PR 13](https://github.com/openclaw/openclaw-enterprise/pull/8882) — In review.** [First Agent by Console](../../docs/testing/ci.md#run-first-agent).
-  - [x] Reuse the installation, Slack queue, service checks and cleanup.
-    Keep quickstart callers and existing selections. Require the same OCE team
-    approval for `e2e-first-agent-console` as for the API label.
-  - [x] The [protected PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/50116944844/job/154529087444)
-    at `c4abc9ea7` verified creation, saved views, onboarding, four versions,
-    both Slack replies, GitHub access and denial, Linear, recall and cleanup
-    on k3d. When the Console timed out after 15 seconds, the test verified
-    one new version without repeating the deployment request.
-  - [ ] Verify the [environment swap](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment)
-    on a prepared Kubernetes target. Standalone bootstrap lacks OpenShell,
-    browser routing and channel egress. Reject it for First Agent.
-- [ ] **PR 14 — Planned. Switch Full Integration and release callers.**
-  Combine `full-integ` selections from both workflows in the approved run.
-  Match today's scheduled, focused, manual and release selections. Keep
-  image-only and recovery rules. Rehearse a [release from an older commit](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
-  Replace the aggregate and consumers together. Retire old executors only
-  after equivalent coverage and cleanup. New journeys need explicit selection.
+A checked merge records the code on `main`. Open checks below it still need
+verification. Keep Bootstrap and First Agent opt-in.
+
+- [x] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) merged.** Added two [manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check)
+  without run tags. Both reject unsupported targets before setup.
+  - [x] On protected `main` at `109e4b4be`, [local k3d](https://github.com/openclaw/openclaw-enterprise/actions/runs/50123042095/job/154551348278)
+    verified API access and Console sign-in. Cleanup removed the cluster and preserved the default kubeconfig.
+    [Standalone K3s](https://github.com/openclaw/openclaw-enterprise/actions/runs/50122974830/job/154551396391)
+    verified Helm installation, operator access, tenant permissions and allowed and denied traffic. The host responded after removal.
+  - [ ] Verify cleanup after partial installation on both paths.
+- [x] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) merged.** Added [First Agent by API](../../docs/testing/ci.md#run-first-agent)
+  for dedicated Codex on k3d with OpenShell. Reused deployment, Slack and cleanup helpers.
+  - [x] The OCE team can label a reviewed merge `e2e-first-agent-api`.
+    The same member approves the PR environment. Check read-only Agent
+    and observer grants independently of the PR App's write permissions.
+    The [PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/49944985209/job/153942748131)
+    proved both services in Slack, recall and cleanup.
+  - [x] [#8879](https://github.com/openclaw/openclaw-enterprise/pull/8879) merged the catalog fix.
+  - [ ] Confirm the [read-only App and account settings](../../docs/testing/ci.md#run-first-agent)
+    on protected `main`. Verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
+    on one Agent, denial, combined reply, recall and cleanup after success and partial failure.
+- [x] **[PR 13](https://github.com/openclaw/openclaw-enterprise/pull/8882) merged.** Added First Agent by Console.
+  The same approval applies to `e2e-first-agent-console`. Both journeys share setup and teardown.
+  - [x] The [k3d PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/50116944844/job/154529087444)
+    at `c4abc9ea7` verified onboarding, saved views, four versions, both Slack replies,
+    GitHub access and denial, Linear, recall and cleanup. After a 15-second timeout
+    it verified one new version without repeating deployment.
+  - [ ] [Swap the environment](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment)
+    on prepared Kubernetes. Reject standalone bootstrap for First Agent because
+    it lacks OpenShell, browser routing and channel egress.
+- [x] **[PR 14](https://github.com/openclaw/openclaw-enterprise/pull/8897) merged.** Switch Full Integration and release callers.
+  - [x] Route [`full-integ`](../../docs/testing/ci/full-integration.md#scenarios)
+    to QA Matrix and End2End. Retain `all`, 13 focused requests, queues and
+    opt-in journeys. Preserve the aggregate name, commit, run and attempt checks
+    for release, promotion and recovery. Keep image-only rules.
+  - [x] The [approved PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/50406727762)
+    on `6a6aa8905` ran 37 lanes with PR credentials and a separate cache.
+    All 37 passed cleanup. Slack Live passed. k3d Model Runtime and OpenShell
+    Policy failed on both the PR and [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/50412189017).
+    PR runs cannot qualify releases or scheduled coverage.
+  - [x] All 280 job and request combinations matched. The 15 shared lane
+    calls and 19 installed Skipper steps stayed the same.
+  - [x] The [run after the fixes](https://github.com/openclaw/openclaw-enterprise/actions/runs/50681202224)
+    on merge `8aee30bd4` (head `0feeabaf8`) ran all 653 selected files.
+    All 13,627 tests passed without skips. All 37 lanes passed cleanup.
+    The [aggregate](https://github.com/openclaw/openclaw-enterprise/actions/runs/50681202224/job/156407599722) passed.
+  - [x] Ran the [non-publishing rehearsal](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877)
+    on protected workflow [`786f7fd0f`](https://github.com/openclaw/openclaw-enterprise/commit/786f7fd0fe2ed1f7f4b6933d59f3d0c75d15317e)
+    with source [`115d76680`](https://github.com/openclaw/openclaw-enterprise/commit/115d76680166ad53defca3d6b3f9836d19138110).
+    The current executor returned 34 of 35 expected results. [Production TUI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155596565397)
+    stopped on HTTP 502 while pulling PostgreSQL. Both native runtime smoke
+    jobs failed. The amd64 runner lost contact. The arm64 check expected
+    OpenClaw `8ed97a8df`. The image contained `779f305ee`.
+    Qualification failed. Nothing was published.
+  - [x] The new planner matched all 35 lanes and 644 files. On replay, both
+    aggregates rejected the failed job, missing result and 212 missing ownership entries.
+    The [build record](#pr-14-release-rehearsal) lists the image digests.
+  - [ ] [Verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
+    separately. Fix the manifest and runtime version differences and repeat
+    the release checks before retiring Full Integration.
+
+### 6. Complete the two test workflows
+
+At [`786f7fd0f`](https://github.com/openclaw/openclaw-enterprise/commit/786f7fd0fe2ed1f7f4b6933d59f3d0c75d15317e),
+the [catalog](../../scripts/ci/qa-scenarios.json) has 76 QA Matrix and 11 End2End
+scenarios. The [Advisory selector](../../scripts/ci/qa-advisory.mjs) selects
+30 QA scenarios in 21 jobs for `all`. Keep this distinction when combining callers.
+
+- [ ] **PR 15 — Select from the catalog and tags.**
+  - [x] Derive `ci` and `full` from [run tags](../../scripts/ci/test-suites.json).
+    Check owners, missing cases and duplicates. Preserve shared setup and teardown.
+  - [x] Compare with `0fb6b3731`. All 619 mandatory files, 654 hosted Full
+    Integration files, direct callers, untagged cases and older source plans match.
+    Each of 48 Advisory topic and child pairs selects each configuration once.
+- [ ] **PR 16 — Combine CI and Advisory execution in QA Matrix.** Keep
+  PR impact selection, static checks, docs exceptions, labels, manual filters,
+  schedules, credentials and one `CI Required` result. Preserve the current
+  Advisory subset, shared images, job names and `full-qa` scope. Keep broad
+  QA off on merge. Keep Advisory results separate from the merge gate.
+- [ ] **PR 17 — Move remaining test calls.** Route Smoke, the demo,
+  quickstart, interface sketches, native image, release and staging tests
+  to their QA Matrix or End2End owner. Check the [direct caller list](../../scripts/ci/direct-test-callers.json).
+  Preserve local commands, approvals, evidence and failure consequences.
+- [ ] **PR 18 — Retire the standalone Full Integration workflow.** Transfer
+  schedule eligibility, coverage recording, manual and PR requests to the two
+  owners. Replace the aggregate and release, promotion and recovery checks
+  together. Reject missing results and wrong sources or attempts. Verify
+  older sources and image-only releases before removing the caller. Keep
+  `full-integ` as a selection tag. A previous CI run cannot qualify a release.
+- [ ] **PR 19 — Enable [extra tests on request](../rfcs/20261130-integration-test-strategy/merge.md#ad-hoc-requests).**
+  A separate action may request approved scenarios for a protected merge SHA.
+  Reject unknown or unauthorized selections. Without a request, add no tests.
+  Keep optional results separate from mandatory checks. Verify the merge
+  budget below before enabling requests. A request must never cancel or
+  replace the required run. Repeat the measurements on actual merges.
 
 ## Verification
 
@@ -218,9 +235,6 @@ results. Repeat the affected checks before switching again.
 | 4 | [#8638](https://github.com/openclaw/openclaw-enterprise/pull/8638) | Verified `agent/chat` and both Agent cleanups together. |
 | 5 | [#8648](https://github.com/openclaw/openclaw-enterprise/pull/8648) | Reported separate feature results from shared Advisory jobs. |
 | 6 | [#8650](https://github.com/openclaw/openclaw-enterprise/pull/8650) | Shared the runtime build and recorded timing for parallel jobs. |
-
-Use the [scenario taxonomy](../../docs/testing/scenario-taxonomy.md) to choose a path
-and the [CI guide](../../docs/testing/ci.md) to find its current caller.
 
 ### Implemented and open
 
@@ -280,20 +294,42 @@ matched on 13,303 ordinary results, file order, concurrency and cleanup.
 
 [OpenShift](../../docs/testing/openshift-restricted-v2.md) requires an
 explicit selection for either runtime. Keep both configurations outside
-the default CI, Advisory and Full Integration selections. Recheck results
-against PR 9 on the same base before merging.
+the default CI, Advisory and Full Integration selections.
+
+### PR 14 release rehearsal
+
+The build jobs recorded these per-platform manifest digests. The failed
+rehearsal produced no qualified multi-platform image.
+
+| Image | Architecture | Manifest digest |
+| --- | --- | --- |
+| [Controller](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958240) | amd64 | `sha256:4a5a0da59e4f83a164494ddfe155548237adc42938d001625d8b53a3256d0035` |
+| [Controller](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958218) | arm64 | `sha256:52ea1c66fb3d1d67df777b2b3dc9e8da77fc9fa73c015e0e8b97d7a421d09dc9` |
+| [Runtime](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958221) | amd64 | `sha256:aef93a5a5670df4d4c7b17ac57fe666120ac19ebe1e5f977b54564a1beeec839` |
+| [Runtime](https://github.com/openclaw/openclaw-enterprise/actions/runs/50428099877/job/155594958213) | arm64 | `sha256:86bf6da1c762ae76e2e79d3af39b4b8fc274063463bd343f8daef0ce9c2e6b02` |
 
 ### Remaining work
 
-These runs do not verify the manual Azure case, Full Integration or the
-merge time target. Recheck changed selections after updating each branch.
-Stages 4 and 5 remain open until the applicable verification passes.
+Verify the manual Azure case separately. Recheck changed selections after
+each refresh. Stages 4–6 remain open pending the checks above.
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 18:33 UTC — Record the PR 14 merge and PR 15 comparisons. (authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8 - 0fb6b373190798684ee404ee114b565d235d9e66)
+
+- 2026-12-20 22:21 UTC — Record the 37-lane run and older-source comparison. (authoring-run/3cdc283b-ddb6-476d-a2c2-c002bd659884 - 0feeabaf879dc9a0aeb2f889b433915b433d5097)
+
+- 2026-12-20 21:13 UTC — Record older-source rehearsal results and digests. (authoring-run/d7e94bab-9b6e-4281-9a6d-3123d0c0d727 - 36cb91c06f22ea1a80eb9891572f76ca6fe07263)
+
+- 2026-12-19 01:52 UTC — Record PR 14 evidence and plan PRs 15–19. (authoring-run/90cbd31c-361b-44a5-a8a5-306a01983371 - 6202c679ba7af8eb127c64f93a8af15a7eaaf897)
+
+- 2026-12-17 17:19 — Add the PR approval and cleanup checks. (authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab - f58e00fbe26d6541a3de35e1b15d242c9c243fc5)
+
+- 2026-12-17 12:15 — Record the Console merge and Full Integration switch criteria. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 
 - 2026-12-17 10:21 PST — Recorded the bootstrap and Console results. (authoring-run/178777a6-6e09-4acf-83f5-95c43ac39797 - c4abc9ea7d6493fb229cf73bb25fad9bcf806e12)
 - 2026-12-15 16:13 PST — Added the API journey and its live verification requirements. (authoring-run/4f9edb6a-5591-41d5-98b7-b335da157637 - cb136a806b07efea0ac5fb5120b84a1497a4863d)

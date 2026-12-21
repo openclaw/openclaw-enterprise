@@ -9,6 +9,29 @@ function records(value: unknown) {
   return Array.isArray(value) ? value.map(asRecord) : [];
 }
 
+// The candidate can wait for a free listener and then for activation after the
+// Gateway Pod changes. PostgreSQL can schedule up to five minutes for each.
+export function queuedGatewayWait(startedAt: number) {
+  const deploymentMs = 240_000;
+  const maxBackoffMs = 300_000;
+  const timeoutMs = deploymentMs + 2 * maxBackoffMs;
+  let previousPoll = startedAt;
+  let scheduledUntil = startedAt;
+  let activeMs = 0;
+
+  return {
+    timeoutMs,
+    expired(now: number, nextAttemptAt: number | null) {
+      // Only the previous observation can explain time already spent in the
+      // queue. A repeated timestamp must not extend the wait on every poll.
+      activeMs += Math.max(0, now - Math.max(previousPoll, scheduledUntil));
+      previousPoll = now;
+      scheduledUntil = nextAttemptAt !== null && nextAttemptAt > now ? nextAttemptAt : now;
+      return activeMs >= deploymentMs || now - startedAt >= timeoutMs;
+    },
+  };
+}
+
 export function observeRetriedGateway(
   pods: readonly Record<string, unknown>[],
   expectedBinding: unknown,

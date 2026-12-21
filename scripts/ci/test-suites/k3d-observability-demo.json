@@ -8,7 +8,9 @@
     "OCC_TEST_PRODUCTION_NODE_IMAGE",
     "OCC_TEST_OBSERVABILITY_PROMETHEUS_IMAGE",
     "OCC_TEST_OBSERVABILITY_GRAFANA_IMAGE",
-    "OCC_TEST_OBSERVABILITY_LOKI_IMAGE"
+    "OCC_TEST_OBSERVABILITY_LOKI_IMAGE",
+    "OCC_TEST_OBSERVABILITY_TEMPO_IMAGE",
+    "OCC_TEST_OBSERVABILITY_COLLECTOR_IMAGE"
   ],
   "prepare": {
     "k3d": true,
@@ -36,7 +38,9 @@
     },
     {
       "path": "tests/integration/observability-demo-k3d.test.ts",
-      "expectedTests": ["demo Helm stack ingests fixture metrics and OTLP logs through Grafana"],
+      "expectedTests": [
+        "demo Helm stack ingests fixture metrics, logs, and traces through Grafana"
+      ],
       "ownership": {
         "scenario": "observability/dashboard"
       }
