@@ -472,8 +472,20 @@ IPv4 address. An explicit setting takes precedence.
 
 Both cases use real model turns. Check that the Gateway reads a fresh
 service receipt and cannot write the shared output. The dedicated Harness
-must receive no Platform files. The broker checks projected identity with
-Kubernetes TokenReview. Broker data is synthetic. Qualify Kerberos separately.
+must receive no Platform mounts or extension code. The broker checks projected
+identity with Kubernetes TokenReview. Qualify Kerberos separately.
+
+Both cases deploy the [inline example](../../specs/rfcs/20261217-gateway-extensions.md#write-a-file-through-the-paired-node).
+Compare the source digest in the saved revision, audit event, immutable snapshot
+and Gateway module. Read `media/inbound/openclaw-staged-example/payload.bin`
+directly in the Harness workspace. Check for `00 01 02 ff`, then change
+only the Gateway input and verify the new bytes on the same revision.
+Count file writes across unchanged polls and a node reconnect. Expect no
+duplicates while connected and one fresh write on reconnect.
+The OpenShell case stops the Agent, checks removal of its Gateway and
+snapshot, then redeploys without the Driver. Check that the new Gateway
+has no extension directory and that the Harness retains the last update.
+
 Check stored deployment audit events in both cases. Guarded receipt replay
 must produce no second success event.
 

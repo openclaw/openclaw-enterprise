@@ -5,7 +5,7 @@ rfc: ../rfcs/20261217-gateway-extensions.md
 # Deliver Gateway extensions and Harness files
 
 - **ID** RFC-20261217-gateway-extensions
-- **Delivery status** Planned
+- **Delivery status** Partially implemented
 - **Source baseline** [OCE 0fb6b3731](https://github.com/openclaw/openclaw-enterprise/commit/0fb6b373190798684ee404ee114b565d235d9e66) and [pinned OpenClaw](../../deploy/runtime/openclaw-source.json)
 - **Authority** [Proposed design](../rfcs/20261217-gateway-extensions.md#proposal)
 
@@ -78,7 +78,10 @@ edit the manifest can supply privileged Gateway code.
 5. Compose `plugins.load.paths`, `plugins.entries` and restrictive
    `plugins.allow` with the audit, MCP and File Transfer plugins. Preserve
    empty allowlist semantics. Reject ID, mount, deny, and disabled-entry
-   conflicts before handoff and at launch. Check that each ID resolves
+   conflicts before handoff and at launch. Reserve the pinned runtime's
+   plugin IDs. Before handoff, reject unmanaged Gateways and configurations
+   without a generated password reference for the live registry check.
+   Check that each ID resolves
    to its staged directory. Generalize the existing
    [registry probe](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3441-L3479)
    to check each expected ID in the current generation after spawn or
@@ -144,12 +147,55 @@ Use the [RFC acceptance criteria](../rfcs/20261217-gateway-extensions.md#accepta
 Record IDs, outcomes, write counts and timing. Keep source and payloads
 out of the evidence.
 
-| Criteria | Checks to run                                                                                                                                                                                                                                                                                                                                                                                                         | Result  |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| AC-1     | Deploy a hook-only plugin through the Agent workflow. Verify active status and compare the module digest across the revision, snapshot, plugin directory, and audit record. Confirm the Harness and an unselected Agent receive no module. A plugin with a failed service must fail readiness.                                                                                                                        | Planned |
-| AC-2     | Extend [conformance coverage](../../tests/conformance/platform-driver.test.ts) for invalid sources, file references, credential literals, duplicate IDs, conflicts, combined size overflow, and API and Worker source mismatch. Verify refusal before handoff. Check denied commands and paths. Start with stale `main` and another connected, authorized node. Verify zero writes before enrollment or to that node. | Planned |
-| AC-3     | Run the [shared workflow](../../tests/helpers/platform-driver-real.mjs) in the [native](../../tests/integration/platform-driver-real.test.ts) and [OpenShell](../../tests/integration/openshell-withdrawal-real.test.ts) lanes. Omit `development` on eligible OpenShell. Verify the background caller, initial bytes, a changed file, unchanged polls, and retry after a lost reply even if the source reverts.      | Planned |
-| AC-4     | Reconnect the same node between polls and count one new write. Change the installed source and repair the previous revision from its snapshot. Verify missing-copy recovery with matching and mismatched bytes. Stop, replace, and detach during a write. Check retirement and failed-launch cleanup, successor isolation, and workspace retention.                                                                   | Planned |
+The [live workflow](../../tests/helpers/platform-driver-real.mjs) reads the
+RFC's YAML block directly. The [transfer checks](../../tests/helpers/platform-gateway-extension.mjs)
+compare the file in the Harness container with the sample's output. They
+also change the Gateway file and reconnect the same node. The
+[observer](../../tests/fixtures/platform/reconnect.py) counts completed writes
+in the Harness so that an identical overwrite cannot pass unnoticed.
+
+### Verification record
+
+- **AC-1** On managed OpenShell, `observe-start` (a hook without a service)
+  and `sample-file` were active in the live registry. Both digests matched
+  in the saved revision, deployment audit event, immutable snapshot and
+  staged files. The Harness received no module. [Launcher tests](../../tests/conformance/plugin-runtime-policy-workspace-poll-cases.ts)
+  rejected unloaded plugins and a reported service failure.
+- **AC-2** [Manifest tests](../../tests/conformance/platform-driver.test.ts)
+  rejected malformed modules, file references, credential literals and
+  duplicate IDs. [Compute tests](../../tests/conformance/kubernetes-compute.test.mjs)
+  refused conflicts, missing credentials for registry access, an unmanaged
+  Gateway, size overflow and source mismatches before handoff. A stale
+  workspace and a connected decoy produced no writes in focused tests.
+  In a separate live check against the same bound Gateway API, the node
+  command allowlist refused `system.which`. File Transfer refused a write
+  at the workspace root with `POLICY_DENIED`. A Harness read confirmed
+  the file was absent.
+- **AC-3** The managed [OpenShell run](../../tests/integration/openshell-withdrawal-real.test.ts)
+  used the pinned runtime and a real model turn with `development` omitted.
+  On 2026-12-21, revision `rev_fc5f924e-1736-413b-8d93-0f584fcb4196`
+  delivered four bytes at 20:34:41 UTC and a 17-byte update at 20:35:11 UTC.
+  Independent reads matched both files. Both Pod UIDs and the revision stayed
+  the same. The observer saw no duplicate writes over two unchanged polls.
+  The sample retried a lost reply even after its source reverted in a
+  focused test. [Native Kubernetes](../../tests/integration/platform-driver-real.test.ts)
+  remains unverified. The Linux host rejected the dedicated Codex sandbox
+  probe. A separate arm64 k3d run passed the probe and started both Pods.
+  The model endpoint returned HTTP 401 from the Harness during startup.
+  The test stopped before the file checks.
+- **AC-4** Reconnecting the same node changed `connectedAtMs`. The Harness
+  recorded one fresh write at 20:35:33 UTC and no more in the next 11 seconds.
+  Compute tests repaired the previous revision from its snapshot after
+  a source change. Only matching bytes rebuilt a missing snapshot.
+  A focused test unloaded the service during a pending write, delivered a
+  late reply and found no writes to the successor. A second OpenShell
+  run stopped revision `rev_7b1e2830-2c6c-4d55-908e-04eccfbd67b6`.
+  Its Gateway, Harness Pod and snapshot disappeared before the detached
+  replacement started. The new Gateway had no extension directory. The
+  new Harness used the same workspace claim and retained the last update
+  with the same modification time. Both runs passed without skips.
+  A failed plugin launch and the timing of Stop during a real write still
+  need live verification.
 
 **Separate Kerberos qualification.** Use a disposable realm, the intended
 broker and a local client. Verify the issued service tickets work through
@@ -174,6 +220,8 @@ the application and workspace retention policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 12:32 PST — Record deployment checks and verification results for inline Gateway extensions. (26d5b638d)
 
 - 2026-12-21 11:56 PST — Define module lookup and staging, verify node binding and registry state, and use a temporary test file. (644491437)
 

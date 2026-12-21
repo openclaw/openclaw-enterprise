@@ -50,14 +50,15 @@ The Kubernetes Drivers apply two size checks at 1 MiB (1,048,576 bytes).
 - The Configuration Driver requires the serialized [Configuration values](../configuration.md)
   to use **less than** 1 MiB of UTF-8 JSON.
 - At deployment, Kubernetes Compute accepts **up to and including** 1 MiB
-  across the rendered `openclaw.json` and any `execution-ca.pem`. Gateway
-  defaults, Dedicated Codex model projection and runtime audit settings can
-  push a saved Configuration over this limit.
+  across the rendered `openclaw.json`, any `execution-ca.pem` and the UTF-8
+  source of [Gateway extensions](platform.md#install-a-gateway-extension).
+  Identical modules share one data entry per digest. Gateway defaults,
+  Dedicated Codex model projection and runtime audit settings also count.
 
 If the rendered data exceeds the limit, `admitRevision` refuses deployment
 before OCC saves a revision or queues replacement of the running Agent.
 Direct deployment returns `400 INVALID_REQUEST`. Shorten the Configuration
-and deploy again.
+or reduce the selected module bytes and deploy again.
 
 During repair, Compute can reuse a matching immutable Gateway ConfigMap
 from an earlier renderer. If the ConfigMap is missing, Compute checks the

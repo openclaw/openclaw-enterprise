@@ -5915,7 +5915,37 @@ export async function deployPlatformOpenShell(context, platform) {
     platform,
   });
   await requestGatewayTurns(context, topology, "codex");
-  return topology;
+  return {
+    ...topology,
+    async stopAndDetach() {
+      const { agent, agentPath, gatewayPlacement, harnessNamespace } = topology;
+      await stopOpenShellTestAgent(topology, { path: agentPath, agent });
+      const snapshot = topology.gatewayPod.spec.volumes.find(
+        (volume) => volume.name === "openclaw-configuration",
+      ).configMap.name;
+      await waitFor("retirement of the extension and its snapshot", async () => {
+        const pod = await fixture.maybeResource(
+          "pod",
+          topology.gatewayPod.metadata.name,
+          gatewayPlacement,
+        );
+        const copy = await fixture.maybeResource("configmap", snapshot, gatewayPlacement);
+        return (!pod && !copy) || undefined;
+      });
+
+      const detached = await topology.request("PATCH", agentPath, { platformDrivers: [] });
+      assert.equal(detached.status, 200, JSON.stringify(detached.error));
+      const replacement = await redeployOpenShellReplacement(topology, false, (response) =>
+        waitForReplacementActivation(topology, response, context),
+      );
+      assert.deepEqual(replacement.data.platformDrivers, []);
+      const harness = await waitForManagedHarnessPod(harnessNamespace, replacement.data);
+      assert.notEqual(harness.metadata.uid, topology.harnessPod.metadata.uid);
+      const gateway = await resource("pod", await currentGatewayPod(topology), gatewayPlacement);
+      assert.equal(gateway.metadata.labels["openclaw.dev/revision"], replacement.data.id);
+      return { gateway, harness };
+    },
+  };
 }
 
 export function registerProviderLifecycleTest(workflow) {

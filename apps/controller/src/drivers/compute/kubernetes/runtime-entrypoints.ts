@@ -1,5 +1,10 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import {
+  bundledGatewayPluginIds,
+  gatewayExtensionConflict,
+  EXTENSION_ROOT,
+} from "./gateway-extension-policy.ts";
 import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
 import { CODEX_IMPORTED_PLUGINS_RUNTIME } from "./codex-imported-plugins-runtime.ts";
@@ -2784,9 +2789,64 @@ function requireInspectedFileTransferPolicy(fileConfig, workspaceNodeId, remoteR
 `;
 }
 
+function gatewayExtensionRuntime(ids: readonly string[]): string {
+  return String.raw`
+const gatewayExtensionIds = ${JSON.stringify(ids)};
+const gatewayExtensionConflict = ${gatewayExtensionConflict.toString()};
+const extensionDirectory = (id) => ${JSON.stringify(EXTENSION_ROOT)} + "/" + id;
+
+function configureGatewayExtensions(config, initialConfigPath) {
+  // A restart in this Pod can encounter the entries the previous launcher wrote.
+  const retained = initialConfigPath === writableOpenClawConfigPath();
+  if (gatewayExtensionConflict(config, gatewayExtensionIds, retained, ${JSON.stringify(bundledGatewayPluginIds())})) {
+    throw new Error("The Gateway configuration conflicts with a Platform extension.");
+  }
+  const plugins = config.plugins ??= {};
+  const entries = plugins.entries ??= {};
+  for (const id of gatewayExtensionIds) entries[id] = { enabled: true };
+  const load = plugins.load ??= {};
+  load.paths = [...new Set([...(load.paths ?? []), ...gatewayExtensionIds.map(extensionDirectory)])];
+  if (Array.isArray(plugins.allow) && plugins.allow.some((id) => id.trim())) {
+    plugins.allow = [...new Set([...plugins.allow, ...gatewayExtensionIds])];
+  }
+}
+
+// The live Gateway reports activation but omits source paths. Check OpenClaw's
+// own discovery result once per launch, before the new Gateway runs any module.
+function verifyGatewayExtensionPaths() {
+  const result = pluginSpawnSync("node", ["/app/openclaw.mjs", "plugins", "list", "--enabled", "--json"], {
+    env: { ...process.env, OPENCLAW_CONFIG_READONLY: "1" },
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  let plugins;
+  if (result.status === 0 && !result.error) {
+    try { plugins = JSON.parse(result.stdout)?.plugins; } catch {}
+  }
+  for (const id of gatewayExtensionIds) {
+    const selected = Array.isArray(plugins) ? plugins.filter((entry) => entry?.id === id) : [];
+    const directory = extensionDirectory(id);
+    if (selected.length !== 1 || selected[0].origin !== "config" ||
+        selected[0].rootDir !== directory || selected[0].source !== directory + "/index.mjs") {
+      throw new Error("OpenClaw could not resolve the staged Platform extension " + id + ".");
+    }
+  }
+}
+
+function gatewayExtensionsActive(registry) {
+  return Number.isSafeInteger(registry.generation) && gatewayExtensionIds.every((id) => {
+    const plugin = registry.plugins.find((entry) => entry?.id === id);
+    return plugin?.origin === "config" && plugin.runtime?.state === "active" && !plugin.runtime.error;
+  });
+}
+
+let gatewayExtensionsReady;
+`;
+}
+
 export function gatewayRuntimeEntrypoint(
   managedMode: boolean,
   profile?: GatewayWorkspaceNodeProfile | "embedded",
+  extensionIds: readonly string[] = [],
 ): string {
   const workspaceNodeProfile = profile === "embedded" ? undefined : profile;
   if (
@@ -2802,6 +2862,8 @@ export function gatewayRuntimeEntrypoint(
   }
   // Stored revisions replay the exact legacy program, including its status and binding poll.
   const inspected = workspaceNodeProfile !== undefined;
+  const extensions = extensionIds.length > 0;
+  const trackBinding = inspected || extensions;
   return String.raw`
 const { accessSync, constants: fsConstants, mkdirSync, rmSync } = require("node:fs");
 const { dirname, join } = require("node:path");
@@ -2862,7 +2924,7 @@ if (countsUnexplainedExits) {
   countUnexplainedExits(previous + 1);
 }
 
-${pluginRuntimeHelpers(true, true, inspected)}
+${pluginRuntimeHelpers(true, true, trackBinding)}${extensions ? gatewayExtensionRuntime(extensionIds) : ""}
 ${managedInstallHelpers("gateway", true)}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
@@ -2914,7 +2976,7 @@ async function gatewayRuntimeReady() {
   }
   const answers = await Promise.all([nativeGatewayAnswers("/startupz"), nativeGatewayAnswers("/readyz")]);
   if (answers[1]) gatewayServed = true;
-  const ready = answers.every((answer) => answer);
+  const ready = answers.every((answer) => answer)${extensions ? " && await gatewayExtensionsReady?.() === true" : ""};
   if (ready && !unexplainedExitsSettled) {
     // Earlier exits no longer make a crash loop; this instance's own exit would be the first.
     unexplainedExitsSettled = true;
@@ -3086,7 +3148,7 @@ function configureManagedMcpPolicy(config, installs) {
   entries[MANAGED_MCP_POLICY_ID] = { enabled: true, config: { servers } };
   const load = plugins.load ??= {};
   load.paths = [...new Set([...(load.paths ?? []), MANAGED_MCP_POLICY_PATH])];
-  if (Array.isArray(plugins.allow)) {
+  if (Array.isArray(plugins.allow)${extensions ? " && plugins.allow.some((id) => id.trim())" : ""}) {
     plugins.allow = [...new Set([...plugins.allow, MANAGED_MCP_POLICY_ID])];
   }
   // TODO(OpenClaw mandatory policy): require this policy for both local and
@@ -3169,7 +3231,7 @@ function configureWorkspaceNodePlugins(config, workspaceNodeId) {
   if (workspaceNodeId === undefined) return;
   const managedMcp = entries[MANAGED_MCP_POLICY_ID];
   if (managedMcp?.enabled === true) managedMcp.config.nodeId = workspaceNodeId;
-  if (Array.isArray(plugins.allow)) {
+  if (Array.isArray(plugins.allow)${extensions ? " && plugins.allow.some((id) => id.trim())" : ""}) {
     plugins.allow = [...new Set([...plugins.allow, "file-transfer"])];
   }
   const transfer = entries["file-transfer"] ??= {};
@@ -3384,7 +3446,7 @@ function readWorkspaceNodeBinding() {
   }
   if (
     !isPlainObject(binding) ||
-    binding.revisionId !== process.env.OPENCLAW_AGENT_REVISION_ID ||
+    ${extensions ? "!process.env.OPENCLAW_AGENT_REVISION_ID || " : ""}binding.revisionId !== process.env.OPENCLAW_AGENT_REVISION_ID ||
     typeof binding.deviceId !== "string" ||
     !WORKSPACE_NODE_ID_PATTERN.test(binding.deviceId)${
       inspected
@@ -3475,7 +3537,7 @@ async function openClawFileTransferState() {
   const state = isPlainObject(plugin?.runtime) && typeof plugin.runtime.state === "string"
     ? plugin.runtime.state
     : "unloaded";
-  return { state, generation: result.value.generation };
+  return { state, generation: result.value.generation${extensions ? ", extensionsActive: gatewayExtensionsActive(result.value)" : ""} };
 }
 
 class WorkspaceNodeFailure extends Error {
@@ -3615,7 +3677,19 @@ function prepareWritableCodexBridge(failures) {
 // installs nothing: the Harness installs the plugins; the Gateway applies its result.
 function configureGateway(peerStatus) {
   if (appliesGatewayToolPolicy) requireGatewayToolPolicyRuntime();
-  process.env.OPENCLAW_CONFIG_PATH = initialConfigPath;
+  process.env.OPENCLAW_CONFIG_PATH = initialConfigPath;${
+    extensions && !inspected
+      ? String.raw`
+  // The only trusted workspace is the one selected below by this launch.
+  // Drop any retained or authored main before an installer sees the config.
+  const input = readOpenClawConfig();
+  const workspaces = input.plugins?.entries?.["file-transfer"]?.config?.workspaces;
+  if (isPlainObject(workspaces) && hasOwn(workspaces, "main")) {
+    delete workspaces.main;
+    writeOpenClawConfig(input);
+  }`
+      : ""
+  }
   configureNativeWorkerProfile();
   const peerFailures = peerStatus?.failures ?? readPluginFailuresFromEnvironment();
   prepareWritableCodexBridge(peerFailures);
@@ -3677,7 +3751,7 @@ function configureGateway(peerStatus) {
       // launcher marks the catalog before any startup or Doctor pass can see it.
       config.models.providers.codex.nativeCodexRouting = true;
     }
-    if (environmentWorkspaceNodeId !== undefined || workspaceNodeBindingPath !== undefined) {
+    if (environmentWorkspaceNodeId !== undefined || workspaceNodeBindingPath !== undefined${extensions && inspected ? " || process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined" : ""}) {
       // Refuse a revision that cannot host its node now, not when the node arrives.
       workspaceNodeId = environmentWorkspaceNodeId ?? readWorkspaceNodeBinding();
       configureWorkspaceNodePlugins(config, workspaceNodeId);
@@ -3685,7 +3759,14 @@ function configureGateway(peerStatus) {
     }
     writeOpenClawConfig(config);
   }
-  if (appliesGatewayToolPolicy) configureManagedGatewayTools(gatewayToolPolicyInput, managedMcpGatewayTools);
+  ${
+    extensions
+      ? String.raw`const effective = readOpenClawConfig();
+  configureGatewayExtensions(effective, initialConfigPath);
+  writeOpenClawConfig(effective);
+  `
+      : ""
+  }if (appliesGatewayToolPolicy) configureManagedGatewayTools(gatewayToolPolicyInput, managedMcpGatewayTools);${extensions ? "\n  verifyGatewayExtensionPaths();" : ""}
   return { pluginResult, workspaceNodeId };
 }
 
@@ -3699,7 +3780,21 @@ let waitingForPeerDuringOutage = false;
 let verifyingServingReplacement = false;
 let stoppingContainer = false;
 const DELIBERATE_RESTART_EXIT_STATUS = ${DELIBERATE_RESTART_EXIT_STATUS};
-let gatewayGeneration = 0;
+let gatewayGeneration = 0;${
+    extensions
+      ? String.raw`
+gatewayExtensionsReady = async () => {
+  const generation = gatewayGeneration;
+  const registry = await openClawFileTransferState();
+  refreshRuntimeWorkspaceNodeBinding?.();
+  // Ignore late replies from a previous process or the registry before a
+  // binding change. The Gateway must be able to serve before enrollment.
+  return childRunning && !stoppingContainer && generation === gatewayGeneration &&
+    registry?.extensionsActive === true &&
+    (workspaceNodeBindingPath === undefined || runtimeWorkspaceNodeId === readWorkspaceNodeBinding());
+};`
+      : ""
+  }
 
 // OpenClaw backs up a config file it can write. One OCC mounted read-only is
 // externally managed: say so, so OpenClaw skips that backup instead of logging
@@ -3926,7 +4021,7 @@ if (workspaceNodeBindingPath !== undefined) {
       ...(reason === undefined ? {} : { reason }),
     }));
   };${
-    inspected
+    trackBinding
       ? String.raw`
   const retireChangedWorkspaceNode = (deviceId) => {
     if (written === undefined || written.deviceId === deviceId) {
@@ -3982,7 +4077,7 @@ if (workspaceNodeBindingPath !== undefined) {
         reportFailure("GATEWAY_UNAUTHORIZED", before.reason);
         return;
       }
-      if (before === undefined) {
+      if (before === undefined${extensions ? " || !Number.isSafeInteger(before.generation)" : ""}) {
         if (Date.now() - firstSeenAt > WORKSPACE_NODE_APPLY_TIMEOUT_MS) reportFailure("GATEWAY_UNAVAILABLE");
         return;
       }
@@ -3994,7 +4089,7 @@ if (workspaceNodeBindingPath !== undefined) {
       written = {
         deviceId,
         at: Date.now(),
-        activeBefore: before.state === "active",
+        activeBefore: ${extensions ? "true" : 'before.state === "active"'},
         generationBefore: before.generation,
       };
       return;
@@ -4007,7 +4102,7 @@ if (workspaceNodeBindingPath !== undefined) {
       return;
     }
     if (
-      after?.state === "active" &&
+      after?.state === "active" &&${extensions ? " after.extensionsActive &&" : ""}
       (!written.activeBefore || after.generation !== written.generationBefore)
     ) {
       runtimeWorkspaceNodeId = deviceId;
@@ -4022,7 +4117,7 @@ if (workspaceNodeBindingPath !== undefined) {
     }
   };
   const workspaceNodePoll = setInterval(async () => {
-    if (pollInFlight || respawning || gatewayStartupHeld${inspected ? " || stoppingForChangedWorkspaceNode" : ""}) return;
+    if (pollInFlight || respawning || gatewayStartupHeld${trackBinding ? " || stoppingForChangedWorkspaceNode" : ""}) return;
     pollInFlight = true;
     try {
       await pollWorkspaceNode();
@@ -4034,7 +4129,7 @@ if (workspaceNodeBindingPath !== undefined) {
     }
   }, 1_000);
   workspaceNodePoll.unref?.();${
-    inspected
+    trackBinding
       ? String.raw`
   // A status read between polls may see a retired or replaced binding.
   refreshRuntimeWorkspaceNodeBinding = () => {

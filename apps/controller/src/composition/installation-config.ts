@@ -1936,6 +1936,10 @@ async function composeInstallationConfiguration(
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
       platformPolicy: configuration.platformPolicy,
+      lookupGatewayExtension: (registrationId, extensionId, sha256) =>
+        platformDrivers
+          .find((driver) => driver.id === registrationId)
+          ?.lookupGatewayExtension(extensionId, sha256),
       channelDrivers,
       // Admission sizes the same Gateway document without the worker's enrollment credentials.
       gatewayRuntimeAuditEnabled: privateGatewayRuntimeAudit,

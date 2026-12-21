@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-12-16
-last_updated_session: codex/01a2585b-a432-7670-aa3f-b280ae628f9e
+updated: 2026-12-21
+last_updated_session: authoring-run/530e18ae-a142-4db8-81e3-b41bd7d1db80
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -156,7 +156,22 @@ lock. Compute checks reserved inputs before replacement.
 `apps/controller/src/worker.ts:preparePlatformContext` checks authority
 and calls each selected Driver with frozen inputs. Drivers return contributions
 without I/O. `apps/controller/src/http/agents.ts` records draft IDs on selection
-and frozen IDs on deployment. `servingPlatformRevision` requires
+and frozen IDs and extension digests on deployment.
+
+For [Gateway extensions](../reference/drivers/platform.md#install-a-gateway-extension),
+`KubernetesManifestPlatformDriver` keeps decoded code in process. Compute
+checks the digest before handoff. During repair, `revisionExtensionData` in
+[Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+checks the owned Gateway ConfigMap first. Only a missing snapshot can use
+matching local source. The init container checks each digest again and
+writes private modules. The Gateway mounts them read-only. The
+[launcher](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts)
+checks the selected paths and active registry. It withholds the default
+File Transfer workspace until the revision has a bound node. The extension
+sends files through that node. Stop retires the plugin with the Gateway.
+Workspace retention still applies.
+
+`servingPlatformRevision` requires
 a matching active revision and a successful deployment record. Publishing
 the pointer can precede activation. The original claim still checks
 `deploy`. A pending detach also checks the caller before stopping the
@@ -250,6 +265,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 12:25: Trace inline module loading, Gateway staging and node enrollment. (authoring-run/530e18ae-a142-4db8-81e3-b41bd7d1db80 - 26d5b638d)
 
 - 2026-12-16 16:24: Trace retargeted replacements and cleanup during Agent deletion. (01a2585b-a432-7670-aa3f-b280ae628f9e - f5eaae4a4)
 

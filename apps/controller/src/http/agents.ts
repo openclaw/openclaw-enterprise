@@ -9,6 +9,7 @@ import {
   type OpenClawConfigurationDocument,
   type AgentRead,
   type AgentRevisionRead,
+  type PlatformSnapshot,
   type AgentRuntimeCredentialsBody,
   type AgentStopQuery,
   type FirstDeploymentIntent,
@@ -109,6 +110,20 @@ function clientAgentProvisioning(
     url: provisioning.url ?? agentProvisioningUrl(namespaceId, provisioning.workId),
     error: provisioning.error,
     progress: provisioning.progress,
+  };
+}
+
+function platformAudit(platform: readonly PlatformSnapshot[] = []) {
+  const gatewayExtensions = platform.flatMap(({ id, manifest }) =>
+    (manifest.gateway?.extensions ?? []).map((extension) => ({
+      registrationId: runtimeAuditReference(id),
+      id: runtimeAuditReference(extension.id),
+      sha256: extension.sha256,
+    })),
+  );
+  return {
+    platformDrivers: platform.map(({ id }) => runtimeAuditReference(id)),
+    ...(gatewayExtensions.length && { gatewayExtensions }),
   };
 }
 
@@ -619,10 +634,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           (admitted) =>
             mutationEvent(
               { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              {
-                platformDrivers:
-                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
-              },
+              platformAudit(admitted.revision.platform),
               admitted.authorization,
             ),
         );
@@ -709,10 +721,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           (admitted) =>
             mutationEvent(
               { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              {
-                platformDrivers:
-                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
-              },
+              platformAudit(admitted.revision.platform),
               admitted.authorization,
             ),
         );

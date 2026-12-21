@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: kevinlin-openai
 ---
 
@@ -75,6 +75,10 @@ drivers:
 2. Admission freezes the extension ID and digest in the Agent revision.
    Before stopping a predecessor, check deployment authority, plugin and
    mount conflicts, explicit denies, disabled entries, and module integrity.
+   Reserve bundled plugin IDs, including plugins without an explicit entry.
+   Require [managed mode](../../docs/reference/agents/gateway-managed-mode.md)
+   to prevent native edits to the binding. The registry probe needs the
+   generated `gateway.auth.password` environment reference.
    Include the source bytes in the [Gateway size check](../../docs/reference/drivers/compute-admission.md#gateway-configmap-size).
 3. Compute stores the verified source alongside `openclaw.json` in the
    existing immutable Gateway ConfigMap for this revision. The Gateway's
@@ -351,9 +355,12 @@ duplicate suppression.
 
 ## Delivery and verification
 
-The [implementation plan](../plans/20261217-gateway-extensions.md) covers
-inline loading and verification of the reference extension. Qualify
-Kerberos separately with the intended broker, KDC, and client.
+See the [operator reference](../../docs/reference/drivers/platform.md#install-a-gateway-extension),
+[Gateway staging code](../../apps/controller/src/drivers/compute/kubernetes/gateway-extensions.ts)
+and [verification record](../plans/20261217-gateway-extensions.md#verification).
+Managed OpenShell passed delivery, reconnect and detach checks. Native
+Kubernetes and live failure cases remain open. Qualify Kerberos separately
+with the intended broker, KDC, and client.
 
 ## Rationale and alternatives
 
@@ -367,6 +374,8 @@ different delivery design.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 12:32 PST — Record the implementation and the admission checks for registry access, plugin IDs and workspace binding. (26d5b638d)
 
 - 2026-12-21 11:56 PST — Reuse the Gateway snapshot, bind delivery to the current revision, and generate test data in the extension. (644491437)
 
