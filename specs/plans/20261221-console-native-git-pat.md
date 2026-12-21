@@ -31,12 +31,14 @@ define the result and the required evidence.
 
 ## Implementation
 
-1. Persist and authorize the Namespace approval. Connect approval reads, writes
-   and withdrawal to the repository policy owner. Check version conflicts and
-   Source deletion against the persisted approval.
+1. Extend existing repository policy for PAT-backed approval and withdrawal.
+   Reuse Installation repository administration and verify repository identity
+   before applying an existing Installation limit. Use the current version
+   checks and check Source deletion against approvals.
 2. Resolve repository options and draft selections through the same policy.
-   Feed the approved selection into the current deployment and Worker paths.
-   Recheck live authority at the Provider write fence and preserve copy retirement.
+   Preserve the Source and Agent authorization checks on save for both the
+   caller and Agent principal. Reuse deployment admission, the Worker Provider
+   write fence, and copy retirement.
 3. Connect enrollment, approval and Agent selection using the existing Console
    credential and repository controls. Preserve existing App and registry modes.
    Add Storybook scenarios for no approvals, stale policy, missing authority,
@@ -59,6 +61,12 @@ define the result and the required evidence.
 Register real-runtime coverage in the repository QA matrix. Use existing
 authorized credentials and test-owned resources for all Git verification.
 
+## Open decisions
+
+- The GitHub Backend must establish repository identity for Installation limits
+  without requiring a GitHub App. Confirm the supported identity lookup and
+  credential custody interface during design review.
+
 ## Delivery record
 
 RFC and plan drafted. Product implementation and qualification are pending.
@@ -67,4 +75,5 @@ RFC and plan drafted. Product implementation and qualification are pending.
 
 ## Changelog
 
+- 2026-12-21. Clarified PAT scope and reuse of existing authorization controls.
 - 2026-12-21. Drafted against `fedce5300c`.

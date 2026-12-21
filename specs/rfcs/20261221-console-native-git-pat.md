@@ -14,11 +14,11 @@ author: russellb
 
 ## Summary
 
-Let an Installation administrator enroll a fine-grained GitHub personal access
-token (PAT) and approve repositories for its Namespace in the Console. An Agent
-editor can then select the approved repositories, save Read or Write for each
-one, and deploy. OpenClaw Control Plane (OCC) stores the approval in its
-repository policy and uses the existing OpenShell native Git delivery path.
+Let Agents use native Git with a fine-grained GitHub personal access token
+(PAT) configured through the Console. This flow uses a Namespace Credential
+Source and requires no GitHub App Client or account assignment. OpenClaw
+Control Plane (OCC) uses its existing repository policy, IAM checks, and
+OpenShell native Git delivery.
 
 ## Motivation
 
@@ -39,17 +39,23 @@ preset for the Agent’s Namespace. Show it when the Installation has the
 Console-managed GitHub Backend, OCC TokenService, and a supported OpenShell
 Sandbox and Credential Proxy. The form submits the existing static Source
 request with `provider_preset: github`, the repository ceiling, and the
-write-only PAT. The administrator verifies the actual GitHub repository
-selection and permissions during enrollment and replacement. GitHub enforces
-those permissions. OCC applies its own policy to the routes it authorizes.
+write-only PAT. The caller needs the existing Credential Source `create`
+permission in the Namespace. The token owner verifies the actual GitHub
+repository selection and permissions during enrollment and replacement.
+GitHub enforces those permissions.
 
-After enrollment, an Installation administrator with Source `operate` opens
-**Manage repository access** from the Source. The Console lists the repositories
-in the Source ceiling. The administrator approves a subset for its Namespace
-and sets the maximum Read or Write for each repository. The Source stays in its
-original Namespace. A Source can exist before any approval, and adding a
-repository to its ceiling creates no Namespace approval. The Console can return
-to the approval step for an existing Source after an interrupted setup.
+After enrollment, a caller with Installation `administer` and read access to
+the Source opens **Manage repository access**. Use the existing GitHub
+repository administration gate to grant Read or Write for a subset of the
+Source's repository ceiling in its Namespace. A Source can exist before any
+approval. Enrollment and ceiling changes grant no Namespace access. The Console
+can return to the policy for an existing Source after an interrupted setup.
+
+Apply existing Installation repository restrictions to the same repository
+regardless of Git credential. The Console-managed Installation limits use
+GitHub repository IDs, so the GitHub Backend must establish the repository's
+identity before applying those limits. Refuse approval if the identity needed
+for that decision is unavailable.
 
 OCC saves the approval in PostgreSQL and audits the administrator, Source,
 Namespace, repository and approved access. An approval change uses the version
@@ -58,13 +64,13 @@ and the Console reloads the saved approval.
 
 ### Select repositories and deploy
 
-The Agent’s **Repositories** page lets an editor choose a PAT Source with
-approved repositories and explicit Read or Write access for each selection.
-The Console filters choices through exact Source read authority. The API
-checks exact Source `operate` and the Agent permission on save. Deployment also
-checks the Agent service principal’s source grant. Each revision uses one Git
-credential. Reject combinations of PAT Sources and combinations of a PAT with
-a GitHub App. Source selection uses the saved Agent draft and existing
+On a saved Agent, the **Repositories** page lists PAT Sources the editor can
+read, with repositories approved for that Namespace. The editor selects one
+PAT Source and explicit Read or Write per repository. Saving requires the
+existing Agent `update` permission and exact Source `operate` for both the
+editor and Agent service principal. Deploying uses the existing Agent,
+SandboxPolicy, and Source checks. Each revision uses one Git credential.
+Reject mixed PAT Sources and mixed PAT and App selections. Use the existing
 repository assignment concurrency protection.
 
 OCC rechecks the current Namespace approval and Source ceiling before
@@ -145,10 +151,14 @@ GraphQL, SSH, and hosted rollout are outside this proposal.
 
 ### IAM
 
-Reuse the Installation administrator gate for repository administration and
-the existing exact Source and Agent permissions. Source enrollment alone
-grants no Agent access. Clearing access and stopping an Agent continue to use
-Agent permissions.
+Reuse the selected IAM Driver and existing resource actions. Source enrollment,
+discovery, and replacement use `credential_source:create`, exact `read`, and
+exact `update`, respectively. Repository administration uses Installation
+`administer`. Draft saves use Agent `update` and exact Source `operate` for the
+caller and Agent principal. Deployment uses Agent `deploy` and `manage_policy`,
+SandboxPolicy `read` and `update`, the existing Configuration checks, and exact
+Source `operate` for the caller and Agent principal. Clearing access and stopping
+an Agent continue to use their existing Agent permissions.
 
 ### Database entities
 
@@ -183,10 +193,11 @@ configuration from the hosted workflow.
 - **AC-2.** Verify that the same Agent cannot push to a Read repository, read an
   unapproved private repository, or use the binding for REST. Verify that a
   separately approved Write grant can push to a disposable branch.
-- **AC-3.** Verify that Source enrollment or widening its ceiling does not
-  enable unapproved access. A caller without the respective authority cannot
-  read the Source in the picker, approve the repository, save it or deploy it.
-  A stale concurrent approval write fails without overwriting the current policy.
+- **AC-3.** With a PAT and no App Client, verify that an Installation Read cap
+  blocks Write and a deny blocks repository approval. Verify that enrollment or
+  a wider Source ceiling grants no access. Reuse the existing Source, Agent,
+  and SandboxPolicy denials for enrollment, discovery, save, and deploy. A stale
+  approval fails without overwriting the current policy.
 - **AC-4.** Remove an approval during an active revision. Verify new deployment
   and renewal are refused, the existing expiry bounds continued access, and
   Stop and Provider retirement allow Source deletion after approvals are removed.

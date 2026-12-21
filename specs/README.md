@@ -7,10 +7,9 @@ specs/
   .archive/  Preserved historical specifications
 ```
 
-See the [specification process](../docs/contributing/specifications.md) for
-naming, companion files and review. Browse [implementation plans](plans/) for
-delivery records. Plans can stand alone or link an RFC in `rfc` frontmatter.
-New RFCs use `yyyymmdd-title`. Numeric RFCs retain their names and links.
+The [specification process](../docs/contributing/specifications.md) defines file
+names and review. [Implementation plans](plans/) record delivery and link their
+RFC in `rfc` frontmatter when applicable.
 
 ## RFCs
 
@@ -29,7 +28,7 @@ records the removal of public Namespace Secrets and the remaining runtime checks
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| [RFC-20261221-console-native-git-pat: Configure native Git with a GitHub PAT in the Console](rfcs/20261221-console-native-git-pat.md) | ❌ | Console enrollment and hosted repository approval proposed. | [@russellb](https://github.com/russellb) |
+| [RFC-20261221-console-native-git-pat: Configure native Git with a GitHub PAT in the Console](rfcs/20261221-console-native-git-pat.md) | ❌ | Proposes Console setup for Agents using a PAT. | [@russellb](https://github.com/russellb) |
 | [RFC-20261219-resolved-agent-configuration: Resolved Agent configuration](rfcs/20261219-resolved-agent-configuration.md) | ❌ | Review policies before deployment. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ✅ | [Google service account credentials](../docs/reference/credential-sources.md#register-a-source) for models, direct APIs and Plugins in [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913). [Verification limits](plans/20261218-gcp-workload-identity.md#verification). | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261217-codex-native-sandbox-iron: Codex Native Sandbox and Iron Credential Proxy](rfcs/20261217-codex-native-sandbox-iron.md) | ❌ | [Implementation and joint qualification](plans/20261217-codex-native-sandbox-iron.md) proposed. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
