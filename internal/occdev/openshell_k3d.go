@@ -1595,6 +1595,13 @@ func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developm
 			return err
 		}
 	}
+	probePort := "http"
+	if state.BrowserPort != 0 {
+		// A TCP probe closes before the TLS handshake, so it never dials OCC.
+		// Probing HTTP can leave a connection tracking entry for a removed API
+		// Pod that misroutes a later request when the source port is reused.
+		probePort = "https"
+	}
 	proxy := map[string]any{
 		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": kubernetesMetadata("occ-development-api-proxy", namespace, labels),
 		"spec": map[string]any{
@@ -1606,7 +1613,7 @@ func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developm
 					"name": "proxy", "image": controllerImage, "imagePullPolicy": "Never",
 					"command":         []string{"node", "-e", "const net=require('node:net');net.createServer(c=>{const u=net.connect(8080,'openclaw-enterprise-api');c.pipe(u);u.pipe(c);const close=()=>{c.destroy();u.destroy()};c.on('error',close);u.on('error',close)}).listen(8080,'0.0.0.0')"},
 					"ports":           []any{map[string]any{"name": "http", "containerPort": 8080}},
-					"readinessProbe":  map[string]any{"tcpSocket": map[string]any{"port": "http"}, "periodSeconds": 2},
+					"readinessProbe":  map[string]any{"tcpSocket": map[string]any{"port": probePort}, "periodSeconds": 2},
 					"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}}},
 					"resources":       map[string]any{"requests": map[string]string{"cpu": "25m", "memory": "32Mi"}, "limits": map[string]string{"cpu": "250m", "memory": "128Mi"}},
 				}},

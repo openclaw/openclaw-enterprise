@@ -1195,6 +1195,13 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 			if browserTLS["metadata"].(map[string]any)["name"] != "occ-development-browser-tls" {
 				t.Fatal("HTTPS Console must retain its TLS Secret")
 			}
+			// A TCP probe must stop before the proxy opens a connection to an API Pod
+			// that may be shutting down during a Helm upgrade.
+			proxy := readJSONFile(t, filepath.Join(state.directory, "api-proxy.json"))
+			container := field(t, proxy, "spec", "template", "spec", "containers", 0)
+			if port := field(t, container, "readinessProbe", "tcpSocket", "port"); port != "https" {
+				t.Fatalf("bare TCP probes must reach the TLS listener, got %v", port)
+			}
 			if helmErr != nil {
 				t.Log("helm is not installed; skipping chart rendering of the generated values")
 				return
