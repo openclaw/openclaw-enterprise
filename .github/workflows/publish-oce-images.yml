@@ -18,6 +18,9 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      patch_proof:
+        description: Verified version PR from the protected Release OCE run
+        type: string
       phase:
         description: Trusted caller's publication phase
         type: string
@@ -39,6 +42,7 @@ on:
 permissions: {}
 
 env:
+  RELEASE_PATCH_PROOF: ${{ inputs.patch_proof }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   IMAGE_TAG: ${{ inputs.image_tag }}
   NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
@@ -159,6 +163,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
       packages: write
     environment: container-publish
     runs-on: ubuntu-24.04
@@ -173,13 +178,16 @@ jobs:
     steps:
       - name: Match the protected dispatch before checking out release code
         env:
-          DISPATCH_SOURCE: ${{ github.event.inputs.source_sha }}
+          EXPECTED_SOURCE: ${{ fromJSON(inputs.patch_proof || '{}').source || github.event.inputs.source_sha }}
           DISPATCH_TAG: ${{ github.event.inputs.image_tag }}
           DISPATCH_PUBLISH: ${{ github.event.inputs.publish }}
         run: |
-          test "$SOURCE_SHA" = "$DISPATCH_SOURCE"
+          test "$SOURCE_SHA" = "$EXPECTED_SOURCE"
           test "$IMAGE_TAG" = "$DISPATCH_TAG"
           recovery_run_id="$(jq -r '.inputs.recovery_run_id // ""' "$GITHUB_EVENT_PATH")"
+          if jq -e '.retry' <<< "${RELEASE_PATCH_PROOF:-null}" >/dev/null; then
+            recovery_run_id=""
+          fi
           test "$PRODUCER_RUN_ID" = "${recovery_run_id:-$GITHUB_RUN_ID}"
           test "$PRODUCER_ATTEMPT" = 1
           test "$DISPATCH_PUBLISH" = true
@@ -263,6 +271,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
       packages: write
     env:
       PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}

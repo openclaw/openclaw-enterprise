@@ -18,13 +18,18 @@ on:
         description: Publish only native-tested images and skip Full Integration (requires publish)
         type: boolean
         default: false
+      bump_patch:
+        description: Prepare a patch PR and publish the pinned version branch after merge
+        type: boolean
+        default: false
       recovery_run_id:
-        description: Original interrupted Release OCE publish run, to reuse its qualified bytes
+        description: Original interrupted release run, including a merged patch awaiting qualification
         type: string
 
 permissions: {}
 
 env:
+  BUMP_PATCH: ${{ inputs.bump_patch }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   IMAGE_TAG: ${{ inputs.image_tag }}
   RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
@@ -39,7 +44,9 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
+      proof: ${{ steps.admit.outputs.proof }}
       version: ${{ steps.destination.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -51,24 +58,26 @@ jobs:
         with:
           node-version: "24.22.1"
       - name: Validate the protected main dispatch and source commit
+        id: admit
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/release-oce.ts admit
       - name: Check the destination and show the release for approval
-        if: ${{ !inputs.images_only }}
+        if: ${{ !inputs.images_only && !inputs.bump_patch }}
         id: destination
         env:
+          RELEASE_PATCH_PROOF: ${{ steps.admit.outputs.proof }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/cli-release.ts preflight
       - name: Show version, source and image alias for approval
-        if: ${{ !inputs.images_only }}
+        if: ${{ !inputs.images_only && !inputs.bump_patch }}
         env:
           VERSION: ${{ steps.destination.outputs.version }}
         run: |
           printf 'Version %s, commit %s, alias %s, publish=%s.\n' \
             "$VERSION" "$SOURCE_SHA" "${IMAGE_TAG:-latest}" "$PUBLISH" >> "$GITHUB_STEP_SUMMARY"
       - name: Show image-only publication for approval
-        if: inputs.images_only
+        if: inputs.images_only && !inputs.bump_patch
         run: |
           printf 'Images only. Full Integration is skipped. Source %s, alias %s.\n' \
             "$SOURCE_SHA" "${IMAGE_TAG:-latest}" >> "$GITHUB_STEP_SUMMARY"
@@ -105,10 +114,102 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/full-integration-preflight.ts
 
+  branch:
+    name: Create version branch
+    if: inputs.bump_patch
+    needs: approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      source: ${{ steps.branch.outputs.source }}
+      deadline: ${{ steps.branch.outputs.deadline }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.22.1"
+      - name: Commit only the approved version changes
+        id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release-patch.ts create
+
+  source:
+    name: Select approved release source
+    needs: [validate, approval, branch]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && needs.approval.result == 'success' &&
+      ((!inputs.bump_patch && needs.branch.result == 'skipped') || (inputs.bump_patch && needs.branch.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 255
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      sha: ${{ steps.wait.outputs.source || inputs.source_sha }}
+      proof: ${{ steps.wait.outputs.proof || needs.validate.outputs.proof }}
+      version: ${{ steps.destination.outputs.version || needs.validate.outputs.version }}
+      recovery: ${{ !fromJSON(needs.validate.outputs.proof || '{}').retry && inputs.recovery_run_id || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.bump_patch
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: inputs.bump_patch
+        with:
+          node-version: "24.22.1"
+      - name: Wait for the reviewed version PR and verify its squash
+        if: inputs.bump_patch
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH_SOURCE: ${{ needs.branch.outputs.source }}
+          PATCH_DEADLINE: ${{ needs.branch.outputs.deadline }}
+        run: node scripts/ci/release-patch.ts wait
+      - name: Confirm the selected source
+        env:
+          SELECTED: ${{ steps.wait.outputs.source || inputs.source_sha }}
+        run: |
+          test -n "$SELECTED"
+          if [[ "$BUMP_PATCH" == true ]]; then test "$SELECTED" != "$SOURCE_SHA"; fi
+          printf 'Release source `%s`.\n' "$SELECTED" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve the pinned release source for recovery
+        if: inputs.bump_patch || needs.validate.outputs.proof
+        env:
+          PROOF: ${{ steps.wait.outputs.proof || needs.validate.outputs.proof }}
+        run: |
+          test -n "$PROOF"
+          printf '%s\n' "$PROOF" > "$RUNNER_TEMP/patch.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.bump_patch || needs.validate.outputs.proof
+        with:
+          name: release-patch-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/patch.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Check destinations for the approved patch version
+        if: ${{ inputs.bump_patch && !inputs.images_only }}
+        id: destination
+        env:
+          SOURCE_SHA: ${{ steps.wait.outputs.source }}
+          RELEASE_PATCH_PROOF: ${{ steps.wait.outputs.proof }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/cli-release.ts preflight
+
   integration:
     name: Full Integration
-    if: ${{ !inputs.images_only && inputs.recovery_run_id == '' }}
-    needs: approval
+    if: ${{ !cancelled() && needs.source.result == 'success' && !inputs.images_only && needs.source.outputs.recovery == '' }}
+    needs: source
     permissions:
       contents: read
       actions: read
@@ -116,38 +217,41 @@ jobs:
     uses: ./.github/workflows/qa-matrix-full.yml
     with:
       lane: all
-      source_sha: ${{ inputs.source_sha }}
+      source_sha: ${{ needs.source.outputs.sha }}
+      patch_proof: ${{ needs.source.outputs.proof }}
     secrets: inherit
 
   prepare:
     name: Prepare images
-    if: inputs.recovery_run_id == ''
-    needs: [validate, approval]
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.source.outputs.recovery == '' }}
+    needs: source
     permissions:
       contents: read
     uses: ./.github/workflows/container-check.yml
     with:
-      source_sha: ${{ inputs.source_sha }}
+      source_sha: ${{ needs.source.outputs.sha }}
+      patch_proof: ${{ needs.source.outputs.proof }}
       assemble_images: true
       prepare_chart: ${{ !inputs.images_only }}
 
   cli:
     name: Prepare CLI
-    if: ${{ !inputs.images_only && inputs.recovery_run_id == '' }}
-    needs: [approval, prepare]
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.prepare.result == 'success' && !inputs.images_only && needs.source.outputs.recovery == '' }}
+    needs: [source, prepare]
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/cli-release-prepare.yml
     with:
-      source_sha: ${{ inputs.source_sha }}
+      source_sha: ${{ needs.source.outputs.sha }}
+      patch_proof: ${{ needs.source.outputs.proof }}
       controller_image: ${{ needs.prepare.outputs.controller_image }}
       runtime_image: ${{ needs.prepare.outputs.runtime_image }}
 
   qualify:
     name: Record qualified release
-    if: ${{ !cancelled() && !inputs.images_only && inputs.recovery_run_id == '' && needs.approval.result == 'success' }}
-    needs: [validate, approval, integration, prepare, cli]
+    if: ${{ !cancelled() && !inputs.images_only && needs.source.outputs.recovery == '' && needs.source.result == 'success' }}
+    needs: [source, integration, prepare, cli]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -164,11 +268,12 @@ jobs:
       - name: Require completed tests, prepared bytes and the positive full-suite result
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           IMAGE_RESULT: ${{ needs.prepare.result }}
           CLI_RESULT: ${{ needs.cli.result }}
           FULL_SUITE: ${{ needs.integration.outputs.full_suite }}
-          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION: ${{ needs.source.outputs.version }}
           IMAGE_VERSION: ${{ needs.prepare.outputs.version }}
           CLI_VERSION: ${{ needs.cli.outputs.version }}
           IMAGE_CONTROLLER: ${{ needs.prepare.outputs.controller_digest }}
@@ -189,23 +294,25 @@ jobs:
 
   rehearse:
     name: Verify registry destinations
-    if: ${{ !inputs.publish }}
-    needs: [validate, qualify]
+    if: ${{ !cancelled() && !inputs.publish && needs.qualify.result == 'success' }}
+    needs: [source, qualify]
     permissions:
       actions: read
       contents: read
       packages: read
+      pull-requests: read
     uses: ./.github/workflows/release-registry.yml
     with:
       phase: preflight
-      source_sha: ${{ inputs.source_sha }}
+      source_sha: ${{ needs.source.outputs.sha }}
+      patch_proof: ${{ needs.source.outputs.proof }}
       image_tag: ${{ inputs.image_tag }}
       producer_run_id: ${{ github.run_id }}
       producer_attempt: "1"
 
   rehearsal-cli:
     name: Verify CLI destination bytes
-    if: ${{ !inputs.publish }}
+    if: ${{ !cancelled() && !inputs.publish && needs.qualify.result == 'success' }}
     needs: [validate, qualify, cli]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -233,10 +340,10 @@ jobs:
   publish:
     name: Publish
     if: >-
-      !cancelled() && inputs.publish && !inputs.images_only && needs.validate.result == 'success' && needs.approval.result == 'success' &&
-      ((inputs.recovery_run_id == '' && needs.qualify.result == 'success') ||
-      (inputs.recovery_run_id != '' && needs.qualify.result == 'skipped'))
-    needs: [validate, approval, qualify]
+      !cancelled() && inputs.publish && !inputs.images_only && needs.source.result == 'success' &&
+      ((needs.source.outputs.recovery == '' && needs.qualify.result == 'success') ||
+      (needs.source.outputs.recovery != '' && needs.qualify.result == 'skipped'))
+    needs: [source, qualify]
     concurrency:
       group: enterprise-container-publish
       cancel-in-progress: false
@@ -244,20 +351,22 @@ jobs:
       contents: write
       actions: read
       packages: write
+      pull-requests: read
     uses: ./.github/workflows/release-oce-publish.yml
     with:
-      source_sha: ${{ inputs.source_sha }}
-      version: ${{ needs.validate.outputs.version }}
+      source_sha: ${{ needs.source.outputs.sha }}
+      patch_proof: ${{ needs.source.outputs.proof }}
+      version: ${{ needs.source.outputs.version }}
       image_tag: ${{ inputs.image_tag }}
-      producer_run_id: ${{ inputs.recovery_run_id || github.run_id }}
+      producer_run_id: ${{ needs.source.outputs.recovery || github.run_id }}
 
   publish-images:
     name: Publish images only (Full Integration skipped)
     if: >-
-      !cancelled() && inputs.images_only && inputs.publish && needs.approval.result == 'success' &&
-      ((inputs.recovery_run_id == '' && needs.prepare.result == 'success') ||
-      (inputs.recovery_run_id != '' && needs.prepare.result == 'skipped'))
-    needs: [approval, prepare]
+      !cancelled() && inputs.images_only && inputs.publish && needs.source.result == 'success' &&
+      ((needs.source.outputs.recovery == '' && needs.prepare.result == 'success') ||
+      (needs.source.outputs.recovery != '' && needs.prepare.result == 'skipped'))
+    needs: [source, prepare]
     concurrency:
       group: enterprise-container-publish
       cancel-in-progress: false
@@ -265,11 +374,13 @@ jobs:
       contents: read
       actions: read
       packages: write
+      pull-requests: read
     uses: ./.github/workflows/publish-oce-images.yml
     with:
       phase: images-only
-      source_sha: ${{ inputs.source_sha }}
+      source_sha: ${{ needs.source.outputs.sha }}
+      patch_proof: ${{ needs.source.outputs.proof }}
       image_tag: ${{ inputs.image_tag }}
-      producer_run_id: ${{ inputs.recovery_run_id || github.run_id }}
+      producer_run_id: ${{ needs.source.outputs.recovery || github.run_id }}
       controller_digest: ${{ needs.prepare.outputs.controller_digest }}
       runtime_digest: ${{ needs.prepare.outputs.runtime_digest }}

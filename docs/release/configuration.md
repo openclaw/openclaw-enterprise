@@ -13,6 +13,11 @@ and CLI workflows instead require a successful entire `main` push CI conclusion
 and successful `CI Required` job for the exact source. First Agent Smoke must
 succeed when selected.
 
+For [automatic patch bumps](README.md#bump-the-patch-version), allow the
+workflow token to create the release branch with `contents: write` and read
+the version PR with `pull-requests: read`. A maintainer opens the PR and
+follows the normal merge rules. Keep direct writes to `main` disabled.
+
 Create a separate `container-publish` environment with no required reviewers or
 wait timer, administrator bypass disabled, and exactly one deployment rule:
 branch `main`. The validator checks the name, bypass, and branch policy.

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-17 12:15"
-last_updated_session: "authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3"
+updated: "2026-12-21 13:00"
+last_updated_session: "authoring-run/c2f9eac8-e348-4533-a9ad-719390cc8ab7"
 ---
 
 # OpenClaw Enterprise release flow
@@ -12,22 +12,29 @@ A maintainer dispatches **Release OCE** on protected `main`. The default
 rehearsal qualifies the images, Helm chart, and CLI from one commit. A full
 publication verifies all four outputs before moving the selected image alias.
 Image-only publication runs the native image checks and skips Full Integration.
+With `bump_patch=true`, the same run waits for a version PR and publishes
+from its release branch commit. Unrelated merges stay out of the release.
 
 ## Entry Points
 
 - `.github/workflows/release-oce.yml:jobs.validate` requires only the 40-character source SHA.
-  The image alias, publication choices, and recovery run ID are optional.
-- `scripts/ci/full-integration-preflight.ts:validateManualApproval` verifies
+  The image alias, publication choices, `bump_patch` and recovery run ID are optional.
+- `scripts/ci/full-integration-preflight.ts:validateTeamApproval` verifies
   the protected environment, reviewer team, and dispatcher's approval.
 
 ## Flow
 
 ```mermaid
 graph TD
-  Gate["Verify dispatch and source ancestry"] --> Approval["Approve release run"]
-  Approval -->|new release| Tests["Full Integration, lane all"]
+  Gate["Verify dispatch and source"] --> Approval["Approve release run"]
+  Approval -->|patch bump| Branch["Commit the version change"]
+  Branch --> Merge["Wait for the PR to merge"]
+  Merge --> Verify["Verify the PR head and squash"]
+  Verify --> Source["Select the release commit"]
+  Approval -->|existing source or retry| Source
+  Source -->|full| Tests["Full Integration, lane all"]
   Tests --> Suites["QA Matrix and End2End"]
-  Approval -->|new release| Build["Native images, chart and CLI"]
+  Source -->|full| Build["Native images, chart and CLI"]
   Suites --> Check["Verify qualification and prepared bytes"]
   Build --> Check
   Approval -->|full release recovery| Lock
@@ -38,7 +45,7 @@ graph TD
   Image --> Chart["Verify and publish chart"]
   Chart --> CLI["Verify and publish GitHub Release"]
   CLI --> Alias["Update selected image aliases"]
-  Approval -->|images only| Native["Build and test both native images"]
+  Source -->|images only| Native["Build and test both native images"]
   Native --> ImageLock["Acquire shared publication lock"]
   Approval -->|image-only recovery| ImageLock
   ImageLock --> Sha["Verify both immutable source tags"]
@@ -49,14 +56,37 @@ graph TD
 
 ### 1. Bind approval to the reviewed release
 
-`.github/workflows/release-oce.yml:jobs.validate` verifies that the
-selected source commit is the protected workflow commit or one of its
-ancestors. Full releases validate the package and chart versions at that source.
-The summary identifies the source, alias, and publication mode before approval.
-`scripts/ci/full-integration-preflight.ts:validateManualApproval`
+`.github/workflows/release-oce.yml:jobs.validate` normally requires the
+selected source commit to be the protected workflow commit or one of its
+ancestors. A new patch bump requires the workflow commit itself as the base,
+`publish=true` and no recovery run ID. The summary identifies the source,
+version change, alias and publication mode before approval.
+`scripts/ci/full-integration-preflight.ts:validateTeamApproval`
 checks the dispatcher against the approval history of the release run.
 
-### 2. Qualify one set of artifacts
+### 2. Pin the release source
+
+For a patch bump, `scripts/ci/release-patch-git.ts:createPatch` creates one
+commit on the approved base. It changes only the root package version and the
+chart's `version` and `appVersion`. A maintainer opens the version PR. The
+workflow waits up to four hours for the PR to merge into `main`.
+`scripts/ci/release-patch.ts:waitForMerge` polls for the matching PR head
+and target. The wait uses a runner and leaves the publication lock available.
+
+`scripts/ci/release-source.ts:verifyReleaseSource` checks the PR head against
+the approved base plus the patch. `scripts/ci/release-patch-git.ts:verifySquash`
+applies the same version change to the squash commit's parent and compares
+the resulting tree with the squash.
+This permits unrelated changes on `main` while rejecting a competing version
+change or extra edits in the PR.
+
+The [patch record](../release/receipts.md#patch-record) ties the base,
+PR head and squash to the release. The workflow tests and publishes the
+pinned PR head. If GitHub deletes the branch,
+`scripts/ci/release-source.ts:verifyReleaseSource` can fetch that commit
+from the PR ref. The protected workflow commit supplies the release tooling.
+
+### 3. Qualify one set of artifacts
 
 The trusted workflow reads the [Full Integration selection](../testing/ci/full-integration.md#scenarios)
 at the approved source SHA. Each test job uses that source's helpers.
@@ -77,7 +107,7 @@ The qualification job saves `release.json` in
 `qualified-release-<run-id>-1`. A rehearsal checks registry and CLI
 destinations with read permissions, then ends.
 
-### 3. Verify each public write
+### 4. Verify each public write
 
 `.github/workflows/release-oce-publish.yml:jobs.immutable` calls
 **Publish OCE images** to write and verify the immutable source and version
@@ -101,14 +131,20 @@ the previous alias digests, verifies both source tags, then moves both aliases.
 The `container-publication-<run-id>-1` receipt identifies the two published images. The full release
 version tags, chart, CLI binaries, and GitHub Release belong to the qualified path.
 
-### 4. Recover from an interrupted publication
+### 5. Retry or recover a release
+
+For a [patch retry](../release/README.md#retry-a-patch-release), the new
+dispatch supplies the release branch SHA and the original run ID. It verifies
+the recorded PR and merge again. A failed qualification before publication
+requires fresh checks and produces new artifacts. Once publication starts,
+recovery must reuse the original bytes.
 
 `scripts/ci/release-oce.ts:verifyProducer` checks the producer for a fresh recovery dispatch with the
 original publish run ID. The recovery workflow runs at the protected `main`
 commit selected for recovery. It checks the original producer's workflow SHA,
-source SHA, approval, full-suite result, and artifact evidence. The reviewed
-source must remain in `main` history.
-Recovery uses the original bytes. It verifies completed steps and stops at a
+source SHA, approval, full-suite result and artifact evidence. An ordinary
+source must remain in `main` history. A verified patch can use the PR head
+outside that history. Recovery verifies completed steps and stops at a
 conflicting immutable object or an alias that another release has moved. Each
 registry or GitHub write can succeed before the next one fails.
 
@@ -121,7 +157,10 @@ qualification record.
 
 ## Debugging and Verification
 
-- For an admission failure, check whether the selected source belongs to the
+- For a patch failure, compare the run's base, PR head and squash with
+  `patch.json`. Check that the PR merged before the deadline and that
+  `refs/pull/<number>/head` still resolves to the pinned release SHA.
+- For an ordinary admission failure, check whether the selected source belongs to the
   protected workflow commit's history. For a qualification failure, inspect
   that run's environment review and full-suite aggregate for the source SHA.
 - For a partial full release, inspect the protected jobs and compare registry
@@ -144,6 +183,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 13:00: Trace the version PR and release from its pinned branch commit. (authoring-run/c2f9eac8-e348-4533-a9ad-719390cc8ab7 - cc22fe8c84a8d3f2f90391b7528129cacab00cf7)
 
 - 2026-12-17 12:15: Trace the release aggregate across QA Matrix and End2End. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 

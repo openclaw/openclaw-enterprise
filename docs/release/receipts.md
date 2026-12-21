@@ -8,6 +8,7 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 
 | Artifact                             | Contents                                        | Days | Mode                          |
 | ------------------------------------ | ----------------------------------------------- | ---: | ----------------------------- |
+| `release-patch-<run>-1`              | `patch.json` with the verified version PR       |   30 | Patch releases and retries    |
 | `built-runtime-<arch>-<run>-1`       | OCI layout and `build.json` before native smoke |    1 | Both                          |
 | `platform-<image>-<arch>-<run>-1`    | Native-tested OCI layout and `platform.json`    |    1 | Both                          |
 | `container-<image>-<run>-1`          | `image.tar` and `metadata.json`                 |    7 | Both                          |
@@ -20,7 +21,21 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 | `release-registry-immutable-<run>-1` | `publication.json` and `chart-publication.json` |   30 | Full publication              |
 | `container-publication-<run>-1`      | Final `publication.json`                        |   30 | Both publications             |
 
-`<image>` is `controller` or `runtime`; `<arch>` is `amd64` or `arm64`. Full Integration also retains [test results](../testing/ci/full-integration.md). They are separate from publication receipts. A rehearsal creates preparation and qualification artifacts but no public outputs. A recovery uses the original producer's artifacts; new publication receipts belong to the recovery run, while their image entries retain the original producer identity. Receipt artifact names use the publishing run's attempt.
+`<image>` is `controller` or `runtime`; `<arch>` is `amd64` or `arm64`. Full Integration also retains [test results](../testing/ci/full-integration.md). They are separate from publication receipts. A rehearsal creates preparation and qualification artifacts but no public outputs. Recovery after partial publication uses the original producer's artifacts; new publication receipts belong to the recovery run, while their image entries retain the original producer identity. Receipt artifact names use the publishing run's attempt.
+
+## Patch record
+
+For an [automatic patch bump](README.md#bump-the-patch-version), compare the
+three commit SHAs in `patch.json`.
+
+| Field    | Meaning                                                                                                                                                              |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base`   | Protected commit selected at dispatch.                                                                                                                               |
+| `source` | Release branch commit with only the version change. Match this SHA to the image tags, release artifacts and any Git release tag. Use it as `source_sha` for a retry. |
+| `merge`  | Squash commit for the version PR on `main`. It can include unrelated changes that landed after dispatch.                                                             |
+
+The patch record proves which change merged. Check the publication receipts
+separately to confirm what shipped.
 
 ## JSON examples
 

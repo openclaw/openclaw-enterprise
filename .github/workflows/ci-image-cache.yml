@@ -63,6 +63,10 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      patch_proof:
+        description: Verified version PR from Release OCE.
+        type: string
+        default: ""
       source_sha:
         type: string
         default: ""
@@ -123,6 +127,7 @@ jobs:
         if: inputs.source_sha != '' || github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main'
         uses: ./.github/actions/select-integration-source
         with:
+          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ inputs.source_sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

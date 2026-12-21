@@ -11,6 +11,7 @@ import {
   validateReceipt,
 } from "../../scripts/ci/container-promote.ts";
 import { repository, publishWorkflow } from "../../scripts/ci/container-release.ts";
+import { preparePatchCheckout, servePatchProof } from "../helpers/release-patch.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const sourceSha = "a".repeat(40);
@@ -140,10 +141,8 @@ test("Docker Hub promotion requires an exact pre-existing private repository", (
   }
 });
 
-test("promotion validation writes only the artifact ID for the selected publication attempt", async (t) => {
-  const directory = await temporaryDirectory(t, "container-promotion-");
+async function promotionCommand(directory: string, cwd?: string) {
   const preload = join(directory, "github.mjs");
-  const output = join(directory, "output");
   const promoteWorkflow = ".github/workflows/container-promote.yml";
   // Supply GitHub metadata only. The real command must match the attempt and own
   // all CLI streams and Actions output, including when the artifact is refused.
@@ -197,6 +196,13 @@ if (env.FIXTURE_ORIGINAL_SHA) {
   responses.set(prefix + "/actions/runs/456/attempts/1/jobs", { jobs: qualified(original) });
   responses.set(prefix + "/compare/" + env.SOURCE_SHA + "..." + original, {status: "ahead"});
 }
+if (env.FIXTURE_PATCH) {
+  const { observed, digest } = JSON.parse(env.FIXTURE_PATCH);
+  for (const [path, data] of Object.entries(observed)) responses.set(path, data);
+  responses.get(prefix + "/actions/runs/123/artifacts").artifacts.push({
+    ...artifact, id: 790, name: "release-patch-123-1", digest,
+  });
+}
 globalThis.fetch = async (url) => {
   const { origin, pathname } = new URL(url);
   return origin === "https://api.github.com" && responses.has(pathname)
@@ -206,7 +212,7 @@ globalThis.fetch = async (url) => {
 `,
   );
   const command = new URL("../../scripts/ci/container-promote.ts", import.meta.url);
-  const validate = (
+  return (
     artifactAttempt: string,
     outputPath: string,
     fixture: NodeJS.ProcessEnv = {},
@@ -214,6 +220,7 @@ globalThis.fetch = async (url) => {
   ) =>
     spawnSync(process.execPath, ["--import", preload, fileURLToPath(command), ...args], {
       encoding: "utf8",
+      cwd,
       env: {
         ...env,
         GITHUB_REPOSITORY: repository,
@@ -228,6 +235,29 @@ globalThis.fetch = async (url) => {
         ...fixture,
       },
     });
+}
+
+function releaseImages(runId: string, workflowSha: string, source = sourceSha) {
+  return ["controller", "runtime"].map((image) => ({
+    image,
+    sourceSha: source,
+    workflowSha,
+    runId,
+    attempt: "1",
+    digest,
+    nodeBaseImage: env.NODE_BASE_IMAGE,
+    platforms: ["linux/amd64", "linux/arm64"],
+    archiveSha256: "c".repeat(64),
+    destination: `ghcr.io/openclaw/enterprise-${image}`,
+    tag: `sha-${source}`,
+    aliasTag: "latest",
+  }));
+}
+
+test("promotion validation writes only the artifact ID for the selected publication attempt", async (t) => {
+  const directory = await temporaryDirectory(t, "container-promotion-");
+  const validate = await promotionCommand(directory);
+  const output = join(directory, "output");
   const admitted = validate("2", output);
   assert.deepEqual([admitted.status, admitted.stdout, admitted.stderr], [0, "", ""]);
   assert.equal(await readFile(output, "utf8"), "artifact_id=789\n");
@@ -268,20 +298,7 @@ globalThis.fetch = async (url) => {
   const receiptPath = join(directory, "publication.json");
   const originalSha = "e".repeat(40);
   const qualify = async (runId: string, workflowSha: string, suiteResult = "success") => {
-    const images = ["controller", "runtime"].map((image) => ({
-      image,
-      sourceSha,
-      workflowSha,
-      runId,
-      attempt: "1",
-      digest,
-      nodeBaseImage: env.NODE_BASE_IMAGE,
-      platforms: ["linux/amd64", "linux/arm64"],
-      archiveSha256: "c".repeat(64),
-      destination: `ghcr.io/openclaw/enterprise-${image}`,
-      tag: `sha-${sourceSha}`,
-    }));
-    await writeFile(receiptPath, JSON.stringify(images));
+    await writeFile(receiptPath, JSON.stringify(releaseImages(runId, workflowSha)));
     return validate(
       "1",
       recoveredOutput,
@@ -303,4 +320,64 @@ globalThis.fetch = async (url) => {
     (await qualify("456", recovered.FIXTURE_PUBLICATION_SHA)).stderr,
     /Prepared image workflowSha/,
   );
+});
+
+test("full release promotion verifies the squashed PR before accepting its original image source", async (t) => {
+  const {
+    root,
+    checkout,
+    base,
+    source,
+    merge,
+    observed,
+    pull,
+    git,
+    env: release,
+    proof,
+    api,
+  } = await preparePatchCheckout(t, false);
+  const head = git(checkout, "rev-parse", "main");
+  git(checkout, "checkout", "--quiet", "--detach", head);
+  const validate = await promotionCommand(root, checkout);
+  const receiptPath = join(root, "publication.json");
+  const output = join(root, "promotion-output");
+  const proofDigest = await servePatchProof(root, proof);
+  await writeFile(
+    release.GITHUB_EVENT_PATH,
+    JSON.stringify({ inputs: { source_sha: source, publication_run_id: "123" } }),
+  );
+  const promote = async (receiptSource: string, prHead = source) => {
+    await writeFile(receiptPath, JSON.stringify(releaseImages("123", base, receiptSource)));
+    return validate(
+      "1",
+      output,
+      {
+        ...release,
+        GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/container-promote.yml@refs/heads/main`,
+        GITHUB_RUN_ID: "456",
+        GITHUB_SHA: head,
+        GITHUB_WORKFLOW_SHA: head,
+        PATH: `${root}:${release.PATH}`,
+        SOURCE_SHA: source,
+        PUBLICATION_ATTEMPT: "1",
+        ARTIFACT_ID: "789",
+        FIXTURE_WORKFLOW: ".github/workflows/release-oce.yml",
+        FIXTURE_PUBLICATION_SHA: base,
+        FIXTURE_ALIAS_RESULT: "success",
+        FIXTURE_PATCH: JSON.stringify({
+          digest: proofDigest,
+          observed: {
+            ...observed,
+            [api + "/pulls/" + pull.number]: { ...pull, head: { ...pull.head, sha: prHead } },
+            [api + "/compare/" + source + "...main"]: { status: "diverged" },
+            [api + "/compare/" + merge + "..." + head]: { status: "ahead" },
+          },
+        }),
+      },
+      ["promote", receiptPath],
+    );
+  };
+  assert.match((await promote(source)).stderr, /Use separate Docker Hub repositories/);
+  assert.match((await promote(merge)).stderr, /Prepared image sourceSha/);
+  assert.match((await promote(source, head)).stderr, /release branch changed/);
 });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { verifyReleaseSource } from "../release-source.ts";
 import {
   integerPattern,
   shaPattern,
@@ -249,6 +250,10 @@ export async function githubPages(
 
 export async function verifyMainSource(env: NodeJS.ProcessEnv, workflow = publishWorkflow) {
   validateContext(env, await github(`repos/${repository}`), workflow);
+  if (env.RELEASE_PATCH_PROOF) {
+    verifyReleaseSource(env);
+    return;
+  }
   const comparison = await github(`repos/${repository}/compare/${env.SOURCE_SHA}...main`);
   const status = field(comparison, "status");
   assert.ok(status === "ahead" || status === "identical", "Source must remain in main history.");
@@ -309,7 +314,11 @@ export function selectPreparationSource(env: NodeJS.ProcessEnv, destination?: st
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   if (isReleaseOce(env) || isStandaloneImagePublisher(env)) {
     assert.equal(head, env.GITHUB_WORKFLOW_SHA);
-    execFileSync("git", ["merge-base", "--is-ancestor", source, head]);
+    if (isReleaseOce(env) && env.RELEASE_PATCH_PROOF) {
+      verifyReleaseSource(env);
+    } else {
+      execFileSync("git", ["merge-base", "--is-ancestor", source, head]);
+    }
   } else {
     assert.equal(head, source, "Expected the selected checkout.");
   }

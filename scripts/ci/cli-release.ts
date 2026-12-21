@@ -14,6 +14,9 @@ import {
   verifyEnvironment,
 } from "./container-release.ts";
 import { digestPattern } from "./container-release/metadata.ts";
+import { verifyMergedPatch } from "./release-patch.ts";
+import { readReleaseVersion } from "./release-patch-git.ts";
+import { verifyReleaseSource } from "./release-source.ts";
 
 const cliWorkflow = `${repository}/.github/workflows/cli-release.yml@refs/heads/main`;
 const releaseWorkflow = `${repository}/.github/workflows/release-oce.yml@refs/heads/main`;
@@ -106,14 +109,10 @@ async function releaseVersion(sha?: string) {
   // A recovery can use newer trusted main tooling to publish the original commit.
   const sourceFile = (path: string) =>
     sha ? command("git", ["show", `${sha}:${path}`]) : readFile(path, "utf8");
-  const manifest: unknown = JSON.parse(await sourceFile("package.json"));
-  assertRecord(manifest);
-  const version = manifest.version;
-  assert.ok(typeof version === "string");
-  assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u);
-  const chart = await sourceFile("deploy/helm/openclaw-enterprise/Chart.yaml");
-  assert.match(chart, new RegExp(`^version: ${version.replaceAll(".", "\\.")}$`, "mu"));
-  assert.match(chart, new RegExp(`^appVersion: "${version.replaceAll(".", "\\.")}"$`, "mu"));
+  const version = readReleaseVersion(
+    await sourceFile("package.json"),
+    await sourceFile("deploy/helm/openclaw-enterprise/Chart.yaml"),
+  );
   return `v${version}`;
 }
 
@@ -144,26 +143,32 @@ async function validate(env: NodeJS.ProcessEnv, publishing = false) {
     "Only the CLI and OCE release workflows on main can prepare or publish the CLI.",
   );
   assert.equal(env.GITHUB_SHA, env.GITHUB_WORKFLOW_SHA);
-  const comparison: unknown = await github(`repos/${repository}/compare/${sourceSha}...main`);
-  assertRecord(comparison);
-  assert.ok(comparison.status === "ahead" || comparison.status === "identical");
+  if (!env.RELEASE_PATCH_PROOF) {
+    const comparison: unknown = await github(`repos/${repository}/compare/${sourceSha}...main`);
+    assertRecord(comparison);
+    assert.ok(comparison.status === "ahead" || comparison.status === "identical");
+  }
   // The tooling always runs at the main commit selected by GitHub. The build
   // checks out the admitted CLI source separately in its read-only job.
   assert.equal(command("git", ["rev-parse", "HEAD"]).trim(), env.GITHUB_WORKFLOW_SHA);
   let ciAttempt = "";
   if (env.GITHUB_WORKFLOW_REF === releaseWorkflow) {
     assert.equal(env.GITHUB_REF_PROTECTED, "true", "Release OCE requires protected main.");
-    command("git", ["merge-base", "--is-ancestor", sourceSha, "HEAD"]);
-    const event: unknown = JSON.parse(await readFile(env.GITHUB_EVENT_PATH!, "utf8"));
-    assertRecord(event);
-    assertRecord(event.inputs);
-    assert.equal(event.inputs.source_sha, sourceSha);
+    if (publishing && env.RELEASE_PATCH_PROOF) {
+      await verifyMergedPatch(env);
+    } else {
+      verifyReleaseSource(env);
+    }
     if (publishing) {
+      const event: unknown = JSON.parse(await readFile(env.GITHUB_EVENT_PATH!, "utf8"));
+      assertRecord(event);
+      assertRecord(event.inputs);
       assert.equal(event.inputs.publish, "true", "Release OCE must explicitly select publication.");
       assert.equal(repo.private, false, "Release OCE requires public CLI downloads.");
     }
     assert.equal(env.GITHUB_RUN_ATTEMPT, "1");
   } else {
+    assert.ok(!env.RELEASE_PATCH_PROOF);
     assert.equal(sourceSha, env.GITHUB_WORKFLOW_SHA);
     ciAttempt = await verifyCi(env);
   }

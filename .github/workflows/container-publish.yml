@@ -83,6 +83,7 @@ jobs:
       actions: read
       contents: read
       packages: write
+      pull-requests: read
     uses: ./.github/workflows/publish-oce-images.yml
     with:
       phase: standalone
