@@ -31,9 +31,13 @@ function fixture(manifest: RunnerManifest, job: string, name: string, file?: str
     job,
     lane: name,
     executor: name === fullEnd2EndLane ? "end2end" : "qa-matrix",
-    // For the normal first attempt both image matrices consume the successful
-    // same-run producer. A source build is a different configuration.
+    // The OpenShell upgrade uses one predecessor for the whole lane. A
+    // multi-commit push and a scheduled checkout can select different SHAs.
+    ...(name === "checks-baseline-2" && {
+      upgradeFrom: job === "pr-safe" ? "push.before" : "HEAD^1",
+    }),
     engine: "docker",
+    // Both image matrices normally consume the successful same-run producer.
     runtime:
       job === "image-lanes" || job === "image-lanes-same-sha" ? "same-run-artifact" : "job-default",
     files: lane.files.map(({ path }) => path),
@@ -118,7 +122,7 @@ function advisoryRows(manifest: RunnerManifest, event: string, label?: string): 
 // once per placement, even when one selector proves two outcomes.
 function selections(row: Row) {
   const { installations, files } = row;
-  const configuration = [row.executor, row.engine, row.runtime, row.configuration];
+  const configuration = [row.executor, row.engine, row.runtime, row.upgradeFrom, row.configuration];
   if (!installations) {
     return files.map((file) => JSON.stringify([file, configuration]));
   }
@@ -153,6 +157,7 @@ export function proposeTestTiers({ mandatory, quality, full }: Tiers) {
   const faster = unique([...mandatory, ...quality]);
   unique(full);
   const duplicated = new Set([...ciLanes, "dev-up-k3d"]);
+  duplicated.delete("checks-baseline-2");
   const remaining = full.filter((row) => {
     const keys = selections(row);
     const overlap = keys.filter((key) => faster.has(key));
@@ -166,7 +171,7 @@ export function proposeTestTiers({ mandatory, quality, full }: Tiers) {
   return { mandatory, quality, full: remaining };
 }
 
-// Preview full-mode CI and the first eligible tick of each schedule. CI Impact
+// Preview a full CI push and the first eligible tick of each schedule. CI Impact
 // still chooses the actual mandatory subset. The preview never dispatches jobs.
 export function previewTestTiers() {
   const ordinary = loadRunnerManifest(defaultManifestPath, "default");

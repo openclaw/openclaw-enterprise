@@ -52,7 +52,17 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
     ]);
     assert.ok(!full.some((row) => row.job === smoke.job));
   }
-  const covered = new Set([...mandatory, "dev-up-k3d"]);
+  // A push can span multiple commits. Its previous tip need not be the
+  // candidate's first parent. Keep the scheduled upgrade with its fixture.
+  const upgrade = "checks-baseline-2";
+  const scheduledUpgrade = present(live.full.find((row) => row.lane === upgrade));
+  assert.ok(proposed.full.includes(scheduledUpgrade));
+  assert.equal(scheduledUpgrade.upgradeFrom, "HEAD^1");
+  assert.equal(
+    present(live.mandatory.find((row) => row.lane === upgrade)).upgradeFrom,
+    "push.before",
+  );
+  const covered = new Set([...mandatory.filter((name) => name !== upgrade), "dev-up-k3d"]);
   assert.deepEqual(
     proposed.full,
     live.full.filter((row) => !covered.has(row.lane)),

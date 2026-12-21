@@ -352,14 +352,16 @@ Run `node scripts/ci/preview-test-tiers.ts --summary` to compare job,
 file and selector counts. Omit `--summary` to see the ordered files,
 shared installations, direct callers, aliases and explicit requests.
 
-- `live.fullCi` counts the 21 mandatory test jobs and First Agent Smoke.
+- `live.fullCi` covers a full CI push with 21 mandatory test jobs and First Agent Smoke.
   Smoke shares the runtime image and keeps its own installation outside
   `CI Required`. CI Impact still selects the lanes for each change.
 - `live.quality` and `live.full` show the first eligible attempt on each
   schedule. Only the Full schedule includes the OpenShell upgrade.
 - `proposed` removes a scheduled repeat only if a faster tier covers the
   entire job under the same conditions. A partial match fails the preview.
-  The preview changes no workflows.
+  Keep `checks-baseline-2` on both plans. A push tests an OpenShell upgrade
+  from the previous branch tip. The schedule uses the first parent, which
+  can differ after a multi-commit push. The preview changes no workflows.
 - `explicit` keeps full, focused, label and release requests separate.
   A normal release uses its own source. This preview uses the current checkout.
 - `direct` and `selectors` describe callers and configurations. Some already
