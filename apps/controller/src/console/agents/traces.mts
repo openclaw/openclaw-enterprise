@@ -1,7 +1,7 @@
 import type { AgentTraceListResponse, AgentTraceResponse } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
 import { requestFailure, type RequestOptions } from "../api-client.mjs";
-import { button, element, statusBlock } from "../dom.mjs";
+import { button, element, field, statusBlock } from "../dom.mjs";
 import { displayDate } from "./list.mjs";
 
 type TraceList = Static<typeof AgentTraceListResponse>["data"];
@@ -71,11 +71,16 @@ export function renderAgentTraces(
   const detail = element("div", { "aria-live": "polite" });
   const range = element(
     "select",
-    { "aria-label": "Trace time range" },
-    element("option", { value: "1" }, "Last hour"),
-    element("option", { value: "6" }, "Last 6 hours"),
-    element("option", { value: "24" }, "Last 24 hours"),
+    {},
+    element("option", { value: "1" }, "1 minute"),
+    element("option", { value: "5" }, "5 minutes"),
+    element("option", { value: "15" }, "15 minutes"),
+    element("option", { value: "60" }, "1 hour"),
+    element("option", { value: "360" }, "6 hours"),
+    element("option", { value: "1440" }, "24 hours"),
   );
+  range.value = "60";
+  const end = element("input", { type: "datetime-local" });
   let generation = 0;
   let pending: AbortController | undefined;
 
@@ -134,12 +139,28 @@ export function renderAgentTraces(
     detail.replaceChildren();
     list.replaceChildren(statusBlock("info", null, "Loading traces…"));
     try {
-      const data = (await context.request(path + "?hours=" + range.value, { signal })) as TraceList;
+      const query = new URLSearchParams({ minutes: range.value });
+      if (end.value !== "") {
+        query.set("before", String(new Date(end.value).getTime()));
+      }
+      const data = (await context.request(path + "?" + query, { signal })) as TraceList;
       if (!current()) {
         return;
       }
+      const notices = data.limitReached
+        ? [
+            statusBlock(
+              "info",
+              null,
+              "The search reached its limit. Shorten the time window or change its end time.",
+            ),
+          ]
+        : [];
       if (data.traces.length === 0) {
-        list.replaceChildren(statusBlock("info", null, "No sampled traces in this time range."));
+        list.replaceChildren(
+          ...notices,
+          statusBlock("info", null, "No sampled traces in this time range."),
+        );
         return;
       }
       const rows = element("ul", { className: "agent-trace-results" });
@@ -151,7 +172,7 @@ export function renderAgentTraces(
         });
         rows.append(element("li", {}, select));
       }
-      list.replaceChildren(rows);
+      list.replaceChildren(...notices, rows);
     } catch (error) {
       if (current() && !denied(error)) {
         list.replaceChildren(
@@ -162,6 +183,7 @@ export function renderAgentTraces(
   }
 
   range.addEventListener("change", () => void refresh());
+  end.addEventListener("change", () => void refresh());
   void refresh();
   return element(
     "section",
@@ -170,7 +192,8 @@ export function renderAgentTraces(
     element(
       "div",
       { className: "agent-trace-controls" },
-      range,
+      field({ label: "Window length", control: range }),
+      field({ label: "End time (optional)", control: end }),
       button("Refresh traces", () => void refresh()),
     ),
     list,

@@ -4,10 +4,10 @@ import { randomUUID } from "node:crypto";
 import {
   AGENT_CHILD_RESOURCE_KINDS,
   CONFIGURED_IAM_ID_PREFIXES,
-  PERMISSION_ACTIONS,
   namespaceRoleMayGrant,
   RESOURCE_KINDS,
   isConfiguredRoleId,
+  isKnownPermissionAction,
   isSupportedPermission,
   type AccessBinding,
   type AuthorizationDecision,
@@ -221,6 +221,7 @@ export function createAuthPrincipalSeed(
           "delete",
           "deploy",
           "operate",
+          "interact",
           "administer",
           "manage_policy",
         ] as const
@@ -290,8 +291,6 @@ export function validateAuthAccountPrincipalSeed(
     }
   }
 }
-
-const ACTIONS: readonly PermissionAction[] = PERMISSION_ACTIONS;
 
 const MANAGED_RESOURCE_KINDS: readonly ManagedIAMResourceKind[] = [
   "namespace",
@@ -367,7 +366,7 @@ function validatedManagedPermissions(permissions: readonly Permission[]): readon
       "managed Role permissions must contain only action and resourceKind",
     );
     assertCondition(
-      ACTIONS.includes(permission.action),
+      isKnownPermissionAction(permission.action, permission.resourceKind),
       "managed Role permission action is invalid",
     );
     assertCondition(
@@ -660,7 +659,10 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
 
     const permissionKeys = new Set<string>();
     for (const permission of role.permissions) {
-      assertCondition(ACTIONS.includes(permission.action), `Role ${role.id} has an invalid action`);
+      assertCondition(
+        isKnownPermissionAction(permission.action, permission.resourceKind),
+        `Role ${role.id} has an invalid action`,
+      );
       assertCondition(
         RESOURCE_KINDS.includes(permission.resourceKind),
         `Role ${role.id} has an invalid resource kind`,
@@ -736,7 +738,7 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
   for (const restriction of state.restrictions) {
     assertScope(restriction, "restrictions");
     assertCondition(
-      ACTIONS.includes(restriction.action),
+      isKnownPermissionAction(restriction.action, restriction.resourceKind),
       `Restriction ${restriction.id} has an invalid action`,
     );
     assertCondition(
@@ -866,7 +868,7 @@ function validRequest(request: AuthorizationRequest): boolean {
       (isNonEmptyString(request.parentAgentId) &&
         isNonEmptyString(request.resource.namespaceId) &&
         AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === request.resource.kind))) &&
-    ACTIONS.includes(request.action) &&
+    isKnownPermissionAction(request.action, request.resource.kind) &&
     RESOURCE_KINDS.includes(request.resource.kind)
   );
 }
@@ -892,14 +894,23 @@ function bindingScopeMatches(binding: AccessBinding, request: AuthorizationReque
   );
 }
 
-function isDirectAgentAuditBinding(identity: Identity, binding: AccessBinding): boolean {
+function bindingCanGrant(
+  identity: Identity,
+  binding: AccessBinding,
+  action: PermissionAction,
+  resourceKind: ResourceKind,
+): boolean {
+  const audit =
+    action === "read_audit" || action === "read_audit_content" || action === "delete_audit";
+  if (!audit && action !== "read_traces") {
+    return true;
+  }
   return (
-    identity.kind === "principal" &&
-    binding.subjectKind === "identity" &&
+    resourceKind === "agent" &&
     binding.namespaceId !== undefined &&
     binding.resourceKind === "agent" &&
-    typeof binding.resourceId === "string" &&
-    binding.resourceId.length > 0
+    isNonEmptyString(binding.resourceId) &&
+    (!audit || (identity.kind === "principal" && binding.subjectKind === "identity"))
   );
 }
 
@@ -964,14 +975,9 @@ function evaluateValidatedAuthorization(
   ];
   for (const binding of subjectBindings) {
     if (
-      (request.action === "read_audit" ||
-        request.action === "read_audit_content" ||
-        request.action === "delete_audit") &&
-      (request.resource.kind !== "agent" || !isDirectAgentAuditBinding(identity, binding))
+      !bindingScopeMatches(binding, request) ||
+      !bindingCanGrant(identity, binding, request.action, request.resource.kind)
     ) {
-      continue;
-    }
-    if (!bindingScopeMatches(binding, request)) {
       continue;
     }
 
@@ -1071,24 +1077,15 @@ function effectiveGrants(identity: Identity, policy: NativeIAMPolicy): Effective
         namespaceId: [...namespaces][0],
         resourceKind: binding.resourceKind,
         resourceId: binding.resourceId,
-        permissions: role.permissions.filter((permission) => {
-          if (
-            permission.action === "read_audit" ||
-            permission.action === "read_audit_content" ||
-            permission.action === "delete_audit"
-          ) {
-            return (
-              permission.resourceKind === "agent" && isDirectAgentAuditBinding(identity, binding)
-            );
-          }
-          return (
-            binding.resourceKind === undefined ||
-            permission.resourceKind === binding.resourceKind ||
-            // An exact Agent binding also grants these permissions on the Agent's own children.
-            (binding.resourceKind === "agent" &&
-              AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === permission.resourceKind))
-          );
-        }),
+        permissions: role.permissions.filter(
+          (permission) =>
+            bindingCanGrant(identity, binding, permission.action, permission.resourceKind) &&
+            (binding.resourceKind === undefined ||
+              permission.resourceKind === binding.resourceKind ||
+              // An exact Agent binding also grants these permissions on the Agent's own children.
+              (binding.resourceKind === "agent" &&
+                AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === permission.resourceKind))),
+        ),
       });
     }
   }

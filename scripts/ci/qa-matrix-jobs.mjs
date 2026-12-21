@@ -102,8 +102,8 @@ async function resolveJob(env) {
     assert.notEqual(env.GITHUB_JOB, fullEnd2EndLane);
     assert.ok(jobs[env.GITHUB_JOB]?.includes(lane));
   } else if (env.CI_QA_REQUEST === "ci") {
-    assert.ok(suites.runTags[lane]?.includes("require-on-every-merge"));
-    assert.ok(suites.groups.ci.includes(lane));
+    const { taggedGroups } = await import("./suite-selection.ts");
+    assert.ok(taggedGroups(suites).ci.includes(lane));
     if (lane === "runtime-image-fixture") {
       assert.equal(env.GITHUB_JOB, lane);
     } else {

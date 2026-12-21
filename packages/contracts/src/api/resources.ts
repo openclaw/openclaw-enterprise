@@ -1150,6 +1150,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
           description:
             "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
         }),
+        interact: Type.Boolean({
+          description:
+            "Whether the caller has Agent interact for native and HTTP chat. Credentials, runtime state and later checks still apply. Agent administer separately permits native administration.",
+        }),
         operate: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows Agent operate (used for Stop) now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
@@ -1228,8 +1232,18 @@ const TraceSummary = Type.Object(
 
 export const AgentTraceListQuery = Type.Object(
   {
-    hours: Type.Optional(Type.String({ pattern: "^(?:[1-9]|1[0-9]|2[0-4])$" })),
-    before: Type.Optional(Type.String({ pattern: "^[1-9][0-9]{0,12}$" })),
+    minutes: Type.Optional(
+      Type.String({
+        pattern: "^(?:[1-9][0-9]{0,2}|1[0-3][0-9]{2}|14[0-3][0-9]|1440)$",
+        description: "Trace search duration in whole minutes, from 1 to 1440. Defaults to 60.",
+      }),
+    ),
+    before: Type.Optional(
+      Type.String({
+        pattern: "^[1-9][0-9]{0,12}$",
+        description: "End of the search window in Unix milliseconds. Defaults to now.",
+      }),
+    ),
   },
   { additionalProperties: false },
 );
@@ -1247,6 +1261,10 @@ export const AgentTraceListResponse = Type.Object(
     data: Type.Object(
       {
         traces: Type.Array(TraceSummary, { maxItems: 10 }),
+        limitReached: Type.Boolean({
+          description:
+            "Tempo reached the ten-candidate search limit. Narrow the window to run a separate search.",
+        }),
       },
       { additionalProperties: false },
     ),

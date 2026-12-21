@@ -120,9 +120,11 @@ action on that Agent, and `read` on the selected AgentRevision. Applicable
 Restrictions take precedence. OCC records attributable access and denial
 evidence without trace payloads.
 
-An Installation administrator can bind `read_traces` to people who also hold `operate`.
-The grant covers captured activity from anyone using the Agent on versions
-the viewer can read. Chat access alone leaves the tab unavailable.
+Bind `read_traces` on the specific Agent in its Namespace, either to an
+identity or to an applicable Group. An Installation-wide or Namespace-wide
+binding cannot grant the action. The grant covers captured activity from
+anyone using the Agent on versions the viewer can read. Chat access through
+`interact` alone leaves the tab unavailable.
 A future “my turns” view needs a trusted link between an initiating Principal
 and a trace. The [current Collector attributes spans to Pods](../../docs/flows/agent-turn-tracing.md#3-export-and-attribute-a-sampled-turn).
 
@@ -141,8 +143,11 @@ withdrawn. Agent turns continue during Collector or Tempo outages.
 ### APIs
 
 Add two authenticated reads under the Agent deployment route. The list accepts
-a time window and optional end time and returns a bounded batch. The detail takes a trace ID and returns
-timeline data. Add trace-view availability to the Console's Agent permission
+`minutes` from 1 to 1,440 (default 60) and optional `before` as Unix milliseconds.
+Tempo returns up to ten candidates. When that batch is full, OCC sets
+`limitReached`, including when scope checks withhold a candidate. The Console
+lets users shorten the window or set its end time. The detail takes a trace ID
+and returns timeline data. Add trace-view availability to the Console's Agent permission
 response. Use the existing response envelopes and distinguish a disabled
 integration, an empty result, and an unavailable backend.
 
@@ -159,7 +164,8 @@ for `read_traces`. Existing IAM policy storage holds grants. Tempo stores spans.
 ### Driver contracts
 
 The [IAM Driver](../../docs/reference/drivers/iam.md) accepts `read_traces`
-for Agent authorization and policy decisions. The controller's internal
+for Agent authorization and grant coverage. Both require a binding to the
+specific Agent. The controller's internal
 trace query interface receives the authorized scope and returns typed results.
 The Tempo adapter owns backend queries, transport, and authentication.
 
@@ -181,16 +187,20 @@ to investigate the same tenant under OpenShift permissions.
   a revision change and confirm the trace response omits prompt and tool input
   sentinels.
 - **AC-2 — Access boundaries.** Using real OCC authorization and a populated
-  Tempo tenant, verify that an operate-only user cannot list traces or open a
-  known trace ID. A trace reader cannot read another Agent or a restricted
-  revision. A mixed-scope trace is refused. Verify that revocation stops the
-  next request and that read and denial evidence is attributable.
+  Tempo tenant, verify that a chat user cannot list traces or open a known trace
+  ID with only a Namespace-wide trace grant. A trace reader cannot read another
+  Agent or a restricted revision. A mixed-scope trace is refused. Verify that
+  revocation stops the next request and that read and denial evidence is
+  attributable.
 - **AC-3 — Optional operation.** Install OCE with both features off and verify
   Agent deployment and a turn without Collector or Tempo resources. With both
   features on, interrupt the Collector and verify that the Agent completes a
   turn and the Console can still read retained traces. Then interrupt Tempo and
   verify that the Console reports unavailable traces while the Agent still
   completes a turn. Restore both services and verify that the view recovers.
+- **AC-4 — Search limit.** Populate a time window with more than ten matching
+  traces. Verify that the list signals its limit. Query a shorter window at the
+  same end time and verify that it returns only the traces in that window.
 
 ## Delivery and verification
 

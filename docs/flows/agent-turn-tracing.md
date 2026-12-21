@@ -86,13 +86,16 @@ limits. The backend owns storage, retention, and backend reader access.
 
 `apps/controller/src/http/agent-traces.ts:handleAgentTraces` uses
 `packages/occ/src/agent-runtime-observations.ts:authorizeAgentTraceRead` to
-check Agent `read`, Agent `read_traces`, and AgentRevision `read`. OCC verifies
-the revision belongs to the Agent. The trace reader is optional and uses the
+check Agent `read`, Agent `read_traces`, and AgentRevision `read`. The IAM
+Driver requires a binding to the selected Agent for `read_traces`. OCC verifies
+that the revision belongs to the Agent. The trace reader is optional and uses the
 Tempo tenant and credential from trusted startup configuration.
 
 `apps/controller/src/backends/agent-traces/tempo.ts:createTempoTraceReader`
-searches by Namespace, Agent, and revision. A trace ID lookup verifies every
-returned span group belongs to that scope. OCC returns approved phase names,
+searches by Namespace, Agent, and revision. It requests up to ten candidates
+for the time window. The list sets `limitReached` when the candidate batch is
+full, even if it omits a candidate after scope verification. A trace ID lookup
+verifies that every returned span group belongs to the requested scope. OCC returns approved phase names,
 timing, outcomes, and relationships after checking the grants again and
 writing an attributed access record. The Console discards this view when it
 observes a permission refusal.

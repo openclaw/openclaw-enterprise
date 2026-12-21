@@ -113,12 +113,16 @@ bearer token. Put it in the Secret's `token` key and set `tokenFile` to
 ConfigMap setting. Apply the Installation change to restart the API. Query
 configuration applies to existing revisions and their retained traces.
 
-Grant Agent `read` and `read_traces`, and AgentRevision `read` for the versions
-the user can inspect. To investigate a turn, open a deployed version, choose
-**Traces**, then select a turn. The list shows up to ten sampled traces from
-the selected time range. The timeline shows span phases and timing. On a shared
-Agent this includes captured turns from other users. An empty window can mean
-no sampled turns reached Tempo or the tenant's retention expired.
+Grant `read_traces` in a binding to the specific Agent. You can bind a
+user or their Group. The user also needs Agent `read` and AgentRevision
+`read` for the version they inspect. Chat access alone does not grant trace
+access. On a shared Agent, trace readers can see sampled turns from other users.
+
+Open a deployed version, choose **Traces**, and select a turn to see span phases
+and timing. The search checks up to ten sampled traces. When it reaches that
+limit, shorten **Window length** or enter an earlier **End time** to inspect
+more of the period. An empty window can mean that no sampled turns reached
+Tempo or that their retention period expired.
 
 Omit `traceView` to disable Console querying. If the query service fails, the
 tab reports an unavailable backend and Agent execution continues. The API

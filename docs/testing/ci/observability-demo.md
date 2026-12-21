@@ -104,7 +104,8 @@ Set `OCC_TEST_TRACE_TEMPO_QUERY` to its HTTPS query origin and
 `OCC_TEST_TRACE_TEMPO_TOKEN_FILE` to a local bearer token file. An
 unauthenticated, isolated Tempo fixture accepts a synthetic token. The test
 deploys Agents through the API, submits synthetic spans to Tempo, and verifies
-OCC permissions, scoped search, detail projection, and access evidence. It
+OCC permissions, scoped search and its candidate limit, detail projection,
+and access evidence. It
 does not verify Gateway instrumentation or Red Hat tenant authentication.
 
 ## Files

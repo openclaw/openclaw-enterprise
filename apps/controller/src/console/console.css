@@ -4903,6 +4903,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 
 /* The grid gap spaces the form; a field's help and the acknowledgement's error sit under their
    control, as in every other field (UX plan C3). */
+.agent-access-form > .field,
 .agent-access-form > .form-field {
   margin: 0;
 }
@@ -8633,6 +8634,7 @@ html:has(#create-agent-form) {
 
 .agent-trace-controls {
   display: flex;
+  align-items: end;
   gap: 0.75rem;
   flex-wrap: wrap;
   margin-block: 0.75rem;

@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 
 import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { array, present, record, text } from "./full-integration-json-fixture.ts";
 
 const kubernetes: unknown = createRequire(
@@ -78,12 +79,12 @@ export function selectedJobOutputs(selection: string, historical = false) {
   const suites = structuredClone(record(read("../../scripts/ci/test-suites.json")));
   if (historical) {
     // This source predates tags, Keycloak on k3d and both private model partitions.
+    const groups = taggedGroups(suites);
     delete suites.runTags;
     const lanes = record(suites.lanes);
     delete lanes["keycloak-oidc-k3d"];
     delete lanes["openshell-private-model"];
-    const groups = record(suites.groups);
-    groups.full = array(groups.full).filter((lane) => lane !== "keycloak-oidc-k3d");
+    suites.groups = { ...groups, full: groups.full.filter((lane) => lane !== "keycloak-oidc-k3d") };
   }
   const rows: unknown = read("../../scripts/ci/full-integration-lanes.json");
   return { jobs: JSON.stringify(fullIntegrationJobs(suites, rows, selection, historical)) };

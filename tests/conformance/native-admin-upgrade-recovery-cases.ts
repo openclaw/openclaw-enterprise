@@ -676,7 +676,7 @@ export async function clientResetDuringPendingDenial(t: TestContext): Promise<vo
   assert.equal(denial.kind, "authorization_denial");
   assert.equal(denial.actor?.principalId, identity.id);
   assert.equal(denial.action, "openclaw.agents.native_admin.proxy.authorize");
-  assert.equal(denial.authorization?.action, "operate");
+  assert.equal(denial.authorization?.action, "interact");
   assert.deepEqual(denial.authorization?.resource, {
     kind: "agent",
     id: agent.id,

@@ -5,44 +5,38 @@ import { appendFileSync } from "node:fs";
 import { fullIntegrationLanes } from "./full-integration-preflight.ts";
 import { fullIntegrationOpenShellLanes } from "./openshell-full-integration.ts";
 import { record } from "./records.ts";
+import { taggedGroups } from "./suite-selection.ts";
 
 export const fullEnd2EndLane = "skipper-prepared-git-installed";
 
-// Use the selected source's groups to preserve order and to detect a missing
-// tag before any job can prepare resources. Older approved sources have no tags.
+// Only older sources have a saved group. Keep its original job order and
+// verify any tags present at that commit before using its selectors.
 function fullCallers(suites: Record<string, unknown>, legacy: boolean) {
-  const lanes = record(suites.lanes);
-  const full: unknown = record(suites.groups).full;
-  assert.ok(Array.isArray(full) && full.every((name) => typeof name === "string"));
+  if (!legacy) {
+    assert.ok(suites.runTags, "Missing Full Integration run tags");
+    if (suites.groups === undefined) {
+      return taggedGroups(suites).full;
+    }
+  }
+  const full = record(suites.groups).full;
+  assert.ok(Array.isArray(full) && full.every((name: unknown) => typeof name === "string"));
   const callers: string[] = full;
   assert.equal(new Set(callers).size, callers.length, "Duplicate Full Integration caller");
+  const lanes = record(suites.lanes);
   assert.ok(
     callers.every((name) => Object.hasOwn(lanes, name)),
     "Unknown full lane",
   );
   if (legacy) {
     assert.equal(suites.runTags, undefined);
-    return callers;
+  } else {
+    assert.deepEqual(
+      new Set(taggedGroups(suites).full),
+      new Set(callers),
+      "full-integ must cover the historical full group",
+    );
   }
-
-  assert.ok(suites.runTags, "Missing Full Integration run tags");
-  const tags = record(suites.runTags);
-  assert.deepEqual(Object.keys(tags).sort(), Object.keys(lanes).sort(), "Incomplete run tags");
-  const tagged = new Set<string>();
-  for (const [lane, values] of Object.entries(tags)) {
-    assert.ok(Array.isArray(values) && new Set(values).size === values.length);
-    assert.ok(values.every((tag) => tag === "require-on-every-merge" || tag === "full-integ"));
-    if (values.includes("full-integ")) {
-      tagged.add(lane);
-    }
-  }
-  // One OpenShell request also runs the separate private model files.
-  const expected = new Set(callers);
-  if (Object.hasOwn(lanes, "openshell-private-model")) {
-    expected.add("openshell-private-model");
-  }
-  assert.deepEqual(tagged, expected, "full-integ must cover exactly the full group");
-  return callers.filter((name) => tagged.has(name));
+  return callers;
 }
 
 // A job owns one result per lane. Keep shared setup and cleanup at the job
@@ -55,19 +49,30 @@ export function fullIntegrationJobs(
 ): Record<string, string[]> {
   const suites = record(manifest);
   const callers = fullCallers(suites, legacy);
+  // These jobs have their own workflow steps outside the shared matrix.
+  // Removing a tag must fail before setup, even for a focused request.
+  const lanes = record(suites.lanes);
+  for (const lane of Object.keys(lanes)) {
+    if (lane.startsWith("images-") || lane === "runtime-image-fixture") {
+      assert.ok(callers.includes(lane), `Missing full-integ for ${lane}`);
+    }
+  }
   const focused = new Set<string>(fullIntegrationLanes.filter((name) => name !== "all"));
   for (const lane of focused) {
     if (legacy && lane === "keycloak-oidc-k3d") {
       continue;
     }
-    assert.ok(callers.includes(lane), `Missing Full Integration caller: ${lane}`);
+    assert.ok(callers.includes(lane), `Missing full-integ caller: ${lane}`);
   }
   assert.ok(selection === "all" || (focused.has(selection) && callers.includes(selection)));
   assert.ok(Array.isArray(matrix));
   const shared = new Set<string>();
   for (const row of matrix) {
     const { lane } = record(row);
-    assert.ok(typeof lane === "string" && callers.includes(lane), "Unknown full matrix lane");
+    assert.ok(
+      typeof lane === "string" && callers.includes(lane),
+      "Missing full-integ tag for matrix lane",
+    );
     assert.ok(!shared.has(lane), `Duplicate full matrix lane: ${lane}`);
     assert.ok(!focused.has(lane) || lane === "logging-collector");
     assert.ok(!lane.startsWith("images-") && lane !== "runtime-image-fixture");
@@ -77,17 +82,23 @@ export function fullIntegrationJobs(
 
   const jobs: Record<string, string[]> = {};
   for (const lane of callers) {
+    assert.ok(
+      shared.has(lane) ||
+        focused.has(lane) ||
+        lane.startsWith("images-") ||
+        lane === "runtime-image-fixture",
+      `No full-integ job for ${lane}`,
+    );
     if (selection !== "all" && selection !== lane) {
       continue;
     }
     if (lane === "openshell") {
-      jobs.openshell = fullIntegrationOpenShellLanes(record(suites.lanes));
+      jobs.openshell = fullIntegrationOpenShellLanes(lanes);
     } else if (selection === "all" && shared.has(lane)) {
       (jobs["pr-safe-same-sha"] ??= []).push(lane);
     } else if (lane.startsWith("images-")) {
       (jobs["image-lanes-same-sha"] ??= []).push(lane);
     } else {
-      assert.ok(focused.has(lane) || lane === "runtime-image-fixture", `No job for ${lane}`);
       jobs[lane] = [lane];
     }
   }

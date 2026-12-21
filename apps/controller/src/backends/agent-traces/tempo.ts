@@ -25,7 +25,7 @@ type JsonRecord = Record<string, unknown>;
 export interface AgentTraceReader {
   list(
     scope: TraceScope,
-    hours: number,
+    minutes: number,
     before: number | undefined,
     signal: AbortSignal,
   ): Promise<TraceList>;
@@ -266,11 +266,11 @@ export function createTempoTraceReader(
   }
 
   return {
-    async list(scope, hours, before, signal) {
+    async list(scope, minutes, before, signal) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(queryTimeoutMs)]);
       const credential = await token();
       const end = Math.floor(Math.min(before ?? Date.now(), Date.now()) / 1000);
-      const start = Math.max(0, end - hours * 3600);
+      const start = Math.max(0, end - minutes * 60);
       const conditions = Object.entries(scopeFields).map(
         ([key, field]) =>
           "resource." + field + " = " + JSON.stringify(scope[key as keyof TraceScope]),
@@ -293,6 +293,7 @@ export function createTempoTraceReader(
       // scope-checked payload used for the detail, never from Tempo's aggregates.
       const traces = await Promise.all([...ids].map((id) => load(scope, id, credential, deadline)));
       return {
+        limitReached: candidates.length === listLimit,
         traces: traces
           .flatMap((trace) =>
             trace === undefined

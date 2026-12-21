@@ -30,7 +30,7 @@ existing lane manifests. CI selects the lanes that own those tests and adds
 `Checks and Conformance 2` for TypeScript tests.
 For other changes, `CI Impact` selects `full` mode. It reads
 [`require-on-every-merge`](../scenario-taxonomy.md#read-the-selection-tags)
-from the tested commit. It checks the selected lanes against the `ci` group,
+from the tested commit. These lanes form the `ci` group. They must match
 the runner table and the separate runtime image fixture. A missing tag or a
 mismatch fails CI. Static checks run separately.
 A failed CI run for a push to `main` blocks standalone container and CLI publication for that commit.
@@ -189,6 +189,6 @@ The [CI flow](../../flows/github-actions-testing.md) describes result accounting
 ## Files
 
 - [CI workflow](../../../.github/workflows/ci.yml): selection, jobs, and merge gate.
-- [Suite index](../../../scripts/ci/test-suites.json): lane groups; individual manifests are linked above.
+- The [suite index](../../../scripts/ci/test-suites.json) lists lane manifests and run tags.
 - [Lane action](../../../.github/actions/run-ci-lane/action.yml): preparation, execution, artifacts, and cleanup.
 - [Test runner](../../../scripts/ci/run-tests.ts): inventory checks, execution, and aggregation.

@@ -245,10 +245,11 @@ for supported delivery.
 
 ### Native admin pilot exception
 
-Human sessions with exact-Agent `operate` can enter native chat; `administer`
-selects the [stock OpenClaw admin UI](reference/agent-native-admin.md). OCC checks
-admission and session retention, then Compute delegates the OCE Principal and
-selected scope over a private browser route. The Gateway binds that identity to
+Human sessions with exact-Agent `interact` can enter native chat. `administer`
+takes precedence and opens the [native admin UI](reference/agent-native-admin.md).
+[HTTP chat](reference/agent-http-chat.md) requires `interact` even for a native administrator.
+OCC checks browser admission and session retention. Compute delegates the OCE
+Principal and selected scope over a private browser route. The Gateway binds that identity to
 a native profile and applies native roles within the delegated ceiling.
 OCC does not authorize or audit each native command. Profiles do not isolate
 execution or data. Native session rules govern the Gateway’s exposed conversations,

@@ -1126,7 +1126,14 @@
       "idx": 163,
       "version": "7",
       "when": 1787000000163,
-      "tag": "0163_agent_trace_read_restriction",
+      "tag": "0163_agent_interact",
+      "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1787000000164,
+      "tag": "0164_agent_trace_read_restriction",
       "breakpoints": true
     }
   ]

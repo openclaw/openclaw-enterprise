@@ -183,20 +183,23 @@ jobs:
           const path = "scripts/ci/test-suites.json";
           assert.match(git("ls-tree", head, "--", path), /^100644 blob /, "Expected a regular suite index");
           const { version, lanes, groups, runTags } = JSON.parse(git("cat-file", "blob", head + ":" + path));
-          assert.ok(version === 1 && lanes && groups && runTags, "Incomplete CI suite index");
+          assert.ok(version === 1 && lanes && groups === undefined && runTags, "Expected the tagged CI suite index");
           const names = Object.keys(lanes).sort();
           assert.deepEqual(Object.keys(runTags).sort(), names, "Each lane needs an explicit tag list");
           const merge = "require-on-every-merge";
           for (const tags of Object.values(runTags)) {
-            assert.deepEqual(tags, [merge, "full-integ"].filter(tag => tags.includes(tag)), "Invalid run tags");
+            assert.ok(Array.isArray(tags), "Invalid run tags");
+            if (tags.length) {
+              assert.deepEqual(tags, tags.includes(merge) ? [merge, "full-integ"] : ["full-integ"], "Invalid run tags");
+            }
           }
-          const selected = tag => names.filter(lane => runTags[lane].includes(tag));
-          const required = selected(merge);
-          // The OpenShell caller also selects the private model files when present.
-          const full = groups.full.flatMap(lane => lane === "openshell" && Object.hasOwn(lanes, "openshell-private-model")
-            ? [lane, "openshell-private-model"] : [lane]);
-          assert.deepEqual(selected("full-integ"), full.sort(), "Full Integration tag mismatch");
-          assert.deepEqual(required, groups.ci.toSorted(), "CI tag mismatch");
+          // The OpenShell caller owns both private model jobs. A tag change
+          // cannot move either into ordinary CI or drop it from Full Integration.
+          if (Object.hasOwn(lanes, "openshell-private-model")) {
+            assert.deepEqual(runTags.openshell, ["full-integ"], "Missing OpenShell caller");
+            assert.deepEqual(runTags["openshell-private-model"], ["full-integ"], "Missing private models");
+          }
+          const required = names.filter(lane => runTags[lane].includes(merge));
           const jobs = JSON.parse(process.env.LANE_TABLE).map(row => row.lane);
           assert.deepEqual(required, [...jobs, "runtime-image-fixture"].sort(), "CI runner mismatch");
           console.log(JSON.stringify(required));

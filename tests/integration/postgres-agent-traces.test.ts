@@ -125,7 +125,7 @@ test(
     const operator = await create(iam + "/roles", {
       permissions: [
         { action: "read", resourceKind: "agent" },
-        { action: "operate", resourceKind: "agent" },
+        { action: "interact", resourceKind: "agent" },
         { action: "read", resourceKind: "agent_revision" },
       ],
     });
@@ -158,6 +158,7 @@ test(
     function resource(
       scope: { namespace: { id: string }; agent: { id: string }; revision: { id: string } },
       ids: readonly string[],
+      startedAt = start,
     ) {
       return {
         resource: {
@@ -171,12 +172,16 @@ test(
         scopeSpans: [
           {
             scope: { name: "oce.integration" },
-            spans: ids.map((id) => ({
+            spans: ids.map((id, index) => ({
               traceId: id,
               spanId: randomBytes(8).toString("hex"),
               name: "openclaw.run",
-              startTimeUnixNano: start.toString(),
-              endTimeUnixNano: (start + 350_000_000n).toString(),
+              startTimeUnixNano: (startedAt - BigInt(index) * 1_000_000_000n).toString(),
+              endTimeUnixNano: (
+                startedAt -
+                BigInt(index) * 1_000_000_000n +
+                350_000_000n
+              ).toString(),
               attributes: [
                 attribute("openclaw.outcome", "completed"),
                 attribute("private", sentinel),
@@ -202,10 +207,19 @@ test(
     const traceRole = await create(iam + "/roles", {
       permissions: [{ action: "read_traces", resourceKind: "agent" }],
     });
+    // Namespace-wide bindings are supported as configured policy. Seed that
+    // scope here because the exact-resource binding route does not create it.
+    await fixture.pool.query(
+      "INSERT INTO occ.iam_access_bindings (id, namespace_id, identity_subject_id, role_id) VALUES ($1, $2, $3, $4)",
+      ["binding_" + randomUUID(), namespace.id, caller.id, traceRole.id],
+    );
+    assert.equal((await read(agentPath + "/permissions")).json().data.readTraces, undefined);
+    assert.equal((await read(path)).statusCode, 403);
+    assert.equal((await read(path + "/" + traceId)).statusCode, 403);
+
     const traceGrant = await create(iam + "/access-bindings", { ...binding, roleId: traceRole.id });
 
-    // The permission preview and list use the same grants. A mixed-scope trace
-    // is withheld for both list and detail, even when the search finds it.
+    // A direct exact grant unlocks both the permission preview and the trace APIs.
     assert.equal((await read(agentPath + "/permissions")).json().data.readTraces, true);
     await waitUntil(
       "scoped sample is indexed by Tempo",
@@ -213,6 +227,7 @@ test(
         const result = await read(path);
         assert.equal(result.statusCode, 200, result.body);
         const data = result.json<Static<typeof AgentTraceListResponse>>().data;
+        assert.equal(data.limitReached, false);
         assert.ok(data.traces.every((row) => row.id === traceId));
         return data.traces.some((row) => row.id === traceId);
       },
@@ -231,6 +246,35 @@ test(
       trace.spans.map((span) => span.phase),
       ["turn"],
     );
+    // More matches than a single response can hold trigger a limit signal.
+    // Narrowing the same window end excludes the older samples.
+    const older = Array.from({ length: 11 }, () => randomBytes(16).toString("hex"));
+    await exportSpans([resource({ namespace, agent, revision }, older, start - 120_000_000_000n)]);
+    const before = Date.now();
+    await waitUntil(
+      "the real Tempo search reaches its candidate limit",
+      async () => {
+        const result = await read(path + "?minutes=60&before=" + before);
+        assert.equal(result.statusCode, 200, result.body);
+        const data = result.json<Static<typeof AgentTraceListResponse>>().data;
+        if (!data.limitReached) {
+          return false;
+        }
+        assert.equal(data.traces.length, 10);
+        assert.equal(new Set(data.traces.map((row) => row.id)).size, 10);
+        return true;
+      },
+      { timeoutMs: 20_000, intervalMs: 1100 },
+    );
+    const narrowed = await read(path + "?minutes=1&before=" + before);
+    assert.equal(narrowed.statusCode, 200, narrowed.body);
+    const narrowedData = narrowed.json<Static<typeof AgentTraceListResponse>>().data;
+    assert.equal(narrowedData.limitReached, false);
+    assert.deepEqual(
+      narrowedData.traces.map((row) => row.id),
+      [traceId],
+    );
+
     await exportSpans([
       resource({ namespace, agent, revision }, [mixedId]),
       resource(other, [mixedId]),
@@ -277,6 +321,7 @@ test(
 
     const removed = await fixture.inject("DELETE", iam + "/access-bindings/" + traceGrant.id);
     assert.equal(removed.statusCode, 204);
+    // The broader binding still exists after revocation.
     assert.equal((await read(path + "/" + traceId)).statusCode, 403);
     await waitUntil("trace disclosure and denial are attributable", async () => {
       const { rows } = await fixture.pool.query(

@@ -35,11 +35,12 @@ or go Back inside the preview instead, so the Console keeps the state you are ch
 
 ## Agent turn traces
 
-Open **Pages / Agent detail / Traces**. Select **Traces** on the deployed
-version, wait for the recent turns, and open the completed turn. Compare the
-Model bar with the Harness bar. Select the failed turn and check that a
-permission refusal clears both the turn list and timeline. Reset the story,
-then change the range after the first list to see the empty result.
+Open **Pages / Agent detail / Traces** (`agentTraces`) at desktop and 390 px.
+Select **Traces** on the deployed version and wait for the search limit notice.
+Open the completed turn and compare the Model bar with the Harness bar. Choose
+**1 minute** in **Window length**. The limit notice and timeline clear and the
+list shows an empty window. Reset, open the completed turn, then select the
+failed turn. The simulated denial clears the list and timeline.
 
 Open **Traces Unavailable** and select **Refresh traces**. The outage message
 changes to the empty result. In **Traces Operate Only**, the direct link

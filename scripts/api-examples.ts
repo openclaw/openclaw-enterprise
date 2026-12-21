@@ -444,7 +444,7 @@ const traceSummary = {
 };
 
 export const parameterExamples = {
-  hours: "6",
+  minutes: "60",
   before: "1797852600000",
   traceId,
   ids: role.id,
@@ -1086,7 +1086,7 @@ export const responseExamples = {
       },
     ],
   },
-  listAgentDeploymentTraces: { traces: [traceSummary] },
+  listAgentDeploymentTraces: { traces: [traceSummary], limitReached: false },
   getAgentDeploymentTrace: {
     ...traceSummary,
     spans: [
@@ -1134,6 +1134,7 @@ export const responseExamples = {
     delete: true,
     deploy: true,
     deployGrantsSources: true,
+    interact: true,
     operate: true,
     readLogs: true,
     sandboxPolicyRead: true,

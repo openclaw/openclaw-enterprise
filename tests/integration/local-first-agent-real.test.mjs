@@ -1549,7 +1549,7 @@ test(
       };
       await grant([
         { action: "read", resourceKind: "agent" },
-        { action: "operate", resourceKind: "agent" },
+        { action: "interact", resourceKind: "agent" },
         { action: "read", resourceKind: "agent_revision" },
       ]);
       const traces = `${agentPath}/deployments/${first.identity.revisionId}/traces`;

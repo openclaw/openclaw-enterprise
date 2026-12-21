@@ -413,7 +413,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<string
   const principal = await f.api("POST", `${base}/iam/service-principals`, {});
   const role = await f.api("POST", `${base}/iam/roles`, {
     name: `http-chat-${randomUUID()}`,
-    permissions: [{ action: "operate", resourceKind: "agent" }],
+    permissions: [{ action: "interact", resourceKind: "agent" }],
   });
   await f.api("POST", `${base}/iam/access-bindings`, {
     subjectKind: "identity",

@@ -2940,7 +2940,7 @@
   "paths": {
     "/agents/{agentId}/chat": {
       "post": {
-        "description": "Requires operate permission on the requested Agent.",
+        "description": "Requires interact permission on the requested Agent.",
         "operationId": "chatWithAgent",
         "parameters": [
           {
@@ -3301,7 +3301,7 @@
         "summary": "Submit an Agent turn and receive native JSON or SSE",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
-          { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+          { "action": "interact", "resourceKind": "agent", "scope": "requested" }
         ]
       }
     },
@@ -26162,7 +26162,7 @@
                     "type": "string"
                   },
                   "nativeAdmin": {
-                    "description": "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent operate; full administration requires Agent administer.",
+                    "description": "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent interact; full administration requires Agent administer.",
                     "type": "boolean"
                   },
                   "networkProxy": {
@@ -33597,6 +33597,7 @@
                                                 { "const": "delete", "type": "string" },
                                                 { "const": "deploy", "type": "string" },
                                                 { "const": "operate", "type": "string" },
+                                                { "const": "interact", "type": "string" },
                                                 { "const": "administer", "type": "string" },
                                                 { "const": "read_logs", "type": "string" },
                                                 { "const": "read_traces", "type": "string" },
@@ -41673,18 +41674,23 @@
         "operationId": "listAgentDeploymentTraces",
         "parameters": [
           {
+            "description": "Trace search duration in whole minutes, from 1 to 1440. Defaults to 60.",
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "6"
+                "value": "60"
               }
             },
             "in": "query",
-            "name": "hours",
+            "name": "minutes",
             "required": false,
-            "schema": { "pattern": "^(?:[1-9]|1[0-9]|2[0-4])$", "type": "string" }
+            "schema": {
+              "pattern": "^(?:[1-9][0-9]{0,2}|1[0-3][0-9]{2}|14[0-3][0-9]|1440)$",
+              "type": "string"
+            }
           },
           {
+            "description": "End of the search window in Unix milliseconds. Defaults to now.",
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -41751,6 +41757,7 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
+                        "limitReached": false,
                         "traces": [
                           {
                             "durationMs": 2450,
@@ -41770,6 +41777,10 @@
                     "data": {
                       "additionalProperties": false,
                       "properties": {
+                        "limitReached": {
+                          "description": "Tempo reached the ten-candidate search limit. Narrow the window to run a separate search.",
+                          "type": "boolean"
+                        },
                         "traces": {
                           "items": {
                             "additionalProperties": false,
@@ -41792,7 +41803,7 @@
                           "type": "array"
                         }
                       },
-                      "required": ["traces"],
+                      "required": ["traces", "limitReached"],
                       "type": "object"
                     },
                     "meta": {
@@ -43278,7 +43289,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/native-admin": {
       "get": {
-        "description": "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
+        "description": "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
         "operationId": "getAgentNativeAdmin",
         "parameters": [
           {
@@ -43411,7 +43422,7 @@
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           {
-            "action": "operate",
+            "action": "interact",
             "condition": "native_chat",
             "resourceKind": "agent",
             "scope": "requested"
@@ -43427,7 +43438,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/native-admin/confirm": {
       "post": {
-        "description": "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
+        "description": "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
         "operationId": "confirmAgentNativeAdmin",
         "parameters": [
           {
@@ -43630,7 +43641,7 @@
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           {
-            "action": "operate",
+            "action": "interact",
             "condition": "native_chat",
             "resourceKind": "agent",
             "scope": "requested"
@@ -43646,7 +43657,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/native-admin/launch": {
       "post": {
-        "description": "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
+        "description": "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
         "operationId": "launchAgentNativeAdmin",
         "parameters": [
           {
@@ -43833,7 +43844,7 @@
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           {
-            "action": "operate",
+            "action": "interact",
             "condition": "native_chat",
             "resourceKind": "agent",
             "scope": "requested"
@@ -43901,6 +43912,7 @@
                         "delete": true,
                         "deploy": true,
                         "deployGrantsSources": true,
+                        "interact": true,
                         "operate": true,
                         "readLogs": true,
                         "sandboxPolicyRead": true,
@@ -43952,6 +43964,10 @@
                         },
                         "deployGrantsSources": {
                           "description": "True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission.",
+                          "type": "boolean"
+                        },
+                        "interact": {
+                          "description": "Whether the caller has Agent interact for native and HTTP chat. Credentials, runtime state and later checks still apply. Agent administer separately permits native administration.",
                           "type": "boolean"
                         },
                         "modelDelivery": {
@@ -44031,6 +44047,7 @@
                       "required": [
                         "update",
                         "deploy",
+                        "interact",
                         "operate",
                         "delete",
                         "administer",
@@ -56765,6 +56782,7 @@
                                     { "const": "delete", "type": "string" },
                                     { "const": "deploy", "type": "string" },
                                     { "const": "operate", "type": "string" },
+                                    { "const": "interact", "type": "string" },
                                     { "const": "administer", "type": "string" },
                                     { "const": "read_logs", "type": "string" },
                                     { "const": "read_traces", "type": "string" },
@@ -56938,6 +56956,7 @@
                             { "const": "delete", "type": "string" },
                             { "const": "deploy", "type": "string" },
                             { "const": "operate", "type": "string" },
+                            { "const": "interact", "type": "string" },
                             { "const": "administer", "type": "string" },
                             { "const": "read_logs", "type": "string" },
                             { "const": "read_traces", "type": "string" },
@@ -57025,6 +57044,7 @@
                                   { "const": "delete", "type": "string" },
                                   { "const": "deploy", "type": "string" },
                                   { "const": "operate", "type": "string" },
+                                  { "const": "interact", "type": "string" },
                                   { "const": "administer", "type": "string" },
                                   { "const": "read_logs", "type": "string" },
                                   { "const": "read_traces", "type": "string" },
@@ -57362,6 +57382,7 @@
                                   { "const": "delete", "type": "string" },
                                   { "const": "deploy", "type": "string" },
                                   { "const": "operate", "type": "string" },
+                                  { "const": "interact", "type": "string" },
                                   { "const": "administer", "type": "string" },
                                   { "const": "read_logs", "type": "string" },
                                   { "const": "read_traces", "type": "string" },
@@ -62851,7 +62872,7 @@
     },
     "/native-admin/return/{agentKey}": {
       "get": {
-        "description": "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.",
+        "description": "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.",
         "operationId": "resolveAgentNativeAdminReturn",
         "parameters": [
           {
@@ -62973,7 +62994,7 @@
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           {
-            "action": "operate",
+            "action": "interact",
             "condition": "native_chat",
             "resourceKind": "agent",
             "scope": "requested"

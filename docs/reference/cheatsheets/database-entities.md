@@ -14,6 +14,7 @@ For `drizzle.__drizzle_migrations`, see
 Stores the single OCC Installation record.
 
 - `github_policy_version` guards concurrent GitHub approval changes.
+- `agent_interact_pending` requires [startup verification](../authorization/default-users.md#how-occ-applies-the-configuration) after migration.
 - `id`
 - `name`
 - `created_at`

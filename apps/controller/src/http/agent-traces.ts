@@ -48,10 +48,10 @@ export async function handleAgentTraces(
   let data;
   try {
     if (list) {
-      const query = request.query as { hours?: string; before?: string };
-      const hours = Number(query.hours ?? 1);
+      const query = request.query as { minutes?: string; before?: string };
+      const minutes = Number(query.minutes ?? 60);
       const before = query.before === undefined ? undefined : Number(query.before);
-      data = await agentTraceReader.list(scope, hours, before, signal);
+      data = await agentTraceReader.list(scope, minutes, before, signal);
     } else {
       data = await agentTraceReader.get(scope, params.traceId!, signal);
     }

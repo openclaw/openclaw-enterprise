@@ -489,6 +489,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       operation.operationId !== "listGitHubAppInstallations" &&
       operation.operationId !== "listGitHubAppRepositories" &&
       operation.operationId !== "getAgentDeploymentRuntimeLogs" &&
+      operation.operationId !== "listAgentDeploymentTraces" &&
       operation.operationId !== "deleteServiceAccount" &&
       operation.operationId !== "stopAgent" &&
       operation.operationId !== "listAgentRevisions" &&

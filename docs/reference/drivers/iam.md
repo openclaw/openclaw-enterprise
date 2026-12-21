@@ -95,6 +95,20 @@ coverage. Human account controls also require native IAM, a current human sessio
 and a trusted browser origin. Changes to an enrolled account require coverage of
 its Principal's grants.
 
+The Driver must evaluate `interact` independently on the exact Agent for
+[HTTP chat](../agent-http-chat.md) and [native chat](../agent-native-admin.md#who-can-open-it).
+Only Agents support `interact`. A Driver that manages policy must accept that pair.
+For grant coverage, neither `operate` nor `administer` covers `interact`, and
+`interact` covers neither. The browser checks `administer` first. An IAM
+failure blocks admission. For an external policy store, copy matching Agent
+`operate` grants and deny Restrictions at the same scopes once at upgrade.
+Native IAM migrations cannot convert external policy.
+
+For Agent `read_traces`, the Driver must require a binding to the specific Agent
+in its Namespace. Apply this requirement to authorization and effective-grant
+coverage. A binding to the whole Namespace or Installation provides no trace
+access. Matching Restrictions still override an Agent binding.
+
 ### Namespace policy operations
 
 The [Namespace policy API](../authorization.md#manage-namespace-policy) requires
@@ -143,6 +157,9 @@ Restrictions override grants. Human Principals can receive Group grants.
 ServicePrincipals use their own bindings. For `agent_revision` and `sandbox_policy`,
 an exact Agent binding can grant the requested permission when OCC includes
 the owning `parentAgentId`. Some checks omit it.
+
+A trace grant can bind a Principal, a ServicePrincipal, or an applicable
+Group to the Agent.
 
 To list Agent audit events, a human Principal needs `read_audit` directly on
 that Agent. To [open linked content](../../guides/topics/audit-log.md#open-a-linked-message-or-tool-content),
