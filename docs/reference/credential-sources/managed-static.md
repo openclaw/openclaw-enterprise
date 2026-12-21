@@ -18,6 +18,20 @@ Review the [Credential Proxy limits](../drivers/credential-proxy.md#limits)
 before deployment. OpenShell can inject a credential on a matching plaintext
 HTTP request, even on port 443.
 
+### GitHub repository token
+
+An OCC TokenService Source with `config.provider_preset: github` holds a GitHub
+fine-grained personal access token for native Git on OpenShell. Set
+`config.repositories` to a comma-separated list such as
+`acme/docs:read,acme/site:write`. Use full lowercase names without a `.git`
+suffix. The list has a 2,048-character limit and accepts up to 32 distinct
+repositories. Submit one string as the write-only `secret` field. Check the
+token's actual GitHub permissions before enrollment and replacement.
+
+The preset is fixed for the life of the Source. Enrollment grants no access.
+Follow the [configured Git procedure](../../guides/repository-credentials/repository-token.md)
+to register the Source and deploy the Agent.
+
 ### OpenAI API key
 
 On OpenShell and [managed stock Box](../drivers/strands-box.md#use-a-managed-openai-source),

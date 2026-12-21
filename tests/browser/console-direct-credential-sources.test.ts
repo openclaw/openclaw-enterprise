@@ -275,7 +275,7 @@ async function createDirectSourceFixture(
         displayName,
         namespaceId: namespace.id,
         mode: "static",
-        destinations: [{ method: "GET", host, port: 443, path }],
+        destinations: [{ methods: ["GET"], host, port: 443, path }],
       },
     });
     assert.equal(response.status, 201, JSON.stringify(response.body));
@@ -502,7 +502,9 @@ test("the direct API credential picker omits a Source whose Template the server 
       displayName: "Alternate port API",
       namespaceId: namespace.id,
       mode: "static",
-      destinations: [{ method: "GET", host: "alternate.example.test", port: 8443, path: "/v1/**" }],
+      destinations: [
+        { methods: ["GET"], host: "alternate.example.test", port: 8443, path: "/v1/**" },
+      ],
     },
   });
   assert.equal(alternatePort.status, 201, JSON.stringify(alternatePort.body));
@@ -534,7 +536,9 @@ test("the direct API credential picker says when no readable Template Source can
       displayName: "Alternate port API",
       namespaceId: namespace.id,
       mode: "static",
-      destinations: [{ method: "GET", host: "alternate.example.test", port: 8443, path: "/v1/**" }],
+      destinations: [
+        { methods: ["GET"], host: "alternate.example.test", port: 8443, path: "/v1/**" },
+      ],
     },
   });
   assert.equal(alternatePort.status, 201, JSON.stringify(alternatePort.body));

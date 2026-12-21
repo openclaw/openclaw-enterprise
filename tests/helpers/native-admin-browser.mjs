@@ -719,6 +719,54 @@ async function nativeRpc(page, method, params = {}) {
   );
 }
 
+async function nativePreferences(page, keys) {
+  const { response } = await nativeRpc(page, "users.prefs.get", { keys });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.equal(response.payload.status, "ok");
+  return response.payload.entries;
+}
+
+async function prepareExistingCreditPreference(page, enabled) {
+  const keys = ["git.coauthor.organization", "git.coauthor.enabled"];
+  assert.equal((await nativePreferences(page, keys))["git.coauthor.organization"], undefined);
+  const { response } = await nativeRpc(page, "users.prefs.set", {
+    entries: { "git.coauthor.enabled": enabled },
+    expectedEntries: { "git.coauthor.organization": null },
+  });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.equal(response.payload.status, "ok");
+  assert.equal((await nativePreferences(page, keys))["git.coauthor.enabled"], enabled);
+}
+
+async function assertOrganizationCredit(page, name, email, enabled = false) {
+  const entries = await nativePreferences(page, [
+    "git.coauthor.organization",
+    "git.coauthor.enabled",
+  ]);
+  assert.equal(entries["git.coauthor.organization"]?.name, name);
+  assert.equal(entries["git.coauthor.organization"]?.email, email);
+  assert.equal(entries["git.coauthor.enabled"], enabled, "Git credit follows disclosure consent");
+}
+
+async function openNativeProfileSettings(page, { name, email, creditEnabled }) {
+  await page.goto(new URL("/settings/profile", page.url()).href, { waitUntil: "domcontentloaded" });
+  await waitForStockUi(page);
+  const displayName = page.getByRole("textbox", { name: "Display name", exact: true });
+  await waitFor("the verified display name in Profile", async () => {
+    return (await displayName.isVisible()) && (await displayName.inputValue()) === name;
+  });
+  const ssoEmail = page.locator(".settings-row").filter({
+    has: page.getByText("SSO email", { exact: true }),
+  });
+  await ssoEmail.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 60_000 });
+  const credit = page.getByRole("switch", { name: "Git co-author credit", exact: true });
+  await waitFor(
+    "Git co-author credit preference in Profile",
+    async () => (await credit.isEnabled()) && (await credit.isChecked()) === creditEnabled,
+  );
+  return credit;
+}
+
 async function nativeProfile(page, scope) {
   const { auth, response } = await nativeRpc(page, "users.self");
   assert.equal(response.ok, true, JSON.stringify(response.error));
@@ -2139,6 +2187,8 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   const agentPath = `${namespacePath}/agents/${created.data.id}`;
   const deployed = await ownerRequest("POST", agentPath + "/deploy", { development: true });
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+  assert.equal(deployed.data.gatewayManagedMode, true);
+  let activeRevision = deployed.data;
   await waitFor("the OIDC owner's first Agent revision", async () => {
     const observed = await ownerRequest("GET", agentPath);
     assert.equal(observed.status, 200);
@@ -2164,6 +2214,8 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   await ownerPage.goto(detailUrl);
   const ownerNativePage = await openNativeAdminConsole(ownerPage, ownerStatus.data.origin);
   const ownerProfile = await nativeProfile(ownerNativePage, "operator.admin");
+  // A previously saved credit preference must not consent to the new organization address.
+  await prepareExistingCreditPreference(ownerNativePage, true);
   const ownerMarker = `oidc-owner-${randomUUID()}`;
   const ownerReply = await recordNativeChatTurn(
     ownerNativePage,
@@ -2351,6 +2403,7 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   const nativePage = await openNativeAdminConsole(operatorPage, status.data.origin, "chat");
   const operatorProfile = await nativeProfile(nativePage, "operator.sessions.write");
   assert.notEqual(operatorProfile.id, ownerProfile.id, "OIDC users have separate native people");
+  await prepareExistingCreditPreference(nativePage, false);
   const { initialMarker, initialReply } = await outcome(
     "A shared OIDC operator stops and resumes native chat",
     async () => {
@@ -2403,33 +2456,112 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   await outcome(
     "Gateway replacement preserves both OIDC profiles and message attribution",
     async () => {
-      // Replace only the Agent created by this OIDC owner. Its retained native state
-      // must keep both identities and their attribution, independently of browser cookies.
+      // Enable import on an existing Agent with two profiles, persisted chat, and
+      // both prior consent values. A normal deployment must retain that storage.
+      const configurationPath = `${namespacePath}/configurations/${configuration.data.id}`;
+      const current = await ownerRequest("GET", configurationPath);
+      assert.equal(current.status, 200, JSON.stringify(current.error));
+      const values = current.data.values;
+      values.gateway.auth.trustedProxy.gitCoauthor = {
+        nameHeader: "x-occ-git-coauthor-name",
+        emailHeader: "x-occ-git-coauthor-email",
+        emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+      };
+      const saved = await ownerRequest("PATCH", configurationPath, {
+        values,
+        expectedGeneration: current.data.generation,
+      });
+      assert.equal(saved.status, 200, JSON.stringify(saved.error));
+      const replacement = await ownerRequest("POST", agentPath + "/deploy", { development: true });
+      assert.equal(replacement.status, 202, JSON.stringify(replacement.error));
+      assert.equal(replacement.data.gatewayManagedMode, true);
+      activeRevision = replacement.data;
       const ownedTopology = { ...topology, agent: created.data };
-      const previousPod = await waitForReadyGatewayPod(ownedTopology, deployed.data.id);
+      const pod = await waitForReadyGatewayPod(ownedTopology, activeRevision.id);
+      await waitFor("the managed replacement's browser route", async () => {
+        const status = await ownerRequest("GET", agentPath + "/native-admin");
+        return (
+          status.data?.activeRevisionId === activeRevision.id && status.data?.status === "available"
+        );
+      });
+      for (const [page, profile, scope, reply, marker, name, email] of [
+        [
+          ownerNativePage,
+          ownerProfile,
+          "operator.admin",
+          ownerReply,
+          ownerMarker,
+          "Alice Test",
+          "alice@example.test",
+        ],
+        [
+          nativePage,
+          operatorProfile,
+          "operator.sessions.write",
+          initialReply,
+          initialMarker,
+          "Carol Test",
+          "carol@example.test",
+        ],
+      ]) {
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await waitForStockUi(page);
+        const currentProfile = await nativeProfile(page, scope);
+        assert.equal(currentProfile.id, profile.id, "the revision preserves each OIDC profile");
+        assert.equal(currentProfile.displayName, name);
+        assert.equal(currentProfile.ssoEmail, email);
+        assert.deepEqual(currentProfile.emails, []);
+        await assertNativeAttribution(page, reply, profile.id, marker);
+        await assertOrganizationCredit(page, name, email);
+        const previousUrl = page.url();
+        await openNativeProfileSettings(page, { name, email, creditEnabled: false });
+        await page.goto(previousUrl, { waitUntil: "domcontentloaded" });
+        await waitForStockUi(page);
+      }
+
+      // A native administrator still cannot change the live mapping of a managed Gateway.
+      const { response: snapshot } = await nativeRpc(ownerNativePage, "config.get");
+      assert.equal(snapshot.ok, true, JSON.stringify(snapshot.error));
+      const { response: change } = await nativeRpc(ownerNativePage, "config.patch", {
+        baseHash: snapshot.payload.hash,
+        raw: JSON.stringify({ gateway: { auth: { trustedProxy: { gitCoauthor: null } } } }),
+      });
+      assert.equal(change.ok, false);
+      assert.match(change.error?.message ?? "", /Config is externally managed/);
+      await assertOrganizationCredit(ownerNativePage, "Alice Test", "alice@example.test");
+
+      const ownerChatUrl = ownerNativePage.url();
+      const ownerDetails = { name: "Alice Test", email: "alice@example.test" };
+      const ownerCredit = await openNativeProfileSettings(ownerNativePage, {
+        ...ownerDetails,
+        creditEnabled: false,
+      });
+      await ownerCredit.click();
+      await waitFor("the owner's renewed Git credit consent", async () => {
+        const entries = await nativePreferences(ownerNativePage, ["git.coauthor.enabled"]);
+        return entries["git.coauthor.enabled"] === true;
+      });
+
+      // The managed Pod replacement retains the existing profile and renewed consent.
       await kubectl(
         "delete",
         "pod",
-        previousPod.metadata.name,
+        pod.metadata.name,
         "--namespace",
         topology.gatewayPlacement,
         "--wait=true",
         "--timeout=120s",
       );
-      await waitForReadyGatewayPod(ownedTopology, deployed.data.id, previousPod.metadata.uid);
-      for (const [page, profile, scope, reply, marker] of [
-        [ownerNativePage, ownerProfile, "operator.admin", ownerReply, ownerMarker],
-        [nativePage, operatorProfile, "operator.sessions.write", initialReply, initialMarker],
-      ]) {
-        await page.reload({ waitUntil: "domcontentloaded" });
-        await waitForStockUi(page);
-        assert.equal(
-          (await nativeProfile(page, scope)).id,
-          profile.id,
-          "retained native storage preserves each OIDC person's profile after Pod replacement",
-        );
-        await assertNativeAttribution(page, reply, profile.id, marker);
-      }
+      await waitForReadyGatewayPod(ownedTopology, activeRevision.id, pod.metadata.uid);
+      await ownerNativePage.reload({ waitUntil: "domcontentloaded" });
+      await waitForStockUi(ownerNativePage);
+      assert.equal((await nativeProfile(ownerNativePage, "operator.admin")).id, ownerProfile.id);
+      await assertOrganizationCredit(ownerNativePage, ownerDetails.name, ownerDetails.email, true);
+      await openNativeProfileSettings(ownerNativePage, { ...ownerDetails, creditEnabled: true });
+      await ownerNativePage.goto(ownerChatUrl, { waitUntil: "domcontentloaded" });
+      await waitForStockUi(ownerNativePage);
+      await nativePage.reload({ waitUntil: "domcontentloaded" });
+      await waitForStockUi(nativePage);
     },
   );
 
@@ -2501,10 +2633,10 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
     {
       ...topology,
       agent: created.data,
-      revision: deployed.data,
+      revision: activeRevision,
       gatewayPod: await waitForReadyGatewayPod(
         { ...topology, agent: created.data },
-        deployed.data.id,
+        activeRevision.id,
       ),
     },
     ownerNativePage,

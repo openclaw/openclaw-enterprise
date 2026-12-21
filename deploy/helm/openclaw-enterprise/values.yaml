@@ -1,6 +1,11 @@
 images:
   controller: ""
 
+# For Kubernetes outside GKE, use the workload identity pool provider resource name.
+# Leave empty on GKE. The target service account belongs on the Credential Source.
+googleWorkloadIdentity:
+  provider: ""
+
 metrics:
   # Private listeners are available by default; paired selectors admit scrapers.
   enabled: true

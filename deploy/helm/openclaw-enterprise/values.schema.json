@@ -10,6 +10,16 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "googleWorkloadIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string",
+          "pattern": "^(|projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+)$"
+        }
+      }
+    },
     "controlPlane": {
       "type": "object",
       "properties": {

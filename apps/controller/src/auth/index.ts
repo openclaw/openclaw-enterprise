@@ -827,7 +827,10 @@ function safeSessionResponse(
   };
 }
 
-function safeAuthenticatedSession(response: unknown): AuthenticatedSession | undefined {
+function safeAuthenticatedSession(
+  response: unknown,
+  includeAccountProfile = false,
+): AuthenticatedSession | undefined {
   if (typeof response !== "object" || response === null) {
     return undefined;
   }
@@ -841,7 +844,7 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
     return undefined;
   }
   const { id, expiresAt } = session as Record<string, unknown>;
-  const { id: userId } = user as Record<string, unknown>;
+  const { id: userId, name, email, emailVerified } = user as Record<string, unknown>;
   if (!isNonEmptyString(id) || !isNonEmptyString(userId)) {
     return undefined;
   }
@@ -854,7 +857,15 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
   if (expiry === undefined || Number.isNaN(expiry.getTime())) {
     return undefined;
   }
-  return { id, userId, expiresAt: expiry.toISOString() };
+  return {
+    id,
+    userId,
+    expiresAt: expiry.toISOString(),
+    ...(includeAccountProfile &&
+      typeof name === "string" &&
+      typeof email === "string" &&
+      typeof emailVerified === "boolean" && { accountProfile: { name, email, emailVerified } }),
+  };
 }
 
 /** What an auth endpoint says when it fails: `refused` for a refusal, `action` names it. */
@@ -1112,7 +1123,7 @@ export class ControllerAdmissionVerifier implements AdmissionVerifier {
       }),
     );
     const response = session && "response" in session ? session.response : session;
-    const authenticatedSession = safeAuthenticatedSession(response);
+    const authenticatedSession = safeAuthenticatedSession(response, request.includeAccountProfile);
     if (authenticatedSession === undefined) {
       throw new AdmissionFailure(401, "UNAUTHENTICATED", "A valid controller session is required.");
     }

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   ANY_EXECUTABLE,
   STANDARD_HTTP_METHODS,
+  intersectCredentialRequests,
   requestCovered,
   type DeploymentCredentialBinding,
   type DeploymentRequestMatch,
@@ -749,34 +750,39 @@ export function managedMcpSlotAcceptsSource(
   const endpoint = install.endpoint;
   const destinationMatches = ({ host, port, path }: ConnectionEndpoint) =>
     host === endpoint.host && port === endpoint.port && pathCovered(endpoint.path, path);
-  if (source.type === "static") {
+  if (source.type === "static" || source.type === "gcp-workload-identity") {
     return (
-      template.mode === "static" &&
+      template.mode === source.type &&
       template.destinations.some(
-        (destination) => destination.method === "POST" && destinationMatches(destination),
+        (destination) => destination.methods?.includes("POST") && destinationMatches(destination),
       )
     );
   }
-  if (template.mode !== "mcp_discovery" || source.consent.kind !== "connection_template") {
+  if (
+    source.type !== "oauth2-refresh-token" ||
+    template.mode !== "oauth" ||
+    template.oauthMetadata.setup !== "mcp_discovery" ||
+    source.consent.kind !== "connection_template"
+  ) {
     return false;
   }
   const { requestedScopes, grantedScopes } = source.consent;
-  const mcp = template.mcpServers
-    ? template.mcpServers.find(
+  const mcp = template.oauthMetadata.mcpServers
+    ? template.oauthMetadata.mcpServers.find(
         (server) =>
           server.serverUrl === install.url &&
           server.scopes.some(
             (scope) => requestedScopes.includes(scope) && grantedScopes.includes(scope),
           ),
       )
-    : template.mcp;
+    : template.oauthMetadata.mcp;
   const slot = install.credentials[install.slotId]!;
   return (
     source.consent.revocationRequestedBy === undefined &&
     source.consent.revokedAt === undefined &&
     mcp?.serverUrl === install.url &&
     ("issuer" in slot
-      ? template.issuer === slot.issuer && mcp.resource === slot.mcp.resource
+      ? template.oauthMetadata.issuer === slot.issuer && mcp.resource === slot.mcp.resource
       : importedResourceMatches(install.url, mcp.resource)) &&
     template.destinations.some(destinationMatches)
   );
@@ -793,17 +799,28 @@ function acceptsManagedSource(
   }
   if (
     source.state !== "ready" ||
-    source.type !== "oauth2-refresh-token" ||
-    source.consent.kind !== "connection_template" ||
-    source.consent.revocationRequestedBy !== undefined ||
-    source.consent.revokedAt !== undefined ||
     !template ||
     template.templateId !== source.connectionTemplateId
   ) {
     return false;
   }
   const requests = manualSlotRequests(install, requirement);
-  return !!requests && matchesPluginTemplate(requests, template);
+  if (!requests) {
+    return false;
+  }
+  if (source.type === "gcp-workload-identity") {
+    return (
+      template.mode === source.type &&
+      intersectCredentialRequests(requests, template.destinations).length > 0
+    );
+  }
+  return (
+    source.type === "oauth2-refresh-token" &&
+    source.consent.kind === "connection_template" &&
+    source.consent.revocationRequestedBy === undefined &&
+    source.consent.revokedAt === undefined &&
+    matchesPluginTemplate(requests, template)
+  );
 }
 
 function manualSlotRequests(install: ManagedSkillInstall, slotId: string) {

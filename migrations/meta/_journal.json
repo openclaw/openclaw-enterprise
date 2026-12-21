@@ -1100,6 +1100,27 @@
       "when": 1787000000159,
       "tag": "0159_model_provider_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1787000000160,
+      "tag": "0160_gcp_workload_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1787000000161,
+      "tag": "0161_oauth_jwt_bearer_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1787000000162,
+      "tag": "0162_repository_token_sources",
+      "breakpoints": true
     }
   ]
 }

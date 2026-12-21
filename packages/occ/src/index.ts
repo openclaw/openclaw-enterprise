@@ -25,10 +25,11 @@ export type {
 export type {
   CreateConnectionTemplateInput,
   UpdateConnectionTemplateInput,
-} from "./connection-administration.ts";
-export type {
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
+} from "@openclaw-enterprise/contracts";
+export {
+  parseJwtBearerSigningKey,
+  type CreateCredentialClientInput,
+  type RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
@@ -39,6 +40,7 @@ export {
   parseOAuthGrantedScopes,
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
+  postOAuthGrant,
 } from "./oauth-token-endpoint.ts";
 export {
   PostgresScimUsers,
@@ -158,6 +160,7 @@ export {
   ClientRegistrationRefusedError,
   CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,
@@ -298,6 +301,7 @@ export type {
 } from "./live-repository-policy.ts";
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+export type { RepositoryTokenCopyRef } from "./ports/credential-sources.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
 export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
 export { imageReferenceProblem } from "./image-reference.ts";
@@ -500,7 +504,11 @@ export type {
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
-export type { LookupChannelDirectoryInput, ModelCatalogReader } from "./setup-discovery.ts";
+export type {
+  DiscoveredModel,
+  LookupChannelDirectoryInput,
+  ModelCatalogReader,
+} from "./setup-discovery.ts";
 export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";

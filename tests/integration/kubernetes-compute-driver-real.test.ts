@@ -19,6 +19,7 @@ import {
   resources as listResources,
   missing,
   waitFor as waitForFixture,
+  waitForReadyRevision,
   waitForDeletedClaim,
   assertKubernetesFixtureAvailable,
   namespace as createNamespace,
@@ -393,22 +394,11 @@ test(
           assert.equal(await missing("deployment", revisionName(previous), owned[0]), true);
         }
       }
-      await waitFor(`AgentRevision ${candidate.id} to become ready`, async () => {
-        const observation = await driver.prepareRevision(candidate, revisionContext(candidate));
-        assert.deepEqual(
-          {
-            namespaceId: observation.namespaceId,
-            agentId: observation.agentId,
-            revisionId: observation.revisionId,
-          },
-          {
-            namespaceId: candidate.namespaceId,
-            agentId: candidate.agentId,
-            revisionId: candidate.id,
-          },
-        );
-        return observation.ready ? observation : undefined;
-      });
+      await waitForReadyRevision(
+        `AgentRevision ${candidate.id} to become ready`,
+        driver,
+        candidate,
+      );
       const placement = kubernetesNamespaceName(candidate.namespaceId);
       const gateway = await assertReadyGateway(
         placement,
@@ -558,15 +548,10 @@ test(
         "--replicas=1",
       );
     }
-    await waitFor(
+    await waitForReadyRevision(
       "the externally scaled Agent gateway to return to one ready replica",
-      async () => {
-        const observation = await driver.prepareRevision(
-          secondRevision,
-          revisionContext(secondRevision),
-        );
-        return observation.ready ? observation : undefined;
-      },
+      driver,
+      secondRevision,
     );
 
     const firstPod = await workloadPod(
@@ -758,15 +743,10 @@ test(
       gatewayTargets[0],
       "--wait=true",
     );
-    await waitFor(
+    await waitForReadyRevision(
       "the controller to repair only the Agent's missing owned gateway Service",
-      async () => {
-        const observation = await driver.prepareRevision(
-          secondRevision,
-          revisionContext(secondRevision),
-        );
-        return observation.ready ? observation : undefined;
-      },
+      driver,
+      secondRevision,
     );
     await assertReadyGateway(owned[0], primaryAgent, first.id);
     assert.equal(
@@ -831,13 +811,11 @@ test(
 
     const embeddedAgent = `agt_${randomUUID()}`;
     const embeddedRevision = revision(driver, first, embeddedAgent, 1, "embedded");
-    await waitFor(`embedded AgentRevision ${embeddedRevision.id} to become ready`, async () => {
-      const observation = await driver.prepareRevision(
-        embeddedRevision,
-        revisionContext(embeddedRevision),
-      );
-      return observation.ready ? observation : undefined;
-    });
+    await waitForReadyRevision(
+      `embedded AgentRevision ${embeddedRevision.id} to become ready`,
+      driver,
+      embeddedRevision,
+    );
     await assertReadyGateway(owned[0], embeddedAgent, first.id, embeddedRevision);
     assert.equal(
       await missing("persistentvolumeclaim", harnessWorkspaceClaimName(embeddedAgent), owned[0]),
