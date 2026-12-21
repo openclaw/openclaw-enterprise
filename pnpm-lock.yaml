@@ -49,8 +49,8 @@ importers:
         specifier: 3.10.3
         version: 3.10.3
       typebox:
-        specifier: 1.4.7
-        version: 1.4.7
+        specifier: 1.4.9
+        version: 1.4.9
       typescript:
         specifier: npm:@typescript/typescript6@6.0.2
         version: '@typescript/typescript6@6.0.2'
@@ -73,11 +73,11 @@ importers:
         specifier: 5.2.0
         version: 5.2.0
       '@fastify/swagger':
-        specifier: 9.9.5
-        version: 9.9.5
+        specifier: 9.10.0
+        version: 9.10.0
       '@fastify/type-provider-typebox':
-        specifier: 6.3.0
-        version: 6.3.0(ajv-formats@3.0.1(ajv@8.20.0))(typebox@1.4.7)
+        specifier: 6.3.1
+        version: 6.3.1(ajv-formats@3.0.1(ajv@8.20.0))(typebox@1.4.9)
       '@grpc/grpc-js':
         specifier: 1.14.7
         version: 1.14.7
@@ -145,8 +145,8 @@ importers:
         specifier: 5.9.2
         version: 5.9.2
       typebox:
-        specifier: 1.4.7
-        version: 1.4.7
+        specifier: 1.4.9
+        version: 1.4.9
       undici:
         specifier: 8.14.1
         version: 8.14.1
@@ -172,8 +172,8 @@ importers:
         specifier: 5.9.2
         version: 5.9.2
       typebox:
-        specifier: 1.4.7
-        version: 1.4.7
+        specifier: 1.4.9
+        version: 1.4.9
 
   packages/iam:
     dependencies:
@@ -736,11 +736,11 @@ packages:
   '@fastify/proxy-addr@5.1.2':
     resolution: {integrity: sha512-uqB4QsgVoro0XDC+DIftIMGXHdBPn+lK6Ek3xXAIxPMCJfqxnbtyEoMCm2KPUVOuIosd7Cyw9HawEqMFM/UA+g==}
 
-  '@fastify/swagger@9.9.5':
-    resolution: {integrity: sha512-2X/MXoTv3Jhxegju9DwjOTKcDT86q0SDPIuuZDx9DHfRsHzpVfxVIXzP73X+qcEA1j7N+k7Cm95h9esGy/oBgA==}
+  '@fastify/swagger@9.10.0':
+    resolution: {integrity: sha512-29BHpYYAApaxRmdi/yFFmVNihO//RpNl2OkJmkAKsThioo/j4E110DwWDCzje75NlHS/n0YsbnJt7boJfJG4dA==}
 
-  '@fastify/type-provider-typebox@6.3.0':
-    resolution: {integrity: sha512-zsaoyyAdNvkuf2HOMJvf7vykRTFA/1M9J3HC0vHNtFhxNhwL36iDJl/2Tpl0XzMR0f0aATSeDV20ChH720wXYQ==}
+  '@fastify/type-provider-typebox@6.3.1':
+    resolution: {integrity: sha512-N6GDSWcEMiTaqrVRazowVNQ5p/O8kmk/03sHWSytZk7UTt9llxAclFjlSV1q0fl75MjiZ/nL1lEkkxkvvGvecg==}
     peerDependencies:
       ajv-formats: ^3.0.1
       typebox: ^1.1.14
@@ -2273,8 +2273,8 @@ packages:
   typebox@1.4.3:
     resolution: {integrity: sha512-u3nyf7ZciAv1GOijVpI0TDt9At5wmEi7lSHSlRrnjuThv1DcB7fgGBqqrz+fGZ54jAfTpOOX0JXwxSIg3pnxQA==}
 
-  typebox@1.4.7:
-    resolution: {integrity: sha512-KonYdBj3gOgG/rH96TlUs/f+eaEDqiKRW7KU4/LE/tEjEnRCcfpYLofBfHfNMBAiBosmY55e4YeCPuE+NXmJtg==}
+  typebox@1.4.9:
+    resolution: {integrity: sha512-ZGAzjd4RT7qn4w1XmZ/J9tp8xM3rhBUcdJICsFcDhuGIaptSNJ8wbkvWDmi/1Q5Tt7ci41J2Zo4TWibq5F+tsw==}
 
   typescript-eslint@8.75.0:
     resolution: {integrity: sha512-78XFXqlBBqxVTIeaGGx4bRah1MR7c+QOofHwMYbb7stqu81k1ZN05e9/jF6LocJO79iYbh8omJieVyybXbYmzQ==}
@@ -2755,7 +2755,7 @@ snapshots:
       '@fastify/forwarded': 3.1.2
       ipaddr.js: 2.5.0
 
-  '@fastify/swagger@9.9.5':
+  '@fastify/swagger@9.10.0':
     dependencies:
       fastify-plugin: 6.0.1
       json-schema-resolver: 3.0.0
@@ -2765,10 +2765,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@fastify/type-provider-typebox@6.3.0(ajv-formats@3.0.1(ajv@8.20.0))(typebox@1.4.7)':
+  '@fastify/type-provider-typebox@6.3.1(ajv-formats@3.0.1(ajv@8.20.0))(typebox@1.4.9)':
     dependencies:
       ajv-formats: 3.0.1(ajv@8.20.0)
-      typebox: 1.4.7
+      typebox: 1.4.9
 
   '@grpc/grpc-js@1.14.7':
     dependencies:
@@ -4228,7 +4228,7 @@ snapshots:
 
   typebox@1.4.3: {}
 
-  typebox@1.4.7: {}
+  typebox@1.4.9: {}
 
   typescript-eslint@8.75.0(@typescript/typescript6@6.0.2)(eslint@10.17.0(jiti@2.7.0))(typescript@7.0.2):
     dependencies:
