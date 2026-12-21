@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: russellb
 ---
 
@@ -206,5 +206,8 @@ configuration from the hosted workflow.
 
 ## Delivery and verification
 
-See the [implementation plan](../plans/20261221-console-native-git-pat.md).
-This proposal has no implementation or installed verification.
+The Console can enroll a PAT and select its approved repositories with a
+configured registry. See the [setup guide](../../docs/guides/repository-credentials/repository-token.md).
+Console-managed Namespace approval still requires a repository identity check
+that preserves Installation limits across credentials. See the
+[implementation plan](../plans/20261221-console-native-git-pat.md) for verification.

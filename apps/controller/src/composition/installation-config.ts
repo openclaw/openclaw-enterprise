@@ -269,6 +269,7 @@ export function installationControllerOptions(
   | "iamConfiguration"
   | "nativeWorkerSupport"
   | "modelCredentialSourcePresets"
+  | "repositoryTokenEnrollment"
   | "supportsSavedModelProviders"
   | "agentModelGrant"
   | "modelCredentialPreset"
@@ -291,6 +292,10 @@ export function installationControllerOptions(
   return {
     dedicatedModelDelivery,
     modelCredentialSourcePresets,
+    repositoryTokenEnrollment:
+      pair?.kind === "openshell" &&
+      tokenService === OCCTokenServiceDriver.implementation &&
+      repositoryRegistry !== undefined,
     // Proxy delivery alone does not imply support for a Template-defined model route.
     supportsSavedModelProviders: pair?.kind === "openshell",
     modelCredentialPreset: resolveModelCredentialPreset,

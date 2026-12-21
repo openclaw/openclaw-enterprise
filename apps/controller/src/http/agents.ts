@@ -203,6 +203,7 @@ async function listRepositoryOptions({
     data: result.options.map(
       ({ repositoryRef, displayName, allowedProfiles, description, ...catalog }) => ({
         ...(catalog.githubSelection && { githubSelection: catalog.githubSelection }),
+        ...(catalog.githubTokenSelection && { githubTokenSelection: catalog.githubTokenSelection }),
         ...("githubAccess" in catalog &&
         Check(RepositoryOptionSchema.properties.githubAccess, catalog.githubAccess)
           ? { githubAccess: catalog.githubAccess }

@@ -143,9 +143,10 @@ On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHub
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
 
-For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or
-exact Agent `update` before reading a supported Compute catalog. Installation admins see limits.
-`meta.notConfigured` signals no selection. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
+For configured Git, `listRepositoryOptions` checks Agent `create` or exact Agent
+`update` before reading choices. PAT choices also require exact Source `read`
+and fit the Source and Installation ceilings. [PAT setup](../guides/repository-credentials/repository-token.md)
+covers enrollment. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
 The editor allows 16 selections. `repositorySettings` resolves explicit and inherited grants.
 PostgreSQL checks bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save,

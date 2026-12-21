@@ -1445,6 +1445,16 @@ export const BackendSummarySchema = Type.Object(
 
 export const RepositoryOptionSchema = Type.Object(
   {
+    githubTokenSelection: Type.Optional(
+      Type.Object(
+        {
+          ...RepositoryNetworkGrantSchema.properties,
+          sourceId: CredentialSourceId,
+          sourceName: Name,
+        },
+        { additionalProperties: false },
+      ),
+    ),
     githubSelection: Type.Optional(
       Type.Object(
         {

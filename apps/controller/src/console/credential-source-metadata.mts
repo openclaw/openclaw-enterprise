@@ -16,6 +16,7 @@ export type CredentialSourceSummary = {
   connectionTemplateId?: string;
   serviceAccountEmail?: string;
   modelPreset?: "openai" | "codex-pat";
+  repositoryToken?: true;
   oauthConsentKind?: "builtin_codex" | "connection_template";
   oauthIssuer?: string;
   reconnectRequired?: true;
@@ -86,6 +87,7 @@ export function readCredentialSourceMetadata(
       ? { connectionTemplateId: data.connectionTemplateId }
       : {}),
     ...(preset === "openai" || preset === "codex-pat" ? { modelPreset: preset } : {}),
+    ...(preset === "github" && { repositoryToken: true as const }),
     ...(consentKind === "builtin_codex" || consentKind === "connection_template"
       ? { oauthConsentKind: consentKind }
       : {}),

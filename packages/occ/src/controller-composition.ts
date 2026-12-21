@@ -175,6 +175,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly supportsSavedModelProviders?: boolean;
+  readonly repositoryTokenEnrollment?: boolean;
   readonly agentModelGrant?: AgentModelGrant;
   readonly modelCredentialPreset?: (
     input: ModelCredentialPresetInput,
@@ -1139,6 +1140,10 @@ export function createControllerComposition(
     provisioningWorker,
     agentAuditReader,
     repositoryPolicy,
+    repositoryTokenEnrollment: () =>
+      options.repositoryTokenEnrollment === true &&
+      drivers.hasSelection("token_service") &&
+      drivers.hasSelection("credential_proxy"),
     runtimeCredentials,
     runtimeObservations,
     sandboxPolicyOperations,

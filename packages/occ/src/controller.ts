@@ -881,6 +881,10 @@ export class OpenClawController {
     );
   }
 
+  repositoryTokenEnrollmentAvailable(): boolean {
+    return this.composition.repositoryTokenEnrollment();
+  }
+
   async listUsableConnectionTemplates(
     principalId: string,
     namespaceId: string,

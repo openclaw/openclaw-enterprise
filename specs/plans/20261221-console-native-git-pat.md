@@ -5,7 +5,7 @@ rfc: ../rfcs/20261221-console-native-git-pat.md
 # Implementation plan for Console setup of native Git with a GitHub PAT
 
 - **ID** RFC-20261221-console-native-git-pat
-- **Delivery status** Planned
+- **Delivery status** In progress
 - **Owner** russellb
 - **Authority** [Console native Git proposal](../rfcs/20261221-console-native-git-pat.md)
 - **Source baseline** `fedce5300c3c98b2867b5c36e96dd9c832fa68f4`
@@ -64,16 +64,22 @@ authorized credentials and test-owned resources for all Git verification.
 ## Open decisions
 
 - The GitHub Backend must establish repository identity for Installation limits
-  without requiring a GitHub App. Confirm the supported identity lookup and
-  credential custody interface during design review.
+  without requiring a GitHub App. The current PAT routes match GitHub owner and
+  repository names. Review how the approved immutable ID binds to the route
+  after a rename or transfer before enabling Console-managed approvals.
 
 ## Delivery record
 
-RFC and plan drafted. Product implementation and qualification are pending.
+The configured-registry path has Console enrollment, effective access
+discovery, and draft selection. The PostgreSQL admission test verifies an exact
+Source read denial, the effective Read ceiling, and the admitted Git-only
+revision. Storybook previews exercise enrollment and selecting and saving
+Read-only Git. Live Git and registry-free approval remain pending.
 
 ## Manual Notes
 
 ## Changelog
 
+- 2026-12-21. Added Console setup with a configured registry.
 - 2026-12-21. Clarified PAT scope and reuse of existing authorization controls.
 - 2026-12-21. Drafted against `fedce5300c`.

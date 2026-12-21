@@ -54,6 +54,9 @@ function sourceOrigin(source: InventorySource) {
   if ("ownerCapability" in source) {
     return "—";
   }
+  if (source.repositoryToken) {
+    return "GitHub repository token";
+  }
   if (source.modelPreset) {
     return source.modelPreset === "openai" ? "OpenAI API key" : "Codex PAT";
   }
@@ -403,11 +406,14 @@ export function renderCredentialSources(context: Context) {
       element("p", { role: "status" }, "Checking Source creation access and available templates…"),
     );
     try {
-      const templates = usableTemplates(await context.request(templatePath), context.namespaceId);
+      const response = responseFields(await context.request(templatePath, { includeMeta: true }));
+      const templates = usableTemplates(response.data, context.namespaceId);
+      const repositoryTokenEnrollment =
+        responseFields(response.meta).repositoryTokenEnrollment === true;
       if (dialog !== current || !current.open || !context.isCurrent()) {
         return;
       }
-      renderForm(modal, templates);
+      renderForm(modal, templates, false, repositoryTokenEnrollment);
     } catch (cause) {
       if (dialog !== current || !current.open || !context.isCurrent()) {
         return;
@@ -473,6 +479,7 @@ export function renderCredentialSources(context: Context) {
     modal: SourceDialog,
     templates: ConnectionTemplate[],
     templateDiscoveryFailed = false,
+    repositoryTokenEnrollment = false,
   ) {
     const { current, cancel } = modal;
     const { choice, form, submit, details, result, reset, showSourceFields } = createSourceForm(
@@ -484,6 +491,7 @@ export function renderCredentialSources(context: Context) {
           displayName: templateChoiceLabel(template, templates, true),
         })),
         templateDiscoveryFailed,
+        repositoryTokenEnrollment,
         onBusy(busy) {
           pending = busy;
         },

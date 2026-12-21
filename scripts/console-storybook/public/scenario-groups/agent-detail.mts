@@ -9,7 +9,7 @@ import type {
   PluginApprovers,
   PluginDesiredState,
   RepositoryAccess,
-  RepositoryOption,
+  RepositoryOptionListResponse,
   RuntimeFailureCause,
 } from "@openclaw-enterprise/contracts";
 import type { PluginFieldsOptions } from "../../../../apps/controller/src/console/agents/plugin-fields.mts";
@@ -18,6 +18,7 @@ import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { installFixture } from "../fixtures.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
+
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
@@ -161,6 +162,8 @@ type AgentDetailScenario = {
 // The Settings button of the Configuration tab's Settings | JSON switch. The account menu has a
 // Settings button too, so the label alone does not find it.
 const settingsView: StoryAction = { selector: ".configuration-view-switch button", click: true };
+
+type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
 export function createAgentDetailScenarios({
   draft,
@@ -5278,7 +5281,34 @@ export function createAgentDetailRepositoryScenarios(
     ],
     gap: "Simulated API state. The Controller-backed browser test checks the conflict, winning saved selection, and version sent on retry.",
   } satisfies AgentDetailScenario;
+  const repositoryTokenEditor = {
+    ...repositoryEditor,
+    name: "Use a GitHub repository token",
+    repositoryAccess: { defaultProfile: "git-full", repositories: [] },
+    repositoryOptions: [
+      {
+        repositoryRef: "handbook",
+        displayName: "example/handbook",
+        allowedProfiles: ["github-repository"],
+        githubTokenSelection: {
+          repository: "example/handbook",
+          access: "read",
+          sourceId: "cs_00000000-0000-4000-8000-000000000018",
+          sourceName: "Handbook token",
+        },
+      },
+    ],
+    description:
+      "Select Read-only Git through a configured PAT Source. Saving sends the repository selection without a GitHub App.",
+    steps: [
+      "Select GitHub repository token under Repository access mode.",
+      "Select example/handbook and check that Read-only Git is the only access available.",
+      "Select Save repository access and confirm the saved draft.",
+    ],
+    gap: "Simulated API state. This preview does not exercise runtime Git.",
+  } satisfies AgentDetailScenario;
   return {
+    repositoryTokenEditor,
     repositoryCollaborator,
     repositoryCollaboratorSaved,
     repositoryCollaboratorReadOnly,

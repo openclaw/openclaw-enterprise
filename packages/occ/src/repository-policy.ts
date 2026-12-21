@@ -84,6 +84,7 @@ import { unchangedDriver, type DriverRegistry, type RegisteredDriver } from "./d
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import {
   eligibleRepositoryApprovalScope,
   repositoryApprovalFingerprint,
@@ -425,6 +426,50 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     liveOptions,
   } = createLiveRepositoryOperations(dependencies, () => installationRepositoryAdmission?.live);
 
+  async function configuredRepositoryTokenOption(
+    state: PlatformReadView,
+    principalId: string,
+    namespaceId: string,
+    repositoryRef: string,
+    admission: InstallationRepositoryAdmission,
+  ) {
+    const resolved = resolveRepositoryBindings(
+      namespaceId,
+      [{ repositoryRef, profile: "github-repository" }],
+      "request",
+      admission,
+    );
+    const sourceId = resolved?.resolution.credentialSourceId;
+    if (!sourceId) {
+      return undefined;
+    }
+    const { authority } = dependencies;
+    if (
+      !(await authority.canRead(principalId, {
+        kind: "credential_source",
+        namespaceId,
+        id: sourceId,
+      }))
+    ) {
+      return null;
+    }
+    const source = await state.credentialSources.findCredentialSource(namespaceId, sourceId);
+    if (
+      source?.type !== "static" ||
+      source.tokenServiceInstanceId !== dependencies.tokenServiceInstanceId()
+    ) {
+      return null;
+    }
+    const ceiling = dependencies.stagedRepositoryCeiling?.({
+      namespaceId,
+      source,
+      bindings: resolved.resolution.bindings,
+      ceiling: dependencies.repositoryNetworkPolicyCeiling,
+    });
+    const grant = ceiling?.[0];
+    return grant ? { ...grant, sourceId, sourceName: source.name } : null;
+  }
+
   async function listRepositoryOptions(
     principalId: string,
     namespaceId: string,
@@ -510,8 +555,8 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         "The selected repository credential Driver returned invalid repository options.",
       );
     }
-    // Both pickers disclose limits only to an Installation administrator with Namespace-wide
-    // read access to Agents and their policies. The exact-Agent route also requires Agent update.
+    // Configured App limits require Installation administration and Namespace-wide policy read.
+    // PAT choices are qualified separately against the readable Source and its current ceiling.
     const { authority } = dependencies;
     const showLimits =
       admission !== undefined &&
@@ -550,6 +595,32 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       );
       return allowed && { ...allowed, repository: limit.repository };
     };
+    const tokenChoices = await dependencies.transactions.read(async (view) => {
+      const choices = new Map<
+        string,
+        Awaited<ReturnType<typeof configuredRepositoryTokenOption>>
+      >();
+      if (admission && dependencies.stagedRepositoryCeiling) {
+        for (const option of result.options) {
+          if (
+            "githubRepository" in option &&
+            option.allowedProfiles.includes("github-repository")
+          ) {
+            choices.set(
+              option.repositoryRef,
+              await configuredRepositoryTokenOption(
+                view,
+                principalId,
+                namespaceId,
+                option.repositoryRef,
+                admission,
+              ),
+            );
+          }
+        }
+      }
+      return choices;
+    });
     if (!owner.unchanged()) {
       throw new DependencyUnavailableError("The repository policy changed while listing options.");
     }
@@ -559,7 +630,12 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
           const profiles = allowedProfiles.filter(
             (profile) => !isInstallationRepositoryProfile(profile),
           );
-          if (profiles.length === 0) {
+          const githubTokenSelection = tokenChoices.get(repositoryRef);
+          if (
+            profiles.length === 0 ||
+            githubTokenSelection === null ||
+            (githubTokenSelection && !agentId)
+          ) {
             return [];
           }
           // Never accept a provider-supplied limit or infer identity from display names.
@@ -576,6 +652,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
               allowedProfiles: profiles,
               ...(description === undefined ? {} : { description }),
               ...(githubAccess === undefined ? {} : { githubAccess }),
+              ...(githubTokenSelection && { githubTokenSelection }),
             },
           ];
         },

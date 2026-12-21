@@ -2392,6 +2392,36 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       assert.equal(created.statusCode, 201, created.body);
       const agent = created.json().data;
       const agentPath = `${base}/agents/${agent.id}`;
+      // The Console discovers the PAT preset and the effective Read ceiling before
+      // saving through the normal Agent API. The registry alone would allow Write.
+      const enrollment = await inject("GET", `${base}/connection-templates`, undefined, tokenApp);
+      assert.equal(enrollment.statusCode, 200, enrollment.body);
+      assert.equal(enrollment.json().meta.repositoryTokenEnrollment, true);
+      const catalog = await inject("GET", `${agentPath}/repository-options`, undefined, tokenApp);
+      assert.equal(catalog.statusCode, 200, catalog.body);
+      assert.deepEqual(catalog.json().data[0]?.githubTokenSelection, {
+        repository: repository.repository,
+        access: "read",
+        sourceId,
+        sourceName: "Repository token",
+      });
+      // Agent editors without exact Source read cannot discover the PAT or its ceiling.
+      const editor = await namespaceMember(
+        { app: tokenApp, pool, inject, namespaceId },
+        "PAT editor",
+        [
+          { action: "read", resourceKind: "namespace" },
+          { action: "read", resourceKind: "agent" },
+          { action: "update", resourceKind: "agent" },
+        ],
+      );
+      const hiddenCatalog = await tokenApp.inject({
+        method: "GET",
+        url: `${agentPath}/repository-options`,
+        headers: editor.headers,
+      });
+      assert.equal(hiddenCatalog.statusCode, 200, hiddenCatalog.body);
+      assert.deepEqual(hiddenCatalog.json().data, []);
       const denied = await inject(
         "PATCH",
         agentPath,

@@ -295,6 +295,15 @@ export const credentialSourceScenarios = {
     description:
       "Choose a built-in preset or a Connection Template. Static choices show a write-only field. OAuth choices show sign-in options or compatible Clients.",
   },
+  credentialsRepositoryToken: {
+    group: "Pages/Credentials",
+    name: "Enroll a GitHub repository token",
+    path,
+    oauthCatalog: "repository-token-enrollment",
+    actions: [click("Create Credential Source")],
+    description:
+      "Enroll a write-only GitHub PAT with a repository access ceiling on configured native Git. The fixture simulates the Source API.",
+  },
   credentialsSourceStatic: {
     group: "Pages/Credentials",
     name: "Create a static credential",

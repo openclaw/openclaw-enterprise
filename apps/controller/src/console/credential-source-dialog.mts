@@ -136,6 +136,7 @@ export function createSourceForm(
   options: {
     templates?: readonly { id: string; displayName: string }[];
     templateDiscoveryFailed?: boolean;
+    repositoryTokenEnrollment?: boolean;
     picker?: SourcePickerOptions;
     onBusy(busy: boolean): void;
     onCreated(source: CredentialSourceSummary): void | Promise<void>;
@@ -155,6 +156,9 @@ export function createSourceForm(
       element("option", { value: "model:openai" }, "OpenAI API key"),
       element("option", { value: "model:codex-pat" }, "Codex PAT"),
       element("option", { value: "builtin:codex-oauth" }, "Codex OAuth"),
+      ...(options.repositoryTokenEnrollment
+        ? [element("option", { value: "repository:github" }, "GitHub repository token")]
+        : []),
       element("option", { value: "plain" }, "Static credential"),
     ),
     ...(templates.length
@@ -205,6 +209,17 @@ export function createSourceForm(
     control: account,
     help: "Only Installation administrators can create this Source. Grant the API workload identity access to impersonate this account.",
   });
+  const repositories = element("input", {
+    id: "credential-source-repositories",
+    required: true,
+    maxlength: "2048",
+    autocomplete: "off",
+  });
+  const repositoryField = field({
+    label: "Repository access ceiling",
+    control: repositories,
+    help: "Enter owner/name:read or owner/name:write. Separate repositories with commas. This sets the most access the Source may provide.",
+  });
   const valueHint = element(
     "p",
     { className: "hint" },
@@ -218,6 +233,7 @@ export function createSourceForm(
     field({ label: "Source name", control: name }),
     valueField,
     accountField,
+    repositoryField,
     picker?.deliveryHint ? element("div", { className: "hint" }, picker.deliveryHint) : null,
     valueHint,
   );
@@ -263,6 +279,7 @@ export function createSourceForm(
     valueField.hidden = workloadIdentity;
     accountField.hidden = !workloadIdentity;
     account.value = "";
+    repositoryField.hidden = choice.value !== "repository:github";
     valueHint.hidden = workloadIdentity;
     details.append(sourceFields);
     if (templateId) {
@@ -293,9 +310,15 @@ export function createSourceForm(
         : choice.value === "model:codex-pat"
           ? "codex-pat"
           : undefined;
+    const repositoryToken =
+      options.repositoryTokenEnrollment && choice.value === "repository:github";
     if (
-      (!preset && !templateId && choice.value !== "plain") ||
-      !validateFields([name, workloadIdentity ? account : value])
+      (!repositoryToken && !preset && !templateId && choice.value !== "plain") ||
+      !validateFields([
+        name,
+        workloadIdentity ? account : value,
+        ...(repositoryToken ? [repositories] : []),
+      ])
     ) {
       return;
     }
@@ -308,6 +331,7 @@ export function createSourceForm(
     choice.disabled = true;
     account.disabled = true;
     value.disabled = true;
+    repositories.disabled = true;
     reveal.disabled = true;
     result.replaceChildren(element("p", {}, "Creating Source…"));
     let created = false;
@@ -336,11 +360,18 @@ export function createSourceForm(
             : {
                 name: sourceName,
                 type: "static",
-                ...(preset
-                  ? { config: { provider_preset: preset } }
-                  : templateId
-                    ? { connectionTemplateId: templateId }
-                    : {}),
+                ...(repositoryToken
+                  ? {
+                      config: {
+                        provider_preset: "github",
+                        repositories: repositories.value.trim(),
+                      },
+                    }
+                  : preset
+                    ? { config: { provider_preset: preset } }
+                    : templateId
+                      ? { connectionTemplateId: templateId }
+                      : {}),
                 secret: value.value,
               },
         },
@@ -356,7 +387,7 @@ export function createSourceForm(
         (workloadIdentity && source.serviceAccountEmail !== account.value.trim()) ||
         source.state !== "ready" ||
         source.modelPreset !== preset ||
-        returnedPreset !== preset ||
+        returnedPreset !== (repositoryToken ? "github" : preset) ||
         source.connectionTemplateId !== templateId
       ) {
         throw new Error("Unconfirmed Credential Source creation");
@@ -414,6 +445,7 @@ export function createSourceForm(
       choice.disabled = !!picker;
       account.disabled = false;
       value.disabled = false;
+      repositories.disabled = false;
       reveal.disabled = false;
       if (created) {
         close();
