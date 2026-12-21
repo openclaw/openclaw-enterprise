@@ -10,6 +10,14 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "namespaceWorker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantNamespace"],
+      "properties": {
+        "tenantNamespace": { "type": "string", "pattern": "^(|oce-[0-9a-f]{15})$" }
+      }
+    },
     "googleWorkloadIdentity": {
       "type": "object",
       "additionalProperties": false,

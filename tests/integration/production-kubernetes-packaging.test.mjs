@@ -3912,6 +3912,52 @@ test(
   },
 );
 
+test("Helm limits Worker Namespace writes to the selected tenant", tooling, async () => {
+  const tenant = "oce-0123456789abcde";
+  const workerRules = async (overrides, options) =>
+    (await renderObjects(overrides, options)).find(
+      ({ kind, metadata }) =>
+        kind === "ClusterRole" && metadata.name.endsWith("-openclaw-namespace-worker"),
+    ).rules;
+  // An upgrade must render the same limit, or Helm restores cluster-wide writes.
+  for (const isUpgrade of [false, true]) {
+    assert.deepEqual(
+      await workerRules({ "namespaceWorker.tenantNamespace": tenant }, { isUpgrade }),
+      [
+        { apiGroups: [""], resources: ["namespaces"], verbs: ["get", "list"] },
+        {
+          apiGroups: [""],
+          resources: ["namespaces"],
+          resourceNames: [tenant],
+          verbs: ["patch", "delete"],
+        },
+        { nonResourceURLs: ["/version"], verbs: ["get"] },
+      ],
+    );
+  }
+  assert.deepEqual((await workerRules())[0].verbs, ["get", "list", "create", "patch", "delete"]);
+  // A name outside the OCE tenant format could grant writes to a platform Namespace.
+  for (const name of ["kube-system", "oce-0123456789ABCDE", "oce-0123456789abcdef"]) {
+    await assert.rejects(render({ "namespaceWorker.tenantNamespace": name }), /tenantNamespace/);
+  }
+  // Neither mode leaves a tenant Namespace for this role to write: a preprovisioned
+  // Namespace is read-only, and an execution cluster holds the tenants while this
+  // role creates gateway Namespaces that the tenant name can never match.
+  for (const mode of [
+    {
+      ...gatewayRoutingValues,
+      "preprovisionedNamespace.namespaceId": "ns_fixture",
+      "preprovisionedNamespace.uid": "11111111-2222-3333-4444-555555555555",
+    },
+    executionClusterValues,
+  ]) {
+    await assert.rejects(
+      render({ ...mode, "namespaceWorker.tenantNamespace": tenant }),
+      /namespaceWorker.tenantNamespace requires a single-cluster installation without preprovisionedNamespace/,
+    );
+  }
+});
+
 test("the repository registry mounts independently from broker custody", tooling, async () => {
   const registry = "repository-registry-v1";
   const selected = { "repositoryCredentials.registryConfigMapName": registry };

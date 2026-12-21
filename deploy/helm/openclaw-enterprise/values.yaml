@@ -417,6 +417,11 @@ worker:
 tenantRoleBindings:
   enabled: false
 
+# After bootstrap, limit Worker Namespace writes to this existing tenant's Kubernetes name.
+# Empty lets the Worker create, patch and delete Namespaces.
+namespaceWorker:
+  tenantNamespace: ""
+
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.
 preprovisionedNamespace: {}
