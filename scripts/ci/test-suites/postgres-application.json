@@ -374,6 +374,8 @@
         "a yielded redeploy overtaken by an Agent stop retries a failed predecessor stop before it ends stopped",
         "another Agent's optional wait ends for a yielded redeploy, which starts soon after its drain",
         "a redeploy refused before stopping its predecessor leaves the serving revision running",
+        "a redeploy that the retained workload refuses leaves the serving revision running",
+        "a redeploy keeps its predecessor running while the retained workload cannot be read",
         "a yielded redeploy whose last claim expires gets one more attempt, which finishes its predecessor stop",
         "a yielded redeploy refused on the extra attempt after its last claim expired finishes its predecessor stop"
       ]

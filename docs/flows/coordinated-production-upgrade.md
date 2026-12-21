@@ -319,7 +319,7 @@ Worker preparation re-renders launch requirements and maintains repository sessi
 every 30 seconds until their deadline. It re-prepares other unfinished deployments.
 Kubernetes Compute rolls changed Pod templates even with unchanged runtime
 images and gates chat on readiness.
-OpenShell's `verifyExistingSandbox` requires exact existing Sandbox content.
+OpenShell's `verifyRetainedHarness` refuses changed Sandbox settings before the stop.
 Generated commands need a new Agent revision. See the
 [upgrade guide](../guides/deploy/production-upgrade.md#prepare-the-release).
 Pod and [diagnostic](agent-deployment-diagnostics.md) changes apply on preparation

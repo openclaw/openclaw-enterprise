@@ -48,6 +48,7 @@ kind: reference/driver
   - [`activateRevision`](#method-activate-revision)
   - [`deactivateRevision`](#method-deactivate-revision)
   - [`requiresStoppedPredecessors`](#method-requires-stopped-predecessors)
+  - [`verifyRetainedWorkload`](#method-verify-retained-workload)
   - [`describePrepareRevisionFailure`](#method-describe-prepare-revision-failure)
   - [`getGatewayEndpoint`](#method-get-gateway-endpoint)
   - [`getGatewayBrowserRequest`](#method-get-gateway-browser-request)
@@ -130,6 +131,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="method-snapshot-runtime-inputs"></a>`snapshotRuntimeInputs`                                                   | Optional    | Capture bounded private launch inputs after admission; omission preserves legacy behavior. These facts are not execution authority.                                                                                                                                                                                                                       |
 | <a id="method-activate-revision"></a>`activateRevision`, <a id="method-deactivate-revision"></a>`deactivateRevision` | Optional    | Switch traffic to a ready revision or withdraw an unpublished candidate. Production startup checks for both. A Driver selecting `beforeCommit` must also implement activation in development.                                                                                                                                                             |
 | <a id="method-requires-stopped-predecessors"></a>`requiresStoppedPredecessors`                                       | Optional    | Return `true` to stop older revisions before preparing a replacement. Otherwise the previous route can serve during preparation.                                                                                                                                                                                                                          |
+| <a id="method-verify-retained-workload"></a>`verifyRetainedWorkload`                                                 | Optional    | Before the Worker stops the selected revision for exclusive replacement, refuse a revision that the retained workload cannot accept. Read only. A refusal leaves the selected revision running.                                                                                                                                                           |
 | <a id="method-describe-prepare-revision-failure"></a>`describePrepareRevisionFailure`                                | Optional    | Supply safe diagnostic fields for a rejected preparation. The worker validates the fields and excludes raw provider errors.                                                                                                                                                                                                                               |
 | <a id="method-get-gateway-endpoint"></a>`getGatewayEndpoint`                                                         | Optional    | Private machine workspace WSS address, or `undefined`.                                                                                                                                                                                                                                                                                                    |
 | <a id="method-get-gateway-browser-request"></a>`getGatewayBrowserRequest`                                            | Optional    | Resolve authorized per-human browser transport. Keep credential headers private. Unsupported transport or missing credentials fails closed, without machine fallback.                                                                                                                                                                                     |
@@ -258,6 +260,7 @@ sequenceDiagram
     W->>S: Claim deployment
     W->>W: Recheck access
     opt Exclusive replacement
+        W->>C: verifyRetainedWorkload
         W->>C: Stop earlier revisions
     end
     W->>C: prepareRevision

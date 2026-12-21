@@ -321,6 +321,74 @@ export function registerManagedStartupRenderingCases(): void {
     await assert.rejects(resizedDriver.provisionHarness({ ...context, revision, requirements }), {
       code: "SANDBOX_WORKLOAD_IMMUTABLE",
     });
+    // Issue 8997: Compute asks for the same comparison while the previous revision still
+    // serves from this Sandbox. A refusal must change nothing, so the Worker can keep the
+    // predecessor running. The gateway state must be the same after all the checks.
+    phase = "SANDBOX_PHASE_READY";
+    const { stopSandbox, updatePolicy, getSandbox: readRetained, getPolicyStatus } = client;
+    assert.ok(getPolicyStatus);
+    client.stopSandbox = client.updatePolicy = async () => assert.fail("The check must only read");
+    const gatewayState = () =>
+      structuredClone({ calls: client.calls, providers: [...client.providers], request });
+    const stateBefore = gatewayState();
+    const changedDriver = (change: (options: typeof configuration) => void) => {
+      const changed = structuredClone(configuration);
+      change(changed);
+      return new ManagedOpenShellSandbox(changed, {
+        id: "openshell-sandbox",
+        backend: backendFor(client),
+      });
+    };
+    // Unchanged Driver options accept the Sandbox that the same options created.
+    await driver.verifyRetainedHarness({ ...context, revision: successor });
+    for (const changed of [
+      resizedDriver,
+      changedDriver((options) => Object.assign(options, { logLevel: "debug" })),
+      changedDriver((options) => Object.assign(options.kubernetes, { userNamespaces: true })),
+    ]) {
+      await assert.rejects(changed.verifyRetainedHarness({ ...context, revision: successor }), {
+        code: "SANDBOX_WORKLOAD_IMMUTABLE",
+      });
+    }
+    // The revision that owns the Sandbox has no predecessor in it. Preparation decides alone.
+    await resizedDriver.verifyRetainedHarness({ ...context, revision });
+    const reownedDriver = changedDriver((options) => {
+      options.policy.process.runAsUser = "1001";
+    });
+    for (const check of [
+      () => reownedDriver.verifyRetainedHarness({ ...context, revision: successor }),
+      // The creation policy agrees and only the current policy differs.
+      () => {
+        client.getPolicyStatus = async (selector, signal) => {
+          const status = await getPolicyStatus.call(client, selector, signal);
+          return { ...status, policy: { ...status.policy, process: { run_as_user: "1001" } } };
+        };
+        return driver.verifyRetainedHarness({ ...context, revision: successor });
+      },
+    ]) {
+      await assert.rejects(check(), { code: "SANDBOX_POLICY_IMMUTABLE" });
+    }
+    client.getPolicyStatus = getPolicyStatus;
+    // The check refuses the old caller-config layout as preparation does.
+    currentRequest().spec.template = {
+      ...previousTemplate,
+      driver_config: { fields: { kubernetes: { structValue: { fields: containers } } } },
+    };
+    await assert.rejects(driver.verifyRetainedHarness({ ...context, revision: successor }), {
+      code: "SANDBOX_RECREATION_REQUIRED",
+    });
+    currentRequest().spec.template = originalTemplate;
+    // An Agent without a Sandbox has nothing to compare.
+    client.getSandbox = async () => undefined;
+    await resizedDriver.verifyRetainedHarness({ ...context, revision: successor });
+    client.getSandbox = readRetained;
+    assert.deepEqual(gatewayState(), stateBefore);
+    // After the stop, preparation refuses a changed static policy with the same code.
+    phase = "SANDBOX_PHASE_STOPPED";
+    await assert.rejects(reownedDriver.provisionHarness({ ...context, revision, requirements }), {
+      code: "SANDBOX_POLICY_IMMUTABLE",
+    });
+    Object.assign(client, { stopSandbox, updatePolicy });
 
     // A server with the older image-only update contract can acknowledge an update
     // while retaining command/environment/metadata. Readback must prevent StartSandbox.

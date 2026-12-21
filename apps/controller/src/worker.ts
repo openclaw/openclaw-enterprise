@@ -3141,6 +3141,20 @@ export class ControllerWorker {
           })
         ).filter((candidate) => candidate.revision < revision.revision),
       );
+      const verify = this.compute.verifyRetainedWorkload?.bind(this.compute);
+      if (verify !== undefined) {
+        const serving = await this.state.read(
+          async (view) =>
+            (await view.agents.findAgent(revision.namespaceId, revision.agentId))?.activeRevisionId,
+        );
+        // The Agent's selected version can still serve from the workload that this candidate
+        // takes over. Let Compute refuse a candidate that the workload cannot accept before the
+        // stop, so the Agent keeps running (issue 8997). After the stop, preparation repeats
+        // the comparison. Without a serving predecessor, preparation alone decides.
+        if (earlier.some(({ id }) => id === serving && !this.stoppedRecently(id))) {
+          await this.withClaimHeartbeat(claim, (signal) => verify(revision, signal));
+        }
+      }
       await this.stopPredecessors(claim, earlier, revision);
     }
     try {

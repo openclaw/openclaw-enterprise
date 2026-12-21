@@ -329,6 +329,14 @@ export interface ComputeDriver extends Driver {
    * Stop must wait for resource release; repeated calls must preserve durable data.
    */
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
+  /**
+   * Checks, without effects, that the workload this Agent retains from an earlier revision
+   * accepts this revision. The Worker calls it for an unselected revision before it stops the
+   * Agent's selected revision for exclusive replacement, so a refusal leaves that revision
+   * running. Throw a permanent refusal only for a difference that preparation of this revision
+   * also refuses after the stop.
+   */
+  verifyRetainedWorkload?(revision: Readonly<AgentRevision>, signal: AbortSignal): Promise<void>;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;
   validateAgentProvisioning?(input: ComputeAgentProvisioningInput): void;
   /**

@@ -22,6 +22,7 @@ import {
   namespaceRefusal,
   canonicalSandboxSpec,
   sandboxCommand,
+  sandboxFixedSettings,
   runtimeProviderSetupUpdate,
   verifyRuntimeProvider,
   type WorkspaceNodeBinding,
@@ -195,12 +196,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       links,
       native: context.revision.harness.id === "openclaw",
     })});\n${command[index]}`;
-    const configuredResources = this.options.kubernetes.agentResources ?? {};
-    const resources = {
-      ...configuredResources,
-      requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
-      limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
-    };
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -215,10 +210,60 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         },
         environment,
         command,
-        resources,
-        filesystem: this.workspaceFilesystemPolicy(),
+        ...this.fixedLayout(),
       },
       mcpPolicies,
+    );
+  }
+
+  /** The layout inputs of the settings that OpenShell cannot change on a Sandbox that exists. */
+  private fixedLayout() {
+    const configuredResources = this.options.kubernetes.agentResources ?? {};
+    return {
+      resources: {
+        ...configuredResources,
+        requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
+        limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
+      },
+      filesystem: this.workspaceFilesystemPolicy(),
+    };
+  }
+
+  /**
+   * Refuses a revision when its Agent's Sandbox has a setting that only a new Sandbox can
+   * change. It reads the gateway and changes nothing, so Compute can call it while the
+   * previous revision still runs in that Sandbox.
+   */
+  async verifyRetainedHarness(
+    context: SandboxNamespaceContext & Pick<SandboxHarnessContext, "revision">,
+  ): Promise<void> {
+    const { namespaceName, resourceName } = this.sandboxRef(context);
+    const client = this.gatewayClientForNamespace(namespaceName);
+    const workspace = workspaceName(context.namespace);
+    const existing = await client.getSandbox({ workspace, name: resourceName }, context.signal);
+    if (existing === undefined) {
+      return;
+    }
+    this.verifyOwner(existing, context.namespace.id, context.revision.agentId);
+    // No earlier revision serves from a Sandbox that this revision owns, and preparation of a
+    // staged revision does not always compare it again.
+    if (existing.annotations[REVISION] === context.revision.id) {
+      return;
+    }
+    requireManagedTemplate(existing);
+    // `harnessSpec` gets these settings from the same layout and the same builder.
+    const desired = sandboxFixedSettings(this.options, this.fixedLayout());
+    refuseWorkloadChange(existing.spec, desired);
+    // This purpose only relaxes the read: it returns the static policy even when the stored
+    // network rules no longer pass address verification.
+    const current = await client.getPolicyStatus?.(
+      { workspace, sandbox: existing.name },
+      context.signal,
+      "replace-stopped",
+    );
+    refusePolicyChange(
+      [existing.spec?.policy, ...(current === undefined ? [] : [current.policy])],
+      desired.policy,
     );
   }
 
@@ -398,12 +443,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       if (!stopped(existing)) {
         throw new Error("Stop the previous managed workload before updating its Sandbox.");
       }
-      if (!isDeepStrictEqual(immutableWorkload(existing.spec), immutableWorkload(create.spec))) {
-        throw new SandboxRevisionUnsupportedError(
-          "SANDBOX_WORKLOAD_IMMUTABLE",
-          "OpenShell workload update cannot change resources or other immutable Sandbox settings.",
-        );
-      }
+      refuseWorkloadChange(existing.spec, create.spec);
       if (client.updateSandbox === undefined || existing.resourceVersion === undefined) {
         throw new Error(
           "Managed Compute requires SandboxUpdates.UpdateSandbox and a resource version.",
@@ -622,12 +662,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       context.signal,
       replacing ? "replace-stopped" : undefined,
     );
-    if (
-      !sameOpenShellPolicy(fixedPolicy(existing.spec?.policy), fixedPolicy(desired.policy)) ||
-      !sameOpenShellPolicy(fixedPolicy(current.policy), fixedPolicy(desired.policy))
-    ) {
-      throw new Error("Managed replacement cannot change static policy or middleware bindings.");
-    }
+    refusePolicyChange([existing.spec?.policy, current.policy], desired.policy);
     if (!current.requiresReplacement && sameOpenShellPolicy(current.policy, desired.policy)) {
       return existing;
     }
@@ -908,6 +943,29 @@ function immutableWorkload(spec: OpenShellSandboxResponse["spec"]) {
   } = value;
   const { image: _image, labels: _labels, ...immutableTemplate } = asRecord(template) ?? {};
   return { ...rest, template: immutableTemplate };
+}
+
+function refuseWorkloadChange(
+  retained: OpenShellSandboxResponse["spec"],
+  requested: OpenShellSandboxResponse["spec"],
+): void {
+  if (!isDeepStrictEqual(immutableWorkload(retained), immutableWorkload(requested))) {
+    throw new SandboxRevisionUnsupportedError(
+      "SANDBOX_WORKLOAD_IMMUTABLE",
+      "OpenShell workload update cannot change resources or other immutable Sandbox settings.",
+    );
+  }
+}
+
+/** `retained` holds the policy stored at creation and, when read, the current one. */
+function refusePolicyChange(retained: readonly unknown[], requested: unknown): void {
+  const fixed = fixedPolicy(requested);
+  if (retained.some((policy) => !sameOpenShellPolicy(fixedPolicy(policy), fixed))) {
+    throw new SandboxRevisionUnsupportedError(
+      "SANDBOX_POLICY_IMMUTABLE",
+      "Managed replacement cannot change static policy or middleware bindings.",
+    );
+  }
 }
 
 function providerNames(spec: OpenShellSandboxResponse["spec"]): string[] {

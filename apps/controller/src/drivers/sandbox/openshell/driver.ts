@@ -1448,6 +1448,27 @@ function sandboxPolicySettings(
   };
 }
 
+/**
+ * The launch settings that OpenShell cannot change on a Sandbox that exists. They come from the
+ * Driver options alone, so a Driver can compare them with a retained Sandbox before it renders
+ * a revision.
+ */
+export function sandboxFixedSettings(
+  options: OpenShellSandboxDriverOptions,
+  layout: Pick<OpenShellHarnessLayout, "resources" | "filesystem">,
+) {
+  return {
+    log_level: options.logLevel ?? "info",
+    template: {
+      resources: { fields: toProtobufStruct(layout.resources) },
+      ...(options.kubernetes.userNamespaces === undefined
+        ? {}
+        : { user_namespaces: options.kubernetes.userNamespaces }),
+    },
+    policy: sandboxPolicySettings(options, layout.filesystem),
+  };
+}
+
 function sandboxLaunchSpec(
   options: OpenShellSandboxDriverOptions,
   revision: Readonly<AgentRevision>,
@@ -1468,8 +1489,9 @@ function sandboxLaunchSpec(
     assertNoManagedMcpRouteOverlap(defaults, install);
     assertNoManagedMcpRouteOverlap(additions, install);
   }
+  const fixed = sandboxFixedSettings(options, layout);
   return {
-    log_level: options.logLevel ?? "info",
+    log_level: fixed.log_level,
     environment: {
       ...environment(
         requirements,
@@ -1483,13 +1505,10 @@ function sandboxLaunchSpec(
     template: {
       image: requirements.image,
       labels: { ...(layout.templateLabels ?? requirements.labels) },
-      resources: { fields: toProtobufStruct(layout.resources) },
-      ...(options.kubernetes.userNamespaces === undefined
-        ? {}
-        : { user_namespaces: options.kubernetes.userNamespaces }),
+      ...fixed.template,
     },
     policy: {
-      ...sandboxPolicySettings(options, layout.filesystem),
+      ...fixed.policy,
       network_policies: {
         ...defaults,
         ...additions,

@@ -798,6 +798,7 @@
           "generated: tests/conformance/kubernetes-provider-harness.test.mjs :: `provider Harness activation re-observes ${scenario.name}`": "drivers/compute/reconnect",
           "provider Harness unreachable transport is a transient Sandbox provisioning failure": "drivers/compute/reconnect",
           "provider Harness verified endpoint trust is projected before rollout and immutable": "drivers/compute/reconnect",
+          "retained workload verification asks the Sandbox Driver in the revision's Namespace": "agent/deploy",
           "provider-owned storage uses API observation without a Harness claim": "agent/deploy"
         }
       }

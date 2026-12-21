@@ -80,6 +80,7 @@ test("production startup refuses malformed installed Sandbox declarations", asyn
     ["harnessHome", "/home/./node"],
     ["readSandboxLogs", {}],
     ["observeHarness", {}],
+    ["verifyRetainedHarness", {}],
     ["facets", ["networking", "networking"]],
   ] as const) {
     const drivers = await load({ [member]: value });

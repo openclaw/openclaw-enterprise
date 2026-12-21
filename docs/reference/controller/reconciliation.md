@@ -86,7 +86,9 @@ Recovery for an already selected version repeats route activation and predecesso
 before that audit and finalization. Kubernetes dedicated replacement stops all
 earlier runtimes before preparing the candidate and reuses the Harness-only RWO
 claim. This interrupts serving, including the gateway; a failed candidate needs
-retry or a new version, not automatic rollback. A candidate the worker refuses,
+retry or a new version, not automatic rollback. Compute can first refuse a
+candidate that the retained workload cannot accept. The selected version then
+keeps running. A candidate the worker refuses,
 for example after revoked authority, is stopped before its failure is recorded,
 so it never serves in place of the stopped selected version. See the
 [exclusive replacement contract](../drivers/compute.md#production-revision-stages).

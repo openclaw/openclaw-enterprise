@@ -198,8 +198,9 @@ transaction cannot roll back.
 For [exclusive replacement](../reference/drivers/compute.md#production-revision-stages)
 (`requiresStoppedPredecessors`), `apps/controller/src/worker.ts:ControllerWorker.prepareRevision`
 checks scoped authority under Read Committed before recording the stop under the
-live claim. It closes credentials and stops earlier revisions, including failed
-candidates, before preparation. `PREDECESSOR_STOP_YIELDED` defers stops. Failing,
+live claim. While the selected version serves, it first calls
+`verifyRetainedWorkload`: a refusal leaves that version running. It closes credentials and stops earlier revisions, including
+failed candidates, before preparation. `PREDECESSOR_STOP_YIELDED` defers stops. Failing,
 superseded and stopped Work must finish them. Maintenance cannot recreate stopped
 predecessors.
 
