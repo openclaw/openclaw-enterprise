@@ -258,13 +258,16 @@ export function renderAgentList(context: AgentListContext) {
     search,
     field: searchField,
     clear,
-  } = collectionSearch({
-    "aria-label": "Search Agents",
-    "aria-description":
-      "Down Arrow to browse results. Enter opens a single match. Escape clears search.",
-    "data-refocus-key": "agent-search",
-    placeholder: "Search Agents by name or ID",
-  });
+  } = collectionSearch(
+    {
+      "aria-label": "Search Agents",
+      "aria-description":
+        "Down Arrow to browse results. Enter opens a single match. Escape clears search.",
+      "data-refocus-key": "agent-search",
+      placeholder: "Search Agents by name or ID",
+    },
+    resourceActionIcon("remove"),
+  );
   const savedSearch = context.drafts.get("agent-search");
   search.value = typeof savedSearch === "string" ? savedSearch : "";
   context.drafts.track("agent-search", () => search.value || undefined);

@@ -2,6 +2,7 @@ import type { AgentRead, PluginDirectory } from "@openclaw-enterprise/contracts"
 import { link, namespacePath } from "./agents/list.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { openConnectionTemplateEditor } from "./connection-templates.mjs";
+import { resourceActionIcon } from "./resource-actions.mjs";
 import {
   button,
   collectionSearch,
@@ -87,10 +88,13 @@ function scopeName(scope: PublicationScope) {
 
 export function renderPluginDirectory(context: ConsolePageContext) {
   const { view, namespace } = context;
-  const { search, field: searchField } = collectionSearch({
-    "aria-label": "Search plugins",
-    placeholder: "Search plugins, sources, skills or MCPs",
-  });
+  const { search, field: searchField } = collectionSearch(
+    {
+      "aria-label": "Search plugins",
+      placeholder: "Search plugins, sources, skills or MCPs",
+    },
+    resourceActionIcon("remove"),
+  );
   const scope = element(
     "select",
     { "aria-label": "Scope", hidden: !namespace },

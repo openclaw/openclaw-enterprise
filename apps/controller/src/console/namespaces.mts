@@ -1,5 +1,6 @@
 import type { Namespace } from "@openclaw-enterprise/contracts";
 import { type createApiClient, requestFailure, responseFields } from "./api-client.mjs";
+import { resourceActionIcon } from "./resource-actions.mjs";
 import {
   button,
   collectionSearch,
@@ -144,12 +145,15 @@ export function renderNamespaces(
     collection,
   );
   if (items.length) {
-    const { search, field: searchField } = collectionSearch({
-      id: "namespace-search",
-      "aria-label": "Search Namespaces",
-      "data-refocus-key": "namespace-search",
-      placeholder: "Search Namespaces by name or ID",
-    });
+    const { search, field: searchField } = collectionSearch(
+      {
+        id: "namespace-search",
+        "aria-label": "Search Namespaces",
+        "data-refocus-key": "namespace-search",
+        placeholder: "Search Namespaces by name or ID",
+      },
+      resourceActionIcon("remove"),
+    );
     search.value = context.searchQuery;
     const searchToolbar = element("div", { className: "collection-toolbar" }, searchField);
     const list = element("ul", { className: "collection", "aria-label": "Namespaces" });

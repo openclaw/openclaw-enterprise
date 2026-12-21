@@ -1,5 +1,3 @@
-import { resourceActionIcon } from "./resource-actions.mjs";
-
 type Child = Node | string | null | undefined;
 type Attributes = Record<string, string | number | boolean | null | undefined>;
 
@@ -142,7 +140,7 @@ export function button(
   return node;
 }
 
-export function collectionSearch(attributes: Attributes) {
+export function collectionSearch(attributes: Attributes, clearIcon: SVGElement) {
   const search = element("input", { ...attributes, type: "search" });
   const refocusKey = search.dataset.refocusKey;
 
@@ -152,7 +150,7 @@ export function collectionSearch(attributes: Attributes) {
     search.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
-  const clearButton = button(resourceActionIcon("remove"), clear, {
+  const clearButton = button(clearIcon, clear, {
     tone: "ghost",
     "aria-label": "Clear search",
     title: "Clear search",
