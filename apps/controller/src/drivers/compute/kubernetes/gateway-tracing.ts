@@ -18,10 +18,15 @@ export class GatewayTracePluginConflict extends ConfigurationFailure {
   }
 }
 
-// Check the submitted entries before rendering replaces the tracing entry.
-// Repair must still reproduce the approved configuration of older revisions.
-export function checkTracePluginEntries(document: OpenClawConfigurationDocument): void {
-  const entries = asRecord(asRecord(document.plugins)?.entries);
+// Check normalized IDs before a new extension handoff. Keep the renderer's
+// original rules below so repair can reproduce older, approved snapshots.
+export function checkNewTracePluginPolicy(document: OpenClawConfigurationDocument): void {
+  const plugins = asRecord(document.plugins);
+  const deny = plugins?.deny;
+  if (Array.isArray(deny) && deny.some((id) => pluginPolicyId(id) === PLUGIN)) {
+    throw new GatewayTracePluginConflict();
+  }
+  const entries = asRecord(plugins?.entries);
   for (const [id, entry] of Object.entries(entries ?? {})) {
     if (pluginPolicyId(id) === PLUGIN && asRecord(entry)?.enabled === false) {
       throw new GatewayTracePluginConflict();
@@ -62,10 +67,7 @@ export function gatewayTraceDocument(
   const plugins = asRecord(document.plugins);
   const entries = asRecord(plugins?.entries);
   const deny = plugins?.deny;
-  if (
-    plugins?.enabled === false ||
-    (Array.isArray(deny) && deny.some((entry) => pluginPolicyId(entry) === PLUGIN))
-  ) {
+  if (plugins?.enabled === false || (Array.isArray(deny) && deny.includes(PLUGIN))) {
     throw new GatewayTracePluginConflict();
   }
   const env = asRecord(document.env);

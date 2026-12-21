@@ -62,7 +62,7 @@ import {
   GATEWAY_TRACE_CA_FILE,
   GATEWAY_TRACE_SETTINGS_FILE,
   GatewayTracePluginConflict,
-  checkTracePluginEntries,
+  checkNewTracePluginPolicy,
   gatewayTraceAuthority,
   gatewayTraceDocument,
   type GatewayTraceSettings,
@@ -15326,7 +15326,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     let data: Readonly<Record<string, string>>;
     try {
       if (files[GATEWAY_TRACE_SETTINGS_FILE] && gatewayExtensions(revision.platform).length) {
-        checkTracePluginEntries(revision.configuration);
+        checkNewTracePluginPolicy(revision.configuration);
       }
       const { admittedRevision } = this.projectGatewayRevision(revision, role);
       data = this.gatewaySnapshot(
