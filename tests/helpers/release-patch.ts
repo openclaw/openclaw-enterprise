@@ -17,9 +17,14 @@ export async function githubReads(directory: string) {
   await writeFile(
     fixture,
     `
+    import { appendFileSync } from "node:fs";
     globalThis.fetch = async (url, options) => {
       const {origin, pathname} = new URL(url);
       const metadata = JSON.parse(process.env.RELEASE_API);
+      if (process.env.PR_REQUEST_FILE && options?.method === "POST") {
+        appendFileSync(process.env.PR_REQUEST_FILE, JSON.stringify({ url, ...JSON.parse(options.body) }) + "\\n");
+        return Response.json(metadata[pathname], { status: Number(process.env.PR_STATUS) });
+      }
       if (origin !== "https://api.github.com" || options?.method && options.method !== "GET" || !Object.hasOwn(metadata, pathname)) {
         throw new Error("Unexpected request " + url);
       }
@@ -103,13 +108,13 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
   );
   const command = (
     cwd: string,
-    operation: "create" | "wait" | "check" | "admit",
+    operation: "create" | "check" | "admit" | "closeout",
     changed: NodeJS.ProcessEnv = {},
     metadata: Record<string, unknown> = {},
   ) => {
     const scripts = {
       create: "release-patch.ts",
-      wait: "release-patch.ts",
+      closeout: "release-patch.ts",
       check: "release-source.ts",
       admit: "release-oce.ts",
     };
@@ -150,57 +155,31 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
   assert.equal(created.status, 0, created.stderr);
   const source = await output("source");
   const branch = "release/patch-0.1.10";
-  assert.equal(git(origin, "rev-parse", "refs/heads/" + branch), source);
-  // An unrelated edit to the same manifest must survive the squash without shipping.
+  const ref = "refs/heads/" + branch;
+  assert.equal(git(origin, "rev-parse", ref), source);
+  const proof = await output("proof");
+
+  // An unrelated change to the same file on main must never enter the release.
   await writeFile(join(checkout, "package.json"), manifest("later", "0.1.9"));
   git(checkout, "commit", "-qam", "Rename package on main");
-  git(checkout, "merge", "--squash", "--quiet", source);
-  git(checkout, "commit", "-qm", "Merge version PR");
-  const merge = git(checkout, "rev-parse", "HEAD");
-  git(checkout, "commit", "--allow-empty", "-qm", "Advance main after merge");
   git(checkout, "push", "-q", "origin", "main");
-  const pr = 42;
-  const ref = `refs/pull/${pr}/head`;
-  git(origin, "update-ref", ref, source);
-  git(origin, "update-ref", "-d", "refs/heads/" + branch);
-  const pull = {
-    number: pr,
-    state: "closed",
-    merged: true,
-    merged_at: new Date().toISOString(),
-    merge_commit_sha: merge,
-    head: { repo, ref: branch, sha: source },
-    base: { repo, ref: "main", sha: git(checkout, "rev-parse", merge + "^") },
-  };
   git(checkout, "checkout", "--quiet", "--detach", base);
   const observed = {
     ...mainMetadata,
-    [api + "/pulls"]: [pull],
     [api + "/compare/" + base + "...main"]: { status: "ahead" },
-    [api + "/pulls/" + pr]: pull,
-    [api + "/compare/" + merge + "...main"]: { status: "ahead" },
   };
-  const wait = { PATCH_SOURCE: source, PATCH_DEADLINE: await output("deadline") };
-  const merged = command(checkout, "wait", wait, observed);
-  assert.equal(merged.status, 0, merged.stderr);
-  assert.equal(await output("source"), source);
-  const proof = await output("proof");
   return {
     root,
     origin,
     checkout,
     base,
     source,
-    merge,
-    pr,
     branch,
-    pull,
     observed,
     git,
     env,
     proof,
     ref,
-    wait,
     command,
     output,
     api,

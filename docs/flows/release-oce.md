@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 13:00"
-last_updated_session: "authoring-run/c2f9eac8-e348-4533-a9ad-719390cc8ab7"
+updated: "2026-12-21 14:19"
+last_updated_session: "authoring-run/4324e7b3-a89b-46b1-91b6-0dca7d6bdf5c"
 ---
 
 # OpenClaw Enterprise release flow
@@ -12,8 +12,8 @@ A maintainer dispatches **Release OCE** on protected `main`. The default
 rehearsal qualifies the images, Helm chart, and CLI from one commit. A full
 publication verifies all four outputs before moving the selected image alias.
 Image-only publication runs the native image checks and skips Full Integration.
-With `bump_patch=true`, the same run waits for a version PR and publishes
-from its release branch commit. Unrelated merges stay out of the release.
+With `bump_patch=true`, the same run publishes from a pinned release branch
+commit and then opens a version PR. Unrelated merges stay out of the release.
 
 ## Entry Points
 
@@ -28,9 +28,7 @@ from its release branch commit. Unrelated merges stay out of the release.
 graph TD
   Gate["Verify dispatch and source"] --> Approval["Approve release run"]
   Approval -->|patch bump| Branch["Commit the version change"]
-  Branch --> Merge["Wait for the PR to merge"]
-  Merge --> Verify["Verify the PR head and squash"]
-  Verify --> Source["Select the release commit"]
+  Branch --> Source["Select the release commit"]
   Approval -->|existing source or retry| Source
   Source -->|full| Tests["Full Integration, lane all"]
   Tests --> Suites["QA Matrix and End2End"]
@@ -50,6 +48,7 @@ graph TD
   Approval -->|image-only recovery| ImageLock
   ImageLock --> Sha["Verify both immutable source tags"]
   Sha --> Alias
+  Alias -->|patch release| PR["Open the version PR against main"]
 ```
 
 ## Execution Trace
@@ -66,25 +65,21 @@ checks the dispatcher against the approval history of the release run.
 
 ### 2. Pin the release source
 
-For a patch bump, `scripts/ci/release-patch-git.ts:createPatch` creates one
-commit on the approved base. It changes only the root package version and the
-chart's `version` and `appVersion`. A maintainer opens the version PR. The
-workflow waits up to four hours for the PR to merge into `main`.
-`scripts/ci/release-patch.ts:waitForMerge` polls for the matching PR head
-and target. The wait uses a runner and leaves the publication lock available.
+A new patch bump requires the [repository PR token](../release/configuration.md#overview).
+After approval, `scripts/ci/release-patch-git.ts:createPatch` creates
+`release/patch-<version>` with one commit on the approved base. It changes
+only the root package version and the chart's `version` and `appVersion`.
+An existing branch for that version stops a new bump.
 
-`scripts/ci/release-source.ts:verifyReleaseSource` checks the PR head against
-the approved base plus the patch. `scripts/ci/release-patch-git.ts:verifySquash`
-applies the same version change to the squash commit's parent and compares
-the resulting tree with the squash.
-This permits unrelated changes on `main` while rejecting a competing version
-change or extra edits in the PR.
-
-The [patch record](../release/receipts.md#patch-record) ties the base,
-PR head and squash to the release. The workflow tests and publishes the
-pinned PR head. If GitHub deletes the branch,
-`scripts/ci/release-source.ts:verifyReleaseSource` can fetch that commit
-from the PR ref. The protected workflow commit supplies the release tooling.
+`scripts/ci/release-patch.ts:verifyPatchSource` checks that the base remains
+in `main` history and that no competing version change has landed.
+`scripts/ci/release-source.ts:verifyReleaseSource` checks that the release
+branch still points to the pinned commit. It checks the commit's parent and
+tree against the approved base and version change.
+The [patch record](../release/receipts.md#patch-record) binds the source,
+version, mode and alias to the run. The workflow tests and publishes that
+commit even if unrelated changes land on `main`. The protected workflow
+commit supplies the release tooling.
 
 ### 3. Qualify one set of artifacts
 
@@ -131,11 +126,20 @@ the previous alias digests, verifies both source tags, then moves both aliases.
 The `container-publication-<run-id>-1` receipt identifies the two published images. The full release
 version tags, chart, CLI binaries, and GitHub Release belong to the qualified path.
 
-### 5. Retry or recover a release
+### 5. Open the version PR
+
+After successful patch publication, `.github/workflows/release-oce.yml:jobs.closeout`
+uses `OCE_RELEASE_PR_TOKEN` to open a ready-for-review PR from the same
+release branch to `main`. A maintainer reviews and merges the PR under
+normal rules. Keep the branch unchanged until merge. If PR creation fails,
+use the compare link in the summary to open the PR manually. Do not publish
+again.
+
+### 6. Retry or recover a release
 
 For a [patch retry](../release/README.md#retry-a-patch-release), the new
-dispatch supplies the release branch SHA and the original run ID. It verifies
-the recorded PR and merge again. A failed qualification before publication
+dispatch supplies the release branch SHA and the original run ID. It requires
+the same branch head, mode and alias. A failed qualification before publication
 requires fresh checks and produces new artifacts. Once publication starts,
 recovery must reuse the original bytes.
 
@@ -143,7 +147,7 @@ recovery must reuse the original bytes.
 original publish run ID. The recovery workflow runs at the protected `main`
 commit selected for recovery. It checks the original producer's workflow SHA,
 source SHA, approval, full-suite result and artifact evidence. An ordinary
-source must remain in `main` history. A verified patch can use the PR head
+source must remain in `main` history. A verified patch can use the release commit
 outside that history. Recovery verifies completed steps and stops at a
 conflicting immutable object or an alias that another release has moved. Each
 registry or GitHub write can succeed before the next one fails.
@@ -157,9 +161,9 @@ qualification record.
 
 ## Debugging and Verification
 
-- For a patch failure, compare the run's base, PR head and squash with
-  `patch.json`. Check that the PR merged before the deadline and that
-  `refs/pull/<number>/head` still resolves to the pinned release SHA.
+- For a patch failure, compare the release branch head and its parent with
+  `source` and `base` in `patch.json`. Check the publication receipts before
+  deciding whether to recover the release or just open the PR.
 - For an ordinary admission failure, check whether the selected source belongs to the
   protected workflow commit's history. For a qualification failure, inspect
   that run's environment review and full-suite aggregate for the source SHA.
@@ -183,6 +187,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 14:19: Open the version PR after publication and document manual PR recovery. (authoring-run/4324e7b3-a89b-46b1-91b6-0dca7d6bdf5c - c9aa9c4c9cca5d8543fd2104ed0268ad36e14062)
 
 - 2026-12-21 13:00: Trace the version PR and release from its pinned branch commit. (authoring-run/c2f9eac8-e348-4533-a9ad-719390cc8ab7 - cc22fe8c84a8d3f2f90391b7528129cacab00cf7)
 

@@ -33,7 +33,6 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: read
-      pull-requests: read
       contents: write
     with:
       source_sha: ${{ inputs.source_sha }}

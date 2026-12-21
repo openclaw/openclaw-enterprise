@@ -13,9 +13,9 @@ To publish only the controller and runtime, see [Publish images only](#publish-i
 
 ## Bump the patch version
 
-Use this option to release the current `main` commit plus one version change.
-Other changes can merge into `main` while the release waits. They stay out of
-the release.
+The run publishes the approved `main` commit plus one version change, then
+opens a PR to bring that change back to `main`. Later merges stay out of the
+release.
 
 1. Check [release configuration](configuration.md). Dispatch
    [Release OCE](../../.github/workflows/release-oce.yml) on `main`. Set
@@ -26,20 +26,20 @@ the release.
    through `integration-main-approval`. The workflow increments the patch
    number in root `package.json` and both chart version fields. For example,
    `0.1.9` becomes `0.1.10`.
-3. Use the compare link in the job summary to open a ready-for-review PR
-   against `main`. Keep the release branch unchanged. Complete the required
-   checks and squash the PR within **four hours**. Closing the PR without
-   merging, changing its head or target, or missing the deadline stops the
-   run. A later merge cannot restart it.
-4. The same run verifies the merge and continues automatically. Use the
-   **release branch commit SHA** from the [patch record](receipts.md#patch-record)
-   to verify the [full release](#publish-and-verify) or
-   [image tags](#publish-images-only). The squash commit on `main` can include
-   other work.
+3. The workflow creates `release/patch-<version>`, checks its commit and
+   publishes from that SHA. Use `source` in the [patch record](receipts.md#patch-record)
+   to verify the [full release](#publish-and-verify) or [image tags](#publish-images-only).
+4. After publication, the workflow opens a ready-for-review PR from that branch
+   to `main`. Review and merge it under normal rules. Keep the branch unchanged
+   until merge. Do not rebase it. The same patch version stays blocked until
+   the version on `main` advances.
+
+If only PR creation fails, **do not republish**. Use the compare link in the
+run summary to open the same PR manually.
 
 ### Retry a patch release
 
-If a run stops after it records a verified merge, keep the original attempt.
+If checks or publication fail, keep the original attempt and the release branch.
 Dispatch **Release OCE** with the release branch commit as `source_sha`, the
 failed run ID as `recovery_run_id`, `publish: true`, `bump_patch: false` and
 the same `images_only` and `image_tag` settings. Approve the new run. If

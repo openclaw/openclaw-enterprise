@@ -2,7 +2,7 @@ name: Select Full Integration source
 description: Run release tests from the approved commit using its own test helpers.
 inputs:
   patch-proof:
-    description: Verified version PR from Release OCE.
+    description: Pinned patch source from Release OCE.
     default: ""
   source-sha:
     description: Source commit admitted by the protected release preflight.

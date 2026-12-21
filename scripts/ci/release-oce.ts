@@ -9,6 +9,7 @@ import {
   publicationAlias,
   releaseWorkflow,
   repository,
+  validateContext,
   verifyEnvironment,
   verifyMainSource,
 } from "./container-release/admission.ts";
@@ -20,7 +21,7 @@ import {
   shaPattern,
 } from "./container-release/metadata.ts";
 
-import { loadPatchProof, previewPatch, verifyMergedPatch } from "./release-patch.ts";
+import { loadPatchProof, previewPatch, verifyPatchSource } from "./release-patch.ts";
 import { parsePatchProof } from "./release-source.ts";
 
 const api = `repos/${repository}/actions/runs`;
@@ -50,7 +51,7 @@ function checkRun(run: unknown, jobs: unknown[], env: NodeJS.ProcessEnv, retryCh
     ["Verify approval", ["success"]],
   ]);
   if (retryChecks) {
-    // The destination check can fail after the merge proof is archived.
+    // The destination check can fail after the branch proof is archived.
     required.set("Select approved release source", ["success", ...interrupted]);
   } else if (env.IMAGES_ONLY === "true") {
     required.set("Publish images only (Full Integration skipped)", interrupted);
@@ -152,7 +153,7 @@ async function recoverPatch(env: NodeJS.ProcessEnv) {
     ? { ...proof, retry: true, runId: env.GITHUB_RUN_ID, workflowSha: env.GITHUB_WORKFLOW_SHA }
     : { ...proof, retry: false };
   const json = JSON.stringify(selectedProof);
-  await verifyMergedPatch({ ...env, RELEASE_PATCH_PROOF: json });
+  verifyPatchSource({ ...env, RELEASE_PATCH_PROOF: json });
   await appendFile(env.GITHUB_OUTPUT!, `proof=${json}\n`);
   await appendFile(
     env.GITHUB_STEP_SUMMARY!,
@@ -175,7 +176,7 @@ async function admit(env: NodeJS.ProcessEnv) {
     assert.equal(env.PUBLISH, "true", "Recovery requires explicit publication.");
     const proof = await recoverPatch(env);
     if (proof) {
-      await verifyMainSource({ ...env, RELEASE_PATCH_PROOF: proof }, releaseWorkflow);
+      validateContext(env, await github(`repos/${repository}`), releaseWorkflow);
       await verifyEnvironment();
       return;
     }
@@ -258,10 +259,11 @@ async function record(directory: string, env: NodeJS.ProcessEnv) {
 async function verifyManifest(directory: string, env: NodeJS.ProcessEnv) {
   const producer = env.RECOVERY_RUN_ID || env.GITHUB_RUN_ID;
   match(producer, integerPattern);
-  await verifyMainSource(env, releaseWorkflow);
   if (env.RELEASE_PATCH_PROOF) {
-    await verifyMergedPatch(env);
+    validateContext(env, await github(`repos/${repository}`), releaseWorkflow);
+    verifyPatchSource(env);
   } else {
+    await verifyMainSource(env, releaseWorkflow);
     await verifySourceAtDispatch(env.SOURCE_SHA, env.GITHUB_WORKFLOW_SHA);
   }
   const workflowSha = env.RECOVERY_RUN_ID ? await verifyProducer(env) : env.GITHUB_WORKFLOW_SHA;

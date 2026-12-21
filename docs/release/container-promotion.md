@@ -27,8 +27,9 @@ before transfer. Missing or inaccessible metadata fails closed.
 
 For a full [patch release](README.md#bump-the-patch-version), use the release
 branch commit from the [patch record](receipts.md#patch-record). Keep that
-record available for verification. Other sources must remain in the workflow's
-`main` history. Release OCE promotion checks the qualification record and
+record and the `v<version>` tag. Promotion verifies the tagged commit even
+after GitHub deletes the merged branch. Other sources must remain in the
+workflow's `main` history. Release OCE promotion checks the qualification record and
 full-suite aggregate. Standalone promotion checks exact push CI.
 The receipt's base digest must match `CONTAINER_NODE_BASE_IMAGE`.
 The two copies are not atomic. After partial failure, inspect both remote

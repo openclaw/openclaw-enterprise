@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       patch_proof:
-        description: Verified version PR from the protected Release OCE run
+        description: Pinned patch source from the protected Release OCE run
         type: string
       phase:
         type: string

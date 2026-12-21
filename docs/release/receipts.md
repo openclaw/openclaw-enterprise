@@ -8,7 +8,7 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 
 | Artifact                             | Contents                                        | Days | Mode                          |
 | ------------------------------------ | ----------------------------------------------- | ---: | ----------------------------- |
-| `release-patch-<run>-1`              | `patch.json` with the verified version PR       |   30 | Patch releases and retries    |
+| `release-patch-<run>-1`              | `patch.json` with the approved base and source  |   30 | Patch releases and retries    |
 | `built-runtime-<arch>-<run>-1`       | OCI layout and `build.json` before native smoke |    1 | Both                          |
 | `platform-<image>-<arch>-<run>-1`    | Native-tested OCI layout and `platform.json`    |    1 | Both                          |
 | `container-<image>-<run>-1`          | `image.tar` and `metadata.json`                 |    7 | Both                          |
@@ -25,17 +25,17 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 
 ## Patch record
 
-For an [automatic patch bump](README.md#bump-the-patch-version), compare the
-three commit SHAs in `patch.json`.
+For an [automatic patch bump](README.md#bump-the-patch-version), use
+`patch.json` to identify the release source before publication.
 
-| Field    | Meaning                                                                                                                                                              |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `base`   | Protected commit selected at dispatch.                                                                                                                               |
-| `source` | Release branch commit with only the version change. Match this SHA to the image tags, release artifacts and any Git release tag. Use it as `source_sha` for a retry. |
-| `merge`  | Squash commit for the version PR on `main`. It can include unrelated changes that landed after dispatch.                                                             |
+- `base` is the protected `main` commit selected at dispatch.
+- `source` is the release branch commit with only the version change. Match it
+  to the image tags, release artifacts and any Git release tag. Use this SHA
+  as `source_sha` for a retry.
 
-The patch record proves which change merged. Check the publication receipts
-separately to confirm what shipped.
+Check the version, publication mode and alias against the approved inputs.
+Use the publication receipts to confirm what shipped. The workflow opens
+the version PR after publication, so the patch record has no PR or merge SHA.
 
 ## JSON examples
 

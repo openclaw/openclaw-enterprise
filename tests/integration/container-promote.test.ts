@@ -322,22 +322,26 @@ test("promotion validation writes only the artifact ID for the selected publicat
   );
 });
 
-test("full release promotion verifies the squashed PR before accepting its original image source", async (t) => {
+test("full release promotion checks the pinned patch after release branch deletion", async (t) => {
   const {
     root,
-    checkout,
+    origin,
+    ref,
     base,
     source,
-    merge,
-    observed,
-    pull,
     git,
     env: release,
     proof,
     api,
   } = await preparePatchCheckout(t, false);
-  const head = git(checkout, "rev-parse", "main");
-  git(checkout, "checkout", "--quiet", "--detach", head);
+  // Keep the published tag on the remote. Fetch only main into a fresh checkout
+  // so the command must retrieve the released commit without the original branch.
+  const tag = "refs/tags/v0.1.10";
+  git(origin, "update-ref", tag, source);
+  git(origin, "update-ref", "-d", ref);
+  const checkout = join(root, "promotion");
+  git(root, "clone", "--quiet", "--no-local", "--no-tags", "--branch", "main", origin, checkout);
+  const head = git(checkout, "rev-parse", "HEAD");
   const validate = await promotionCommand(root, checkout);
   const receiptPath = join(root, "publication.json");
   const output = join(root, "promotion-output");
@@ -346,7 +350,7 @@ test("full release promotion verifies the squashed PR before accepting its origi
     release.GITHUB_EVENT_PATH,
     JSON.stringify({ inputs: { source_sha: source, publication_run_id: "123" } }),
   );
-  const promote = async (receiptSource: string, prHead = source) => {
+  const promote = async (receiptSource: string, baseHistory = "ahead") => {
     await writeFile(receiptPath, JSON.stringify(releaseImages("123", base, receiptSource)));
     return validate(
       "1",
@@ -367,10 +371,9 @@ test("full release promotion verifies the squashed PR before accepting its origi
         FIXTURE_PATCH: JSON.stringify({
           digest: proofDigest,
           observed: {
-            ...observed,
-            [api + "/pulls/" + pull.number]: { ...pull, head: { ...pull.head, sha: prHead } },
             [api + "/compare/" + source + "...main"]: { status: "diverged" },
-            [api + "/compare/" + merge + "..." + head]: { status: "ahead" },
+            [api + "/compare/" + source + "..." + head]: { status: "diverged" },
+            [api + "/compare/" + base + "..." + head]: { status: baseHistory },
           },
         }),
       },
@@ -378,6 +381,9 @@ test("full release promotion verifies the squashed PR before accepting its origi
     );
   };
   assert.match((await promote(source)).stderr, /Use separate Docker Hub repositories/);
-  assert.match((await promote(merge)).stderr, /Prepared image sourceSha/);
-  assert.match((await promote(source, head)).stderr, /release branch changed/);
+  assert.match((await promote(head)).stderr, /Prepared image sourceSha/);
+  assert.match((await promote(source, "diverged")).stderr, /Publication base must precede/);
+  // A cached copy of the original patch must not hide a moved release tag.
+  git(origin, "update-ref", tag, head);
+  assert.match((await promote(source)).stderr, /release branch or tag changed/);
 });

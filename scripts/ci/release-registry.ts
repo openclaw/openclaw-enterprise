@@ -38,7 +38,7 @@ import {
 } from "./container-release/registry.ts";
 
 import { verifyProducer } from "./release-oce.ts";
-import { verifyMergedPatch } from "./release-patch.ts";
+import { verifyPatchSource } from "./release-patch.ts";
 import { parsePatchProof, verifyReleaseSource } from "./release-source.ts";
 
 type Target = { image: string; destination: string; digest: string };
@@ -286,7 +286,7 @@ async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv
   const verify = async () => {
     if (proof) {
       validateContext(env, await github(`repos/${repository}`), releaseWorkflow);
-      await verifyMergedPatch(env);
+      verifyPatchSource(env);
     } else {
       await verifyMainSource(env, releaseWorkflow);
     }

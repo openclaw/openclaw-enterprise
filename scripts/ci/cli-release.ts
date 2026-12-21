@@ -14,7 +14,7 @@ import {
   verifyEnvironment,
 } from "./container-release.ts";
 import { digestPattern } from "./container-release/metadata.ts";
-import { verifyMergedPatch } from "./release-patch.ts";
+import { verifyPatchSource } from "./release-patch.ts";
 import { readReleaseVersion } from "./release-patch-git.ts";
 import { verifyReleaseSource } from "./release-source.ts";
 
@@ -155,7 +155,7 @@ async function validate(env: NodeJS.ProcessEnv, publishing = false) {
   if (env.GITHUB_WORKFLOW_REF === releaseWorkflow) {
     assert.equal(env.GITHUB_REF_PROTECTED, "true", "Release OCE requires protected main.");
     if (publishing && env.RELEASE_PATCH_PROOF) {
-      await verifyMergedPatch(env);
+      verifyPatchSource(env);
     } else {
       verifyReleaseSource(env);
     }

@@ -61,6 +61,10 @@ function bumpManifest(manifest: string, next: string) {
   throw new Error("Could not update the root package version.");
 }
 
+export function patchBranch(version: string) {
+  return `release/patch-${version}`;
+}
+
 export function planPatch(base: string) {
   assert.match(base, shaPattern);
   const read = (path: string) =>
@@ -77,14 +81,15 @@ export function planPatch(base: string) {
   return {
     version,
     next,
-    branch: `release/patch-${next}`,
+    branch: patchBranch(next),
     tree: patchTree(base, nextManifest, nextChart),
   };
 }
 
 export function createPatch(base: string, runId: string) {
   assert.match(runId, integerPattern);
-  const { branch, next, tree } = planPatch(base);
+  const { branch, version, next, tree } = planPatch(base);
+  verifyPatchBase(base, version);
   const ref = `refs/heads/${branch}`;
   const url = git("remote", "get-url", "--push", "--all", "origin");
   assert.ok(
@@ -126,20 +131,19 @@ export function createPatch(base: string, runId: string) {
   // Concurrent runs produce sibling commits. A normal push rejects a competing bump.
   const result = remote("push", "--porcelain", "origin", `${source}:${ref}`);
   assert.ok(result.includes(`*\t${source}:${ref}\t`), "Expected to create a new release branch.");
-  return { source, branch };
+  return { source, branch, next };
 }
 
-export function verifySquash(
-  base: string,
-  patch: ReturnType<typeof planPatch>,
-  merge: string,
-): void {
-  assert.match(merge, shaPattern);
-  // The squash may follow unrelated main commits. Replay the same edit on its actual parent.
-  const parent = git("show", "-s", "--format=%P", merge);
-  assert.match(parent, shaPattern, "Expected a single-parent squash commit.");
-  git("merge-base", "--is-ancestor", base, parent);
-  const merged = parent === base ? patch : planPatch(parent);
-  assert.equal(merged.version, patch.version, "Another version bump landed first.");
-  assert.equal(git("rev-parse", `${merge}^{tree}`), merged.tree, "Unexpected version PR edits.");
+// The branch reserves this version even after publication, until main catches up.
+export function verifyPatchBase(base: string, version?: string) {
+  git("fetch", "--no-tags", "origin", "refs/heads/main");
+  const tip = git("rev-parse", "FETCH_HEAD");
+  git("merge-base", "--is-ancestor", base, tip);
+  if (version && tip !== base) {
+    const current = readReleaseVersion(
+      git("show", tip + ":package.json"),
+      git("show", tip + ":" + chartPath),
+    );
+    assert.equal(current, version, "Another version bump landed on main.");
+  }
 }

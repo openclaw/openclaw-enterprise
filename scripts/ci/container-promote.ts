@@ -10,7 +10,7 @@ import {
   releaseWorkflow,
 } from "./container-release/admission.ts";
 import { verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
-import { loadPatchProof, verifyMergedPatch } from "./release-patch.ts";
+import { loadPatchProof, verifyPatchSource } from "./release-patch.ts";
 import {
   github,
   githubPages,
@@ -186,14 +186,14 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
     validatePublicationRun(run, definition, env, path, headSha);
   }
   const artifacts = await githubPages(`${runPath}/artifacts`, "artifacts");
-  // The squash records the bump on main, but the published commit is the pinned PR head.
-  // Only a successful full Release OCE publication can supply this exception.
+  // The release branch can be gone by promotion time. Its pinned commit must be
+  // the exact version bump on the base recorded by the successful full release.
   const patch = unified ? await loadPatchProof(publicationId, artifacts) : undefined;
   if (patch) {
     validateContext(env, await github(`repos/${repository}`), promoteWorkflow);
-    await verifyMergedPatch({ ...env, RELEASE_PATCH_PROOF: JSON.stringify(patch) });
+    verifyPatchSource({ ...env, RELEASE_PATCH_PROOF: JSON.stringify(patch) });
   } else {
-    await verifyMainSource({ ...env, RELEASE_PATCH_PROOF: undefined }, promoteWorkflow);
+    await verifyMainSource(env, promoteWorkflow);
     if (unified && headSha !== env.SOURCE_SHA) {
       const history = await github(`repos/${repository}/compare/${env.SOURCE_SHA}...${headSha}`);
       assert.equal(
@@ -204,10 +204,11 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
     }
   }
   const comparison = await github(
-    `repos/${repository}/compare/${patch?.merge ?? env.SOURCE_SHA}...${env.GITHUB_WORKFLOW_SHA}`,
+    `repos/${repository}/compare/${patch?.base ?? env.SOURCE_SHA}...${env.GITHUB_WORKFLOW_SHA}`,
   );
   assert.ok(
     property(comparison, "status") === "ahead" || property(comparison, "status") === "identical",
+    "Publication base must precede or match the promotion workflow.",
   );
   await verifyEnvironment();
   const matches = artifacts.filter(

@@ -31,7 +31,7 @@ on:
         value: ${{ jobs.full-aggregate.outputs.full_suite }}
     inputs:
       patch_proof:
-        description: Verified version PR from Release OCE.
+        description: Pinned patch source from Release OCE.
         type: string
         default: ""
       source_sha:

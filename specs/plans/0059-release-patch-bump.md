@@ -9,22 +9,22 @@
 ## Problem and Decision
 
 Add a **Bump patch** checkbox to [Release OCE](../../.github/workflows/release-oce.yml).
-One dispatch selects the release base. After approval, the workflow cuts a
-release branch from that exact commit and adds only the patch bump. A maintainer
-opens the branch's PR against `main` and merges it under normal review rules.
-The same run then tests and publishes the pinned release branch commit.
+After approval, one dispatch cuts a release branch from the selected commit,
+increments the patch version, tests that commit and publishes it. The run
+then opens a ready-for-review PR to record the shipped version on `main`.
 
-Unrelated changes can land on `main` during approval or review. They stay out
-of the release. The PR merge records the version on `main` and authorizes the
-run to continue. No second dispatch or release approval is needed.
+Unrelated changes can land on `main` at any time. They stay out of the
+release. A maintainer reviews and merges the version PR after publication.
+This follows [OpenClaw's stable release order](https://github.com/openclaw/openclaw/blob/f4e3350fe60986651eaabc748256dfff19629942/.agents/skills/release-openclaw-maintainer/references/stable-main-closeout.md).
+It replaces the earlier plan to wait for a PR merge before publishing.
 
 ## Scope
 
 For example, select `bump_patch=true`, `publish=true`, `images_only=true` and
-leave the alias blank. The run prepares `0.1.0` → `0.1.1`. After merge, it
+leave the alias blank. The run prepares `0.1.0` → `0.1.1`. It
 verifies the native images, publishes their release SHA tags and moves both
 `latest` aliases. It skips Full Integration and creates no version tags, chart,
-CLI or GitHub Release.
+CLI or GitHub Release. It opens the version PR after both aliases pass verification.
 
 Full releases still require Full Integration, native checks, chart preparation
 and CLI verification. Keep standalone workflows, deployment and non-OCE
@@ -36,14 +36,12 @@ versions unchanged.
 - For a bump, require `publish=true`, an empty `recovery_run_id` and a
   `source_sha` equal to the protected `main` workflow SHA at dispatch.
   Rehearsals stay read-only. Later changes to the tip do not invalidate the base.
-- Approval covers the base, exact version change, mode and alias. Keep three
-  commits distinct throughout the [release flow](../../docs/flows/release-oce.md).
-
-| Commit                | Example                                    | Purpose                                         |
-| --------------------- | ------------------------------------------ | ----------------------------------------------- |
-| Dispatch base         | A                                          | Pins the approved code and trusted workflow.    |
-| Release commit        | R = A plus the version bump                | Pins tests, builds, tags and published bytes.   |
-| Squash commit on main | M = A plus unrelated change B and the bump | Proves the version PR merged. B stays out of R. |
+- Approval covers the base, exact version change, mode and alias. Keep the
+  protected workflow at the approved base A. Use R, the one version commit
+  directly on A, for all tests, builds, tags and published bytes.
+- Configure the [repository PR token](../../docs/release/configuration.md#overview)
+  before dispatch. Only the final PR step receives its value. The branch job
+  uses the built-in workflow token. Keep the existing protections on `main`.
 
 ## Implementation
 
@@ -58,32 +56,15 @@ versions unchanged.
    `version` and `appVersion`. Save its SHA and expected tree before review.
    Create one branch per target version. Stop on a competing bump. Never
    rebase, merge in `main`, force-push or write directly to `main`.
-3. **Wait for the version PR.** Show the compare link and four-hour deadline
-   in the completed job's summary. The default Actions token cannot open PRs
-   here, so the maintainer opens a ready-for-review PR. A read-only job polls
-   for the same repository, branch, head R and `main` target, then pins the PR
-   number. Waiting uses a runner and leaves the publication lock free. Stop on
-   a changed head or target, closure without merge, cancellation or timeout.
-   A late merge cannot restart the run.
-4. **Verify the merge.** Require GitHub to report that the pinned PR merged
-   with head R and commit M in protected `main` history. Require M's sole
-   parent to equal A or descend from A. Applying the approved version edits
-   to that parent must produce M's exact tree. Allow unrelated changes,
-   including other fields in the same files. Stop if the starting version
-   changed or the merge introduced extra edits. Verify R has A as its sole
-   parent and exactly the approved tree.
-5. **Continue automatically from R.** Each job that needs the source must
-   fetch `refs/pull/<number>/head` and verify R even after branch deletion. Fail
-   closed if it is unavailable. Expose R as the single release source and
-   check the new version and full release destinations before building.
-   Keep release tooling at A. Require successful source verification even
-   for jobs using `!cancelled()`.
-6. **Enforce the source at each boundary.** A squash merge can leave R outside
-   `main` history. Only a verified bump may use this exception. Bind A, R, M,
-   PR number, version, mode and alias to the original run and attempt in the
-   [release evidence](../../docs/release/receipts.md) before starting checks.
-   Recheck it before publication. A branch name or checkbox alone grants no
-   exception.
+3. **Pin the source.** Use `release/patch-<version>` to reserve the patch
+   number. Require R as the branch head and A as its sole parent. Rebuild
+   the expected tree and compare it to R. Check that A is still in main
+   history and that the version on main has not changed. Allow changes to
+   other fields in both manifests.
+4. **Qualify and publish R.** Record A, R, version, mode, alias, producer and
+   attempt in the [release evidence](../../docs/release/receipts.md).
+   Verify the exact remote branch before publication. A branch name or
+   checkbox alone grants no exception to the source checks.
 
    - [QA Matrix](../../.github/workflows/qa-matrix-full.yml),
      [End2End](../../.github/workflows/end2end-full.yml) and
@@ -100,40 +81,38 @@ versions unchanged.
      verify the original bump evidence and source again. Preserve the original
      bytes for partial publication. Keep image-only releases ineligible for promotion.
 
-7. **Document retry behavior.** Update the release guide, flow and receipts.
-   If qualification fails after merge, include the original run ID in the
+5. **Record the release on main.** Only after the selected publisher succeeds,
+   recheck R and open a ready PR from the release branch against `main`.
+   Preserve the branch through merge. If GitHub refuses the request, warn the
+   maintainer and show the compare link. Do not publish again. After merge,
+   promotion of a full release can verify R from the retained version tag.
+6. **Document retry behavior.** Update the release guide, flow and receipts.
+   If qualification fails, include the original run ID in the
    retry instructions. Use the existing recovery input to find the verified
    bump record. Only if publication never started, repeat the selected checks
    from R with fresh approval and the bump off. For partial publication,
    select R with the original recovery run ID, mode and alias. Never
-   substitute M or the latest `main` commit.
+   substitute the latest `main` commit.
 
 ## Verification
 
-Local verification passed on the implementation branch. The focused release,
-promotion, container, CLI and workflow checks passed 70 tests. The opt-in
-registry test was skipped. TypeScript, lint, CI selection, workflow checks
-and the documentation build passed. No public release ran.
-
 ### Local checks
 
-- Extend [release tests](../../tests/integration/release-oce.test.ts) with a
-  real Git history. Cut R from A, land B on `main`, squash the version PR,
-  delete its branch and advance `main` again. Verify R contains `0.1.10` after
-  a `0.1.9` bump and excludes B. Check that unrelated edits to the manifests
-  survive on `main` without entering R.
-- Reject a competing version, replaced PR head, extra bump edits, missing
-  evidence and invalid recovery. Check cancellation, timeout and late merge.
-  Run the CLI, container and Full Integration selection checks, CI selection
-  audit and workflow lint. Keep ordinary releases restricted to approved history.
+- Verified with local Git repositories that a bump from `0.1.9` to `0.1.10`
+  excludes an unrelated edit in the same manifest on `main`. Changed heads,
+  unexpected edits, existing branches and competing version changes stopped
+  the release. Verified promotion from the tag after branch deletion.
+- Checked workflow conditions for both modes, fresh qualification and
+  recovery of the original artifacts. Simulated GitHub responses verified
+  the ready PR request and manual recovery after a denied write.
 
 ### Hosted checks pending
 
-- In an authorized trial of each mode, confirm one dispatch, one approval and
-  one run ID across the merge. Verify no release build or publication before
-  merge. Check native digests, SHA tags and aliases against the receipts. For
-  a full release also check the suite marker, chart, CLI and GitHub Release
-  against R. Confirm recovery preserves both digests.
+In an authorized trial of each mode, confirm one approval and a successful
+publication before PR creation. Verify native digests, SHA tags and aliases
+against the receipts. For a full release, also check the suite marker, chart,
+CLI and GitHub Release against R. Check that the PR contains only the three
+version edits and that merging it does not publish again.
 
 ## Manual Notes
 
@@ -141,6 +120,8 @@ and the documentation build passed. No public release ran.
 
 ## Changelog
 
+- 2026-12-21 22:21 UTC — Publish from the release branch and open the version PR afterward
+  (`01a299dc-cd26-79c2-8971-4e873a38258c`, `c9aa9c4c9cca5d8543fd2104ed0268ad36e14062`).
 - 2026-12-21 21:06 UTC — Implemented the single dispatch and verified local release and recovery paths
   (`01a299dc-cd26-79c2-8971-4e873a38258c`, `cc22fe8c84a8d3f2f90391b7528129cacab00cf7`).
 - 2026-12-21 20:49 UTC — Pin the release branch so unrelated main changes can land

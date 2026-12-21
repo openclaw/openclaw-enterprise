@@ -19,11 +19,11 @@ on:
         type: boolean
         default: false
       bump_patch:
-        description: Prepare a patch PR and publish the pinned version branch after merge
+        description: Publish the next patch from a release branch, then open its version PR
         type: boolean
         default: false
       recovery_run_id:
-        description: Original interrupted release run, including a merged patch awaiting qualification
+        description: Original interrupted release run, including a patch awaiting qualification
         type: string
 
 permissions: {}
@@ -44,7 +44,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
     outputs:
       proof: ${{ steps.admit.outputs.proof }}
       version: ${{ steps.destination.outputs.version }}
@@ -62,6 +61,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/release-oce.ts admit
+      - name: Require the version PR credential before starting a patch
+        if: inputs.bump_patch || steps.admit.outputs.proof
+        env:
+          PR_TOKEN_CONFIGURED: ${{ secrets.OCE_RELEASE_PR_TOKEN != '' }}
+        run: |
+          if [[ "$PR_TOKEN_CONFIGURED" != true ]]; then
+            echo "::error::Configure the repository secret OCE_RELEASE_PR_TOKEN before publishing a patch."
+            exit 1
+          fi
       - name: Check the destination and show the release for approval
         if: ${{ !inputs.images_only && !inputs.bump_patch }}
         id: destination
@@ -124,7 +132,7 @@ jobs:
       contents: write
     outputs:
       source: ${{ steps.branch.outputs.source }}
-      deadline: ${{ steps.branch.outputs.deadline }}
+      proof: ${{ steps.branch.outputs.proof }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -147,46 +155,27 @@ jobs:
       !cancelled() && needs.validate.result == 'success' && needs.approval.result == 'success' &&
       ((!inputs.bump_patch && needs.branch.result == 'skipped') || (inputs.bump_patch && needs.branch.result == 'success'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 255
+    timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read
       actions: read
     outputs:
-      sha: ${{ steps.wait.outputs.source || inputs.source_sha }}
-      proof: ${{ steps.wait.outputs.proof || needs.validate.outputs.proof }}
+      sha: ${{ needs.branch.outputs.source || inputs.source_sha }}
+      proof: ${{ needs.branch.outputs.proof || needs.validate.outputs.proof }}
       version: ${{ steps.destination.outputs.version || needs.validate.outputs.version }}
       recovery: ${{ !fromJSON(needs.validate.outputs.proof || '{}').retry && inputs.recovery_run_id || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: inputs.bump_patch
-        with:
-          ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        if: inputs.bump_patch
-        with:
-          node-version: "24.22.1"
-      - name: Wait for the reviewed version PR and verify its squash
-        if: inputs.bump_patch
-        id: wait
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PATCH_SOURCE: ${{ needs.branch.outputs.source }}
-          PATCH_DEADLINE: ${{ needs.branch.outputs.deadline }}
-        run: node scripts/ci/release-patch.ts wait
       - name: Confirm the selected source
         env:
-          SELECTED: ${{ steps.wait.outputs.source || inputs.source_sha }}
+          SELECTED: ${{ needs.branch.outputs.source || inputs.source_sha }}
         run: |
           test -n "$SELECTED"
           if [[ "$BUMP_PATCH" == true ]]; then test "$SELECTED" != "$SOURCE_SHA"; fi
-          printf 'Release source `%s`.\n' "$SELECTED" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Release source %s.\n' "$SELECTED" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve the pinned release source for recovery
         if: inputs.bump_patch || needs.validate.outputs.proof
         env:
-          PROOF: ${{ steps.wait.outputs.proof || needs.validate.outputs.proof }}
+          PROOF: ${{ needs.branch.outputs.proof || needs.validate.outputs.proof }}
         run: |
           test -n "$PROOF"
           printf '%s\n' "$PROOF" > "$RUNNER_TEMP/patch.json"
@@ -197,12 +186,22 @@ jobs:
           path: ${{ runner.temp }}/patch.json
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: ${{ inputs.bump_patch && !inputs.images_only }}
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: ${{ inputs.bump_patch && !inputs.images_only }}
+        with:
+          node-version: "24.22.1"
       - name: Check destinations for the approved patch version
         if: ${{ inputs.bump_patch && !inputs.images_only }}
         id: destination
         env:
-          SOURCE_SHA: ${{ steps.wait.outputs.source }}
-          RELEASE_PATCH_PROOF: ${{ steps.wait.outputs.proof }}
+          SOURCE_SHA: ${{ needs.branch.outputs.source }}
+          RELEASE_PATCH_PROOF: ${{ needs.branch.outputs.proof }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/cli-release.ts preflight
 
@@ -300,7 +299,6 @@ jobs:
       actions: read
       contents: read
       packages: read
-      pull-requests: read
     uses: ./.github/workflows/release-registry.yml
     with:
       phase: preflight
@@ -351,7 +349,6 @@ jobs:
       contents: write
       actions: read
       packages: write
-      pull-requests: read
     uses: ./.github/workflows/release-oce-publish.yml
     with:
       source_sha: ${{ needs.source.outputs.sha }}
@@ -374,7 +371,6 @@ jobs:
       contents: read
       actions: read
       packages: write
-      pull-requests: read
     uses: ./.github/workflows/publish-oce-images.yml
     with:
       phase: images-only
@@ -384,3 +380,35 @@ jobs:
       producer_run_id: ${{ needs.source.outputs.recovery || github.run_id }}
       controller_digest: ${{ needs.prepare.outputs.controller_digest }}
       runtime_digest: ${{ needs.prepare.outputs.runtime_digest }}
+
+  closeout:
+    name: Open the published version PR
+    needs: [source, publish, publish-images]
+    if: >-
+      !cancelled() && inputs.publish && needs.source.result == 'success' && needs.source.outputs.proof != '' &&
+      ((inputs.images_only && needs.publish-images.result == 'success') ||
+      (!inputs.images_only && needs.publish.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.22.1"
+      - name: Open a ready version PR against main
+        id: version-pr
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.OCE_RELEASE_PR_TOKEN }}
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+          RELEASE_PATCH_PROOF: ${{ needs.source.outputs.proof }}
+        run: node scripts/ci/release-patch.ts closeout
+      - name: Report a pending version PR
+        if: steps.version-pr.outcome == 'failure'
+        run: echo "::warning::Publication succeeded. Check the version PR and open it manually if missing. Do not republish."

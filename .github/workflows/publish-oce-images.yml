@@ -19,7 +19,7 @@ on:
   workflow_call:
     inputs:
       patch_proof:
-        description: Verified version PR from the protected Release OCE run
+        description: Pinned patch source from the protected Release OCE run
         type: string
       phase:
         description: Trusted caller's publication phase
@@ -163,7 +163,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
       packages: write
     environment: container-publish
     runs-on: ubuntu-24.04
@@ -271,7 +270,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
       packages: write
     env:
       PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}

@@ -312,7 +312,7 @@ test("only approved publish runs can enter the shared lock and move aliases afte
     }
   }
   // Creating a branch requires both the opt-in and dispatcher approval. A failed
-  // or cancelled wait must stop even jobs that can run after a skipped dependency.
+  // or cancelled branch job must stop publication.
   const branch = present(release.jobs.branch);
   const source = present(release.jobs.source);
   assert.equal(record(record(dispatch.inputs).bump_patch).default, false);
@@ -371,7 +371,6 @@ test("only approved publish runs can enter the shared lock and move aliases afte
     contents: "read",
     actions: "read",
     packages: "write",
-    "pull-requests": "read",
   });
   assert.equal(imagesOnly.uses, imagePublisher);
   assert.equal(workflowCondition(imagesOnly.if, override), true);
@@ -507,62 +506,108 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   assert.notEqual(record(cli.permissions).packages, "write");
 });
 
-test("a squash on moving main releases only the approved patch after branch deletion", async (t) => {
+test("the version PR follows successful publication of the selected patch in either mode", async () => {
+  const workflow = await readWorkflow("release-oce");
+  const outputs = record(present(workflow.jobs.source).outputs);
+  // Exercise the actual job outputs, including the fallback after a skipped branch job.
+  const selected = (branchSha: string, branchProof: string, recoveryProof = "") => {
+    const context = {
+      inputs: { source_sha: dispatchSha },
+      needs: {
+        branch: { outputs: { source: branchSha, proof: branchProof } },
+        validate: { outputs: { proof: recoveryProof } },
+      },
+    };
+    return {
+      sha: workflowCondition(outputs.sha, context),
+      proof: workflowCondition(outputs.proof, context),
+    };
+  };
+  const patch = selected(sha, "approved");
+  assert.deepEqual(patch, { sha, proof: "approved" });
+  assert.deepEqual(selected("", ""), { sha: dispatchSha, proof: "" });
+  assert.deepEqual(selected("", "", "recovered"), { sha: dispatchSha, proof: "recovered" });
+  const closeout = present(workflow.jobs.closeout);
+  assert.deepEqual(
+    new Set([closeout.needs].flat()),
+    new Set(["source", "publish", "publish-images"]),
+  );
+  assert.deepEqual(closeout.permissions, { contents: "read" });
+  const source = { result: "success", outputs: patch };
+  for (const imagesOnly of [false, true]) {
+    const publisher = imagesOnly ? "publish-images" : "publish";
+    const other = imagesOnly ? "publish" : "publish-images";
+    const inputs = { publish: true, images_only: imagesOnly };
+    const needs = { source, [publisher]: { result: "success" }, [other]: { result: "skipped" } };
+    const permits = (changes: Record<string, unknown>): unknown =>
+      workflowCondition(closeout.if, { needs, inputs, ...changes });
+    assert.equal(permits({}), true);
+    assert.equal(permits({ cancelled: () => true }), false);
+    assert.equal(permits({ inputs: { ...inputs, publish: false } }), false);
+    assert.equal(permits({ inputs: { ...inputs, images_only: !imagesOnly } }), false);
+    assert.equal(
+      permits({ needs: { ...needs, source: { ...source, outputs: selected("", "") } } }),
+      false,
+    );
+    for (const result of ["skipped", "failure", "cancelled"]) {
+      assert.equal(permits({ needs: { ...needs, [publisher]: { result } } }), false);
+      assert.equal(permits({ needs: { ...needs, source: { ...source, result } } }), false);
+    }
+  }
+});
+
+async function bumpMain(patch: Awaited<ReturnType<typeof preparePatchCheckout>>) {
+  const { checkout, chart, manifest, git } = patch;
+  const current = git(checkout, "rev-parse", "HEAD");
+  git(checkout, "checkout", "-q", "main");
+  await writeFile(join(checkout, "package.json"), manifest("later", "0.1.10"));
+  await writeFile(join(checkout, chart), 'version: 0.1.10\nappVersion: "0.1.10"\n');
+  git(checkout, "commit", "-qam", "Another version bump on main");
+  git(checkout, "push", "-q", "origin", "main");
+  git(checkout, "checkout", "-q", "--detach", current);
+}
+
+test("the release stays on the approved patch while unrelated changes land on main", async (t) => {
+  const patch = await preparePatchCheckout(t);
   const {
     root,
     origin,
     checkout,
     base,
     source,
-    merge,
-    pr,
     branch,
-    pull,
     observed,
     git,
     proof,
     ref,
-    wait,
     command,
-    api,
     manifest,
     chart,
-  } = await preparePatchCheckout(t);
-  assert.equal(git(checkout, "show", merge + ":package.json"), manifest("later", "0.1.10").trim());
+  } = patch;
+  const tip = git(checkout, "rev-parse", "main");
+  assert.equal(git(origin, "show", "main:package.json"), manifest("later", "0.1.9").trim());
   assert.equal(
     git(origin, "show", source + ":package.json"),
     manifest("original", "0.1.10").trim(),
   );
   assert.equal(git(origin, "show", source + ":" + chart), 'version: 0.1.10\nappVersion: "0.1.10"');
-  assert.match(
-    command(checkout, "wait", { ...wait, PATCH_DEADLINE: "1" }, observed).stderr,
-    /Timed out/,
-  );
-  const tip = git(checkout, "rev-parse", "main");
-  const waitWith = (changed: Record<string, unknown>) =>
-    command(checkout, "wait", wait, {
-      ...observed,
-      [api + "/pulls/" + pr]: { ...pull, ...changed },
-      [api + "/compare/" + pull.base.sha + "...main"]: { status: "ahead" },
-      [api + "/compare/" + tip + "...main"]: { status: "identical" },
-    });
-  assert.match(waitWith({ merged: false, merged_at: null }).stderr, /closed without merge/);
-  assert.match(waitWith({ head: { ...pull.head, sha: merge } }).stderr, /branch changed/);
-  // Even a commit in protected history must apply exactly the approved patch.
-  assert.match(waitWith({ merge_commit_sha: pull.base.sha }).stderr, /Unexpected version PR edits/);
 
-  // The commit after the squash already has the target version in its parent.
-  assert.match(waitWith({ merge_commit_sha: tip }).stderr, /Another version bump landed first/);
-
-  // Simulate a fresh downstream runner. A squash leaves the branch head outside
-  // main history, so only the exact pull request ref can supply the selected bytes.
+  // A fresh runner has only main. It must fetch the exact version branch and
+  // leave the trusted workflow checkout at the dispatch commit.
   const runner = join(root, "runner");
-  git(root, "clone", "--quiet", "--no-local", origin, runner);
+  git(
+    root,
+    "clone",
+    "--quiet",
+    "--no-local",
+    "--single-branch",
+    "--branch",
+    "main",
+    origin,
+    runner,
+  );
   git(runner, "checkout", "--quiet", "--detach", base);
   const selected = { SOURCE_SHA: source, RELEASE_PATCH_PROOF: proof };
-  git(origin, "update-ref", ref, merge);
-  assert.notEqual(command(runner, "check", selected).status, 0);
-  git(origin, "update-ref", ref, source);
   const checked = command(runner, "check", selected);
   assert.equal(checked.status, 0, checked.stderr);
   assert.equal(
@@ -571,24 +616,43 @@ test("a squash on moving main releases only the approved patch after branch dele
   );
   assert.equal(git(runner, "rev-parse", "HEAD"), base);
   for (const change of [
-    { SOURCE_SHA: merge },
+    { SOURCE_SHA: tip },
     { GITHUB_RUN_ID: "125" },
     { RELEASE_PATCH_PROOF: "" },
   ]) {
     assert.notEqual(command(runner, "check", { ...selected, ...change }).status, 0);
   }
-  for (const invalid of [{ PUBLISH: "false" }, { RECOVERY_RUN_ID: "123" }, { SOURCE_SHA: merge }]) {
+
+  // The cached source object must not hide a changed or deleted remote ref.
+  git(origin, "update-ref", ref, tip);
+  assert.match(command(runner, "check", selected).stderr, /release branch or tag changed/);
+  // Even an exact branch and proof match cannot authorize a non-version edit.
+  assert.notEqual(
+    command(runner, "check", {
+      SOURCE_SHA: tip,
+      RELEASE_PATCH_PROOF: JSON.stringify({ ...record(JSON.parse(proof)), source: tip }),
+    }).status,
+    0,
+  );
+  git(origin, "update-ref", "-d", ref);
+  assert.notEqual(command(runner, "check", selected).status, 0);
+  for (const invalid of [{ PUBLISH: "false" }, { RECOVERY_RUN_ID: "123" }, { SOURCE_SHA: tip }]) {
     assert.notEqual(command(checkout, "create", invalid, observed).status, 0);
   }
   assert.equal(git(origin, "branch", "--list", branch), "");
-  // Another run cannot take over an existing branch for the same version.
-  git(origin, "update-ref", "refs/heads/" + branch, source);
+  git(origin, "update-ref", ref, source);
   const duplicate = command(checkout, "create", { GITHUB_RUN_ID: "124" }, observed);
   assert.match(duplicate.stderr, /already exists/);
-  assert.equal(git(origin, "rev-parse", branch), source);
+  assert.equal(git(origin, "rev-parse", ref), source);
+
+  // Reject a stale dispatch even when there is no branch collision.
+  await bumpMain(patch);
+  git(origin, "update-ref", "-d", ref);
+  assert.match(command(checkout, "create", {}, observed).stderr, /Another version bump landed/);
+  assert.equal(git(origin, "branch", "--list", branch), "");
 });
 
-test("a merged patch retries checks only before publication starts", async (t) => {
+test("a pinned patch retries checks only before publication starts", async (t) => {
   const patch = await preparePatchCheckout(t, false);
   const { root, checkout, git, api, env, base, source, proof } = patch;
   const digest = await servePatchProof(root, proof);
@@ -654,9 +718,75 @@ test("a merged patch retries checks only before publication starts", async (t) =
   assert.equal(retry.status, 0, retry.stderr);
   assert.equal(await selectedRecovery(), "");
   assert.equal(record(JSON.parse(await patch.output("proof"))).runId, "456");
+  // A fresh integration runner on newer main has neither the old base nor the patch.
+  const runner = join(root, "retry");
+  git(
+    root,
+    "clone",
+    "--quiet",
+    "--no-local",
+    "--depth=1",
+    "--branch",
+    "main",
+    patch.origin,
+    runner,
+  );
+  const selected = patch.command(runner, "check", {
+    ...recoveryEnv,
+    RELEASE_PATCH_PROOF: await patch.output("proof"),
+  });
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.equal(git(runner, "rev-parse", source + "^"), base);
   const resume = admitted("failure", "success");
   assert.equal(resume.status, 0, resume.stderr);
   assert.equal(await selectedRecovery(), "123");
   assert.equal(record(JSON.parse(await patch.output("proof"))).runId, "123");
   assert.match(admitted("failure", "failure").stderr, /Unexpected original job outcome/);
+  await bumpMain(patch);
+  assert.match(admitted("skipped", "failure").stderr, /Another version bump landed/);
+});
+
+test("closeout requests the published version branch once and leaves a manual route after denial", async (t) => {
+  const { root, checkout, origin, ref, branch, git, api, command, proof, source, base } =
+    await preparePatchCheckout(t);
+  const requests = join(root, "requests");
+  const summary = join(root, "closeout.md");
+  const run = (status: number) =>
+    command(
+      checkout,
+      "closeout",
+      {
+        PR_REQUEST_FILE: requests,
+        PR_STATUS: String(status),
+        GITHUB_STEP_SUMMARY: summary,
+        SOURCE_SHA: source,
+        RELEASE_PATCH_PROOF: proof,
+      },
+      {
+        [api + "/pulls"]: {
+          number: 1234,
+          draft: false,
+          head: { sha: source },
+          base: { ref: "main" },
+        },
+      },
+    );
+  const opened = run(201);
+  assert.equal(opened.status, 0, opened.stderr);
+  const request = record(JSON.parse(await readFile(requests, "utf8")));
+  assert.equal(request.url, "https://api.github.com" + api + "/pulls");
+  assert.equal(request.head, branch);
+  assert.equal(request.base, "main");
+  assert.equal(request.draft, false);
+  assert.ok(text(request.body).includes(source));
+  assert.match(await readFile(summary, "utf8"), /pull\/1234/);
+  await writeFile(summary, "");
+  assert.notEqual(run(403).status, 0);
+  const fallback = await readFile(summary, "utf8");
+  assert.ok(fallback.includes("compare/main..." + branch));
+  assert.match(fallback, /Do not republish/);
+  // No PR may be opened against a ref that moved after the publisher finished.
+  git(origin, "update-ref", ref, base);
+  assert.notEqual(run(201).status, 0);
+  assert.equal((await readFile(requests, "utf8")).trim().split("\n").length, 2);
 });

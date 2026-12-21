@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import {
@@ -10,15 +10,13 @@ import {
   repository,
   shaPattern,
 } from "./container-release/metadata.ts";
-import { planPatch } from "./release-patch-git.ts";
+import { patchBranch, planPatch } from "./release-patch-git.ts";
 
 // Only the protected caller produces this input. GitHub dispatch inputs never carry proof.
 export type PatchProof = {
   base: string;
   source: string;
-  merge: string;
   version: string;
-  pr: number;
   runId: string;
   workflowSha: string;
   attempt: "1";
@@ -29,13 +27,11 @@ export type PatchProof = {
 
 export function parsePatchProof(json: string): PatchProof {
   const proof: unknown = JSON.parse(json);
-  for (const key of ["base", "source", "merge", "workflowSha"]) {
+  for (const key of ["base", "source", "workflowSha"]) {
     match(field(proof, key), shaPattern);
   }
   match(field(proof, "runId"), integerPattern);
   assert.equal(field(proof, "attempt"), "1");
-  const pr = field(proof, "pr");
-  assert.ok(typeof pr === "number" && Number.isSafeInteger(pr) && pr > 0);
   match(field(proof, "version"), /^\d+\.\d+\.\d+$/u);
   match(field(proof, "alias"), /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/u);
   assert.equal(typeof field(proof, "imagesOnly"), "boolean");
@@ -47,8 +43,8 @@ function git(...args: string[]) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
 
-// A squash removes the source from main history. A shallow test checkout needs
-// only the PR head and its parent. Release admission checks the squash separately.
+// Release tooling runs at the protected workflow SHA. Only a verified version
+// change may supply a release source outside that commit's history.
 export function verifyReleaseSource(env: NodeJS.ProcessEnv) {
   const event: unknown = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8"));
   const inputs = field(event, "inputs");
@@ -70,10 +66,10 @@ export function verifyReleaseSource(env: NodeJS.ProcessEnv) {
   assert.equal(env.GITHUB_REF_PROTECTED, "true");
   assert.equal(env.GITHUB_RUN_ATTEMPT, "1");
   assert.equal(source, proof.source);
-  if (
+  const promotion =
     env.GITHUB_WORKFLOW_REF ===
-    `${repository}/.github/workflows/container-promote.yml@refs/heads/main`
-  ) {
+    `${repository}/.github/workflows/container-promote.yml@refs/heads/main`;
+  if (promotion) {
     assert.equal(field(inputs, "publication_run_id"), env.PUBLICATION_RUN_ID);
     assert.equal(field(inputs, "source_sha"), source);
     assert.equal(proof.imagesOnly, false);
@@ -100,17 +96,22 @@ export function verifyReleaseSource(env: NodeJS.ProcessEnv) {
       assert.equal(proof.retry, false);
     }
   }
-  // A deleted branch is normal. Fetch the GitHub PR ref by number, never an
-  // operator-supplied URL. Only an exact match may become the build context.
-  if (spawnSync("git", ["cat-file", "-e", `${source}^{commit}`]).status !== 0) {
-    git("fetch", "--no-tags", "origin", `refs/pull/${proof.pr}/head`);
-    assert.equal(git("rev-parse", "FETCH_HEAD"), source);
-  }
+  // A completed full release retains the version tag after its branch is deleted.
+  // During publication always check the live branch, even when the object is cached.
+  const ref = promotion
+    ? `refs/tags/v${proof.version}`
+    : `refs/heads/${patchBranch(proof.version)}`;
+  git("fetch", "--no-tags", "origin", ref);
+  assert.equal(
+    git("rev-parse", "FETCH_HEAD^{commit}"),
+    source,
+    "The release branch or tag changed.",
+  );
   const patch = planPatch(proof.base);
   assert.equal(proof.version, patch.next);
   assert.equal(git("show", "-s", "--format=%P", source), proof.base);
   assert.equal(git("rev-parse", `${source}^{tree}`), patch.tree);
-  return { proof, patch };
+  return { proof, patch, promotion };
 }
 
 if (import.meta.main) {

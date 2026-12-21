@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       patch_proof:
-        description: Verified version PR from the protected Release OCE run
+        description: Pinned patch source from the protected Release OCE run
         type: string
       source_sha:
         required: true
@@ -41,7 +41,6 @@ jobs:
     environment: container-publish
     permissions:
       actions: read
-      pull-requests: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

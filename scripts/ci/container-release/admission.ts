@@ -250,10 +250,6 @@ export async function githubPages(
 
 export async function verifyMainSource(env: NodeJS.ProcessEnv, workflow = publishWorkflow) {
   validateContext(env, await github(`repos/${repository}`), workflow);
-  if (env.RELEASE_PATCH_PROOF) {
-    verifyReleaseSource(env);
-    return;
-  }
   const comparison = await github(`repos/${repository}/compare/${env.SOURCE_SHA}...main`);
   const status = field(comparison, "status");
   assert.ok(status === "ahead" || status === "identical", "Source must remain in main history.");
