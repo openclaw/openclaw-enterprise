@@ -11,6 +11,7 @@ import {
   reportProtectedCleanup,
   requireMigrationReady,
   requireReceiptsMatchEntries,
+  requireSavedRepositoryPoliciesReady,
   sandboxPolicyRetirement,
 } from "./migration-history-preflight.ts";
 
@@ -936,6 +937,19 @@ export async function migrateWithHistory(
           await reportProtectedCleanup(client, reportCleanup);
         }
         await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
+      const introduced = manifest.entries.findIndex(
+        ({ tag }) => tag === "0087_repository_network_policy",
+      );
+      const savedPolicies = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_saved_repository_policy"),
+      );
+      if (installedCount > introduced && installedCount <= savedPolicies) {
+        await requireSavedRepositoryPoliciesReady(
+          client,
+          installedCount <= settings,
+          reportCleanup,
+        );
       }
       const retirement = manifest.entries.findIndex(({ tag }) =>
         tag.endsWith("_retire_legacy_proxy_sources"),

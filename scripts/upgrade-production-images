@@ -1767,6 +1767,7 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"]] then "legacy-proxy"
               elif . == [["migration.failed", "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING"]] then "sandbox-policy"
+              elif . == [["migration.failed", "MIGRATION_SAVED_REPOSITORY_POLICY"]] then "saved-policy"
               else empty end
             ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
           fi
@@ -1785,6 +1786,8 @@ run_preflight_jobs() {
             message="Old Configuration bindings block the upgrade (MIGRATION_LEGACY_CONFIGURATION_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. Back up any data you need. Delete an Agent only if a retained revision contains an old binding. Deletion permanently removes its workspace and version history. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == channel-proxy ]]; then
             message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == saved-policy ]]; then
+            message="Saved repository lists block the upgrade (MIGRATION_SAVED_REPOSITORY_POLICY). See preflight-migration.log in $evidence_dir for affected Agents. Preserve the lists, including empty lists, and defer the upgrade. No ${writer_qualifier}OCC writer was stopped. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == sandbox-policy ]]; then
             message="Incompatible sandbox network policies block the upgrade (MIGRATION_SANDBOX_NETWORK_POLICY_PENDING). No ${writer_qualifier}Agent or OCC writer was stopped. Stop the affected Agents and let the original Worker settle pending work. See preflight-migration.log in $evidence_dir. After upgrade, deploy new revisions from reviewed settings."
           elif [[ "$migration_failure" == legacy-proxy ]]; then

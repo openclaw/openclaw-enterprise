@@ -343,6 +343,40 @@ export async function reportProtectedCleanup(
   }
 }
 
+export async function requireSavedRepositoryPoliciesReady(
+  client: MigrationSession,
+  protectedCleanupPending: boolean,
+  report?: (line: string) => void,
+): Promise<void> {
+  // A pending 0147 clears lists on Agents with protected history after its own
+  // guard passes. All other saved keys, including deny-all [], survive to validation.
+  const { rows } = await client.query<{ namespace_id: string; agent_id: string }>(
+    `SELECT p.namespace_id, p.agent_id FROM occ.sandbox_policies p
+     WHERE p.document ? 'repositoryNetworkPolicy' AND NOT ($1 AND EXISTS (
+       SELECT 1 FROM occ.agent_revisions r
+       WHERE (r.namespace_id, r.agent_id) = (p.namespace_id, p.agent_id)
+         AND r.admitted_spec #>> '{execution_admission,mode}' = 'protected'
+     ))
+     ORDER BY p.namespace_id, p.agent_id`,
+    [protectedCleanupPending],
+  );
+  if (!rows.length) {
+    return;
+  }
+  for (const { namespace_id: ns, agent_id: id } of rows) {
+    if (ns !== "-" && namespace.test(ns) && id !== "-" && agent.test(id)) {
+      report?.(`Saved repository policy blocker: ${ns} ${id}`);
+    }
+  }
+  throw Object.assign(
+    new Error(
+      "Saved repository lists block the upgrade. An empty list denies repository access. " +
+        "Preserve the policies and defer the upgrade until their owners can reconcile them safely.",
+    ),
+    { code: "MIGRATION_SAVED_REPOSITORY_POLICY" },
+  );
+}
+
 const retirementActions = new Map([
   ["stop", "Stop Agent"],
   ["clear", "Clear saved repository selections"],

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-12-11
-last_updated_session: authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5
+updated: 2026-12-18
+last_updated_session: authoring-run/7e11d914-33e3-40d3-86c3-3a3744cd95e8
 ---
 
 # Production Startup Flow
@@ -224,7 +224,12 @@ standalone v8 Repository revisions, active Gateway delivery/work;
 `MIGRATION_DEVICE_LOGIN_PENDING`: pending Codex logins). On 0095–0096,
 `checkMigration0097` guards OAuth consent/Sources (`MIGRATION_OAUTH_CONNECTIONS_PENDING`)
 before confidential Clients (`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`).
-Apply rechecks; completed history skips Drizzle with `transaction_read_only` off.
+Apply rechecks. Completed history skips Drizzle with `transaction_read_only` off.
+
+If a saved repository list would survive pending migrations, preflight identifies
+the affected Agents in `preflight-migration.log`. Defer the upgrade and preserve
+even an empty list. On apply, SQL rejects any list that remains. If writers are
+already stopped, [keep them stopped](../guides/deploy/production-upgrade-recovery.md#reconcile-helm-and-migration).
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.
@@ -403,6 +408,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 00:12: Identify saved repository lists before writer shutdown. (authoring-run/7e11d914-33e3-40d3-86c3-3a3744cd95e8 - 06acbc7e148412f19af04070983f1a918b3ecf59)
 
 - 2026-12-11 10:02: Trace admission-assigned identity for Helm initialization and controller Pods (authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5 - e7893ec1990726686417e610f2dc3feb3633f056)
 
