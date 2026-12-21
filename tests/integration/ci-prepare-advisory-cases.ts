@@ -157,6 +157,7 @@ async function advisorySource(repo: string, root: string) {
     join(source, "scripts/ci/direct-test-callers.json"),
     JSON.stringify({
       focused: {
+        executor: "qa-matrix",
         source: "scripts/ci/qa-advisory.mjs",
         entry: "planAdvisory",
         selection: "agent/chat",
@@ -554,6 +555,8 @@ export function registerAdvisoryCases(repo: string) {
     // Two configurations can share one command. Either can retire while
     // the other still runs, but a new name cannot hide a missing owner.
     const { focused } = JSON.parse(registration);
+    await writeFile(direct, JSON.stringify({ focused: { ...focused, scenario: "bootstrap/k3d" } }));
+    check(/focused: wrong executor for this caller/);
     const compose = { ...focused, selection: "compose/Codex" };
     const kubernetes = { ...focused, selection: "kubernetes/Codex" };
     await writeFile(direct, JSON.stringify({ compose, kubernetes }));
@@ -569,6 +572,12 @@ export function registerAdvisoryCases(repo: string) {
 
     const qa = join(source, manifestDirectory, "qa-matrix.json");
     const suite = JSON.parse(await readFile(qa, "utf8"));
+    const platform = suite.files[0].ownership.selectors["platform-driver-openshell"];
+    const selected = platform.aliasCase;
+    delete platform.aliasCase;
+    await writeFile(qa, JSON.stringify(suite));
+    check(/keep the existing alias case|select one registered alias case/);
+    platform.aliasCase = selected;
     // Vault has a separate Advisory configuration. It must not inherit
     // Full Integration from the standard credential case in the same file.
     const vault = suite.files[0].ownership.selectors["vault-gateway-startup-credentials"];
