@@ -3586,6 +3586,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   position: relative;
   max-width: 100%;
   margin-bottom: var(--space-5);
+  overflow-anchor: none;
 }
 .agent-tabs-frame > .agent-tabs {
   margin-bottom: 0;
