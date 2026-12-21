@@ -69,6 +69,7 @@
           "Dedicated Agent creation reuses its saved model Source reference after provisioning failure": "agent/first-start",
           "Agent creation explains a denied capability check instead of offering a retry": "agent/first-start",
           "Execution mode locked by the Codex harness stays reachable with its hint": "agent/override-harness",
+          "Agent creation offers Dedicated Pi where it can run and saves a Pi draft": "agent/override-harness",
           "Agent creation withholds Dedicated OpenClaw unless the Installation reports native worker support": "agent/first-start",
           "Agent creation preserves unrelated edited JSON across model changes and resets to the selected template": "agent/switch-model",
           "Agent creation blocks an incompatible fallback after changing provider until the configuration is corrected": "agent/switch-model",

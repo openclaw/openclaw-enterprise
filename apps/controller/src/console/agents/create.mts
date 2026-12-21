@@ -492,6 +492,9 @@ function settingRequirement(refusal: string): string {
 // the Agent's topology. It ends with ": change harnessAuth or executionMode.", which a Preset's
 // operator-managed binding leaves this form unable to do.
 const HARNESS_AUTH_REFUSAL = "Agent setting harnessAuth.method must be ";
+// Dedicated Pi reads one static OpenAI API key on its own Harness Pod.
+const PI_UNAVAILABLE =
+  "Pi (Experimental) requires OpenAI with an API key, Dedicated execution and direct model delivery on an installation without a Sandbox Driver.";
 
 // That refusal for an operator-managed Preset binding: the requirement, then what an operator
 // changes (finding 2427).
@@ -1138,11 +1141,18 @@ function renderAgentForm(
   const mode = element("select", { id: "execution-mode" }, dedicatedOption, embeddedOption);
   const codexOption = element("option", { value: "codex" }, "Codex");
   const openclawOption = element("option", { value: "openclaw" }, "OpenClaw");
+  // Shown only where the Installation can run Dedicated Pi (piAvailable).
+  const piOption = element(
+    "option",
+    { value: "pi", hidden: true, disabled: true },
+    "Pi (Experimental)",
+  );
   const harness = element(
     "select",
     { id: "agent-harness", "aria-describedby": "agent-harness-hint" },
     codexOption,
     openclawOption,
+    piOption,
   );
   const harnessHint = element("p", { id: "agent-harness-hint", className: "hint" });
   const nativeHarnessWarning = statusBlock(
@@ -1492,7 +1502,7 @@ function renderAgentForm(
     harness.value = "openclaw";
     mode.value = "embedded";
   }
-  if (harness.value === "codex") {
+  if (harness.value === "codex" || harness.value === "pi") {
     mode.value = "dedicated";
   }
   const currentTemplate = () =>
@@ -2067,7 +2077,9 @@ function renderAgentForm(
     // Sandbox Driver; operators opt into it through Execution mode. An Installation that
     // refuses Embedded preselects Dedicated when it accepts that (#2670).
     mode.value =
-      harness.value === "codex" || providers.named() ? "dedicated" : defaultOpenClawMode();
+      harness.value === "codex" || harness.value === "pi" || providers.named()
+        ? "dedicated"
+        : defaultOpenClawMode();
     modeDefaulted = true;
     if (providers.named()) {
       // Both Harnesses use the same catalog. A lookup in flight has no rows yet,
@@ -2078,10 +2090,10 @@ function renderAgentForm(
       updateControls();
       return;
     }
-    // Service account tokens cannot authenticate OpenClaw; require a new API key.
+    // Service account tokens cannot authenticate OpenClaw or Pi; require a new API key.
     if (
       !binding &&
-      harness.value === "openclaw" &&
+      (harness.value === "openclaw" || harness.value === "pi") &&
       ["codex_pat", "device_login"].includes(authMethod.value)
     ) {
       authMethod.value = "api_key";
@@ -2133,7 +2145,7 @@ function renderAgentForm(
         }
       }
       harness.value = selectedHarness;
-      if (selectedHarness === "codex") {
+      if (selectedHarness === "codex" || selectedHarness === "pi") {
         mode.value = "dedicated";
       }
     }
@@ -3667,6 +3679,17 @@ function renderAgentForm(
     );
     return true;
   }
+  // Dedicated Pi needs direct model delivery to its own Harness Pod and no Sandbox Driver (an
+  // Installation that lists Embedded execution selects none). A named Model Provider uses
+  // Connection Template Sources, which Pi cannot read, so Pi uses the built-in OpenAI provider.
+  const piAvailable = () =>
+    capabilityDiscoveryDone &&
+    dedicatedModelDelivery() === "direct" &&
+    openclawExecutionModes?.has("embedded") === true &&
+    !providers.named() &&
+    nativeProvider.value === "openai" &&
+    binding?.method !== "runtime" &&
+    binding?.method !== "codex_pat";
   const updateControls = () => {
     setText(intro, introText(!repositories.unavailable()));
     const saved = Boolean(savedConfiguration || savedAgent || provisioningAttempt);
@@ -3794,6 +3817,8 @@ function renderAgentForm(
     codexOption.disabled = codexOption.hidden;
     openclawOption.hidden = Boolean(provider && dedicatedRefused);
     openclawOption.disabled = openclawOption.hidden;
+    piOption.hidden = !piAvailable();
+    piOption.disabled = piOption.hidden;
     const codexSelectable = !harnessChoiceLocked && !codexOption.disabled;
     const dedicatedRefusalReason = dedicatedSettingRefusal
       ? `its settings refuse Dedicated OpenClaw. ${codexSelectable ? dedicatedSettingRefusal : settingRequirement(dedicatedSettingRefusal)}`
@@ -3853,7 +3878,14 @@ function renderAgentForm(
     }
     // Codex fixes Dedicated execution, and the hint says so: the select stays in the Tab order,
     // described by it, so a keyboard reader reaches why (finding 2945).
-    setUnavailable(mode, !modeNativelyDisabled && harness.value === "codex", modeHint);
+    if (modeHint && harness.value === "pi") {
+      modeHint.textContent = "Pi uses Dedicated execution.";
+    }
+    setUnavailable(
+      mode,
+      !modeNativelyDisabled && (harness.value === "codex" || harness.value === "pi"),
+      modeHint,
+    );
     if (modeNativelyDisabled) {
       mode.disabled = true;
     }
@@ -3915,6 +3947,11 @@ function renderAgentForm(
         return `${format} · Dedicated execution · ${provider.baseUrl}`;
       }
       const anthropic = nativeProvider.value === "anthropic";
+      if (harness.value === "pi") {
+        return piAvailable()
+          ? "This Agent will run Pi with Dedicated execution. Pi uses its own tools, not OpenClaw tools."
+          : PI_UNAVAILABLE;
+      }
       if (harness.value === "codex") {
         // "Will run" only once the Installation's capabilities are known.
         return anthropic
@@ -4027,7 +4064,7 @@ function renderAgentForm(
         "This model delivery profile does not support service account tokens. Select an API key.";
     } else if (
       existingSource &&
-      harness.value === "codex" &&
+      (harness.value === "codex" || harness.value === "pi") &&
       (dedicatedModelDelivery() === "direct" || dedicatedModelDelivery() === "interceptor")
     ) {
       hint = STARTUP_MODEL_DESTINATION_HINT;
@@ -4922,6 +4959,10 @@ function renderAgentForm(
     if (nativeProvider.value === "anthropic" && mode.value !== "embedded") {
       feedback.textContent =
         "Anthropic requires Embedded execution. Update the execution mode or choose OpenAI.";
+      return;
+    }
+    if (harness.value === "pi" && (!piAvailable() || mode.value !== "dedicated")) {
+      feedback.textContent = PI_UNAVAILABLE;
       return;
     }
     if (mode.value === "embedded" && hasEnabledChannel(values)) {

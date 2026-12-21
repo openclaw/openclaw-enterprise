@@ -32,6 +32,7 @@ import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import {
   requireDedicatedNativeSupport,
+  requirePiWithoutSandbox,
   requireSandboxExecutionMode,
   requireSandboxOpenClawMode,
   validateComputeAgentProvisioning,
@@ -339,6 +340,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       );
       // Refuse a known unsupported Harness topology before Channel preflight can resolve
       // credentials or contact a provider. Stored work repeats this check on every admission.
+      requirePiWithoutSandbox(harness, sandboxPolicy.sandboxDriver());
       requireDedicatedNativeSupport(
         harness,
         sandboxPolicy.sandboxDriver(),
@@ -877,6 +879,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     const sandbox = sandboxPolicy.sandboxDriver();
     // Runtime image native worker support is admission for writes (replay, retry, the worker), like
     // the plugin policy below: a status read still reports the stored work after the image loses it.
+    requirePiWithoutSandbox(harness, sandbox);
     requireDedicatedNativeSupport(harness, sandbox, dependencies.nativeWorkers, {
       runtimeImage: !statusRead,
       stored: !admission,

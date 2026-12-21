@@ -178,7 +178,7 @@ OCC_TEST_HARNESS_K3D_REAL=1 OCC_TEST_SLACK_LIVE=0 \
   node --env-file="$TEST_ENV_FILE" --test tests/integration/harness-topology-k3d-real.test.mjs
 ```
 
-Run all seven non-Slack cases. Embedded OpenClaw and plain Dedicated Codex
+Run all eight non-Slack cases. The Dedicated Pi case needs a runtime image built with the `pi-harness` stage. Embedded OpenClaw and plain Dedicated Codex
 use static Credential Sources. Pod restarts retain the revision’s key.
 Redeploy each Agent to pick up a replacement.
 

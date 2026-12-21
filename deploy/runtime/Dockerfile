@@ -148,6 +148,22 @@ RUN chmod -R a=rX /app
 USER node
 ENTRYPOINT ["node", "/app/dist/repository-credentials.js"]
 
+# Dedicated Pi packages (deploy/runtime/pi-harness): Pi, pi-acp, the acpx plugin that only
+# Dedicated Pi Gateways load, and the relay. Their own lockfile pins them; the install runs
+# no lifecycle scripts and skips the native binaries listed in its pnpm-workspace.yaml.
+FROM node-runtime-base AS pi-harness
+WORKDIR /opt/oce/pi-harness
+COPY deploy/runtime/pi-harness/package.json deploy/runtime/pi-harness/pnpm-lock.yaml deploy/runtime/pi-harness/pnpm-workspace.yaml ./
+RUN --mount=type=secret,id=corepack-env,required=false \
+    --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
+    --mount=type=secret,id=build-ca,required=false \
+    set -eu; \
+    if [ -f /run/secrets/build-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca; fi; \
+    COREPACK_ENV_FILE=/run/secrets/corepack-env corepack pnpm install \
+      --frozen-lockfile --prod --ignore-scripts --store-dir=/tmp/pnpm-store \
+    && rm -rf /tmp/pnpm-store
+COPY deploy/runtime/pi-harness/relay.mjs ./relay.mjs
+
 FROM node-build-base AS openclaw-source
 ARG OPENCLAW_PLUGINS
 
@@ -557,6 +573,15 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
+COPY --from=pi-harness /opt/oce/pi-harness /opt/oce/pi-harness
+RUN chmod -R a=rX /opt/oce/pi-harness \
+  && node -e 'const root = "/opt/oce/pi-harness"; const { dependencies } = require(root + "/package.json"); for (const [name, version] of Object.entries(dependencies)) { const installed = require(root + "/node_modules/" + name + "/package.json").version; if (installed !== version) throw new Error(name + " " + installed + " is not the locked " + version); }' \
+  && pi_home="$(mktemp -d)" \
+  && test "$(HOME="$pi_home" PI_OFFLINE=1 /opt/oce/pi-harness/node_modules/.bin/pi --version)" = "1.10.0" \
+  && rm -rf "$pi_home" \
+  && test -x /opt/oce/pi-harness/node_modules/.bin/pi-acp \
+  && test -f /opt/oce/pi-harness/node_modules/@openclaw/acpx/openclaw.plugin.json
+
 RUN /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
     && install -d -m 0755 /usr/local/lib/oce/skills/github-repository-rest /usr/local/lib/oce/skills/direct-credentials
 # Podman can reuse a cached bind-mounted RUN after a skill changes.
@@ -581,6 +606,7 @@ RUN cd /usr/local/lib/oce && test ! -w . \
     && test -r skills/direct-credentials/SKILL.md && test ! -w skills/direct-credentials/SKILL.md \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
+    && cd /opt/oce/pi-harness && test ! -w . && test -r relay.mjs && test ! -w relay.mjs \
     && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs sink.mjs transport.ts capture-delivery.ts tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts protected-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
 

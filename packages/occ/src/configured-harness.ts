@@ -24,6 +24,11 @@ import {
 } from "./errors.ts";
 import { providerModelsListError } from "./model-provider-settings.ts";
 
+/** The Harness runtimes a Configuration's agentRuntime.id can select. */
+type ConfiguredRuntime = "openclaw" | "codex" | "pi";
+// The runtimes a refusal offers. Pi is selected explicitly; refusals never suggest it.
+type OfferedRuntime = "openclaw" | "codex";
+
 // The runtime a model policy selects. `policy` gives the setting path of the object that holds
 // agentRuntime, such as agents.defaults.models["openai/gpt-5.1"]; it is built only for a refusal,
 // so a large policy map stays cheap to read (finding 1316).
@@ -33,9 +38,12 @@ function configuredRuntime(value: unknown, policy: () => string): string | undef
     return undefined;
   }
   const runtime = asRecord(runtimeValue);
-  if (runtime === undefined || (runtime.id !== "openclaw" && runtime.id !== "codex")) {
+  if (
+    runtime === undefined ||
+    (runtime.id !== "openclaw" && runtime.id !== "codex" && runtime.id !== "pi")
+  ) {
     throw new ConfigurationHarnessError(
-      configurationSettingMessage(`${policy()}.agentRuntime.id`, "must be openclaw or codex"),
+      configurationSettingMessage(`${policy()}.agentRuntime.id`, "must be openclaw, codex or pi"),
     );
   }
   return runtime.id;
@@ -43,9 +51,17 @@ function configuredRuntime(value: unknown, policy: () => string): string | undef
 
 // The runtime a policy sets, or undefined when it sets none or one configuredRuntime refuses: it
 // reads a policy for an offer, so it never refuses one itself.
-function policyRuntime(value: unknown): "openclaw" | "codex" | undefined {
+function policyRuntime(value: unknown): ConfiguredRuntime | undefined {
   const id = asRecord(asRecord(value)?.agentRuntime)?.id;
-  return id === "openclaw" || id === "codex" ? id : undefined;
+  return id === "openclaw" || id === "codex" || id === "pi" ? id : undefined;
+}
+
+// Whether a refusal may offer `runtime` among `choices`.
+function offeredRuntime(
+  runtime: ConfiguredRuntime | undefined,
+  choices: ReadonlyArray<OfferedRuntime>,
+): runtime is OfferedRuntime {
+  return runtime !== undefined && runtime !== "pi" && choices.includes(runtime);
 }
 
 // Whether Codex runs a model of a provider under this Configuration: a model of its own provider,
@@ -688,14 +704,14 @@ function resolveModelPolicy(
       const selected = [...elsewhere.map(policyRuntime), providerRuntime(model)].find(
         (runtime) => runtime !== undefined,
       );
-      if (selected !== undefined && choices.includes(selected)) {
+      if (offeredRuntime(selected, choices)) {
         return `set it to ${selected}, the runtime other settings select for the primary model`;
       }
       const listedRuntime = Object.entries(listed)
         .filter(([other]) => other !== model && splitModelRef(other).provider === providerId)
         .map(([, policy]) => policyRuntime(policy))
         .find((runtime) => runtime !== undefined);
-      if (listedRuntime !== undefined && choices.includes(listedRuntime)) {
+      if (offeredRuntime(listedRuntime, choices)) {
         return `set it to ${listedRuntime}, the runtime the listed models use`;
       }
       return setRuntime(choices, providerId);
@@ -894,9 +910,7 @@ function resolveModelPolicy(
         missing = providerPath();
       }
       const choices = runtimeChoices(providerId);
-      const entryRuntime = entryRuntimes().find(
-        (runtime) => runtime !== undefined && choices.includes(runtime),
-      );
+      const entryRuntime = entryRuntimes().find((runtime) => offeredRuntime(runtime, choices));
       throw new ConfigurationHarnessError(
         configurationSettingMessage(
           `${missing}.agentRuntime.id`,
@@ -923,6 +937,15 @@ function resolveModelPolicy(
         configurationSettingMessage(
           `${first![1]()}.agentRuntime.id`,
           `selects codex for a model outside the codex provider: ${remedy}`,
+        ),
+      );
+    }
+    if (selected === "pi" && providerId !== "openai") {
+      // Dedicated Pi reads the Installation's OpenAI-compatible provider only.
+      throw new ConfigurationHarnessError(
+        configurationSettingMessage(
+          `${first![1]()}.agentRuntime.id`,
+          "selects pi for a model outside the openai provider: select an openai/<model> model, or set it to openclaw",
         ),
       );
     }

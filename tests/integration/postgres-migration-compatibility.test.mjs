@@ -1935,6 +1935,7 @@ test(
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
+      [160, "preDedicatedPiStartup"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3998,6 +3999,7 @@ test(
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
+      [160, "preDedicatedPiStartup"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6877,6 +6879,7 @@ test(
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
+      [160, "preDedicatedPiStartup"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7131,6 +7134,7 @@ test(
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
+      [160, "preDedicatedPiStartup"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7988,6 +7992,7 @@ test(
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
+      [160, "preDedicatedPiStartup"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8068,6 +8073,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                // 0163 replaces one constraint; abort its ALTER TABLE.
+                [160, "ALTER TABLE"],
                 [159, "CREATE FUNCTION"],
                 [157, "ALTER TABLE"],
                 [150, "ALTER TABLE"],

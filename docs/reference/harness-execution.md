@@ -25,11 +25,11 @@ a dedicated Harness.
 The [revision descriptor](../../packages/contracts/src/index.ts) records the
 selection at `AgentRevision.harness`. All three properties are required.
 
-| Property                               | Requirement | Meaning                                                                          |
-| -------------------------------------- | ----------- | -------------------------------------------------------------------------------- |
-| <a id="property-id"></a>`id`           | Required    | Approved runtime identifier. The bundled resolver accepts `openclaw` or `codex`. |
-| <a id="property-version"></a>`version` | Required    | Version of the descriptor approved by the resolver.                              |
-| <a id="property-mode"></a>`mode`       | Required    | `embedded` runs inside the gateway. `dedicated` runs in a separate workload.     |
+| Property                               | Requirement | Meaning                                                                      |
+| -------------------------------------- | ----------- | ---------------------------------------------------------------------------- |
+| <a id="property-id"></a>`id`           | Required    | Approved runtime identifier: `openclaw`, `codex` or `pi`.                    |
+| <a id="property-version"></a>`version` | Required    | Version of the descriptor approved by the resolver.                          |
+| <a id="property-mode"></a>`mode`       | Required    | `embedded` runs inside the gateway. `dedicated` runs in a separate workload. |
 
 ### Methods
 
@@ -46,6 +46,7 @@ selection at `AgentRevision.harness`. All three properties are required.
 | OpenClaw | Embedded  | One gateway on Kubernetes or SSH. The built-in Harness shares the gateway's identity and storage.                                                                                           |
 | Codex    | Dedicated | On Kubernetes, a separate Codex app-server serves the AgentRevision. A Sandbox can provide the Harness workload.                                                                            |
 | OpenClaw | Dedicated | Experimental on Kubernetes. The gateway admits sessions and owns transcripts. A paired OpenClaw node runs inference and tools in its own environment. A disconnected worker fails the turn. |
+| Pi       | Dedicated | Experimental on Kubernetes. A separate Pod runs Pi and its tools. See [Dedicated Pi](dedicated-pi-harness.md).                                                                              |
 
 ### Optional sandbox provisioning
 
@@ -191,7 +192,7 @@ share both provider and Harness and retain their order.
 
 The [resolver](../../packages/occ/src/configured-harness.ts) defaults to
 OpenClaw for unambiguous built-ins or no selection. OpenAI, Codex, custom
-and plugin-routed providers require `agentRuntime.id` (`openclaw` or `codex`).
+and plugin-routed providers require `agentRuntime.id` (`openclaw`, `codex` or `pi`).
 Codex accepts `codex`, or `openai` with the Codex WebSocket app-server plugin enabled.
 
 Use a model ID such as `vendor/model` for a session alternative in the provider
@@ -214,9 +215,9 @@ fields, including `thinkingLevels`, and infers no capabilities.
 
 An embedded or dedicated Gateway cannot start when an active plugin's startup
 secret input reads an unset variable: Codex `appServer.authToken` or
-`appServer.headers`, or Google `webSearch.headers`. Kubernetes sets the
-`APP_SERVER_` variables only in a dedicated Codex Gateway, so deployment and
-Agent save refuse them for other Agents. Deployment also refuses another
+`appServer.headers`, or Google `webSearch.headers`. Only a dedicated Codex
+Configuration can read the `APP_SERVER_` variables, so deployment and Agent
+save refuse them for other Agents. Deployment also refuses another
 variable that no Source binding sets (for `${NAME}`, nor an `env` value
 OpenClaw applies), unless an Installation Driver adds launch variables. Bind a
 Source, or remove or disable the entry. OpenClaw reads these inputs only in an

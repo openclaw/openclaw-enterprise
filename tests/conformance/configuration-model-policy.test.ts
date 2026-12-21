@@ -476,7 +476,7 @@ test("model policy refusals name the Configuration setting", () => {
     [
       {
         agents: {
-          defaults: { model: "openai/gpt-4.1", models: { "openai/gpt-4.1": runtime("pi") } },
+          defaults: { model: "openai/gpt-4.1", models: { "openai/gpt-4.1": runtime("hermes") } },
         },
       },
       runtimeIdUnsupported('agents.defaults.models["openai/gpt-4.1"]'),

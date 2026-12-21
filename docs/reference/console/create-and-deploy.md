@@ -28,7 +28,7 @@ as the reason Dedicated OpenClaw is disabled.
    If **Use Preset** appears, fill any variables and select it. Each tab names the applied Preset.
    To keep your edits, reselect it or choose **No Preset** if none is in use.
    Apply or discard pending Preset changes before adding a model credential.
-3. Name the Agent uniquely in its Namespace. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** (default) or **OpenClaw** (initially Embedded). Anthropic uses Embedded **OpenClaw**.
+3. Name the Agent uniquely in its Namespace. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** (default) or **OpenClaw** (initially Embedded). Anthropic uses Embedded **OpenClaw**. Some installations also offer Dedicated [**Pi (Experimental)**](../dedicated-pi-harness.md#select-pi-in-the-console).
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
    Under **Model credential**, choose a ready Namespace Source (listing requires `read`), **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). For a new Source, review the preset, enter name and value, then select **Create Source**. **Cancel** keeps your selection.
 

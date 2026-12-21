@@ -638,6 +638,7 @@
           "admission refuses a plugin secret input whose unset variable stops any Gateway": "drivers/configuration/apply",
           "preparation still refuses a gateway password Compute does not generate": "credentials/start-gateway",
           "dedicated OpenClaw gateway receives Agent plugin approvers without plugin selections": "drivers/plugin/approve-action",
+          "Dedicated Pi admission keeps the acpx command under Compute and the Harness in one cluster": "agent/deploy",
           "dedicated OpenClaw renders an enrolled Harness without exposing model credentials to its gateway": "credentials/start-gateway",
           "account-token authentication grants only the exact Codex revision outbound HTTPS": "network/enforce-egress",
           "worker logs identify the policy allowing direct public egress from a channel Gateway": "network/enforce-egress",
