@@ -129,7 +129,7 @@ type AgentDetailScenario = {
   harnessAfterFirstRead?: AgentRuntimeHarnessStatus;
   agentName?: string;
   mobile?: true;
-  clipboard?: "unavailable";
+  clipboard?: "unavailable" | "delayed-reject";
   candidateCredentialRejected?: true;
   retiredSetting?: true;
   candidateModelProbeCause?: RuntimeFailureCause;
@@ -3235,6 +3235,22 @@ export function createAgentDetailScenarios({
         actions: [{ selector: ".page-meta-copy", click: true }],
         description: "When the browser has no clipboard access, you can copy the Agent ID by hand.",
         steps: ["Check that the entire Agent ID is selected and “Copy selection” appears."],
+      },
+      agentHeaderDelayedClipboardFailure: {
+        group: "Pages/Agent detail",
+        name: "Copy Agent ID with a delayed clipboard failure",
+        path: revision,
+        deployed: true,
+        clipboard: "delayed-reject",
+        actions: [
+          { selector: ".page-meta-copy", click: true },
+          { selector: ".page-meta-id .resource-id", select: true },
+        ],
+        description:
+          "The simulated clipboard write fails after the reader selects the Agent ID. The Console keeps that selection.",
+        steps: [
+          "Check that the full simulated Agent ID stays selected and “Copy selection” appears.",
+        ],
       },
       draftCredentialRejected: {
         group: "Pages/Agent detail",

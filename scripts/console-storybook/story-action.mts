@@ -7,4 +7,5 @@ export type StoryAction = (
   value?: string;
   matches?: string;
   key?: string;
+  select?: boolean;
 };

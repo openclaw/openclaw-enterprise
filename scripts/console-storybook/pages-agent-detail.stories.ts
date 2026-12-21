@@ -238,6 +238,7 @@ export const SandboxStatusUnknown = story("sandboxStatusUnknown");
 export const AgentHeader = story("agentHeader");
 export const AgentHeaderMobile = story("agentHeaderMobile");
 export const AgentHeaderNoClipboard = story("agentHeaderNoClipboard");
+export const AgentHeaderDelayedClipboardFailure = story("agentHeaderDelayedClipboardFailure");
 export const DraftCredentialRejected = story("draftCredentialRejected");
 export const DraftRetiredSetting = story("draftRetiredSetting");
 export const CredentialRejectedBindingEditor = story("credentialRejectedBindingEditor");
