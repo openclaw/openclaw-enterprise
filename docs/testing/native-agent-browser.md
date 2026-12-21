@@ -14,6 +14,12 @@ teammate to create a paused automation, checks that
 an administrator sees the same job ID in the native Control UI, then deletes
 the job and removes `operate` before testing chat.
 
+The Chat recipient must get real model replies through native and HTTP chat.
+A second person with Agent read and `operate` must receive 403 for both chat
+paths. A copied native link and a new WebSocket connection must also fail.
+The operator then stops the same Agent. The test waits for Kubernetes to
+remove its Gateway Pod.
+
 ## Run the combined OIDC journey
 
 For runtime changes, finish focused checks and this browser proof before the

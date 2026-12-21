@@ -71,7 +71,7 @@ scopes, shared history, tool authority and checks for settings.
    exercised the worker, saved connections and restart.
 2. The [startup checksum](../../apps/controller/src/composition/startup-file.ts)
    at `56e638308` and [permission change](../../packages/occ/src/agent-queries.ts)
-   at `fa7cf8eda` form the second release. Follow the
+   at `c95c42051` form the second release. Follow the
    [upgrade procedure](../../docs/guides/deploy/one-off-upgrades.md#agent-chat-permissions).
    Never combine the two releases. The reader cannot enforce an independent
    chat revocation or reverse the database migration.

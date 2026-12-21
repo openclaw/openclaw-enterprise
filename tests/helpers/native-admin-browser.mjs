@@ -30,6 +30,7 @@ import {
   assertTenantApiRouteAccess,
   kubectl,
   resource,
+  resources,
   waitFor,
   waitForReadyGatewayPod,
 } from "../helpers/harness-topology-k3d-real.mjs";
@@ -2263,7 +2264,7 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   await assertNativeAttribution(ownerNativePage, ownerReply, ownerProfile.id, ownerMarker);
   await ownerNativePage.screenshot({ path: join(media, "oidc-owner-chat.png"), fullPage: true });
 
-  await outcome("Linked password and OIDC sign-ins share one native profile", async () => {
+  async function linkNativeProfile() {
     // Keep Alice and Carol's real first-login enrollment above. A separate owned
     // account proves explicit password/OIDC linking without pre-seeding either person.
     const linkedUsername = `native-linked-${randomUUID()}`;
@@ -2312,7 +2313,7 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
       { action: "read", resourceKind: "agent" },
       { action: "administer", resourceKind: "agent" },
     ]);
-    await bind(linkedState, linkedRole, "agent", created.data.id);
+    const adminBinding = await bind(linkedState, linkedRole, "agent", created.data.id);
     const passwordContext = await browser.newContext();
     context.after(() => passwordContext.close());
     const passwordPage = await passwordContext.newPage();
@@ -2336,7 +2337,26 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
     assert.notEqual(passwordProfile.id, ownerProfile.id);
     await passwordNativePage.close();
     await linkedNativePage.close();
-  });
+    return { linkedPage, linkedState, adminBinding };
+  }
+  const { linkedPage, linkedState, adminBinding } = await outcome(
+    "Linked password and OIDC sign-ins share one native profile",
+    linkNativeProfile,
+  );
+
+  // Reuse the linked person's OIDC session after removing native administration.
+  // Read makes the Agent visible, so a missing chat grant must produce 403, not 404.
+  const removed = await topology.adminRequest(
+    "DELETE",
+    `${policyPath}/access-bindings/${adminBinding.id}`,
+  );
+  assert.equal(removed.status, 204);
+  const operationsRole = await role("OIDC Agent operator", [
+    { action: "read", resourceKind: "agent" },
+    { action: "operate", resourceKind: "agent" },
+  ]);
+  await bind(linkedState, operationsRole, "agent", created.data.id);
+  const operateOnly = requestFor(linkedPage);
 
   const operatorBinding = await shareOidcChat(
     browser,
@@ -2394,10 +2414,7 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   );
   await outcome("A shared OIDC operator creates and removes a paused automation", async () => {
     // This outcome needs its own temporary operate grant. Remove it before any chat proof.
-    const automationRole = await role("OIDC automation operator", [
-      { action: "operate", resourceKind: "agent" },
-    ]);
-    const automationBinding = await bind(carol, automationRole, "agent", created.data.id);
+    const automationBinding = await bind(carol, operationsRole, "agent", created.data.id);
     await operatorPage.goto(detailUrl);
     assert.equal(
       (await operatorRequest("GET", `${namespacePath}/agents/${topology.agent.id}/automations`))
@@ -2711,6 +2728,55 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
     ownerProfile.id,
   );
   await nativePage.screenshot({ path: join(media, "oidc-operator-chat.png"), fullPage: true });
+
+  // Both sessions target the same live revision. Exercise the HTTP endpoint
+  // independently of the native chat above, before allowing the operator to stop it.
+  for (const [request, interact, operate] of [
+    [operatorRequest, true, false],
+    [operateOnly, false, true],
+  ]) {
+    const access = await request("GET", agentPath + "/permissions");
+    assert.equal(access.status, 200);
+    assert.equal(access.data.interact, interact);
+    assert.equal(access.data.operate, operate);
+    assert.equal(access.data.administer, false);
+  }
+  const chatPath = `/agents/${created.data.id}/chat`;
+  const marker = `oidc-http-${randomUUID()}`;
+  const prompt = `Reply with exactly this token and no other text: ${marker}`;
+  const turn = { messages: [{ role: "user", content: prompt }] };
+  const completion = await operatorRequest("POST", chatPath, turn);
+  assert.equal(completion.status, 200);
+  assert.equal(completion.object, "chat.completion");
+  const reply = completion.choices[0].message;
+  assert.equal(reply.role, "assistant");
+  assert.ok(reply.content.includes(marker) && !reply.content.includes(prompt), "HTTP model reply");
+  assert.equal((await operateOnly("POST", chatPath, turn)).status, 403);
+  assert.equal((await operateOnly("GET", agentPath + "/native-admin")).status, 403);
+  const copiedLink = await linkedPage.context().newPage();
+  assert.equal((await copiedLink.goto(status.data.origin)).status(), 403);
+  await assert.rejects(
+    nativeRpc(copiedLink, "users.self"),
+    /Gateway users\.self connection failed/,
+  );
+  await copiedLink.close();
+
+  // A successful Stop must actually remove this Agent's Gateway, even with open chats.
+  const stopped = await operateOnly("POST", agentPath + "/stop");
+  assert.equal(stopped.status, 202);
+  assert.equal(stopped.data.desiredRuntimeState, "stopped");
+  await waitFor("the operator's Stop to remove the OIDC Agent's Gateway Pod", async () => {
+    const pods = await resources(
+      "pods",
+      topology.gatewayPlacement,
+      "-l",
+      `openclaw.dev/agent=${created.data.id},openclaw.dev/workload-role=gateway`,
+    );
+    return pods.length === 0 ? true : undefined;
+  });
+  context.diagnostic(
+    "The Chat recipient could not stop the Agent (403) and received native and HTTP model replies. The operations-only user could not open native or HTTP chat (403), including a copied link and a fresh WebSocket, then stopped the same Agent (202) and its Gateway Pod exited.",
+  );
   context.diagnostic(
     "Real Keycloak sign-in enabled owner create/deploy and owner/operator model turns with distinct native creator/sender profiles. Password/OIDC methods on one account reused its profile; reconnect and retained-storage Pod replacement preserved identities and attribution. Spoofed owner identity and browser key did not grant native HTTP/WS administration; sibling access was denied.",
   );
