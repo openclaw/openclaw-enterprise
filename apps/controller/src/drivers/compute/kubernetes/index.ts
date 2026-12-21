@@ -1,6 +1,18 @@
+import {
+  reservedGatewayPluginIds,
+  gatewayExtensionConflict,
+  EXTENSION_ROOT,
+} from "./gateway-extension-policy.ts";
 import { GatewayPlatformPolicy, platformResource } from "../../platform/gateway-policy.ts";
 import { checkConsumer, digest as platformDigest } from "../../platform/manifest.ts";
-import type { PlatformSnapshot } from "@openclaw-enterprise/contracts";
+import type { GatewayExtensionDescriptor, PlatformSnapshot } from "@openclaw-enterprise/contracts";
+import type { LookupGatewayExtension } from "../../platform/manifest.ts";
+import {
+  EXTENSION_INPUT,
+  gatewayExtensionData,
+  gatewayExtensions,
+  prepareGatewayExtensions,
+} from "./gateway-extensions.ts";
 import {
   bindingUsesHeader,
   injectionRequestMatch,
@@ -49,6 +61,8 @@ import {
 import {
   GATEWAY_TRACE_CA_FILE,
   GATEWAY_TRACE_SETTINGS_FILE,
+  GatewayTracePluginConflict,
+  checkNewTracePluginPolicy,
   gatewayTraceAuthority,
   gatewayTraceDocument,
   type GatewayTraceSettings,
@@ -753,6 +767,7 @@ interface GatewayRuntimeAuditTarget {
 }
 
 interface GatewayConfigurationSnapshot {
+  readonly extensions: readonly GatewayExtensionDescriptor[];
   readonly hasConfiguredSecretBindings: boolean;
   readonly name: string;
   readonly revision: number;
@@ -1604,7 +1619,12 @@ const WORKSPACE_NODE_BINDING_FILE = "workspace-node.json";
 const WORKSPACE_NODE_BINDING_PATH =
   WORKSPACE_NODE_BINDING_DIRECTORY + "/" + WORKSPACE_NODE_BINDING_FILE;
 
-function gatewayLaunch(managed: boolean, inspectedRevision?: string, nativeWorker = false): string {
+function gatewayLaunch(
+  managed: boolean,
+  inspectedRevision?: string,
+  nativeWorker = false,
+  extensionIds?: readonly string[],
+): string {
   return gatewayRuntimeEntrypoint(
     managed,
     inspectedRevision === undefined
@@ -1616,6 +1636,7 @@ function gatewayLaunch(managed: boolean, inspectedRevision?: string, nativeWorke
             revisionId: inspectedRevision,
             bindingPath: WORKSPACE_NODE_BINDING_PATH,
           },
+    extensionIds,
   );
 }
 
@@ -3843,9 +3864,14 @@ function gatewayAuditPluginDocument(
   };
 }
 
-function gatewaySnapshotTooLarge(data: Readonly<Record<string, string>>): boolean {
+function validateGatewaySnapshotSize(
+  data: Readonly<Record<string, string>>,
+  Failure: new (message: string) => Error = ConfigurationFailure,
+): void {
   const bytes = Object.values(data).reduce((sum, value) => sum + Buffer.byteLength(value), 0);
-  return bytes > MAX_KUBERNETES_DATA_BYTES;
+  if (bytes > MAX_KUBERNETES_DATA_BYTES) {
+    throw new Failure(GATEWAY_SNAPSHOT_LIMIT_MESSAGE);
+  }
 }
 
 function gatewayConfigurationDocument(
@@ -4174,6 +4200,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private lifecycleOwners: readonly LifecycleOwnerSelection[];
   private lifecycleStarted = false;
   private readonly platformPolicy: GatewayPlatformPolicy;
+  private readonly lookupGatewayExtension: LookupGatewayExtension | undefined;
   private readonly channelDrivers: readonly ChannelProviderDriver[];
   private readonly channelEgress: KubernetesChannelEgress | undefined;
   private readonly appliedManifests = new AppliedManifests(FIELD_MANAGER);
@@ -4771,6 +4798,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       readonly gatewayRuntimeAudit?: GatewayRuntimeAuditEnrollment;
       readonly gatewayRuntimeAuditTarget?: GatewayRuntimeAuditTarget;
       readonly platformPolicy?: unknown;
+      readonly lookupGatewayExtension?: LookupGatewayExtension;
       readonly gatewayRuntimeAuditEnabled?: boolean;
       readonly gatewayTracing?: GatewayTraceSettings & { readonly ca?: string };
       readonly channelDrivers?: readonly ChannelProviderDriver[];
@@ -4803,6 +4831,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.gatewayRuntimeAuditTarget = { ...target, caBundle: publicCaBundle(target.caBundle) };
     }
     this.platformPolicy = new GatewayPlatformPolicy(selection.platformPolicy ?? {});
+    this.lookupGatewayExtension = selection.lookupGatewayExtension;
     this.channelDrivers = Object.freeze(
       (selection.channelDrivers ?? []).map(({ provider, driver }) =>
         Object.freeze({ provider, driver }),
@@ -7439,6 +7468,37 @@ export class KubernetesComputeDriver implements ComputeDriver {
       contributions,
       projection.mode === "projectedServiceAccountToken" ? projection.audience : undefined,
     );
+    const extensionIds = gatewayExtensions(revision.platform).map(({ id }) => id);
+    if (extensionIds.length) {
+      // A native edit could redirect the paired workspace while the extension runs.
+      if (!revision.gatewayManagedMode) {
+        throw new ConfigurationFailure("Platform extensions require gatewayManagedMode.");
+      }
+      // All extension profiles inspect the live registry using the local Gateway client.
+      if (
+        !usesGatewayPasswordEnvironment(
+          asRecord(asRecord(revision.configuration.gateway)?.auth) ?? {},
+          asRecord(revision.configuration.secrets),
+          preparationSettingError,
+        )
+      ) {
+        throw new ConfigurationFailure(
+          "Platform extensions require the generated gateway.auth.password reference.",
+        );
+      }
+      if (
+        gatewayExtensionConflict(
+          revision.configuration,
+          extensionIds,
+          false,
+          reservedGatewayPluginIds(extensionIds),
+        )
+      ) {
+        throw new ConfigurationFailure(
+          "Platform extension conflicts with the Gateway plugin configuration.",
+        );
+      }
+    }
     const bindings = normalizeSecretBindings(revision.secretBindings ?? {});
     if (
       plan.env.some(
@@ -7487,6 +7547,29 @@ export class KubernetesComputeDriver implements ComputeDriver {
 
   validatePlatform(revision: AgentRevision) {
     this.platformPlan(revision);
+  }
+
+  private gatewaySnapshotFiles(
+    revision: AgentRevision,
+    snapshot?: ManagedKubernetesObject<"ConfigMap">,
+  ) {
+    const tracing = this.gatewayTraceSnapshot(revision, snapshot);
+    if (!gatewayExtensions(revision.platform).length) {
+      return tracing;
+    }
+    if (
+      snapshot &&
+      (!snapshot.immutable ||
+        snapshot.metadata.deletionTimestamp ||
+        !snapshot.data ||
+        Object.keys(snapshot.binaryData ?? {}).length)
+    ) {
+      throw new ConfigurationFailure("Invalid Gateway extension snapshot.");
+    }
+    return {
+      ...tracing,
+      ...gatewayExtensionData(revision.platform, this.lookupGatewayExtension, snapshot?.data),
+    };
   }
 
   private platformOwnership(revision: AgentRevision): Ownership {
@@ -7543,6 +7626,25 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.verifyGatewayNamespace(tenant, { namespaceId });
     } else {
       this.verifyNamespaceOwnership(tenant, { namespaceId }, external);
+    }
+    // The Worker checks the pinned copy (or matching local source for a
+    // first launch) before it may take the serving predecessor down.
+    if (!existing) {
+      gatewayExtensionData(inputs, this.lookupGatewayExtension);
+    } else if (gatewayExtensions(existing.platform).length) {
+      const snapshot = await this.readManagedGatewaySnapshot(existing, name, {
+        namespaceId,
+        agentId: existing.agentId,
+      });
+      if (snapshot) {
+        // A prior rendering can fit even when a new one would not. Keep its
+        // trace settings and approved modules together through repair.
+        const files = this.gatewaySnapshotFiles(existing, snapshot);
+        gatewayTraceDocument(existing.configuration, this.traceSettings(files));
+      } else {
+        // The Worker's Installation can differ from the API's after admission.
+        this.validateNewGatewaySnapshot(existing, name);
+      }
     }
     const snapshots: PlatformSnapshot[] = [];
     for (const input of inputs) {
@@ -7990,18 +8092,22 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const hasEnabledPluginSelections =
       pluginRuntime !== undefined &&
       Object.values(pluginRuntime.runtime.selections).some((selection) => selection.enabled);
-    const runtimeAuditEnabled =
-      this.options.runtime !== undefined &&
-      this.runtimeAuditTargetInNamespace(gatewayNamespace) !== undefined;
-    const traceData = await this.prepareRevisionStage("gateway_config_map", () =>
-      this.gatewayTraceSnapshot(revision, gatewayNamespace, gatewayOwnership),
-    );
-    const { baseDocument, nativeDocument, data } = this.gatewaySnapshot(
+    // Repair must take both the tracing settings and the approved modules
+    // from the same immutable snapshot, even if the Installation has changed.
+    const files = await this.prepareRevisionStage("gateway_config_map", async () => {
+      const saved = await this.readManagedGatewaySnapshot(
+        revision,
+        gatewayNamespace,
+        gatewayOwnership,
+      );
+      return this.gatewaySnapshotFiles(admittedRevision, saved);
+    });
+    const { baseDocument, nativeDocument, runtimeAuditEnabled, data } = this.gatewaySnapshot(
       admittedRevision,
       kind,
       pluginRuntime?.runtime,
-      runtimeAuditEnabled,
-      traceData,
+      files,
+      gatewayNamespace,
     );
     const document = data[CONFIGURATION_DOCUMENT];
     const earlierDocuments: string[] = [];
@@ -8016,7 +8122,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const rendering = previousDocument(
         gatewayTraceDocument(
           gatewayConfigurationDocument(withRestSkill, kind, pluginRuntime?.runtime),
-          this.traceSettings(traceData),
+          this.traceSettings(files),
         ),
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
@@ -8081,14 +8187,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
         },
         gatewayOwnership,
         gatewayNamespace,
-        {
-          validateConfigMapData(data) {
-            if (gatewaySnapshotTooLarge(data)) {
-              throw new ConfigurationFailure(GATEWAY_SNAPSHOT_LIMIT_MESSAGE);
-            }
-          },
-        },
-        earlierDocuments.map((earlier) => this.gatewaySnapshotData(earlier, traceData)),
+        { validateConfigMapData: validateGatewaySnapshotSize },
+        earlierDocuments.map((earlier) => this.gatewaySnapshotData(earlier, files)),
       ),
     );
     if (pluginRuntime !== undefined) {
@@ -15209,33 +15309,93 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
   }
 
+  private validateNewGatewaySnapshot(
+    revision: AgentRevision,
+    workerNamespace?: KubernetesNamespaceAddress,
+  ): void {
+    const role =
+      revision.repositoryCredentials !== undefined && !isNativeStagedRepositoryRevision(revision)
+        ? this.repositoryConsumer(revision).role
+        : undefined;
+    if (this.preparedRepositoryIngress) {
+      // Preparation compares the legacy REST-skill rendering too. Validate
+      // its settings before replacement but size only the current snapshot.
+      this.gatewayToolAndSkillConfiguration(revision, role, true);
+    }
+    const files = this.gatewaySnapshotFiles(revision);
+    let data: Readonly<Record<string, string>>;
+    try {
+      if (files[GATEWAY_TRACE_SETTINGS_FILE] && gatewayExtensions(revision.platform).length) {
+        checkNewTracePluginPolicy(revision.configuration);
+      }
+      const { admittedRevision } = this.projectGatewayRevision(revision, role);
+      data = this.gatewaySnapshot(
+        admittedRevision,
+        revisionProgram(admittedRevision),
+        this.pluginRuntimeSnapshot(admittedRevision)?.runtime,
+        files,
+        workerNamespace,
+      ).data;
+    } catch (error) {
+      if (
+        workerNamespace !== undefined ||
+        !(error instanceof ConfigurationFailure || error instanceof GatewayProjectionError)
+      ) {
+        throw error;
+      }
+      // API admission leaves these failures to preparation for revisions
+      // without extensions. Extension replacements must fail before handoff.
+      if (!gatewayExtensions(revision.platform).length) {
+        return;
+      }
+      throw new ConfigurationHarnessError(
+        error instanceof GatewayTracePluginConflict
+          ? error.message
+          : "Cannot render the Gateway extension configuration.",
+      );
+    }
+    validateGatewaySnapshotSize(
+      data,
+      workerNamespace === undefined ? ConfigurationHarnessError : ConfigurationFailure,
+    );
+  }
+
   private gatewaySnapshot(
     revision: AgentRevision,
     program: OpenClawProgram,
     runtime: PluginRuntimeSpec | undefined,
-    audit: boolean,
-    traceData: Readonly<Record<string, string>>,
+    files: Readonly<Record<string, string>>,
+    namespace?: KubernetesNamespaceAddress,
   ) {
+    // Only the Worker has the audit enrollment target. API admission uses
+    // the chart setting for Gateways that will run on the control cluster.
+    const runtimeAuditEnabled =
+      this.options.runtime !== undefined &&
+      (namespace === undefined
+        ? this.gatewayRuntimeAuditEnabled &&
+          (this.options.executionCluster === undefined || revision.harness.mode === "dedicated")
+        : this.runtimeAuditTargetInNamespace(namespace) !== undefined);
     const baseDocument = gatewayTraceDocument(
       gatewayConfigurationDocument(revision, program, runtime),
-      this.traceSettings(traceData),
+      this.traceSettings(files),
     );
-    const nativeDocument = audit
+    const nativeDocument = runtimeAuditEnabled
       ? gatewayAuditPluginDocument(baseDocument, "current")
       : baseDocument;
     return {
+      runtimeAuditEnabled,
       baseDocument,
       nativeDocument,
-      data: this.gatewaySnapshotData(JSON.stringify(nativeDocument), traceData),
+      data: this.gatewaySnapshotData(JSON.stringify(nativeDocument), files),
     };
   }
 
-  private gatewaySnapshotData(document: string, traceData: Readonly<Record<string, string>>) {
+  private gatewaySnapshotData(document: string, files: Readonly<Record<string, string>>) {
     const ca = this.options.executionCluster?.caBundle;
     return {
       [CONFIGURATION_DOCUMENT]: document,
       ...(ca === undefined ? {} : { "execution-ca.pem": ca }),
-      ...traceData,
+      ...files,
     };
   }
 
@@ -15271,12 +15431,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return settings;
   }
 
-  private async gatewayTraceSnapshot(
+  private gatewayTraceSnapshot(
     revision: AgentRevision,
-    namespace: KubernetesNamespaceAddress,
-    ownership: Ownership,
-  ): Promise<Record<string, string>> {
-    const snapshot = await this.readGatewayTraceSnapshot(revision, namespace, ownership);
+    snapshot: ManagedKubernetesObject<"ConfigMap"> | undefined,
+  ): Record<string, string> {
     if (snapshot !== undefined) {
       const prior = snapshot.data?.[GATEWAY_TRACE_SETTINGS_FILE];
       const ca = snapshot.data?.[GATEWAY_TRACE_CA_FILE];
@@ -15290,23 +15448,23 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return this.gatewayTraceData(revision);
   }
 
-  private async readGatewayTraceSnapshot(
+  private async readManagedGatewaySnapshot(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
     ownership: Ownership,
   ): Promise<ManagedKubernetesObject<"ConfigMap"> | undefined> {
-    if (!this.supportsGatewayTracing(revision)) {
+    if (!this.supportsManagedGatewaySnapshot(revision)) {
       return undefined;
     }
     return this.getOwned("ConfigMap", this.gatewaySnapshotName(revision), namespace, ownership);
   }
 
-  private supportsGatewayTracing(revision: AgentRevision): boolean {
+  private supportsManagedGatewaySnapshot(revision: AgentRevision): boolean {
     return revision.gatewayManagedMode === true && this.options.runtime !== undefined;
   }
 
   private gatewayTraceData(revision: AgentRevision): Record<string, string> {
-    if (this.gatewayTracing === undefined || !this.supportsGatewayTracing(revision)) {
+    if (this.gatewayTracing === undefined || !this.supportsManagedGatewaySnapshot(revision)) {
       return {};
     }
     const { ca, ...settings } = this.gatewayTracing;
@@ -15374,6 +15532,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     return {
       name: this.gatewaySnapshotName(revision),
+      extensions: gatewayExtensions(revision.platform),
       revision: revision.revision,
       revisionId: revision.id,
       hasConfiguredSecretBindings: Object.keys(revision.secretBindings ?? {}).length > 0,
@@ -17359,40 +17518,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ...revision,
       compute: admission === undefined ? compute : { ...compute, admission },
     };
-    const role =
-      candidate.repositoryCredentials !== undefined && !isNativeStagedRepositoryRevision(candidate)
-        ? this.repositoryConsumer(candidate).role
-        : undefined;
-    if (this.preparedRepositoryIngress) {
-      // Preparation also compares the legacy REST-skill rendering. Validate its
-      // settings before replacement, but size only the current snapshot.
-      this.gatewayToolAndSkillConfiguration(candidate, role, true);
-    }
-    let data: Readonly<Record<string, string>>;
-    try {
-      const { admittedRevision } = this.projectGatewayRevision(candidate, role);
-      const audit =
-        this.gatewayRuntimeAuditEnabled &&
-        this.options.runtime !== undefined &&
-        (this.options.executionCluster === undefined || candidate.harness.mode === "dedicated");
-      data = this.gatewaySnapshot(
-        admittedRevision,
-        revisionProgram(admittedRevision),
-        this.pluginRuntimeSnapshot(admittedRevision)?.runtime,
-        audit,
-        this.gatewayTraceData(admittedRevision),
-      ).data;
-    } catch (error) {
-      // No rendered document exists to size. Leave known preparation failures
-      // with the worker and propagate unexpected errors.
-      if (error instanceof ConfigurationFailure || error instanceof GatewayProjectionError) {
-        return admission;
-      }
-      throw error;
-    }
-    if (gatewaySnapshotTooLarge(data)) {
-      throw new ConfigurationHarnessError(GATEWAY_SNAPSHOT_LIMIT_MESSAGE);
-    }
+    this.validateNewGatewaySnapshot(candidate);
     return admission;
   }
 
@@ -17563,6 +17689,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             ? revision.id
             : undefined,
           revision.harness.id === "openclaw",
+          gatewayExtensions(revision.platform).map(({ id }) => id),
         ),
         ...entrypoints,
         runtimeWrapper: RUNTIME_WRAPPER_COMMAND,
@@ -18025,12 +18152,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
     writableConfiguration = false,
     projectedSkillPath?: string,
     boxSkills = false,
+    extensions: readonly GatewayExtensionDescriptor[] = [],
   ): KubernetesRecord {
     const directories = this.privateStateDirectories(role, projectedSkillPath);
     const volumeMounts: V1VolumeMount[] = [
       { name: "runtime-state", mountPath: "/runtime-state" },
       { name: "runtime-temporary", mountPath: "/runtime-temporary" },
     ];
+    if (extensions.length) {
+      volumeMounts.push({
+        name: EXTENSION_INPUT,
+        mountPath: "/runtime-extensions",
+        readOnly: true,
+      });
+    }
     if (writableConfiguration) {
       volumeMounts.push({
         name: CONFIGURATION_VOLUME,
@@ -18085,6 +18220,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             `chmodSync(${JSON.stringify(writableConfigurationInitPath)}, 0o600);`,
           ]
         : []),
+      ...(extensions.length ? [prepareGatewayExtensions(extensions)] : []),
       // The Gateway builds the catalog before Box reads the same path in its own home.
       ...(role === "gateway" && boxSkills
         ? [
@@ -18100,7 +18236,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       imagePullPolicy: "IfNotPresent",
       // Plain images (no runtime) keep their Node entry, as their main container does.
       command: this.options.runtime === undefined ? ["node", "-e"] : [...SETUP_WRAPPER_COMMAND],
-      args: [script],
+      // Extension descriptors from several registrations can exceed one Linux exec argument.
+      args: extensions.length ? nodeProgramArguments(script) : [script],
       volumeMounts,
       securityContext: {
         allowPrivilegeEscalation: false,
@@ -19483,7 +19620,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     },
   ): Promise<void> {
     const { ownership, namespace } = input;
-    const snapshot = await this.readGatewayTraceSnapshot(revision, namespace, ownership);
+    const snapshot = await this.readManagedGatewaySnapshot(revision, namespace, ownership);
     const traceData = snapshot?.data;
     const traces = this.traceSettings(traceData);
     if (snapshot !== undefined && traces !== undefined) {
@@ -19734,10 +19871,28 @@ export class KubernetesComputeDriver implements ComputeDriver {
             writableConfiguration,
             publicGithubRead?.skillPath,
             configuration?.boxSkills,
+            configuration?.extensions,
           ),
         ]
       : [];
     if (configuration !== undefined) {
+      if (configuration.extensions.length) {
+        const keys = new Set(configuration.extensions.map(({ sha256 }) => "extension-" + sha256));
+        volumes.push({
+          name: EXTENSION_INPUT,
+          configMap: {
+            name: configuration.name,
+            items: Array.from(keys, (key) => ({ key, path: key })),
+            optional: false,
+          },
+        });
+        volumeMounts.push({
+          name: "runtime-state",
+          mountPath: EXTENSION_ROOT,
+          subPath: "extensions",
+          readOnly: true,
+        });
+      }
       volumes.push({
         name: CONFIGURATION_VOLUME,
         configMap: {
@@ -20348,6 +20503,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                     configuration.gatewayManagedMode,
                     configuration.inspectedWorkspace ? configuration.revisionId : undefined,
                     configuration.nativeWorkerProfile !== undefined,
+                    configuration.extensions.map(({ id }) => id),
                   )),
           ),
         ];
@@ -20459,7 +20615,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
                       }
                     : { httpGet: { path: "/readyz", port } }),
                   periodSeconds: 2,
-                  ...(program.kind === "native-worker" ? { timeoutSeconds: 3 } : {}),
+                  ...(configuration?.extensions.length
+                    ? { timeoutSeconds: 5 }
+                    : program.kind === "native-worker"
+                      ? { timeoutSeconds: 3 }
+                      : {}),
                 },
                 resources:
                   role === "gateway"

@@ -4,6 +4,7 @@ import { closeSync, fstatSync, openSync, readFileSync, constants } from "node:fs
 import { isAbsolute } from "node:path";
 import {
   PlatformManifestSchema,
+  PlatformManifestSourceSchema,
   PlatformRegistrationSchema,
   normalizeNetworkDestinationRules,
   type PlatformConsumer,
@@ -59,6 +60,7 @@ export function validateManifest(input: unknown): PlatformManifest {
   const processes = [...(manifest.initContainers ?? []), ...sidecars];
   const volumes = manifest.volumes ?? [];
   const consumers = [...processes, ...(manifest.gateway ? [manifest.gateway] : [])];
+  distinct((manifest.gateway?.extensions ?? []).map(({ id }) => id));
   distinct(volumes.map((v) => v.name));
   distinct(processes.map((p) => p.name));
   for (const process of processes) {
@@ -129,12 +131,19 @@ export function digest(value: unknown): string {
     .digest("hex");
 }
 
+export type LookupGatewayExtension = (
+  registrationId: string,
+  extensionId: string,
+  sha256: string,
+) => string | undefined;
+
 export class KubernetesManifestPlatformDriver implements PlatformDriver {
   readonly capability = "platform";
   readonly implementation = "kubernetes-manifest-v1";
   readonly id: string;
   readonly registration: PlatformRegistration;
   readonly manifest: PlatformManifest;
+  readonly #extensions = new Map<string, { inline: string; sha256: string }>();
 
   constructor(registration: PlatformRegistration) {
     requireValid(
@@ -148,15 +157,33 @@ export class KubernetesManifestPlatformDriver implements PlatformDriver {
         const stat = fstatSync(fd);
         requireValid(stat.isFile() && !(stat.mode & 0o022) && stat.size <= 262144);
         requireValid(stat.uid === 0 || stat.uid === process.getuid?.());
-        const doc = parseDocument(readFileSync(fd, "utf8"), { uniqueKeys: true, strict: true });
+        const bytes = readFileSync(fd);
+        requireValid(bytes.length <= 262144);
+        const yaml = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const doc = parseDocument(yaml, { uniqueKeys: true, strict: true });
         requireValid(!doc.errors.length && !doc.warnings.length);
-        this.manifest = validateManifest(doc.toJS({ maxAliasCount: 0 }));
+        const source: unknown = doc.toJS({ maxAliasCount: 0 });
+        requireValid(Check(PlatformManifestSourceSchema, source));
+        const extensions = source.gateway?.extensions?.map(({ id, inline }) => {
+          requireValid(inline.trim() && inline.isWellFormed() && !containsInlineCredential(inline));
+          const sha256 = createHash("sha256").update(inline, "utf8").digest("hex");
+          this.#extensions.set(id, { inline, sha256 });
+          return { id, sha256 };
+        });
+        this.manifest = validateManifest(
+          extensions ? { ...source, gateway: { ...source.gateway, extensions } } : source,
+        );
       } finally {
         closeSync(fd);
       }
     } catch {
       throw new Error(`Cannot load Platform manifest for ${this.id}.`);
     }
+  }
+
+  lookupGatewayExtension(extensionId: string, sha256: string): string | undefined {
+    const entry = this.#extensions.get(extensionId);
+    return entry?.sha256 === sha256 ? entry.inline : undefined;
   }
 
   enableRouting() {
