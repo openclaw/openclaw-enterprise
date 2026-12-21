@@ -54,89 +54,85 @@ read-only on the API and Worker. An authorized deployer selects the registration
 
 Anyone who can change this manifest can run code with the Gateway
 process's authority on the next deployment. Restrict write access to the
-manifest and its backing ConfigMap to trusted Installation operators.
+manifest and any backing ConfigMap to trusted Installation operators.
 Review the inline module as privileged code.
 
-For the example, create an immutable `sample-export` ConfigMap in the
-Gateway namespace. Set the `payload.bin` key in `binaryData` to `AAEC/w==`.
-This supplies four sample bytes. The existing `platformPolicy.configMaps`
-entry permits that mount. The extension needs no Installation policy entry.
+Register the manifest in the Installation. The test extension creates its
+own input file. It needs no data mount or additional policy.
 
 ```yaml
 drivers:
   platform:
     - id: example-transfer
       manifestPath: /etc/oce/platform/example-transfer.yaml
-platformPolicy:
-  configMaps: [sample-export]
 ```
 
 ### Pin and load the module
 
-1. The API and Worker validate `PlatformManifestSource` at startup.
-   Each computes SHA-256 over the exact UTF-8 bytes of each decoded
-   `inline` string, including any final newline. Keep the bytes locally
-   by digest. The controller never evaluates the source or installs
-   dependencies.
-2. Admission freezes each extension's ID and computed digest in the revision.
-   Before stopping a predecessor, check deployment authority, plugin IDs,
-   and mount paths. The Worker verifies its local bytes against the frozen
-   digest. Refuse missing or mismatched bytes, plugin conflicts, explicit
-   denies, or disabled plugins.
-3. Compute stages the verified module and generated plugin manifest in a
-   revision-owned immutable ConfigMap. Mount it read-only on the Gateway.
-   Configure the plugin directory and ID. Preserve existing plugin
-   permissions. Verify that the running registry loaded the expected
-   module and that its service started.
-4. Reload the manifest and deploy a new revision to change the code.
-   Repair uses the pinned copy. Rebuild a lost copy only from matching
-   bytes. A failed preflight leaves the serving revision intact. If
-   startup fails after handoff, clean up the candidate. Recovery may
-   require a new deployment.
+1. The API and Worker each validate `PlatformManifestSource` at startup.
+   They compute SHA-256 over the exact UTF-8 bytes of each decoded `inline`
+   string, including any final newline. The controller never runs the code.
+2. Admission freezes the extension ID and digest in the Agent revision.
+   Before stopping a predecessor, check deployment authority, plugin and
+   mount conflicts, explicit denies, disabled entries, and module integrity.
+   Include the source bytes in the [Gateway size check](../../docs/reference/drivers/compute-admission.md#gateway-configmap-size).
+3. Compute stores the verified source alongside `openclaw.json` in the
+   existing immutable Gateway ConfigMap for this revision. The Gateway's
+   existing init container verifies the bytes and creates a private plugin
+   directory. The Gateway mounts it read-only. No separate extension
+   ConfigMap is needed.
+4. Check the expected plugin ID in the running Gateway's
+   [current registry](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/server-methods/plugins.ts#L120-L167).
+   Require `active` with no reported service failure. A plugin may register
+   hooks or tools without a service. File delivery is independent of readiness.
+5. Reload the manifest and deploy a new revision to change the code.
+   Repair uses the existing revision's verified copy. Rebuild a missing
+   copy only from matching bytes. Failed preflight leaves the serving
+   revision intact. If startup fails after handoff, clean up the candidate.
+   Recovery may require a new deployment.
 
 ### Write a file through the paired node
 
-Save this complete manifest as `example-transfer.yaml`. The extension
-reads the mounted payload and writes it relative to the Harness workspace.
-For changing data, a sidecar can publish `payload.bin` to a shared
-[memory volume](../../docs/reference/drivers/platform.md#processes-and-access)
-at the same Gateway mount path.
+Save this test manifest as `example-transfer.yaml`. The extension creates
+a temporary binary file, reads it, and sends it to the Harness. Only the
+test creates and removes the source. In production, read the file that the
+sidecar publishes to a [shared volume](../../docs/reference/drivers/platform.md#processes-and-access).
 
 ```yaml
 version: 1
-volumes:
-  - name: export
-    configMap: { name: sample-export }
 gateway:
-  volumeMounts:
-    - { name: export, mountPath: /run/platform/export, readOnly: true }
   extensions:
     - id: sample-file
       inline: |
-        import { createHash } from "node:crypto"
-        import { readFile } from "node:fs/promises"
+        import { createHash, randomUUID } from "node:crypto"
+        import { readFile, rm, writeFile } from "node:fs/promises"
+        import { tmpdir } from "node:os"
         import { join } from "node:path"
 
         export default function register(api) {
           if (api.registrationMode !== "full") return
+          const source = join(tmpdir(), "sample-file-" + randomUUID() + ".bin")
           const destination = "media/inbound/openclaw-staged-example/payload.bin"
+          function workspace() {
+            const { plugins } = api.runtime.config.current()
+            return plugins?.entries?.["file-transfer"]?.config?.workspaces?.main
+          }
 
           api.registerService({
             id: api.id,
             apiVersion: 2,
-            start({ scheduler }) {
+            async start({ scheduler }) {
+              // Test input only. A production sidecar owns its output file.
+              await writeFile(source, Buffer.from([0, 1, 2, 255]), { flag: "wx", mode: 0o600 })
               let acknowledged
               async function publish() {
                 try {
-                  const { plugins } = api.runtime.config.current()
-                  const transfer = plugins?.entries?.["file-transfer"]?.config
-                  const workspace = transfer?.workspaces?.main
-                  if (!workspace?.nodeId || !workspace.remoteRoot) {
+                  const { nodeId, remoteRoot } = workspace() ?? {}
+                  if (!nodeId || !remoteRoot) {
                     acknowledged = undefined
                     return
                   }
 
-                  const { nodeId, remoteRoot } = workspace
                   const { nodes } = await api.runtime.nodes.list({ connected: true })
                   const node = nodes.find(entry => entry.nodeId === nodeId)
                   if (!node) {
@@ -147,7 +143,12 @@ gateway:
                   const signal = AbortSignal.any([
                     scheduler.signal, AbortSignal.timeout(10000)
                   ])
-                  const bytes = await readFile("/run/platform/export/payload.bin", { signal })
+                  const bytes = await readFile(source, { signal })
+                  const current = workspace()
+                  if (current?.nodeId !== nodeId || current.remoteRoot !== remoteRoot) {
+                    acknowledged = undefined
+                    return
+                  }
                   const sha256 = createHash("sha256").update(bytes).digest("hex")
                   const path = join(remoteRoot, destination)
                   const key = JSON.stringify([nodeId, node.connectedAtMs, path, sha256])
@@ -187,21 +188,30 @@ gateway:
                 everyMs: 5000,
                 run: publish
               })
+            },
+            async stop() {
+              await rm(source, { force: true })
             }
           })
         }
 ```
 
-The extension reads the [workspace binding](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3175-L3224)
-that OCE sets for `main`. The module chooses a path relative to that
-workspace. File Transfer enforces the allowed paths. The example matches
-OCE's default inbound write rule. On success, the Harness file contains
-the bytes `00 01 02 ff`.
+For Agents with extensions, the launcher exposes `workspaces.main` only
+when OCE has bound the node to this revision. Before enrollment, withhold
+preconfigured or stale `main` in the effective configuration. Use the
+[revision binding](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3372-L3399)
+or the controller-supplied node ID. Invalidate a lost or replaced binding.
+The extension waits for that exact node to connect and checks the binding
+again after reading the file.
+
+File Transfer enforces the allowed paths. The example uses the default
+inbound write rule. On success, the Harness file contains `00 01 02 ff`.
 
 ```mermaid
 flowchart TB
   subgraph Gateway["Agent Gateway Pod"]
-    A["Mounted payload"] -->|readFile| B["Inline extension"]
+    B["Inline test extension"] -->|writeFile| A["Temporary binary file"]
+    A -->|readFile| B
     B -->|api.runtime.nodes.invoke| C["OpenClaw Gateway"]
     C -->|file.write| D["File Transfer policy"]
   end
@@ -221,9 +231,8 @@ still apply. The service method `ctx.invokeNode` is reserved for
 
 The [service scheduler](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/plugins/sdk-runtime/gateway-and-nodes.md#L13-L59)
 runs the first poll at startup and waits five seconds after each poll
-finishes. Delivery is independent of Gateway and Harness readiness.
-The extension skips identical bytes after the node confirms the path,
-size, and digest. A failed or unconfirmed write clears that record. The
+finishes. The extension skips identical bytes after the node confirms the
+path, size, and digest. A failed or unconfirmed write clears that record. The
 next poll reads the current bytes. A disconnect or a change in
 `connectedAtMs` causes a fresh write on the next connected poll. If the
 node omits its connection time, the example sends the bytes on each poll.
@@ -255,9 +264,9 @@ authorization apply to the selected Agent and destination.
 
 ### Database entities
 
-The existing `AgentRevision.platform` JSON snapshot gains extension IDs
-and computed digests. Keep credentials out of the manifest.
-Keep module source and transferred bytes out of the snapshot and logs.
+The `AgentRevision.platform` database snapshot records extension
+IDs and digests. Keep source and payload bytes out of the database and
+logs. Keep credentials out of the manifest.
 
 ### Driver contracts
 
@@ -297,37 +306,48 @@ The loader replaces each `inline` string with its computed `sha256` in
 passes the normalized manifest to `Compute.admitPlatform` and freezes
 it in `PlatformSnapshot.manifest`.
 
+[Installation composition](../../apps/controller/src/composition/installation-config.ts#L1246-L1253)
+injects this read-only lookup into Kubernetes Compute in each process.
+It returns the exact decoded source for a matching registration, ID, and
+digest, or `undefined`. This is an internal dependency.
+
+```ts
+type LookupGatewayExtension = (
+  registrationId: string,
+  extensionId: string,
+  sha256: string,
+) => string | undefined;
+```
+
 `prepareRevision(context: PlatformRevisionContext): GatewayContribution`
-keeps its signature. It validates the frozen manifest against the
-normalized schema and returns that shape in `GatewayContribution.manifest`.
-The registration ID remains on `GatewayContribution`. Compute loads the
-module by the frozen digest. The Sandbox Driver continues to provision
-its existing Harness.
+keeps its signature. It validates the frozen manifest and returns it with
+the registration ID. The Sandbox Driver still provisions the Harness.
 
 ## Simplifications
 
-The operator supplies the code once. OCE pins and loads it. The example
-uses the existing OpenClaw scheduler and node API to manage the destination,
-file delivery, retries, and duplicate suppression.
+The existing Gateway snapshot, init container, and registry probe handle
+installation. The example owns the destination, publication, retries, and
+duplicate suppression.
 
 ## Acceptance Criteria
 
-- **AC-1** Deploy a service using only `id` and `inline`. Verify the digest
-  in the snapshot matches the decoded source and the running Gateway copy.
-  Verify the Harness and an unselected Agent load no customer code.
-- **AC-2** Refuse file references, extra fields, duplicate IDs, missing or
-  mismatched module bytes, and plugin conflicts before stopping the serving
-  revision. Verify the Gateway blocks denied commands and File Transfer
-  blocks disallowed paths even when the extension specifies them directly.
-- **AC-3** Run the example on native Kubernetes and OpenShell. Verify
-  direct `file.write` delivery and updated bytes without redeployment.
-  Verify the extension skips acknowledged duplicates and retries an
-  unconfirmed write. Include an otherwise eligible OpenShell deployment
-  with `development` omitted.
-- **AC-4** Reconnect the same node with unchanged bytes. Verify one fresh
-  write on the new connection and no writes to another node. Verify the
-  retired service starts no new writes after Stop, replacement, or detach.
-  Check workspace retention.
+- **AC-1** Load a plugin with no service. Verify the expected ID is active
+  in the current registry. Separately, verify a reported service failure
+  prevents readiness. Compare the pinned digest with the staged module.
+  The Harness and unselected Agents load no extension code.
+- **AC-2** Reject file references, extra fields, duplicate IDs, conflicting
+  plugins, oversized snapshots, and missing or mismatched source for new
+  deployments before stopping the serving revision. Verify command and
+  path denials. With a stale `main` and an unrelated connected node, verify
+  zero writes until OCE binds this revision, then write only to its node.
+- **AC-3** Run the test extension on native Kubernetes and OpenShell. Verify
+  initial and updated bytes without redeployment. Verify the extension
+  skips acknowledged duplicates and retries after a lost reply. Omit
+  `development` on an eligible OpenShell deployment.
+- **AC-4** Reconnect the same node and verify one fresh write. Verify repair
+  after a source change and cleanup after a failed launch. After Stop,
+  replacement, or detach, verify the retired service starts no new writes.
+  Preserve the successor's files and existing workspace retention rules.
 
 ## Delivery and verification
 
@@ -347,6 +367,8 @@ different delivery design.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 11:56 PST — Reuse the Gateway snapshot, bind delivery to the current revision, and generate test data in the extension. (644491437)
 
 - 2026-12-21 11:38 PST — Trust the operator's inline module, compute its digest in OCE, and set the example destination in code. (3834be6d6)
 
