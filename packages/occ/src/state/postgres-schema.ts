@@ -69,6 +69,7 @@ export const installation = occSchema.table(
   {
     id: text("id").primaryKey(),
     githubPolicyVersion: uuid("github_policy_version").notNull().defaultRandom(),
+    agentInteractPending: boolean("agent_interact_pending").notNull().default(false),
     name: collatedText("name").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
@@ -1288,7 +1289,7 @@ export const iamRestrictions = occSchema.table(
   (table) => [
     check(
       "iam_restrictions_action_valid",
-      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins', 'read_audit_content', 'delete_audit')`,
+      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins', 'read_audit_content', 'delete_audit') OR (${table.resourceKind} = 'agent' AND ${table.action} = 'interact')`,
     ),
     check(
       "iam_restrictions_resource_kind_valid",

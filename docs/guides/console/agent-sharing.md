@@ -1,8 +1,8 @@
 # Share an Agent with an existing person
 
-Give an existing person native administration of one Agent from its detail page.
-You need Installation administration and the person's already provisioned
-**Principal ID**; the console does not create or search for accounts. See
+Grant chat or native administration on one Agent. You need Installation
+administration and the person's existing **Principal ID**. The Console cannot
+create or search for accounts. See
 [Agent sharing](../../reference/console/agent-sharing.md) for the exact grants,
 runtime prerequisites, and limits.
 
@@ -10,16 +10,22 @@ runtime prerequisites, and limits.
 
 1. Open **Agents**, select the Agent, and open its **Access** tab.
 2. Enter the existing person's **Principal ID**.
-3. Review the full native administration warning and select the acknowledgment.
-4. Choose **Share Agent** and read each reported step.
+3. Under **Access level**, keep **Chat** for browser and HTTP chat. For full
+   access to the native admin UI, select **Native administration** and check
+   the acknowledgment. This option alone does not grant HTTP chat.
+4. Review the access. Both options allow discovery and reading the Agent's
+   details and permitted workspace files. Recipients can see shared conversations
+   and use tools with the Agent's permissions.
+5. Choose **Share Agent** and read each reported step. Sharing adds grants.
+   Choosing **Chat** leaves existing administrative access in place.
 
-While the share runs, the page stays open until it finishes, usually within
-seconds and at most about 75 s; tabs still switch. Reloading or closing the tab
-asks first. Signing out or an expired session still leaves.
+The page stays open while sharing runs, usually for seconds and at most about
+75 seconds. You can switch tabs. Reloading or closing the tab asks first.
+Signing out or session expiry still closes the page.
 
-**Share Agent** grants Namespace discovery and full native administration of
-this Agent. It does not create an OCC account or a Gateway profile. When the
-person successfully connects through **Open Agent UI**, the Gateway creates or
+When [browser access](../../reference/agent-native-admin.md#who-can-open-it) is available,
+ask the person to open the running Agent and choose **Open chat** or
+**Open Agent UI**. On a successful connection, the Gateway creates or
 reuses the [native profile for their Principal](../../reference/agent-native-admin.md#native-authority-and-drift).
 
 ## Recover from a failed or uncertain share
@@ -35,10 +41,12 @@ Under **Direct Agent grants**, find the person's account name or Principal ID.
 Expand the row to compare each binding’s Role and permissions. Open the
 binding’s **Actions** menu and select **Remove binding**. Check the full
 Principal ID, Role, and Agent in the confirmation before removing the binding.
-Namespace discovery remains, and other grants, groups
-or Installation administration may still provide access. The console does not
-delete the person, Agent or Roles. People without Installation administration
-do not see the **Access** tab. If a sharing policy read is denied, the tab is
+Namespace discovery remains. To end chat through OCC, remove all effective
+`agent:interact` and `agent:administer` grants. Check other direct grants,
+Group memberships, and wider bindings. Review [separate Gateway access](../../reference/drivers/kubernetes-compute/gateway-authentication.md)
+as well. Removing a binding leaves the account, Agent and Roles intact.
+
+People without Installation administration do not see the **Access** tab. If a sharing policy read is denied, the tab is
 hidden and the page opens **Configuration** with a note that says why. Their
 other Agent controls remain governed by their own permissions.
 
