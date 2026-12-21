@@ -13,9 +13,8 @@ author: kevinlin-openai
 ## Summary
 
 An Installation operator supplies an inline JavaScript module in a Platform
-Driver manifest. OCE verifies its SHA-256 digest and loads the module as a
-plugin in the selected Agent's Gateway. The operator supplies optional
-plugin configuration in Installation policy.
+Driver manifest. OCE computes the module's digest, pins it to the Agent
+revision, and loads the module as a plugin in the selected Agent's Gateway.
 
 The [reference extension](#write-a-file-through-the-paired-node) calls
 OpenClaw File Transfer directly. It publishes binary data to a dedicated
@@ -24,7 +23,7 @@ Harness using the same plugin API available to other Gateway extensions.
 ## Motivation
 
 [Platform Drivers](../../docs/reference/drivers/platform.md) can mount sidecar
-output in a Gateway. The Harness has separate storage. An approved Gateway
+output in a Gateway. The Harness has separate storage. A trusted Gateway
 extension can read that output and send it over the existing
 [workspace node connection](../../docs/flows/workspace-files.md#execution-trace).
 This supports binary files, including application data that changes after
@@ -34,7 +33,7 @@ exclude executable extensions.
 ## Goals
 
 - Install a trusted Gateway plugin without rebuilding the image for each customer.
-- Pin its code and configuration for each Agent revision.
+- Pin the module's code for each Agent revision.
 - Demonstrate file delivery on native Kubernetes and OpenShell with the
   existing workspace connection, authorization, and retention rules.
 
@@ -48,15 +47,20 @@ and application-specific credential handling.
 
 ### Install an extension
 
-Version 1 accepts only inline modules. Put `id` and `inline` in each
-`gateway.extensions` entry. Mount the [Platform manifest](../../docs/reference/drivers/platform.md#configuration)
-on the API and Worker. Only Installation operators can supply code and
-configuration. An authorized deployer selects the registration with
+Version 1 accepts only `id` and `inline` in each `gateway.extensions` entry.
+Mount the same operator-owned [Platform manifest](../../docs/reference/drivers/platform.md#configuration)
+read-only on the API and Worker. An authorized deployer selects the registration with
 `platformDrivers: [example-transfer]` on the Agent.
+
+Anyone who can change this manifest can run code with the Gateway
+process's authority on the next deployment. Restrict write access to the
+manifest and its backing ConfigMap to trusted Installation operators.
+Review the inline module as privileged code.
 
 For the example, create an immutable `sample-export` ConfigMap in the
 Gateway namespace. Set the `payload.bin` key in `binaryData` to `AAEC/w==`.
-This supplies four sample bytes. Add the following to the Installation.
+This supplies four sample bytes. The existing `platformPolicy.configMaps`
+entry permits that mount. The extension needs no Installation policy entry.
 
 ```yaml
 drivers:
@@ -65,43 +69,30 @@ drivers:
       manifestPath: /etc/oce/platform/example-transfer.yaml
 platformPolicy:
   configMaps: [sample-export]
-  gatewayExtensions:
-    - registrationId: example-transfer
-      id: sample-file
-      sha256: 56e5caf3fde4ed6f1e599a41e7b51a15c7bf60591847119b8b4914a54fdf613f
-      config:
-        destination: media/inbound/openclaw-staged-example/payload.bin
 ```
 
-The approval pins the exact UTF-8 bytes of the decoded `inline` string,
-including its final newline. OCE passes the approved `config` to the
-plugin as `api.pluginConfig`. Here, `destination` is a setting the example
-reads. OpenClaw's File Transfer policy determines which paths the plugin
-can write. Review the module as privileged code. It runs with the Gateway
-process's authority and can use other available plugin APIs.
-
-### Load the approved bytes
+### Pin and load the module
 
 1. The API and Worker validate `PlatformManifestSource` at startup.
-   Each entry supplies one self-contained UTF-8 ES module. Keep its
-   bytes in the local registration by digest. The controller never
-   evaluates the source or installs dependencies.
-2. Match the registration ID, extension ID, and digest to one approval.
-   Validate the resulting `PlatformManifest` before admission copies it
-   into the revision. Freeze each extension's ID, digest, and approved
-   configuration. Before stopping a predecessor, check the approval,
-   deployment authority, plugin IDs and mount paths. Refuse conflicts
-   with existing plugins, explicit denies, or disabled plugins.
+   Each computes SHA-256 over the exact UTF-8 bytes of each decoded
+   `inline` string, including any final newline. Keep the bytes locally
+   by digest. The controller never evaluates the source or installs
+   dependencies.
+2. Admission freezes each extension's ID and computed digest in the revision.
+   Before stopping a predecessor, check deployment authority, plugin IDs,
+   and mount paths. The Worker verifies its local bytes against the frozen
+   digest. Refuse missing or mismatched bytes, plugin conflicts, explicit
+   denies, or disabled plugins.
 3. Compute stages the verified module and generated plugin manifest in a
    revision-owned immutable ConfigMap. Mount it read-only on the Gateway.
-   Configure the exact plugin directory, ID, and settings. Preserve
-   existing plugin permissions. Verify that the running registry loaded
-   the expected module and that its service started.
-4. Changes to code require a new digest approval. Reload and deploy to use
-   new code or settings. Repair uses the pinned copy and frozen settings.
-   Rebuild a lost copy only from matching bytes. A failed preflight leaves
-   the serving revision intact. If startup fails after handoff, clean up
-   the candidate. Recovery may require a new deployment.
+   Configure the plugin directory and ID. Preserve existing plugin
+   permissions. Verify that the running registry loaded the expected
+   module and that its service started.
+4. Reload the manifest and deploy a new revision to change the code.
+   Repair uses the pinned copy. Rebuild a lost copy only from matching
+   bytes. A failed preflight leaves the serving revision intact. If
+   startup fails after handoff, clean up the candidate. Recovery may
+   require a new deployment.
 
 ### Write a file through the paired node
 
@@ -128,12 +119,7 @@ gateway:
 
         export default function register(api) {
           if (api.registrationMode !== "full") return
-          const destination = api.pluginConfig?.destination
-          const validPart = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/
-          if (typeof destination !== "string" ||
-              !destination.split("/").every(part => validPart.test(part))) {
-            throw new Error("Expected a workspace-relative destination")
-          }
+          const destination = "media/inbound/openclaw-staged-example/payload.bin"
 
           api.registerService({
             id: api.id,
@@ -207,8 +193,9 @@ gateway:
 ```
 
 The extension reads the [workspace binding](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3175-L3224)
-that OCE sets for `main`. The example destination matches OCE's default
-inbound write rule. On a successful transfer, the Harness file contains
+that OCE sets for `main`. The module chooses a path relative to that
+workspace. File Transfer enforces the allowed paths. The example matches
+OCE's default inbound write rule. On success, the Harness file contains
 the bytes `00 01 02 ff`.
 
 ```mermaid
@@ -268,8 +255,8 @@ authorization apply to the selected Agent and destination.
 
 ### Database entities
 
-The existing `AgentRevision.platform` JSON snapshot gains extension IDs,
-digests, and approved configuration. Keep credentials out of configuration.
+The existing `AgentRevision.platform` JSON snapshot gains extension IDs
+and computed digests. Keep credentials out of the manifest.
 Keep module source and transferred bytes out of the snapshot and logs.
 
 ### Driver contracts
@@ -278,31 +265,22 @@ Use separate schemas for the operator's YAML and the normalized manifest.
 `ExistingPlatformManifest` denotes the
 [current Platform manifest type](../../packages/contracts/src/drivers/platform/index.ts#L52-L91).
 Both shapes keep its other fields and the existing Gateway container fields.
-Extend [Installation policy](../../apps/controller/src/drivers/platform/gateway-policy.ts)
-with `gatewayExtensions?: readonly GatewayExtensionApproval[]`.
+Installation policy stays unchanged.
 
 ```ts
-interface GatewayExtensionSource {
+interface GatewayExtension {
   readonly id: string;
   readonly inline: string;
 }
 
-type JsonValue =
-  string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
-
 interface GatewayExtensionDescriptor {
   readonly id: string;
   readonly sha256: string;
-  readonly config?: { readonly [key: string]: JsonValue };
-}
-
-interface GatewayExtensionApproval extends GatewayExtensionDescriptor {
-  readonly registrationId: string;
 }
 
 type PlatformManifestSource = Omit<ExistingPlatformManifest, "gateway"> & {
   readonly gateway?: NonNullable<ExistingPlatformManifest["gateway"]> & {
-    readonly extensions?: readonly GatewayExtensionSource[];
+    readonly extensions?: readonly GatewayExtension[];
   };
 };
 
@@ -313,36 +291,34 @@ type PlatformManifest = Omit<ExistingPlatformManifest, "gateway"> & {
 };
 ```
 
-`PlatformBinding.manifest` exposes the normalized shape.
+The loader replaces each `inline` string with its computed `sha256` in
+`PlatformBinding.manifest`. Only the internal descriptor has this field.
 [OCC admission](../../packages/occ/src/agent-deployment-admission.ts#L1620-L1672)
-checks the selected binding against Installation policy before copying it
-into the input for `Compute.admitPlatform`. Admission freezes that shape
-in `PlatformSnapshot.manifest`. Only the operator's approval can supply
-`config`. Each extension validates its own settings.
+passes the normalized manifest to `Compute.admitPlatform` and freezes
+it in `PlatformSnapshot.manifest`.
 
 `prepareRevision(context: PlatformRevisionContext): GatewayContribution`
 keeps its signature. It validates the frozen manifest against the
 normalized schema and returns that shape in `GatewayContribution.manifest`.
 The registration ID remains on `GatewayContribution`. Compute loads the
-module by the approved digest. The Sandbox Driver continues to provision
+module by the frozen digest. The Sandbox Driver continues to provision
 its existing Harness.
 
 ## Simplifications
 
-OCE supplies the approved module and its settings. The extension uses the
-existing OpenClaw scheduler and node API. File delivery, retries, and
-duplicate suppression belong to the example. A Gateway-only plugin can use
-the same installation flow with no File Transfer configuration.
+The operator supplies the code once. OCE pins and loads it. The example
+uses the existing OpenClaw scheduler and node API to manage the destination,
+file delivery, retries, and duplicate suppression.
 
 ## Acceptance Criteria
 
-- **AC-1** Deploy an inline service. Verify its digest and configuration
-  in the snapshot and on the running Gateway. Verify the Harness and an
-  unselected Agent load no customer code.
-- **AC-2** Refuse file references, duplicate IDs, missing approvals, digest
-  mismatches, and plugin conflicts before stopping the serving revision.
-  Verify the sample rejects malformed destinations, the Gateway blocks
-  denied commands, and File Transfer blocks disallowed paths.
+- **AC-1** Deploy a service using only `id` and `inline`. Verify the digest
+  in the snapshot matches the decoded source and the running Gateway copy.
+  Verify the Harness and an unselected Agent load no customer code.
+- **AC-2** Refuse file references, extra fields, duplicate IDs, missing or
+  mismatched module bytes, and plugin conflicts before stopping the serving
+  revision. Verify the Gateway blocks denied commands and File Transfer
+  blocks disallowed paths even when the extension specifies them directly.
 - **AC-3** Run the example on native Kubernetes and OpenShell. Verify
   direct `file.write` delivery and updated bytes without redeployment.
   Verify the extension skips acknowledged duplicates and retries an
@@ -371,6 +347,8 @@ different delivery design.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 11:38 PST — Trust the operator's inline module, compute its digest in OCE, and set the example destination in code. (3834be6d6)
 
 - 2026-12-21 10:58 PST — Limit extension source to inline modules and demonstrate direct File Transfer with the plugin SDK. (260be6985)
 

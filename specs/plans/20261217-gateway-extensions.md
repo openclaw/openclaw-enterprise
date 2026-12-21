@@ -21,7 +21,7 @@ Agent's dedicated Harness.
 
 | Requirement                                                           | Owner                                                     | Proof      |
 | --------------------------------------------------------------------- | --------------------------------------------------------- | ---------- |
-| Approve inline code and pin settings for the revision                 | Platform registration and OCC admission                   | AC-1       |
+| Compute the module digest and pin the code to the revision            | Platform registration and OCC admission                   | AC-1       |
 | Reject invalid inputs and plugin conflicts before handoff             | API, Worker, and Kubernetes Compute                       | AC-2       |
 | Enforce node permissions and destination rules                        | OpenClaw Gateway and File Transfer                        | AC-2       |
 | Publish and update a workspace file on both Harness types             | Reference extension and paired node                       | AC-3       |
@@ -32,46 +32,40 @@ Agent's dedicated Harness.
 
 ### 1. Load trusted modules on the Gateway
 
-**Deliverable** A selected Agent runs a Gateway-only service with its
-approved configuration.
+**Deliverable** A selected Agent runs a Gateway-only service from the
+operator's Platform manifest. Keep Installation policy unchanged. Anyone
+who can edit the manifest can supply privileged Gateway code.
 
 1. Implement the [source and frozen types](../rfcs/20261217-gateway-extensions.md#driver-contracts)
    in the [Platform schemas](../../packages/contracts/src/drivers/platform/index.ts).
    Extend only `gateway`. The [loader](../../apps/controller/src/drivers/platform/manifest.ts)
-   accepts `id` and a nonempty `inline` string per source entry. Reject
-   duplicate IDs, unknown fields, malformed UTF-8, NUL, and known inline
-   credentials. Keep the existing manifest file ownership, mode, and
-   256 KiB size checks. Hash the exact UTF-8 bytes of each decoded string
-   without trimming. Retain those bytes locally by digest.
-2. Extend [Installation policy](../../apps/controller/src/drivers/platform/gateway-policy.ts)
-   with approvals keyed by registration ID, extension ID, and SHA-256.
-   Accept an optional JSON object as `config`. Apply the existing
+   accepts only `id` and a nonempty `inline` string per extension. Reject
+   duplicate IDs, unknown fields, malformed UTF-8, and NUL. Apply the existing
    [inline credential check](../../apps/controller/src/drivers/inline-credential.ts)
-   to the decoded keys and values. Reject duplicate approvals. Resolve
-   the matching approval into a descriptor for `PlatformBinding.manifest`.
-   [OCC](../../packages/occ/src/agent-deployment-admission.ts) checks the
-   match and freezes the normalized manifest for both deployment paths.
-   Include settings in the manifest digest. Refuse missing or changed
-   approvals before handoff.
-3. The [Worker](../../apps/controller/src/worker.ts) resolves the pinned
-   source. Verify the digest before [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-   writes the inline bytes to `index.mjs` in a revision-owned immutable
-   ConfigMap. Only Compute creates this file.
-   Generate `openclaw.plugin.json` with the approved ID, startup activation,
-   and an object schema that accepts the approved configuration. Mount the
-   directory read-only outside retained storage on the Gateway. Refuse
+   to the decoded source. Keep manifest ownership, mode, and 256 KiB size checks.
+2. At startup, the API and Worker each compute SHA-256 over the exact UTF-8
+   bytes of each decoded `inline` string, including any final newline. Keep
+   the bytes locally by digest. Replace each source entry with `{ id, sha256 }`
+   in `PlatformBinding.manifest`. [OCC](../../packages/occ/src/agent-deployment-admission.ts)
+   freezes this normalized manifest and its digest for both deployment paths.
+3. Before handoff, the [Worker](../../apps/controller/src/worker.ts) verifies
+   that the local module matches the digest in the revision. Refuse the
+   candidate if the bytes are missing or differ. [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+   writes the verified bytes to `index.mjs` in a revision-owned immutable
+   ConfigMap. Generate `openclaw.plugin.json` with the extension ID, startup
+   activation, and an empty object schema with `additionalProperties: false`.
+   Mount the directory read-only outside retained storage on the Gateway. Refuse
    size overflow before handoff. The standard [module loader](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/module-export.ts#L15-L37)
    calls `register(api)` directly.
 4. In the [launcher](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts),
    compose `plugins.load.paths`, `plugins.entries` and any restrictive
-   `plugins.allow` with the audit, MCP and File Transfer plugins. Set
-   `plugins.entries[id].config` from the frozen descriptor so the plugin
-   receives `api.pluginConfig`. Preserve the meaning of an empty allowlist.
+   `plugins.allow` with the audit, MCP and File Transfer plugins.
+   Enable each extension by ID. Preserve the meaning of an empty allowlist.
    Reject ID, directory, deny, and disabled-entry conflicts at preflight
    and launch. Check the loaded ID, origin, registry generation and service
-   startup after spawn. Record revision, registration, ID, approved module
-   digest, and outcome through the Platform audit path. Omit code, settings,
-   and file bytes from logs.
+   startup after spawn. Record revision, registration, extension ID,
+   computed module digest, and outcome through the Platform audit path.
+   Omit source and file bytes from logs.
 
 ### 2. Write through the existing Harness node
 
@@ -79,10 +73,10 @@ approved configuration.
 native Kubernetes and OpenShell. Run this step after the Gateway can load
 a module from step 1.
 
-1. Deploy the RFC manifest and matching Installation approval. Verify the
-   registered service gets `config.destination` from policy. The extension
-   validates the relative path at registration. OCE treats the settings as
-   plugin data. OpenClaw enforces actual write access.
+1. Deploy the RFC example with the existing Platform registration and
+   permission to mount `sample-export`. The inline module sets its own
+   destination to `media/inbound/openclaw-staged-example/payload.bin`.
+   Keep the existing File Transfer path rules.
 2. Use the [existing workspace binding](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3190-L3224)
    for `main`. Match its `nodeId` against the connected nodes and resolve
    the destination under `remoteRoot`. Verify a background call to
@@ -100,10 +94,10 @@ a module from step 1.
 
 ## Updates and recovery
 
-Deploy a new revision for a changed module or configuration. Repair uses
-the frozen settings and digest. If the staged module is lost, rebuild it
-only from identical bytes. On a failed launch, clean up the candidate and
-its revision-owned files.
+To change the destination, edit the inline module, reload the manifest,
+and deploy a new revision. Repair uses the revision's pinned copy. If that
+copy is lost, rebuild it only from bytes that match the frozen digest.
+On a failed launch, clean up the candidate and its revision-owned files.
 
 The reference service retries with the current bytes after an unconfirmed
 write. A changed connection time or observed disconnect invalidates the
@@ -123,8 +117,8 @@ out of the evidence.
 
 | Criteria | Checks to run                                                                                                                                                                                                                                                                                                                                                                             | Result  |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| AC-1     | Deploy through the Agent workflow. Compare the approved digest and configuration with the snapshot and running service. Check the Harness and an unselected Agent for absence of the module. Change the settings and verify the old revision keeps its copy.                                                                                                                              | Planned |
-| AC-2     | Extend [conformance coverage](../../tests/conformance/platform-driver.test.ts) for absent inline code, file references, duplicates, credential literals, digest mismatch and plugin conflicts. Verify refusal before handoff. Check invalid sample settings at registration and denied commands and paths at dispatch.                                                                    | Planned |
+| AC-1     | Deploy through the Agent workflow using only `id` and `inline`. Compare the digest of the decoded module with the revision, staged bytes, and audit record. Check the Harness and an unselected Agent for absence of the module. Change the destination in code and verify the old revision keeps its copy.                                                                               | Planned |
+| AC-2     | Extend [conformance coverage](../../tests/conformance/platform-driver.test.ts) for absent code, file references, extra fields, duplicate IDs, credentials, and plugin conflicts. Load different code under the same ID on the Worker and verify refusal before handoff. Check denied commands and a disallowed path hardcoded in the extension.                                           | Planned |
 | AC-3     | Use the real [native](../../tests/integration/platform-driver-real.test.ts) and [OpenShell](../../tests/integration/openshell-withdrawal-real.test.ts) lanes. Omit `development` on an eligible OpenShell deployment. Verify the background caller, compare initial and updated bytes, and count writes across unchanged polls. Drop a reply and verify retry even if the source reverts. | Planned |
 | AC-4     | Reconnect the same node between polls. Confirm one fresh write on the new connection even with unchanged content. Check that the service ignores unrelated nodes. Stop, replace and detach with a write in flight. Verify the retired service starts no new writes and workspace retention applies.                                                                                       | Planned |
 
@@ -135,7 +129,7 @@ the keytab and broker token remain in the sidecar.
 
 ## Rollout and rollback
 
-Enable one approved inline service, then qualify the reference extension
+Enable one inline service, then qualify the reference extension
 on native Kubernetes and OpenShell. Update the
 [Platform reference](../../docs/reference/drivers/platform.md) with the
 verified setup and File Transfer policy requirements.
@@ -149,6 +143,8 @@ the application and workspace retention policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 11:38 PST — Pin modules from the operator's manifest and verify the destination set by the extension. (3834be6d6)
 
 - 2026-12-21 10:58 PST — Plan inline-only loading and verify file delivery through the reference extension. (260be6985)
 
