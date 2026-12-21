@@ -11,135 +11,122 @@ rfc: ../rfcs/20261217-gateway-extensions.md
 
 ## Outcome and scope
 
-An Installation operator can deploy an approved Gateway extension from
-inline source or a local module. An optional grant lets it write a binary
-file to an approved workspace path on the Agent's dedicated Harness.
-Follow the [RFC transfer contract](../rfcs/20261217-gateway-extensions.md#write-a-file-through-the-paired-node).
+An Installation operator can install a trusted inline module in the
+Gateway of an Agent that selects a Platform Driver. Use the
+[RFC example](../rfcs/20261217-gateway-extensions.md#write-a-file-through-the-paired-node)
+to verify that an extension can publish binary data directly to the
+Agent's dedicated Harness.
 
 ## Requirements and design
 
-| Requirement                                                  | Owner                                              | Proof |
-| ------------------------------------------------------------ | -------------------------------------------------- | ----- |
-| Load either source form and verify its digest                | Platform registration and Kubernetes Compute       | AC-1  |
-| Check approvals before handoff and enforce authorized writes | OCC admission, Worker preflight, and File Transfer | AC-2  |
-| Deliver bytes on native Kubernetes and OpenShell             | Gateway adapter and existing paired Harness node   | AC-3  |
-| Skip acknowledged duplicates and retry unconfirmed writes    | Gateway adapter                                    | AC-3  |
-| Republish on reconnect and preserve existing Stop behavior   | Gateway adapter and existing node enrollment       | AC-4  |
+| Requirement                                                           | Owner                                                     | Proof      |
+| --------------------------------------------------------------------- | --------------------------------------------------------- | ---------- |
+| Approve inline code and pin settings for the revision                 | Platform registration and OCC admission                   | AC-1       |
+| Reject invalid inputs and plugin conflicts before handoff             | API, Worker, and Kubernetes Compute                       | AC-2       |
+| Enforce node permissions and destination rules                        | OpenClaw Gateway and File Transfer                        | AC-2       |
+| Publish and update a workspace file on both Harness types             | Reference extension and paired node                       | AC-3       |
+| Retry unconfirmed writes, skip duplicates, and republish on reconnect | Reference extension                                       | AC-3, AC-4 |
+| Stop publication when the service unloads                             | OpenClaw service scheduler and existing workload teardown | AC-4       |
 
 ## Implementation
 
 ### 1. Load trusted modules on the Gateway
 
-**Deliverable** A Gateway-only service works independently of file delivery.
+**Deliverable** A selected Agent runs a Gateway-only service with its
+approved configuration.
 
-1. Extend only the Gateway portion of the
-   [Platform schema](../../packages/contracts/src/drivers/platform/index.ts).
-   Keep the shared container fields unchanged. Separate YAML input
-   (`id`, optional `requires`, and exactly one of `inline` or `file`) from
-   the normalized manifest (`id`, `sha256`, and the matched `harnessFile`).
-   Accept `harnessFile.write` in `requires`. Reject unknown or duplicate
-   capabilities.
-   The [loader](../../apps/controller/src/drivers/platform/manifest.ts) accepts
-   a single basename with a `.mjs` suffix. Read the same verified descriptor
-   used for ownership, regular-file and mode checks. Permit Kubernetes atomic
-   volume links only when confined to the operator mount. Reject group or
-   world writes, malformed UTF-8, NUL and known inline credentials in either
-   form. Bound the manifest plus referenced bytes to 256 KiB per registration.
-2. Match [Installation policy](../../apps/controller/src/drivers/platform/gateway-policy.ts)
-   by registration and extension ID. Hash the decoded module bytes without
-   trimming. Reject duplicates and missing or changed approvals. Require a
-   matching `harnessFile` grant when requested and keep the path only in
-   Installation policy. An unused grant leaves the helper unavailable.
-   Keep source bytes in the local registration. [OCC](../../packages/occ/src/agent-deployment-admission.ts)
-   freezes the normalized manifest for both deployment paths. The
-   [Worker](../../apps/controller/src/worker.ts) resolves code by the frozen
-   digest. Never substitute the current file for a missing pinned version.
-3. Extend [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-   to build an immutable, revision-owned plugin directory per ID. Keep the
-   module outside any retained path and mount only in the Gateway. Reject
-   combined size overflow before handoff. Generate `openclaw.plugin.json`
-   with a reserved, collision-checked ID, startup activation and empty object
-   config schema. Verify the file digest before the generated `index.mjs`
-   imports it. Support the [default registration function](https://github.com/openclaw/openclaw/blob/bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca/src/plugins/module-export.ts#L15-L37).
-4. Compose `plugins.load.paths`, `plugins.entries` and any restrictive
-   `plugins.allow` once, including audit, MCP and file-transfer plugins.
-   Preserve the meaning of an empty allowlist. Reject normalized name,
-   deny, disabled-entry and directory conflicts at preflight and launch.
-   In the [launcher](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts)
-   check the loaded ID, origin and current registry generation after spawn.
-   Detect service startup failures. A registry entry alone cannot demonstrate
-   service health. Report the revision, registration, module ID, approved
-   source digest and outcome through the Platform audit path.
+1. Implement the [source and frozen types](../rfcs/20261217-gateway-extensions.md#driver-contracts)
+   in the [Platform schemas](../../packages/contracts/src/drivers/platform/index.ts).
+   Extend only `gateway`. The [loader](../../apps/controller/src/drivers/platform/manifest.ts)
+   accepts `id` and a nonempty `inline` string per source entry. Reject
+   duplicate IDs, unknown fields, malformed UTF-8, NUL, and known inline
+   credentials. Keep the existing manifest file ownership, mode, and
+   256 KiB size checks. Hash the exact UTF-8 bytes of each decoded string
+   without trimming. Retain those bytes locally by digest.
+2. Extend [Installation policy](../../apps/controller/src/drivers/platform/gateway-policy.ts)
+   with approvals keyed by registration ID, extension ID, and SHA-256.
+   Accept an optional JSON object as `config`. Apply the existing
+   [inline credential check](../../apps/controller/src/drivers/inline-credential.ts)
+   to the decoded keys and values. Reject duplicate approvals. Resolve
+   the matching approval into a descriptor for `PlatformBinding.manifest`.
+   [OCC](../../packages/occ/src/agent-deployment-admission.ts) checks the
+   match and freezes the normalized manifest for both deployment paths.
+   Include settings in the manifest digest. Refuse missing or changed
+   approvals before handoff.
+3. The [Worker](../../apps/controller/src/worker.ts) resolves the pinned
+   source. Verify the digest before [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+   writes the inline bytes to `index.mjs` in a revision-owned immutable
+   ConfigMap. Only Compute creates this file.
+   Generate `openclaw.plugin.json` with the approved ID, startup activation,
+   and an object schema that accepts the approved configuration. Mount the
+   directory read-only outside retained storage on the Gateway. Refuse
+   size overflow before handoff. The standard [module loader](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/module-export.ts#L15-L37)
+   calls `register(api)` directly.
+4. In the [launcher](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts),
+   compose `plugins.load.paths`, `plugins.entries` and any restrictive
+   `plugins.allow` with the audit, MCP and File Transfer plugins. Set
+   `plugins.entries[id].config` from the frozen descriptor so the plugin
+   receives `api.pluginConfig`. Preserve the meaning of an empty allowlist.
+   Reject ID, directory, deny, and disabled-entry conflicts at preflight
+   and launch. Check the loaded ID, origin, registry generation and service
+   startup after spawn. Record revision, registration, ID, approved module
+   digest, and outcome through the Platform audit path. Omit code, settings,
+   and file bytes from logs.
 
 ### 2. Write through the existing Harness node
 
-**Deliverable** A Gateway extension can write and update a synthetic binary
-file on native Kubernetes and OpenShell.
+**Deliverable** The inline example writes and updates a synthetic file on
+native Kubernetes and OpenShell. Run this step after the Gateway can load
+a module from step 1.
 
-1. Validate `harnessFile.path` as a workspace-relative file path when
-   loading Installation policy. Freeze it with the approved descriptor.
-   During preflight, check the existing workspace and File Transfer
-   configuration. Use normal deployment admission.
-2. Bind `provideFile` to the approved extension instance in the generated
-   Gateway entry point after admission matches its request and grant.
-   Accept one reader and run one read-and-write cycle at a time per grant.
-   Start after pairing, run on reconnect and every five seconds, and stop
-   on unload. Treat `null` as a skipped poll. Retry reader and transport
-   errors on the next poll. Report stable failure codes and omit payloads
-   and source bytes from logs.
-3. Open a local backend operator session from the Gateway adapter using
-   the per-Agent Gateway password. Request only `operator.write` and check
-   the scope on the authenticated connection. Prove one authorized binary
-   write on each Harness topology before implementing recurring delivery.
-   Report a failure without writing if the session lacks the scope.
-   Keep the credentials and connection within the adapter interface.
-4. Resolve the current revision and authenticated workspace node through
-   [existing enrollment](../../apps/controller/src/gateway/node-enrollment-client.ts).
-   Resolve the fixed grant path under its workspace. Dispatch `node.invoke`
-   for `file.write` with the adapter's session. Apply the existing command
-   and [File Transfer policy](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/extensions/file-transfer/src/shared/node-invoke-policy.ts#L267-L351),
-   size limits, and acknowledgement. Attribute the result to the Agent
-   revision, registration, and extension. The module supplies only bytes.
-5. Keep an in-memory acknowledgement digest for each extension grant and
-   destination on the current revision's node connection. Hash the bytes
-   returned by the reader and skip dispatch if they match the acknowledged
-   digest. Update it only after a successful acknowledgement for that
-   connection. Clear it after a failed or unconfirmed dispatch, since an
-   in-place write may already have changed the destination. Retry using
-   the bytes from the next read.
-6. Use the same command on both Harness topologies. For OpenShell, use the
-   [existing runtime provider and node route](../../docs/reference/drivers/openshell-sandbox/harness-providers.md#dedicated-runtime-providers).
-   Leave the Harness launcher and Sandbox contract as they are. Verify the
-   current revision and authenticated node again before each write. On
-   reconnect, clear the digest and schedule a read as soon as valid
-   enrollment and the current cycle allow. Send those bytes even when
-   unchanged. Discard results from a replaced extension or connection so
-   late acknowledgements cannot suppress that write.
+1. Deploy the RFC manifest and matching Installation approval. Verify the
+   registered service gets `config.destination` from policy. The extension
+   validates the relative path at registration. OCE treats the settings as
+   plugin data. OpenClaw enforces actual write access.
+2. Use the [existing workspace binding](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts#L3190-L3224)
+   for `main`. Match its `nodeId` against the connected nodes and resolve
+   the destination under `remoteRoot`. Verify a background call to
+   [`api.runtime.nodes.invoke`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/server-plugins.ts#L237-L285)
+   sends `file.write` with `operator.write` authority through the normal
+   pairing, command and [File Transfer checks](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/extensions/file-transfer/src/shared/node-invoke-policy.ts#L267-L351).
+   Check a real binary write on each Harness before exercising updates.
+   OpenShell uses the [existing provider and node route](../../docs/reference/drivers/openshell-sandbox/harness-providers.md#dedicated-runtime-providers).
+3. Exercise the same module against a test sidecar that updates
+   `payload.bin` in a memory volume at the same mount path. Keep the
+   [service schedule](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/docs/plugins/sdk-runtime/gateway-and-nodes.md#L13-L59),
+   source read, digest comparison, acknowledgement, and retry logic inside
+   the extension. Verify the SDK supplies a connection time on both Harness
+   types so the example can distinguish a reconnect between polls.
 
 ## Updates and recovery
 
-After a successful write, workspace retention and permissions apply to the
-destination. The existing write can replace bytes in place. Applications
-coordinate with their readers and own file expiry and deletion.
-A disconnected or superseded node cannot accept a new write from the adapter.
-Resume only after current enrollment is valid. Stop and replacement follow
-existing workload teardown. Stop issuing new writes when a revision is no
-longer current or the extension unloads. A dispatched write may finish or
-be interrupted, and a lost reply leaves its outcome unknown. Detach ends
-publication. Existing workspace retention determines what happens to the
-last file.
+Deploy a new revision for a changed module or configuration. Repair uses
+the frozen settings and digest. If the staged module is lost, rebuild it
+only from identical bytes. On a failed launch, clean up the candidate and
+its revision-owned files.
+
+The reference service retries with the current bytes after an unconfirmed
+write. A changed connection time or observed disconnect invalidates the
+previous acknowledgement. The next connected poll republishes the file.
+A late reply for an old connection cannot suppress that write.
+
+Unload cancels scheduled work. Keep the existing Stop and replacement
+sequence. A dispatched write can finish or be interrupted. A lost reply
+leaves its outcome unknown. The application coordinates readers, expiry
+and deletion under existing workspace retention rules.
 
 ## Verification
 
 Use the [RFC acceptance criteria](../rfcs/20261217-gateway-extensions.md#acceptance-criteria).
-Record safe IDs, status and timing. Omit payloads and source bytes from evidence.
+Record IDs, outcomes, write counts and timing. Keep source and payloads
+out of the evidence.
 
-| Criteria | Checks to run                                                                                                                                                                                                                                                                                                                                                                                                                                               | Result  |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| AC-1     | Deploy both source forms. Verify the loaded digest and observe the service on the selected Gateway. Check an unselected Agent and the Harness for absence of the extension.                                                                                                                                                                                                                                                                                 | Planned |
-| AC-2     | Extend [conformance coverage](../../tests/conformance/platform-driver.test.ts) for source exclusivity, path validation and policy. Check missing and unused grants. Confirm preflight leaves the serving revision intact. Verify a read-only session cannot write. Exercise denied paths, stale revisions, and a disconnected node.                                                                                                                         | Planned |
-| AC-3     | Use the real [native](../../tests/integration/platform-driver-real.test.ts) and [OpenShell](../../tests/integration/openshell-withdrawal-real.test.ts) lanes. Verify the adapter scope and initial and updated bytes without redeploying. Count writes across unchanged polls after acknowledgement. Drop a reply for changed bytes and verify a retry, including when the source returns to the previous digest. Omit `development` on eligible OpenShell. | Planned |
-| AC-4     | Reconnect the same Harness with unchanged source bytes and observe a fresh write after valid enrollment. Stop or replace the revision and verify the retired adapter starts no new writes even if one was already dispatched. Verify detach ends publication and workspace retention applies.                                                                                                                                                               | Planned |
+| Criteria | Checks to run                                                                                                                                                                                                                                                                                                                                                                             | Result  |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| AC-1     | Deploy through the Agent workflow. Compare the approved digest and configuration with the snapshot and running service. Check the Harness and an unselected Agent for absence of the module. Change the settings and verify the old revision keeps its copy.                                                                                                                              | Planned |
+| AC-2     | Extend [conformance coverage](../../tests/conformance/platform-driver.test.ts) for absent inline code, file references, duplicates, credential literals, digest mismatch and plugin conflicts. Verify refusal before handoff. Check invalid sample settings at registration and denied commands and paths at dispatch.                                                                    | Planned |
+| AC-3     | Use the real [native](../../tests/integration/platform-driver-real.test.ts) and [OpenShell](../../tests/integration/openshell-withdrawal-real.test.ts) lanes. Omit `development` on an eligible OpenShell deployment. Verify the background caller, compare initial and updated bytes, and count writes across unchanged polls. Drop a reply and verify retry even if the source reverts. | Planned |
+| AC-4     | Reconnect the same node between polls. Confirm one fresh write on the new connection even with unchanged content. Check that the service ignores unrelated nodes. Stop, replace and detach with a write in flight. Verify the retired service starts no new writes and workspace retention applies.                                                                                       | Planned |
 
 **Separate Kerberos qualification.** Use a disposable realm, the intended
 broker and a local client. Verify the issued service tickets work through
@@ -148,8 +135,8 @@ the keytab and broker token remain in the sidecar.
 
 ## Rollout and rollback
 
-Enable one approved Gateway-only module, then qualify file delivery on
-native Kubernetes and OpenShell. Update the
+Enable one approved inline service, then qualify the reference extension
+on native Kubernetes and OpenShell. Update the
 [Platform reference](../../docs/reference/drivers/platform.md) with the
 verified setup and File Transfer policy requirements.
 
@@ -162,6 +149,8 @@ the application and workspace retention policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 10:58 PST — Plan inline-only loading and verify file delivery through the reference extension. (260be6985)
 
 - 2026-12-21 10:37 PST — Plan acknowledged write deduplication and verify reconnect and Stop behavior. (41357bc8b)
 
