@@ -6133,7 +6133,7 @@ function compactWorkspaceNodeLaunch(child: string, seedWorkspace = false): strin
 }
 
 /** The pinned Dedicated Pi packages in the runtime image (deploy/runtime/pi-harness). */
-export const PI_HARNESS_ROOT = "/opt/oce/pi-harness";
+const PI_HARNESS_ROOT = "/opt/oce/pi-harness";
 /** The acpx `pi` command on a Dedicated Pi Gateway. */
 export const PI_RELAY_PATH = `${PI_HARNESS_ROOT}/relay.mjs`;
 /** The acpx plugin that only Dedicated Pi Gateways load. */

@@ -184,6 +184,7 @@ export const ExistingSourceDestinationMismatch = story(
 );
 export const CreateModelCredentialDialog = story("createModelCredentialDialog");
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
+export const CreateDedicatedPi = story("createDedicatedPi");
 export const GatewayBindingEmbedded = story("createGatewayBindingEmbedded");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");
 export const GatewayConfigurationCredentialBinding = story(

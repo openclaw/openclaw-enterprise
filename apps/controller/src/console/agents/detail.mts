@@ -4242,7 +4242,8 @@ export async function renderAgentDetail(
       !agent.modelProviderId &&
       agent.harnessAuth?.method === "credential_source" &&
       (embeddedStartup ||
-        (executionMode === "dedicated" && configuredHarnessId(values) === "codex"))
+        (executionMode === "dedicated" &&
+          ["codex", "pi"].includes(configuredHarnessId(values) ?? "")))
         ? agent.harnessAuth.sourceId
         : undefined;
     let sourceDestinationChecking = harnessSourceId !== undefined;

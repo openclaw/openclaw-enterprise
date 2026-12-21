@@ -189,6 +189,16 @@ const managedOpenclawForm: StoryAction[] = [
   ...createModelCredential("storybook-model-api-key"),
 ];
 
+// Dedicated Pi: OpenAI with an API key, on an installation without a Sandbox Driver.
+const dedicatedPiForm: StoryAction[] = [
+  ...form,
+  { selector: "#agent-name", value: "Pi coding agent" },
+  { selector: "#agent-model", value: "gpt-5.6-sol" },
+  { selector: "#agent-harness", value: "pi" },
+  { selector: ".launch-runtime summary", click: true },
+  ...createModelCredential("storybook-pi-api-key"),
+];
+
 const provisionableOpenclawForm: StoryAction[] = [
   ...dedicatedOpenclawForm,
   { selector: "#agent-model-credential", value: previewModelSources[0].id },
@@ -1842,6 +1852,25 @@ export const createAgentProvisioningScenarios = {
       "Select Embedded, then return to Dedicated. Confirm the Harness remains OpenClaw.",
       "Create the Agent and inspect its draft. Open Configuration and confirm Dedicated execution and the OpenClaw Harness.",
     ],
+  },
+  createDedicatedPi: {
+    group: "Pages/Create Agent",
+    name: "OpenAI with dedicated Pi",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "direct",
+    openclawExecutionModes: ["embedded"],
+    actions: dedicatedPiForm,
+    description:
+      "Pi (Experimental) appears for OpenAI on an installation without a Sandbox Driver that delivers model keys directly. Pi fixes Dedicated execution and uses an API key Source.",
+    steps: [
+      "Confirm the Harness is Pi (Experimental) and the hint says the Agent will run Pi with Dedicated execution.",
+      "Open Runtime details. Confirm Execution mode is Dedicated and unavailable to change, with the hint that Pi uses Dedicated execution.",
+      "Open Model credential. Confirm only API key authentication is offered.",
+      "Open Configuration and confirm the model selects agentRuntime pi and the Configuration has no acpx plugin entry.",
+      "Switch Harness to OpenClaw, then back to Pi. Confirm Execution mode returns to Dedicated.",
+    ],
+    gap: "Simulated UI proof only; this does not establish admission, the Pi workload or a model turn. The Kubernetes harness topology suite proves those.",
   },
   createGatewayConfigurationCredentialBinding: {
     group: "Pages/Create Agent",

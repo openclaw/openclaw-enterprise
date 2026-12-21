@@ -33,6 +33,18 @@ The Installation model provider supplies the endpoint and the protocol,
 `openai-responses` or `openai-completions`. Bind one static API key Source with
 `harnessAuth.method` `credential_source`. Deploy with `"development": true`.
 
+## Select Pi in the Console
+
+In **Create Agent**, choose the **OpenAI** provider, enter the model, and select
+**Pi (Experimental)** as the Harness. The Console shows Pi only on an installation
+without a Sandbox Driver that delivers model keys directly, and only with the
+built-in OpenAI provider: a saved Model Provider uses Template Sources, which Pi
+cannot read. Pi fixes Dedicated execution. Use a new or saved API key Source.
+
+The Configuration's `models.providers.openai` row names the endpoint Pi calls.
+For an OpenAI-compatible endpoint, set its `baseUrl` and `api` in the
+Configuration JSON before you create the Agent.
+
 ## Admission
 
 OCC and Kubernetes Compute refuse a Pi deployment before any Pod starts when:
