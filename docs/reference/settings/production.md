@@ -9,17 +9,16 @@ later verification. Pending migrations block rollout.
 
 ## Required production controller environment
 
-The production API is internal-only by default: provision a Kubernetes
-`ClusterIP` Service and a default-deny ingress `NetworkPolicy` allowing only
-approved namespace and Pod selectors. Helm validates peer label maps; the
-cluster must enforce NetworkPolicies. Never expose it via `NodePort`,
+Keep the production API internal. Use a Kubernetes `ClusterIP` Service and
+a default-deny ingress `NetworkPolicy` with approved namespace and Pod selectors.
+Helm validates peer labels. The cluster must enforce NetworkPolicies.
+Never expose the API via `NodePort`,
 `LoadBalancer`, `hostNetwork`, or a public endpoint.
 
-The chart gives API and worker Pods unrestricted egress while restricting
-inbound access via default-deny and approved ingress policies. Initialization,
-Agent, Sandbox, collector, and proxy workloads do not inherit that egress grant;
-initialization receives only configured DNS, database, and Kubernetes API
-access.
+API and worker Pods have unrestricted egress and allow only approved ingress.
+Initialization, Agent, Sandbox, collector, and proxy workloads do not inherit
+this egress grant. Initialization can reach only configured DNS, database, and
+Kubernetes API endpoints.
 
 Chart-managed isolated workloads, including initialization, collector, and proxy
 Pods, use the configured `dns.namespace` and `dns.podLabels` peers on UDP and TCP
