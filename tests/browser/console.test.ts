@@ -256,6 +256,10 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
       afterOpacity: after.opacity,
       beforeBackground: before.backgroundImage,
       afterBackground: after.backgroundImage,
+      beforeLeft: before.left,
+      beforeRight: before.right,
+      afterLeft: after.left,
+      afterRight: after.right,
       surface: globalThis
         .getComputedStyle(globalThis.document.documentElement)
         .getPropertyValue("--color-surface")
@@ -293,6 +297,17 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   );
   assert.notEqual(styles.beforeBackground, "none");
   assert.notEqual(styles.afterBackground, "none");
+  assert.deepEqual(
+    {
+      beforeLeft: styles.beforeLeft,
+      afterRight: styles.afterRight,
+    },
+    {
+      beforeLeft: "0px",
+      afterRight: "0px",
+    },
+    "each cue anchors to its own edge",
+  );
 });
 
 async function checkSelectedNavigation(page: Page, layout: "desktop" | "phone") {

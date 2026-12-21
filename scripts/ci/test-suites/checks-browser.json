@@ -495,6 +495,7 @@
         "cases": {
           "mounted theme brands sign-in, Agent navigation and mobile without losing session behavior": "console/apply-theme",
           "generated: tests/browser/console.test.ts :: `mounted ${name} accent keeps keyboard selection readable at phone width`": "console/apply-theme",
+          "matching page and surface colors keep the Agent tab overflow cue visible at phone width": "console/apply-theme",
           "a collection body disconnected after headers shows interruption and Retry reloads real data": "console/navigate",
           "console debug preference persists and follows Namespace navigation without leaking prior Agent reads": "agent/diagnose",
           "console reports a refused debug preference save without enabling diagnostics": "agent/diagnose",

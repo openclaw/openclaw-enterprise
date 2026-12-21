@@ -3600,6 +3600,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   pointer-events: none;
   opacity: 0;
 }
+.agent-tabs-frame::before {
+  left: 0;
+}
+.agent-tabs-frame::after {
+  right: 0;
+}
 .agent-tabs-frame[data-more-before]::before {
   opacity: 1;
   background: linear-gradient(
