@@ -82,7 +82,7 @@
     "pg": "8.23.1",
     "playwright": "1.65.2",
     "prettier": "3.10.3",
-    "typebox": "1.4.7",
+    "typebox": "1.4.9",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-compiler-api": "npm:typescript@6.0.3",
     "typescript-eslint": "8.75.0"
