@@ -140,6 +140,7 @@ Candidates support [separate migrations](separate-database-upgrade.md) and [immu
 If `codex-plugin` uses `catalogSource: openai-curated`, check
 [hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
 Set `catalogSource: hosted` in the file you pass to `--candidate-installation`.
+For OpenShell, add [cluster exclusions](one-off-upgrades.md#openshell-cluster-exclusions) there.
 See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
@@ -177,6 +178,7 @@ unchanged for recovery.
 Unsupported candidate settings stop the helper with `candidate
 Installation changes a protected setting`. Apply other changes, such as newly
 recommended resource values, [separately](production-installation-changes.md).
+The installed controller refuses [new cluster exclusions](one-off-upgrades.md#openshell-cluster-exclusions).
 
 ## Bind the Installation once
 

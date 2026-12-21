@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-16
-last_updated_session: authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b
+updated: 2026-12-21
+last_updated_session: authoring-run/5346d6c4-e25e-48bd-8dcc-cb4337f07331
 ---
 
 # Production image upgrade flow
@@ -118,7 +118,8 @@ before plan, apply or preflight. A changed controller reference also blocks
 `scripts/upgrade-gateway-routing.py:validated_baseline` checks routing
 equivalence on copies, preserving originals for recovery.
 An `openai-curated` registration requires a `hosted` candidate. Other exceptions
-cover registration wrapping and retired `agentNativeAdmin.sharedCookieDomain`.
+cover registration wrapping, [added cluster exclusions](../guides/deploy/one-off-upgrades.md#openshell-cluster-exclusions)
+and retired `agentNativeAdmin.sharedCookieDomain`.
 Immutable switches require string keys.
 
 For separate stock Strands Box images, `preview_inputs` blocks fresh runtime
@@ -410,6 +411,8 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-21 08:51: Carry added cluster exclusions in the candidate. (authoring-run/5346d6c4-e25e-48bd-8dcc-cb4337f07331 - 97d5129ff997e36cb92c2bd3de1e666f38f4f453)
+
 - 2026-12-16 15:47: Hand replica ownership back to Helm after stopping writers. (authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b - 04327622a2f13dd2ebb99e14f453ae5d57c19263)
 
 - 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
@@ -435,7 +438,5 @@ requires no Agents or Secrets.
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
 
 - 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
-
-- 2026-12-06 11:35: Trace the shared fleet deadline. (authoring-run/275e08e2-59f2-4dbf-8d0d-a0d32e0096b0 - 2101621165cbf746928e07ce0b195b7a63ec27ff)
 
 [History](coordinated-production-upgrade/history.md)
