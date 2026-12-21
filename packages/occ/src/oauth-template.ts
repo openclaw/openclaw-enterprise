@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   intersectCredentialRequests,
+  isAuthorizationCodeTemplate,
   type OAuthTemplateMetadata,
   type ConnectionTemplateSettings,
   type OAuthConnectionTemplateVersion,
@@ -60,7 +61,7 @@ export function matchesPluginTemplate(
   template: ConnectionTemplateVersion,
 ): boolean {
   return (
-    template.mode === "oauth" &&
+    isAuthorizationCodeTemplate(template) &&
     template.oauthMetadata.setup === "manual" &&
     requests.some(
       (request) => intersectCredentialRequests([request], template.destinations).length > 0,

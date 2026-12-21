@@ -1,6 +1,12 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
-import { isName, SecretValue, usesSharedTokenLifecycle } from "@openclaw-enterprise/contracts";
+import {
+  isGitHubFineGrainedToken,
+  isName,
+  isRepositoryTokenSource,
+  SecretValue,
+  usesSharedTokenLifecycle,
+} from "@openclaw-enterprise/contracts";
 import type {
   AccessBinding,
   CredentialRefreshStatus,
@@ -9,6 +15,8 @@ import type {
   CredentialSourceDeviceAuthorization,
   CredentialClient,
   CredentialClientSecretInstance,
+  CredentialClientSecretRegistration,
+  JwtBearerClientSecretInstance,
   OAuthClientSecretInstance,
   CredentialSourceReference,
   ErrorDetail,
@@ -40,6 +48,11 @@ import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
 import type { RenewableAccessTokens } from "../../../backends/token-service/oauth-connection.ts";
+import {
+  issueJwtBearerToken,
+  jwtBearerAuthority,
+  validateJwtBearerClient,
+} from "../../../connections/jwt-bearer-issuer.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
@@ -81,6 +94,18 @@ const expiredGitHubProjection = "expired-github-app-credential";
 function checkLifecycle(config: SourceLifecycleConfig): void {
   if (Object.keys(config.settings).length !== 0) {
     throw new TokenServiceSourceInputError("A static source has no lifecycle settings.");
+  }
+}
+
+function validateRepositoryToken(
+  source: { readonly config: Readonly<Record<string, string>> },
+  secret: string,
+): void {
+  if (isRepositoryTokenSource(source) && !isGitHubFineGrainedToken(secret)) {
+    throw new TokenServiceSourceInputError(
+      "The GitHub repository token is invalid.",
+      "repository_token_invalid",
+    );
   }
 }
 
@@ -215,6 +240,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     "oauth2-public": allClientScopes,
     oauth2: allClientScopes,
     "github-app": allClientScopes,
+    "oauth2-signing": allClientScopes,
   });
   readonly id: string;
   private readonly installationId: string;
@@ -332,6 +358,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     ) {
       purpose = "oauth_client";
       authority = client.issuer;
+    } else if (kind === "oauth2-signing") {
+      purpose = "jwt_bearer_client";
+      authority = jwtBearerAuthority(client);
     } else if (kind === "github-app" && parseGitHubNumericId(client.appId) !== undefined) {
       purpose = "github_app_client";
       authority = client.appId;
@@ -365,13 +394,19 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   }
 
   async registerClientSecret(
-    client: CredentialClientSecretInstance,
+    client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
   ): Promise<void> {
     signal.throwIfAborted();
     const ref = this.clientSecretRef(client);
     this.assertClientSecret(secret);
+    if (client.kind === "oauth2-signing") {
+      if (!client.allowedTokenUrls.includes(client.template.oauthMetadata.tokenUrl)) {
+        throw new ScopeViolationError("The signing Client must approve the Template token URL.");
+      }
+      validateJwtBearerClient(client, secret);
+    }
     await withComputeAbortSignal(signal, () => this.store.create(ref, secret));
   }
 
@@ -383,7 +418,29 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     signal.throwIfAborted();
     const ref = this.clientSecretRef(client);
     this.assertClientSecret(secret);
+    if (client.kind === "oauth2-signing") {
+      // This operation replaces the PEM only. A different key ID needs a new registration.
+      // Check the saved approval before signing with the replacement key. An update
+      // to an unknown registration must not send an assertion to its supplied URL.
+      await withComputeAbortSignal(signal, () =>
+        this.store.withValue(ref, () => issueJwtBearerToken(client, secret, signal)),
+      );
+      signal.throwIfAborted();
+    }
     await withComputeAbortSignal(signal, () => this.store.update(ref, secret));
+  }
+
+  /** Only the expiring grant leaves the private store read. */
+  async issueJwtBearerToken(client: JwtBearerClientSecretInstance, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (client.kind !== "oauth2-signing") {
+      throw new ScopeViolationError("This Client cannot sign a JWT Bearer grant.");
+    }
+    return withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.clientSecretRef(client), (key) =>
+        issueJwtBearerToken(client, key, signal),
+      ),
+    );
   }
 
   /** Only OCC's GitHub integration receives the assertion. The key stays inside the store read. */
@@ -577,6 +634,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     };
     if (input.type === "static") {
       checkLifecycle(input.lifecycleConfig);
+      validateRepositoryToken(input, input.secret);
       const stored = encodeCredential(input.secret);
       return this.state.transact(async ({ namespaces, credentialSources }) => {
         const namespace = await namespaces.lockNamespace(input.namespaceId);
@@ -650,7 +708,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (found?.state !== "ready" || found.type !== "static") {
           throw new ResourceStateConflictError("Only a ready static Source can be updated.");
         }
-        if (update.secret) {
+        if (update.secret !== undefined) {
+          validateRepositoryToken(found, update.secret);
+          if (
+            isRepositoryTokenSource(found) &&
+            (await credentialSources.findRepositoryTokenCopy(ref.namespaceId, ref.id, true))
+          ) {
+            throw new ResourceStateConflictError(
+              "A repository token write is awaiting reconciliation.",
+            );
+          }
           // Admission locks this Namespace and Source before requesting execution.
           await this.staticUpdateGuard?.(ref, signal, revisions);
           const stored = encodeCredential(update.secret);
@@ -668,7 +735,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       },
       { readCommitted: true },
     );
-    if (version && !this.credentialProxy?.requiresRuntimeRetirementForStaticUpdate) {
+    if (
+      version &&
+      !isRepositoryTokenSource(updated) &&
+      !this.credentialProxy?.requiresRuntimeRetirementForStaticUpdate
+    ) {
       await this.notifyCredentialUpdated(source, version, signal);
     }
     return updated;
@@ -701,13 +772,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   async currentSourceVersion(
     source: TokenServiceSourceInstance,
     signal: AbortSignal,
+    repository?: PlatformReadView["credentialSources"],
   ): Promise<string> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
+    const findSource = (sources: PlatformReadView["credentialSources"]) =>
+      sources.findCredentialSource(ref.namespaceId, ref.id);
     const found = this.ownedSource(
-      await this.state.read(({ credentialSources }) =>
-        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
-      ),
+      repository
+        ? await findSource(repository)
+        : await this.state.read(({ credentialSources }) => findSource(credentialSources)),
     );
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
@@ -863,6 +937,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
+    if (found.type === "static" && isRepositoryTokenSource(found)) {
+      throw new ResourceStateConflictError("A repository token requires repository delivery.");
+    }
     if (usesSharedTokenLifecycle(found.type)) {
       const token = await withComputeAbortSignal(signal, async () =>
         this.tokens?.resolve(
@@ -897,6 +974,32 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           );
     signal.throwIfAborted();
     return resolved;
+  }
+
+  async resolveRepositoryToken(
+    source: TokenServiceSourceInstance,
+    authorityCheckedAt: number,
+    signal: AbortSignal,
+  ): Promise<ResolvedCredential> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    const expiresAt = authorityCheckedAt + 15 * 60_000;
+    if (found?.state !== "ready" || found.type !== "static" || !isRepositoryTokenSource(found)) {
+      throw new ResourceStateConflictError("The repository token Source is unavailable.");
+    }
+    const resolved = await withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value)),
+    );
+    signal.throwIfAborted();
+    if (!isGitHubFineGrainedToken(resolved.credential) || expiresAt <= Date.now()) {
+      throw new ResourceStateConflictError("The repository token Source cannot be delivered.");
+    }
+    return { ...resolved, expiresAt: new Date(expiresAt).toISOString() };
   }
 
   async forceRefresh(
@@ -1336,7 +1439,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (found?.state !== "deleting") {
           throw new ResourceStateConflictError("The credential source is not retiring.");
         }
-        if (await credentialSources.findBlockingReference(ref.namespaceId, ref.id)) {
+        if (
+          (found.type === "static" &&
+            isRepositoryTokenSource(found) &&
+            (await credentialSources.findRepositoryTokenCopy(ref.namespaceId, ref.id, false))) ||
+          (await credentialSources.findBlockingReference(ref.namespaceId, ref.id))
+        ) {
           throw new ResourceStateConflictError("The credential source is still referenced.");
         }
         const stored = this.storageRef(ref);

@@ -118,10 +118,14 @@ export function bindGitHubApp(
 ) {
   const issuer = createGitHubAppSourceIssuer(options);
   controller.bindGitHubApp(owner, {
-    configured: config && {
-      registration: issuer.registration(config.registry),
-      resolveScope: (namespaceId, refs) => admitGitHubAppSourceScope(config, namespaceId, refs),
-    },
+    configured:
+      config?.registry.appId !== undefined
+        ? {
+            registration: issuer.registration(config.registry),
+            resolveScope: (namespaceId, refs) =>
+              admitGitHubAppSourceScope(config, namespaceId, refs),
+          }
+        : undefined,
     limits:
       owner instanceof OpenShellTokenServiceDriver
         ? { requiresSecretReveal: true, fixedTokenUrlLimit: 16 }
@@ -148,6 +152,10 @@ export async function installTokenServiceDriver(
   state: PlatformStateStore,
   options: {
     readonly role?: "api" | "worker";
+    readonly repositoryTokenConfirmed?: (
+      ref: import("@openclaw-enterprise/occ").RepositoryTokenCopyRef,
+      version: string,
+    ) => void;
     readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
     readonly logger?: OccLogger;
     readonly staticUpdateProbeTimeoutMs?: number;
@@ -521,6 +529,64 @@ export async function installTokenServiceDriver(
   if (pair?.kind === "openshell") {
     const { sandbox, proxy: delivery } = pair;
     const sandboxId = sandbox.id;
+    if (role === "worker") {
+      delivery.bindRepositoryTokenCopies({
+        canWrite: (ref) =>
+          state.read(({ credentialSources }) => credentialSources.repositoryTokenCopyCanWrite(ref)),
+        begin: (ref, version, signal) =>
+          state.transact(
+            async ({ credentialSources }) => {
+              const source = await credentialSources.lockCredentialSource(
+                ref.namespaceId,
+                ref.credentialSourceId,
+              );
+              if (
+                source?.type !== "static" ||
+                source.state !== "ready" ||
+                source.tokenServiceInstanceId !== instanceId
+              ) {
+                return false;
+              }
+              if (
+                (await owner.currentSourceVersion(
+                  {
+                    sourceRef: {
+                      kind: "credential_source",
+                      namespaceId: ref.namespaceId,
+                      id: ref.credentialSourceId,
+                    },
+                    tokenServiceInstanceId: instanceId,
+                  },
+                  signal,
+                  credentialSources,
+                )) !== version
+              ) {
+                return false;
+              }
+              signal.throwIfAborted();
+              return credentialSources.beginRepositoryTokenWrite(ref, version);
+            },
+            { readCommitted: true },
+          ),
+        settle: (ref, version, provider) =>
+          state.transact(({ credentialSources }) =>
+            credentialSources.settleRepositoryTokenWrite(ref, version, provider),
+          ),
+        confirm: async (ref, version) => {
+          const confirmed = await state.transact(({ credentialSources }) =>
+            credentialSources.confirmRepositoryTokenCopy(ref, version),
+          );
+          if (confirmed) {
+            options.repositoryTokenConfirmed?.(ref, version);
+          }
+        },
+        retire: async (ref) => {
+          await state.transact(({ credentialSources }) =>
+            credentialSources.retireRepositoryTokenCopy(ref),
+          );
+        },
+      });
+    }
     const { OpenShellCredentialDeliveryRefusedError } =
       await import("../drivers/credential-proxy/openshell/pushed-provider.ts");
     delivery.bindSourceVersionResolver((sourceRef, signal) =>

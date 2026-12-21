@@ -318,6 +318,7 @@ test("manual OAuth templates validate optional methods and narrow Plugin request
   const baseManual = {
     mode: "oauth" as const,
     oauthMetadata: {
+      grantType: "authorization_code" as const,
       setup: "manual" as const,
       issuer: "https://auth.example.org",
       authorizationUrl: "https://auth.example.org/authorize",

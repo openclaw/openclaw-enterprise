@@ -411,6 +411,12 @@ worker:
   maxAttempts: 5
   convergenceTimeoutMs: 900000
 
+# Automatically bind the standard tenant roles in Worker-managed namespaces.
+# Requires single-cluster Gateway routing and Kubernetes ValidatingAdmissionPolicy.
+# A cluster administrator verifies the guards and binds the reconciler ClusterRole.
+tenantRoleBindings:
+  enabled: false
+
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.
 preprovisionedNamespace: {}

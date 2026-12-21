@@ -105,7 +105,13 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     const caller = (await readWorkflow(workflow)).jobs[job]?.steps?.find(
       (item) => item.uses === "./.github/actions/run-ci-lane",
     );
-    const request = optionalField(caller?.with, "qa-request");
+    const input = optionalField(caller?.with, "qa-request");
+    const request =
+      workflow === "qa-matrix-full"
+        ? workflowCondition(input, {
+            needs: { preflight: { outputs: { qa_request: "full-integ" } } },
+          })
+        : input;
     assert.ok(typeof request === "string");
     const env = {
       GITHUB_JOB: job,
@@ -135,6 +141,28 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     { CI_SELECTED_LANE: "k3d-observability" },
     { CI_SELECTED_TEST_FILE: "tests/integration/observability-demo-chart.test.ts" },
   ]);
+  // Logging shares the full matrix but owns a separate focused job. Neither
+  // request may start the other job or take the End2End installation.
+  const dispatch = join(await fixture(t), "dispatch.json");
+  await writeFile(dispatch, JSON.stringify({ inputs: { lane: "logging-collector" } }));
+  await checkJob(
+    "qa-matrix-full",
+    "pr-safe-same-sha",
+    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: event },
+    [
+      { GITHUB_EVENT_PATH: dispatch },
+      {
+        CI_SELECTED_LANE: "skipper-prepared-git-installed",
+        GITHUB_JOB: "skipper-prepared-git-installed",
+      },
+    ],
+  );
+  await checkJob(
+    "qa-matrix-full",
+    "logging-collector",
+    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: dispatch },
+    [{ GITHUB_EVENT_PATH: event }, { CI_SELECTED_LANE: "postgres" }],
+  );
 
   // Both Codex cells cover this scenario. A sibling's position or runtime
   // cannot own the selected Compose cell's resources or results.

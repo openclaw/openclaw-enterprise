@@ -28,7 +28,7 @@
 
 1. Admission: `agentRuntime.id` `pi`, the `pi-acp` program, `pi@1.0.0`, refusal of
    embedded mode and Sandbox Drivers, direct static-key delivery, and migration
-   `0161_dedicated_pi_startup`.
+   `0163_dedicated_pi_startup`.
 2. Kubernetes Compute: the Dedicated Codex workload shape with the Pi program, the
    workspace node, retained `pi-sessions`, and the acpx gateway entry.
 3. Packaging: `deploy/runtime/pi-harness` and the Dockerfile stage.

@@ -65,6 +65,7 @@ import {
   brandContents,
   createShell,
   initials,
+  loadingPanel,
   NAMESPACE_ACCESS_REASON_ID,
   panel,
   sorted,
@@ -1257,7 +1258,9 @@ function showStillChecking(floatingIn: Element | null = null) {
     return () => {};
   }
   const note = element("p", {
-    className: floatingIn ? "checking-status checking-status--mounted" : "checking-status",
+    className: floatingIn
+      ? "checking-status checking-status--mounted progress-label"
+      : "checking-status progress-label",
     role: "status",
   });
   container.prepend(note);
@@ -1678,7 +1681,7 @@ function renderShell(
 
 function renderPendingNamespaceShell(feature: Page) {
   const shell = renderShell(feature, true);
-  panel(shell.view, "Loading…", "Checking Namespace access.");
+  loadingPanel(shell.view, "Checking Namespace access.");
   return shell;
 }
 
@@ -1995,6 +1998,7 @@ function showCheckingSession(checking = () => true) {
   // The shell's static status (index.html) paints before any script, so a slow link never
   // shows a blank page. Take it over in place: the status never blanks or moves (finding 1444).
   const status = shown ?? element("p", { className: "startup", role: "status" });
+  status.classList.add("progress-label");
   status.dataset.session = "";
   if (!shown) {
     app.replaceChildren(status);
@@ -2462,7 +2466,7 @@ async function loadPage({
       element(
         "section",
         { className: "state-panel" },
-        element("p", { role: "status" }, "Loading agent details…"),
+        element("p", { className: "progress-label", role: "status" }, "Loading agent details…"),
         button("Back to Agents", backToAgents),
       ),
     );
@@ -2493,9 +2497,8 @@ async function loadPage({
   const recheck = held && retained && reuseView && !changingAgentScope;
   const loadingDelay = startup ? startupStatusDelayMs : loadingDelayMs;
   const showReading = (view: HTMLElement, feature: Page) =>
-    panel(
+    loadingPanel(
       view,
-      "Loading…",
       current.agentId ? "Reading this Agent." : `Reading ${pages[feature].toLowerCase()}.`,
     );
   let loadingTimer =
@@ -2526,7 +2529,7 @@ async function loadPage({
                 showReading((shownStandIn ?? shell).view, privatePage);
               } else {
                 pendingNamespaceShell = shell;
-                panel(shell.view, "Loading…", "Checking Namespace access.");
+                loadingPanel(shell.view, "Checking Namespace access.");
               }
               return;
             }
@@ -3755,7 +3758,7 @@ async function loadPage({
     if (current.agentId && status === 404 && current.namespace === null) {
       // A typed or shared link has no Namespace, so the console read the Agent in
       // the default selection. Agent IDs are unique: look in the others.
-      panel(shell.view, "Loading…", "Looking for this Agent in your other Namespaces.");
+      loadingPanel(shell.view, "Looking for this Agent in your other Namespaces.");
       const located = await locateAgentNamespace(current.agentId, namespaceId);
       if (!lifetime.isCurrent(active)) {
         return;

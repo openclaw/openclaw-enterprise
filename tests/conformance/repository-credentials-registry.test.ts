@@ -10,6 +10,8 @@ import {
   isGitHubRepositoryWriteRequest,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
+  resolveSelectedRepositoryScope,
+  requireGitHubApp,
   validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import {
@@ -755,8 +757,7 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     tokenServiceInstanceId: "ts-instance",
     state: "ready" as const,
     scope: {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
+      ...requireGitHubApp(registry),
       repositories: [{ repositoryId: "34567", repository: "example/writable" }],
       permissions,
     },
@@ -1019,5 +1020,60 @@ test("GitHub write subtree builder and recogniser round trip", () => {
       requestPolicy: { type: "http", method: "PUT", path: "/repos/acme/app/pulls/**" },
     }),
     false,
+  );
+});
+
+test("a configured repository token pins one Git-only Source across the selected repositories", () => {
+  const source = "cs_00000000-0000-4000-8000-000000000001";
+  const otherSource = "cs_00000000-0000-4000-8000-000000000002";
+  const policy = {
+    namespaceId: "namespace-a",
+    profiles: ["github-repository"],
+    nativeGit: "v1",
+    permissions: { metadata: "read", contents: "write" },
+    credentialSource: source,
+  };
+  const input = {
+    version: 1,
+    backendId: "github-primary",
+    providerInstanceId: "github-com-primary",
+    maximumDurationSeconds: 900,
+    repositories: [
+      { repositoryRef: "one", repositoryId: "1", repository: "example/one", namespaces: [policy] },
+      { repositoryRef: "two", repositoryId: "2", repository: "example/two", namespaces: [policy] },
+    ],
+  };
+  const select = (registry: ReturnType<typeof validateGitHubRepositoryRegistry>) =>
+    ["one", "two"].map((repositoryRef) =>
+      resolveGitHubRepositoryBinding(registry, { namespaceId: "namespace-a", repositoryRef }),
+    );
+  const registry = validateGitHubRepositoryRegistry(input);
+  const bindings = select(registry);
+  const resolved = resolveSelectedRepositoryScope(registry, "namespace-a", bindings);
+  assert.equal(resolved.credentialSource, source);
+  assert.deepEqual(resolved.scopedRest, []);
+  assert.throws(() => requireGitHubApp(registry), /github-app-registry-required/);
+
+  const mixed = validateGitHubRepositoryRegistry({
+    ...input,
+    repositories: [
+      input.repositories[0],
+      { ...input.repositories[1], namespaces: [{ ...policy, credentialSource: otherSource }] },
+    ],
+  });
+  assert.notDeepEqual(select(mixed)[1]?.grant, bindings[1]?.grant);
+  assert.throws(
+    () => resolveSelectedRepositoryScope(mixed, "namespace-a", select(mixed)),
+    /selected-repository-credentials-differ/,
+  );
+  assert.throws(
+    () =>
+      validateGitHubRepositoryRegistry({
+        ...input,
+        repositories: [
+          { ...input.repositories[0], namespaces: [{ ...policy, apiLimits: { default: "none" } }] },
+        ],
+      }),
+    /invalid-repository-registry/,
   );
 });

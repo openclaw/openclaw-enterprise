@@ -200,8 +200,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
   );
   const configuration = createOpenShellTokenServiceInstallationConfiguration({
-    mode: "oauth",
-    oauthMetadata: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
+    authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
     excludedCidrs,
     platformNamespace,
     gatewayImage,
@@ -437,6 +436,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     displayName: "Graph account",
     mode: "oauth",
     oauthMetadata: {
+      grantType: "authorization_code",
       setup: "manual",
       issuer: "https://login.microsoftonline.com/consumers/v2.0",
       authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",

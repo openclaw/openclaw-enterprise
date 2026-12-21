@@ -229,7 +229,7 @@ const templateRow = {
     templateId,
     version: 1,
     mode: "oauth",
-    oauthMetadata: { setup: "manual" },
+    oauthMetadata: { setup: "manual", grantType: "authorization_code" },
     destinations: [templateDestination],
   },
 };
@@ -242,6 +242,13 @@ test("in-place template probe uses the candidate manual POST and verifies both r
       if (method === "POST") {
         assert.ok(body && "destinations" in body && "namespaceId" in body);
         assert.equal(body.namespaceId, templateNamespace);
+        assert.ok("oauthMetadata" in body);
+        assert.ok(
+          body.oauthMetadata &&
+            typeof body.oauthMetadata === "object" &&
+            "grantType" in body.oauthMetadata &&
+            body.oauthMetadata.grantType === "authorization_code",
+        );
         assert.deepEqual(body.destinations, [templateDestination]);
       }
       return method === "GET" && path === "/connection-templates" ? [templateRow] : templateRow;
@@ -263,7 +270,9 @@ test("only the older closed manual destination contract permits omitting the tem
     contract.paths["/connection-templates"].post.requestBody.content["application/json"].schema
       .anyOf;
   const manual = branches.find(
-    (branch) => branch.properties.oauthMetadata?.properties.setup.const === "manual",
+    (branch) =>
+      branch.properties.oauthMetadata?.properties.grantType.const === "authorization_code" &&
+      branch.properties.destinations,
   );
   assert.ok(manual?.properties.destinations);
   const item = manual.properties.destinations.items;

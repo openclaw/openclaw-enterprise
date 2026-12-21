@@ -113,7 +113,7 @@ jobs:
       contents: read
       actions: read
       deployments: read
-    uses: ./.github/workflows/full-integration-execution.yml
+    uses: ./.github/workflows/qa-matrix-full.yml
     with:
       lane: all
       source_sha: ${{ inputs.source_sha }}

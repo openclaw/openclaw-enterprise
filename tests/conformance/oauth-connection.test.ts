@@ -410,6 +410,7 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
         version: 1,
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "manual",
           issuer: issuer.issuer,
           authorizationUrl: `${issuer.issuer}/authorize`,
@@ -573,6 +574,7 @@ test("RenewableAccessTokens bounds non-cooperative Box renewalAuthorizer, fences
         version: 1,
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "manual",
           issuer: issuer.issuer,
           authorizationUrl: `${issuer.issuer}/authorize`,

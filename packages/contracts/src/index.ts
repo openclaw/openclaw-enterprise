@@ -154,6 +154,7 @@ export {
 export { maxGitHubPolicyRepositories } from "./credential-clients.ts";
 export type {
   OAuthClient,
+  JwtBearerClient,
   GitHubAppClient,
   GitHubAppRegistration,
   GitHubAppInstallation,
@@ -177,6 +178,9 @@ export type {
   HttpRequestDestination,
   ConnectionTemplate,
   OAuthTemplateSettings,
+  JwtBearerTemplateSettings,
+  JwtBearerTemplateMetadata,
+  JwtBearerConnectionTemplateVersion,
   OAuthTemplateMetadata,
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
@@ -189,6 +193,8 @@ export {
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
   isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
@@ -479,6 +485,16 @@ export {
   normalizeInferenceBaseUrl,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "./model-providers.ts";
+
+export {
+  canonicalSourceRepositoryCeiling,
+  GITHUB_SOURCE_PRESET_ID,
+  isGitHubFineGrainedToken,
+  isRepositoryTokenSource,
+  readSourceRepositoryCeiling,
+  SOURCE_REPOSITORIES_CONFIG_KEY,
+  SourceRepositoryCeilingError,
+} from "./repository-token-source.ts";
 
 // The Console serves this browser-safe dependency graph after erasing TypeScript.
 // Both the workspace and the published package include these sources.
@@ -1899,6 +1915,7 @@ export {
   type CreateConnectionTemplateInput,
   type UpdateConnectionTemplateInput,
   OAuthConnectionTemplateVersionSchema,
+  JwtBearerConnectionTemplateVersionSchema,
   ExplicitMethodsConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
@@ -2009,6 +2026,7 @@ export type {
   CredentialClientScope,
   TokenServiceClientScopes,
   OAuthClientSecretInstance,
+  JwtBearerClientSecretInstance,
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,

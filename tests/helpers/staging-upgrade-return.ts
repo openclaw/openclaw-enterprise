@@ -561,7 +561,9 @@ function candidateTemplateBody(contract: unknown, namespaceId: string) {
   // The candidate and rollback controller can be different releases.
   const manual = branches.filter(
     (branch) =>
-      field(branch, "properties", "oauthMetadata", "properties", "setup", "const") === "manual" ||
+      (field(branch, "properties", "mode", "const") === "oauth" &&
+        field(branch, "properties", "oauthMetadata", "properties", "authorizationUrl") !==
+          undefined) ||
       field(branch, "properties", "mode", "const") === "manual",
   );
   assert.ok(manual.length === 1, invalid);
@@ -572,11 +574,21 @@ function candidateTemplateBody(contract: unknown, namespaceId: string) {
     tokenUrl: issuer + "/token",
     scopes: [],
   };
+  const metadata = field(manual[0], "properties", "oauthMetadata");
   const body = {
     namespaceId,
     displayName: "Controller return rehearsal",
-    ...(field(manual[0], "properties", "oauthMetadata")
-      ? { mode: "oauth", oauthMetadata: { setup: "manual", ...oauthFields } }
+    ...(metadata
+      ? {
+          mode: "oauth",
+          oauthMetadata: {
+            setup: "manual",
+            ...oauthFields,
+            ...(field(metadata, "properties", "grantType") !== undefined && {
+              grantType: "authorization_code",
+            }),
+          },
+        }
       : { mode: "manual", ...oauthFields }),
     destinations: [getOnlyDestination],
   };

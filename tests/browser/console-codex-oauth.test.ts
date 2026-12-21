@@ -674,6 +674,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
       displayName: "External account",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer: externalIssuer,
         authorizationUrl: `${externalIssuer}/authorize`,

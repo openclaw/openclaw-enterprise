@@ -374,7 +374,11 @@ export function renderAgentList(context: AgentListContext) {
         summary = "Create Agents after setup finishes.";
       }
       namespaceNote.replaceChildren(
-        element("span", { className: "agent-namespace-icon", "aria-hidden": "true" }),
+        element(
+          "span",
+          { className: "agent-namespace-icon", "aria-hidden": "true" },
+          provisioning ? element("span", { className: "progress-spinner" }) : null,
+        ),
         element(
           "span",
           {},
@@ -921,7 +925,7 @@ export function renderAgentList(context: AgentListContext) {
         pending = false;
         dialog.close();
       },
-      { className: "danger" },
+      { className: "danger progress-label" },
     );
     // A refusal that arrives while the dialog is open disables confirmation, as on Agent
     // detail. A late answer cannot recall a request already sent.
@@ -1218,7 +1222,11 @@ export function renderAgentList(context: AgentListContext) {
           item.status === "deleting"
             ? element(
                 "span",
-                { className: "badge", "data-tone": "warning", id: `agent-row-badge-${item.id}` },
+                {
+                  className: "badge progress-label",
+                  "data-tone": "warning",
+                  id: `agent-row-badge-${item.id}`,
+                },
                 "Deleting",
               )
             : null,

@@ -33,6 +33,11 @@ import {
   runtime,
 } from "../helpers/production-upgrade-recovery-tools.ts";
 import { dumpYaml, loadYaml } from "../helpers/kubernetes-yaml.ts";
+import {
+  clusterExclusions,
+  exclusionCandidateCases,
+  type ExclusionCandidateCase,
+} from "../helpers/production-upgrade-exclusion-candidates.ts";
 
 type PluginRegistration = {
   id: string;
@@ -134,6 +139,46 @@ async function immutableInstallationSwitch(
 }
 
 type ImmutableInstallationSwitch = Awaited<ReturnType<typeof immutableInstallationSwitch>>;
+
+// Give the installed Secret and both local files the Compute settings of one case.
+async function exclusionCandidate(
+  fixture: RecoveryFixtureFactory,
+  t: TestContext,
+  selected: ExclusionCandidateCase,
+) {
+  const registered = [{ id: "occ-plugin", configuration: {} }];
+  const f = await fixture(t, {
+    candidates: true,
+    controllerOnly: true,
+    pluginDrivers: selected.plugin?.baseline ?? registered,
+    candidatePluginDrivers: selected.plugin?.candidate ?? registered,
+  });
+  const state = await f.state();
+  const data = mappingAt(state.secret, "data");
+  const installation = mapping(JSON.parse(decodedInstallation(data["installation.yaml"])));
+  const candidatePath = join(f.directory, "candidate-installation.json");
+  const candidate = mapping(JSON.parse(await readFile(candidatePath, "utf8")));
+  const compute = mappingAt(installation, "drivers", "compute");
+  const configuration = mapping(compute.configuration);
+  mappingAt(candidate, "drivers", "compute").configuration = {
+    ...configuration,
+    ...selected.candidate,
+  };
+  compute.configuration = { ...configuration, ...selected.baseline };
+  const baseline = JSON.stringify(installation);
+  data["installation.yaml"] = Buffer.from(baseline).toString("base64");
+  await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+  await writeFile(join(f.directory, "installation.json"), baseline);
+  await writeFile(candidatePath, JSON.stringify(candidate));
+  return f;
+}
+
+function installedExclusions(state: RecoveryState): unknown {
+  const installed: unknown = loadYaml(
+    decodedInstallation(mappingAt(state.secret, "data")["installation.yaml"]),
+  );
+  return mappingAt(installed, "drivers", "compute", "configuration", "network").excludedCidrs;
+}
 
 async function assertImmutableInstallationRetained(f: ImmutableInstallationSwitch) {
   const state = await f.state();
@@ -939,6 +984,53 @@ export function registerInstallationRecoveryCases({
         assert.deepEqual(await f.events(), []);
       });
     }
+  });
+
+  // A release that requires network.excludedCidrs follows one that refuses the key, so
+  // only the upgrade can add it. Existing exclusions stay protected: Compute saves
+  // their digest when it admits a deployment.
+  test("an image upgrade carries only newly added cluster exclusions", async (t) => {
+    for (const selected of exclusionCandidateCases) {
+      await t.test(selected.name, async (subtest) => {
+        const f = await exclusionCandidate(fixture, subtest, selected);
+        if (!selected.allowed) {
+          await assert.rejects(f.run(), /candidate Installation changes a protected setting/);
+          assert.deepEqual(await f.events(), []);
+          return;
+        }
+        await f.run();
+        const state = await f.state();
+        assert.deepEqual(installedExclusions(state), clusterExclusions);
+        assert.equal(state.version, 2);
+      });
+    }
+  });
+
+  // Resume has no baseline without the key: the local file and the Secret already
+  // hold the candidate. It must continue from the recorded candidate alone.
+  test("resume finishes an upgrade interrupted after the cluster exclusions reached the Secret", async (t) => {
+    const [added] = exclusionCandidateCases;
+    assert.ok(added?.allowed);
+    const f = await exclusionCandidate(fixture, t, added);
+    await runWithInjectedFault(f, "lost-secret-response");
+    const interrupted = await f.state();
+    assert.deepEqual(installedExclusions(interrupted), clusterExclusions);
+    assert.equal(
+      await readFile(join(f.directory, "installation.json"), "utf8"),
+      await readFile(join(f.directory, "candidate-installation.json"), "utf8"),
+    );
+    assert.equal(interrupted.helmSubmissions ?? 0, 0);
+    await f.run("--resume");
+    assert.deepEqual(await f.events(), [
+      "scale-api",
+      "scale-worker",
+      "secret-replaced",
+      "migration",
+    ]);
+    const state = await f.state();
+    assert.deepEqual(installedExclusions(state), clusterExclusions);
+    assert.equal(state.version, 2);
+    assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
   registerDispatchRestoreTests(fixture, injectedFault);

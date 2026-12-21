@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-11-30"
-last_updated_session: authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58
+updated: "2026-12-17 12:15"
+last_updated_session: "authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3"
 ---
 
 # OpenClaw Enterprise release flow
@@ -26,8 +26,9 @@ Image-only publication runs the native image checks and skips Full Integration.
 graph TD
   Gate["Verify dispatch and source ancestry"] --> Approval["Approve release run"]
   Approval -->|new release| Tests["Full Integration, lane all"]
+  Tests --> Suites["QA Matrix and End2End"]
   Approval -->|new release| Build["Native images, chart and CLI"]
-  Tests --> Check["Verify qualification and prepared bytes"]
+  Suites --> Check["Verify qualification and prepared bytes"]
   Build --> Check
   Approval -->|full release recovery| Lock
   Check -->|rehearsal| End["Check destinations and report artifacts"]
@@ -57,8 +58,11 @@ checks the dispatcher against the approval history of the release run.
 
 ### 2. Qualify one set of artifacts
 
-`.github/workflows/full-integration-execution.yml:jobs.full-aggregate` checks
-the results for `lane=all` at the selected source SHA.
+The trusted workflow reads the [Full Integration selection](../testing/ci/full-integration.md#scenarios)
+at the approved source SHA. Each test job uses that source's helpers.
+`.github/workflows/qa-matrix-full.yml:jobs.full-aggregate` checks the
+QA Matrix and End2End results for `lane=all` in this attempt.
+A coverage marker alone cannot qualify a release.
 `scripts/ci/release-oce.ts:validateQualification` requires evidence that the
 full aggregate passed for that source in this release run and attempt. The
 qualification record identifies the protected workflow commit separately
@@ -140,6 +144,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-17 12:15: Trace the release aggregate across QA Matrix and End2End. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 
 - 2026-11-30 11:25: Trace the shared image publisher through immutable tags and final aliases. (authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58 - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 

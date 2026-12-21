@@ -417,6 +417,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGcpWorkloadIdentity";
   }
   if (count === 158 && completedCount > 158) {
+    return "preJwtBearerTemplates";
+  }
+  if (count === 159 && completedCount > 159) {
+    return "preRepositoryTokenSources";
+  }
+  if (count === 160 && completedCount > 160) {
     return "preDedicatedPiStartup";
   }
   if (count === completedCount) {

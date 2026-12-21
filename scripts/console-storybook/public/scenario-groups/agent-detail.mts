@@ -2794,7 +2794,7 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         description:
-          "A worker holds the v7 deployment claim while v6 remains selected. The API does not expose finer runtime stages.",
+          "The In progress badge for v7 shows a spinner while v6 remains selected. A worker holds the v7 deployment claim.",
         steps: [
           'Selected for service reads v6. v7\'s Configuration tab notice reads "Deploying version · read-only admitted snapshot."',
           "Open draft and select the text “v7 was in progress at the last check.” beside the enabled Deploy new version button. Leave it selected through a status poll (about 5 s) and check that the selection stays. Repeat at desktop and phone widths.",
@@ -4768,7 +4768,7 @@ export function createAgentDetailScenarios({
         ],
         actions: [click("Deploy new version")],
         description:
-          "One “Deploying…” status covers the whole request and appears only if it outlasts 250 ms. It holds keyboard focus while the request runs.",
+          "One “Deploying…” status with a spinner covers the request and appears after 250 ms. Focus stays on the status while the request runs.",
       },
       deployHoldsNavigation: {
         group: "Pages/Agent detail",

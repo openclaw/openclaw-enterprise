@@ -3315,15 +3315,22 @@ export const oauthConnectionTemplateVersions = occSchema.table(
       .notNull()
       .references(() => connectionTemplates.id, { onDelete: "cascade", onUpdate: "restrict" }),
     version: integer("version").notNull(),
-    issuer: collatedText("issuer").notNull(),
+    issuer: collatedText("issuer"),
     mode: text("mode").$type<"manual" | "mcp_discovery">().notNull(),
+    grantType: text("grant_type")
+      .$type<"authorization_code" | "jwt_bearer">()
+      .notNull()
+      .default("authorization_code"),
+    audience: text("audience"),
+    subjectMode: text("subject_mode").$type<"client" | "omit">(),
+    scopePlacement: text("scope_placement").$type<"form" | "jwt">(),
     revocationUrl: text("revocation_url"),
     observedMetadata:
       jsonb("observed_metadata").$type<
         import("@openclaw-enterprise/contracts").McpAuthorizationMetadata
       >(),
     callbackPath: collatedText("callback_path"),
-    authorizationUrl: collatedText("authorization_url").notNull(),
+    authorizationUrl: collatedText("authorization_url"),
     tokenUrl: collatedText("token_url").notNull(),
     scopes: text("scopes").array().notNull(),
     authorizationParameters: jsonb("authorization_parameters")
@@ -3339,6 +3346,19 @@ export const oauthConnectionTemplateVersions = occSchema.table(
     check(
       "oauth_connection_template_versions_mode_check",
       sql`${table.mode} IN ('manual','mcp_discovery')`,
+    ),
+    check(
+      "oauth_template_grant_settings",
+      sql`((
+      (${table.grantType} = 'authorization_code' AND ${table.issuer} IS NOT NULL AND ${table.authorizationUrl} IS NOT NULL
+        AND ${table.audience} IS NULL AND ${table.subjectMode} IS NULL AND ${table.scopePlacement} IS NULL)
+      OR
+      (${table.grantType} = 'jwt_bearer' AND ${table.mode} = 'manual'
+        AND ${table.issuer} IS NULL AND ${table.authorizationUrl} IS NULL AND ${table.callbackPath} IS NULL
+        AND ${table.revocationUrl} IS NULL AND ${table.authorizationParameters} = '{}'::jsonb
+        AND ${table.audience} ~ '[^[:space:]]' AND ${table.subjectMode} IN ('client','omit')
+        AND ${table.scopePlacement} IN ('form','jwt'))
+    ) IS TRUE)`,
     ),
     check("oauth_connection_template_versions_version_positive", sql`${table.version} >= 1`),
     check(
@@ -3626,5 +3646,72 @@ export const installationNetworkPolicyCeiling = occSchema.table(
   (table) => [
     check("installation_ceiling_version", sql`${table.version} > 0`),
     check("installation_ceiling_rules", sql`occ.sandbox_network_grants_are_valid(${table.rules})`),
+  ],
+);
+
+/** One native Git Provider copy of a repository token Source per Agent revision (0160). */
+export const repositorySourceCopies = occSchema.table(
+  "repository_source_copies",
+  {
+    revisionId: text("revision_id").primaryKey(),
+    namespaceId: text("namespace_id").notNull(),
+    credentialSourceId: text("credential_source_id").notNull(),
+    tokenServiceInstanceId: text("token_service_instance_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    recordedAt: timestamp("recorded_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    providerName: text("provider_name"),
+    sourceVersion: text("source_version"),
+    installedAt: timestamp("installed_at", { withTimezone: true }),
+    confirmedSourceVersion: text("confirmed_source_version"),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    unknownWriteVersion: text("unknown_write_version"),
+    unknownWriteAt: timestamp("unknown_write_at", { withTimezone: true }),
+    retirementBlocked: text("retirement_blocked"),
+    retirementAttemptedAt: timestamp("retirement_attempted_at", { withTimezone: true }),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.namespaceId, t.credentialSourceId],
+      foreignColumns: [credentialSources.namespaceId, credentialSources.id],
+    }).onDelete("cascade"),
+    index("repository_source_copies_unretired")
+      .on(t.namespaceId, t.credentialSourceId)
+      .where(sql`${t.retiredAt} IS NULL`),
+    check("repository_source_copies_revision_id_check", sql`${t.revisionId} <> ''`),
+    check(
+      "repository_source_copies_token_service_instance_id_check",
+      sql`${t.tokenServiceInstanceId} <> ''`,
+    ),
+    check("repository_source_copies_agent_id_check", sql`${t.agentId} <> ''`),
+    check("repository_source_copies_provider_name_check", sql`${t.providerName} <> ''`),
+    check("repository_source_copies_source_version_check", sql`${t.sourceVersion} <> ''`),
+    check(
+      "repository_source_copies_confirmed_source_version_check",
+      sql`${t.confirmedSourceVersion} <> ''`,
+    ),
+    check(
+      "repository_source_copies_unknown_write_version_check",
+      sql`${t.unknownWriteVersion} <> ''`,
+    ),
+    check("repository_source_copies_retirement_blocked_check", sql`${t.retirementBlocked} <> ''`),
+    check(
+      "repository_source_copies_installed_check",
+      sql`(${t.providerName} IS NULL) = (${t.installedAt} IS NULL) AND (${t.sourceVersion} IS NULL) = (${t.installedAt} IS NULL)`,
+    ),
+    check(
+      "repository_source_copies_confirmed_check",
+      sql`(${t.confirmedSourceVersion} IS NULL) = (${t.confirmedAt} IS NULL)`,
+    ),
+    check(
+      "repository_source_copies_unknown_write_check",
+      sql`(${t.unknownWriteVersion} IS NULL) = (${t.unknownWriteAt} IS NULL)`,
+    ),
+    check(
+      "repository_source_copies_retirement_check",
+      sql`(${t.retirementBlocked} IS NULL OR ${t.retirementAttemptedAt} IS NOT NULL) AND (${t.retiredAt} IS NULL OR ${t.retirementBlocked} IS NULL)`,
+    ),
   ],
 );

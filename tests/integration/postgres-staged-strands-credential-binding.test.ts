@@ -1936,6 +1936,7 @@ test(
               version: 1,
               mode: "oauth",
               oauthMetadata: {
+                grantType: "authorization_code",
                 setup: "manual",
                 issuer: linearIssuer,
                 authorizationUrl: `${linearIssuer}/authorize`,

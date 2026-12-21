@@ -35,6 +35,34 @@ settings change and can complete these checks.
 4. Verify the setting and a successful receipt on every serving API replica
    before reopening reads. A rendered chart alone cannot establish enforcement.
 
+## OpenShell cluster exclusions
+
+The first controller that accepts
+[`network.excludedCidrs`](../../reference/drivers/kubernetes-compute/configuration.md#network)
+also requires it for the bundled OpenShell Sandbox. The installed controller
+refuses the key, so a [separate Installation change](production-installation-changes.md)
+cannot add it first. Without the key, preflight stops with `REQUIRED` on
+`/drivers/compute/configuration/network/excludedCidrs` while both writers serve.
+
+1. Copy the Installation as in [Include reviewed settings](production-upgrade.md#include-reviewed-settings).
+2. In the copy, set `drivers.compute.configuration.network.excludedCidrs` to
+   the Pod, Service and node ranges of the cluster.
+3. Pass the copy with `--candidate-installation` to plan, preflight and apply.
+
+The upgrade accepts the new key together with the other supported candidate
+changes. It refuses the candidate when the baseline has `network.excludedCidrs`
+or `runtime.channelEgress.excludedCidrs`. OpenShell uses the channel list, so
+that upgrade needs no candidate. To change existing exclusions, follow the
+[reference](../../reference/drivers/kubernetes-compute/configuration.md#network).
+
+After apply replaces the Installation Secret data, the installed controller
+cannot start with it. Before an [image-only return](production-upgrade-recovery.md#reconcile-helm-and-migration)
+to that controller, restore the Secret key from `before-live-installation.yaml`
+in the evidence directory and the `--installation` file from `before-installation.yaml`.
+
+This candidate does not carry a Strands Box Installation, which must also
+replace `policy.network` with reviewed `policy.networkPolicies`.
+
 ## Envoy channel egress
 
 Use `scripts/upgrade-channel-egress` to replace the chart-managed Slack proxy

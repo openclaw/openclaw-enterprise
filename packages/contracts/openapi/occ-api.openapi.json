@@ -359,7 +359,7 @@
         "properties": {
           "config": {
             "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
-            "description": "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+            "description": "Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries.",
             "maxProperties": 32,
             "type": "object"
           },
@@ -553,7 +553,7 @@
         "properties": {
           "config": {
             "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
-            "description": "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+            "description": "Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries.",
             "maxProperties": 32,
             "type": "object"
           },
@@ -1771,6 +1771,7 @@
                 "readOnly": true,
                 "type": "boolean"
               },
+              "grantType": { "const": "authorization_code", "type": "string" },
               "issuer": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
               "mcp": {
                 "additionalProperties": false,
@@ -1931,6 +1932,7 @@
               }
             },
             "required": [
+              "grantType",
               "setup",
               "issuer",
               "authorizationUrl",
@@ -1956,10 +1958,90 @@
         "additionalProperties": false,
         "properties": {
           "createdAt": { "type": "string" },
+          "destinations": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "host": { "type": "string" },
+                "methods": {
+                  "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                  "items": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "path": { "type": "string" },
+                "port": { "type": "integer" }
+              },
+              "required": ["host", "port", "path"],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "mode": { "const": "oauth", "type": "string" },
+          "oauthMetadata": {
+            "additionalProperties": false,
+            "properties": {
+              "audience": { "minLength": 1, "pattern": "\\S", "type": "string" },
+              "grantType": { "const": "jwt_bearer", "type": "string" },
+              "scopePlacement": {
+                "anyOf": [
+                  { "const": "form", "type": "string" },
+                  { "const": "jwt", "type": "string" }
+                ]
+              },
+              "scopes": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "setup": { "const": "manual", "type": "string" },
+              "subjectMode": {
+                "anyOf": [
+                  { "const": "client", "type": "string" },
+                  { "const": "omit", "type": "string" }
+                ]
+              },
+              "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" }
+            },
+            "required": [
+              "grantType",
+              "setup",
+              "tokenUrl",
+              "audience",
+              "subjectMode",
+              "scopePlacement",
+              "scopes"
+            ],
+            "title": "JWT Bearer",
+            "type": "object"
+          },
+          "templateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "version": { "minimum": 1, "type": "integer" }
+        },
+        "required": ["templateId", "version", "createdAt", "mode", "oauthMetadata", "destinations"],
+        "title": "JWT Bearer template version",
+        "type": "object"
+      },
+      "def-15": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": { "type": "string" },
           "current": {
             "anyOf": [
               { "$ref": "#/components/schemas/def-13" },
-              { "$ref": "#/components/schemas/def-15" }
+              { "$ref": "#/components/schemas/def-14" },
+              { "$ref": "#/components/schemas/def-16" }
             ]
           },
           "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -1976,7 +2058,7 @@
         "title": "Connection template",
         "type": "object"
       },
-      "def-15": {
+      "def-16": {
         "additionalProperties": false,
         "properties": {
           "createdAt": { "type": "string" },
@@ -2019,7 +2101,7 @@
         "title": "Template version (static key or Google workload identity)",
         "type": "object"
       },
-      "def-16": {
+      "def-17": {
         "additionalProperties": false,
         "properties": {
           "contextWindow": { "minimum": 1, "type": "integer" },
@@ -2048,7 +2130,7 @@
         "title": "Model offered by this provider",
         "type": "object"
       },
-      "def-17": {
+      "def-18": {
         "additionalProperties": false,
         "properties": {
           "baseUrl": {
@@ -2088,7 +2170,7 @@
           },
           "models": {
             "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
-            "items": { "$ref": "#/components/schemas/def-16" },
+            "items": { "$ref": "#/components/schemas/def-17" },
             "maxItems": 256,
             "type": "array"
           },
@@ -2141,7 +2223,7 @@
         "type": "array",
         "uniqueItems": true
       },
-      "def-26": {
+      "def-27": {
         "additionalProperties": false,
         "properties": {
           "consecutiveFailures": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
@@ -2183,7 +2265,7 @@
         "title": "AuditCleanupBatchHealth",
         "type": "object"
       },
-      "def-27": {
+      "def-28": {
         "additionalProperties": false,
         "properties": {
           "remainingBytes": {
@@ -15971,6 +16053,7 @@
                               "authorizationParameters": {},
                               "authorizationUrl": "https://accounts.example.com/authorize",
                               "configured": true,
+                              "grantType": "authorization_code",
                               "issuer": "https://accounts.example.com",
                               "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                               "scopes": ["profile.read"],
@@ -15993,7 +16076,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-14" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-15" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -16094,6 +16177,7 @@
                     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
                     "oauthMetadata": {
                       "authorizationUrl": "https://accounts.example.com/authorize",
+                      "grantType": "authorization_code",
                       "issuer": "https://accounts.example.com",
                       "scopes": ["profile.read"],
                       "setup": "manual",
@@ -16205,6 +16289,7 @@
                             "pattern": "^https://[^\\s/]",
                             "type": "string"
                           },
+                          "grantType": { "const": "authorization_code", "type": "string" },
                           "issuer": {
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s/]",
@@ -16238,12 +16323,108 @@
                             "type": "boolean"
                           }
                         },
-                        "required": ["scopes", "setup", "issuer", "authorizationUrl", "tokenUrl"],
+                        "required": [
+                          "grantType",
+                          "scopes",
+                          "setup",
+                          "issuer",
+                          "authorizationUrl",
+                          "tokenUrl"
+                        ],
                         "type": "object"
                       }
                     },
                     "required": ["displayName", "mode", "oauthMetadata", "destinations"],
                     "title": "Manual OAuth",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destinations": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "path": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^/",
+                              "type": "string"
+                            },
+                            "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
+                          },
+                          "required": ["host"],
+                          "type": "object"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "mode": { "const": "oauth", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "audience": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                          "grantType": { "const": "jwt_bearer", "type": "string" },
+                          "scopePlacement": {
+                            "anyOf": [
+                              { "const": "form", "type": "string" },
+                              { "const": "jwt", "type": "string" }
+                            ]
+                          },
+                          "scopes": {
+                            "items": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "uniqueItems": true
+                          },
+                          "setup": { "const": "manual", "type": "string" },
+                          "subjectMode": {
+                            "anyOf": [
+                              { "const": "client", "type": "string" },
+                              { "const": "omit", "type": "string" }
+                            ]
+                          },
+                          "tokenUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "grantType",
+                          "setup",
+                          "tokenUrl",
+                          "audience",
+                          "subjectMode",
+                          "scopePlacement",
+                          "scopes"
+                        ],
+                        "title": "JWT Bearer",
+                        "type": "object"
+                      }
+                    },
+                    "required": ["displayName", "mode", "oauthMetadata", "destinations"],
+                    "title": "JWT Bearer",
                     "type": "object"
                   },
                   {
@@ -16263,6 +16444,7 @@
                             "maxProperties": 32,
                             "type": "object"
                           },
+                          "grantType": { "const": "authorization_code", "type": "string" },
                           "issuer": {
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s/]",
@@ -16286,7 +16468,7 @@
                           },
                           "setup": { "const": "mcp_discovery", "type": "string" }
                         },
-                        "required": ["scopes", "setup", "serverUrl", "issuer"],
+                        "required": ["grantType", "scopes", "setup", "serverUrl", "issuer"],
                         "type": "object"
                       }
                     },
@@ -16311,6 +16493,7 @@
                             "maxProperties": 32,
                             "type": "object"
                           },
+                          "grantType": { "const": "authorization_code", "type": "string" },
                           "issuer": {
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s/]",
@@ -16347,7 +16530,7 @@
                           },
                           "setup": { "const": "mcp_discovery", "type": "string" }
                         },
-                        "required": ["setup", "issuer", "mcpServers"],
+                        "required": ["grantType", "setup", "issuer", "mcpServers"],
                         "type": "object"
                       }
                     },
@@ -16381,6 +16564,7 @@
                             "authorizationParameters": {},
                             "authorizationUrl": "https://accounts.example.com/authorize",
                             "configured": true,
+                            "grantType": "authorization_code",
                             "issuer": "https://accounts.example.com",
                             "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                             "scopes": ["profile.read"],
@@ -16402,7 +16586,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-15" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -16900,6 +17084,7 @@
                             "authorizationParameters": {},
                             "authorizationUrl": "https://accounts.example.com/authorize",
                             "configured": true,
+                            "grantType": "authorization_code",
                             "issuer": "https://accounts.example.com",
                             "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                             "scopes": ["profile.read"],
@@ -16921,7 +17106,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-15" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -17138,6 +17323,7 @@
                             "pattern": "^https://[^\\s/]",
                             "type": "string"
                           },
+                          "grantType": { "const": "authorization_code", "type": "string" },
                           "issuer": {
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s/]",
@@ -17171,12 +17357,105 @@
                             "type": "boolean"
                           }
                         },
-                        "required": ["scopes", "setup", "issuer", "authorizationUrl", "tokenUrl"],
+                        "required": [
+                          "grantType",
+                          "scopes",
+                          "setup",
+                          "issuer",
+                          "authorizationUrl",
+                          "tokenUrl"
+                        ],
                         "type": "object"
                       }
                     },
                     "required": ["mode", "oauthMetadata", "destinations"],
                     "title": "Manual OAuth",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "destinations": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "path": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^/",
+                              "type": "string"
+                            },
+                            "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
+                          },
+                          "required": ["host"],
+                          "type": "object"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "mode": { "const": "oauth", "type": "string" },
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "audience": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                          "grantType": { "const": "jwt_bearer", "type": "string" },
+                          "scopePlacement": {
+                            "anyOf": [
+                              { "const": "form", "type": "string" },
+                              { "const": "jwt", "type": "string" }
+                            ]
+                          },
+                          "scopes": {
+                            "items": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "uniqueItems": true
+                          },
+                          "setup": { "const": "manual", "type": "string" },
+                          "subjectMode": {
+                            "anyOf": [
+                              { "const": "client", "type": "string" },
+                              { "const": "omit", "type": "string" }
+                            ]
+                          },
+                          "tokenUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "grantType",
+                          "setup",
+                          "tokenUrl",
+                          "audience",
+                          "subjectMode",
+                          "scopePlacement",
+                          "scopes"
+                        ],
+                        "title": "JWT Bearer",
+                        "type": "object"
+                      }
+                    },
+                    "required": ["mode", "oauthMetadata", "destinations"],
+                    "title": "JWT Bearer",
                     "type": "object"
                   },
                   {
@@ -17193,6 +17472,7 @@
                             "maxProperties": 32,
                             "type": "object"
                           },
+                          "grantType": { "const": "authorization_code", "type": "string" },
                           "issuer": {
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s/]",
@@ -17216,7 +17496,7 @@
                           },
                           "setup": { "const": "mcp_discovery", "type": "string" }
                         },
-                        "required": ["scopes", "setup", "serverUrl", "issuer"],
+                        "required": ["grantType", "scopes", "setup", "serverUrl", "issuer"],
                         "type": "object"
                       }
                     },
@@ -17238,6 +17518,7 @@
                             "maxProperties": 32,
                             "type": "object"
                           },
+                          "grantType": { "const": "authorization_code", "type": "string" },
                           "issuer": {
                             "maxLength": 2048,
                             "pattern": "^https://[^\\s/]",
@@ -17274,7 +17555,7 @@
                           },
                           "setup": { "const": "mcp_discovery", "type": "string" }
                         },
-                        "required": ["setup", "issuer", "mcpServers"],
+                        "required": ["grantType", "setup", "issuer", "mcpServers"],
                         "type": "object"
                       }
                     },
@@ -17308,6 +17589,7 @@
                             "authorizationParameters": {},
                             "authorizationUrl": "https://accounts.example.com/authorize",
                             "configured": true,
+                            "grantType": "authorization_code",
                             "issuer": "https://accounts.example.com",
                             "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                             "scopes": ["profile.read"],
@@ -17329,7 +17611,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-15" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -21004,8 +21286,8 @@
                         "cleanup": {
                           "additionalProperties": false,
                           "properties": {
-                            "expiry": { "$ref": "#/components/schemas/def-26" },
-                            "purge": { "$ref": "#/components/schemas/def-26" }
+                            "expiry": { "$ref": "#/components/schemas/def-27" },
+                            "purge": { "$ref": "#/components/schemas/def-27" }
                           },
                           "required": ["expiry", "purge"],
                           "type": "object"
@@ -21664,11 +21946,11 @@
                             "writerThresholdStatus": {
                               "additionalProperties": false,
                               "properties": {
-                                "allEvents": { "$ref": "#/components/schemas/def-27" },
-                                "descriptors": { "$ref": "#/components/schemas/def-27" },
-                                "gatewayRuntime": { "$ref": "#/components/schemas/def-27" },
-                                "openShell": { "$ref": "#/components/schemas/def-27" },
-                                "ordinaryEvents": { "$ref": "#/components/schemas/def-27" }
+                                "allEvents": { "$ref": "#/components/schemas/def-28" },
+                                "descriptors": { "$ref": "#/components/schemas/def-28" },
+                                "gatewayRuntime": { "$ref": "#/components/schemas/def-28" },
+                                "openShell": { "$ref": "#/components/schemas/def-28" },
+                                "ordinaryEvents": { "$ref": "#/components/schemas/def-28" }
                               },
                               "required": [
                                 "openShell",
@@ -23436,7 +23718,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-17" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-18" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -23574,7 +23856,7 @@
                   "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                   "models": {
                     "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
-                    "items": { "$ref": "#/components/schemas/def-16" },
+                    "items": { "$ref": "#/components/schemas/def-17" },
                     "maxItems": 256,
                     "type": "array"
                   },
@@ -23623,7 +23905,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-18" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -23782,7 +24064,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-18" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -23943,7 +24225,7 @@
                   },
                   "models": {
                     "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
-                    "items": { "$ref": "#/components/schemas/def-16" },
+                    "items": { "$ref": "#/components/schemas/def-17" },
                     "maxItems": 256,
                     "type": "array"
                   },
@@ -23993,7 +24275,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-18" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -52362,6 +52644,7 @@
                               "authorizationParameters": {},
                               "authorizationUrl": "https://accounts.example.com/authorize",
                               "configured": true,
+                              "grantType": "authorization_code",
                               "issuer": "https://accounts.example.com",
                               "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                               "scopes": ["profile.read"],
@@ -52384,7 +52667,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-14" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-15" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -57238,7 +57521,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-17" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-18" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {

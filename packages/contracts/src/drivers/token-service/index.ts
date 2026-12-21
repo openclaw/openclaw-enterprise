@@ -4,6 +4,8 @@ import type {
   CredentialSource,
   CredentialSourceReference,
   GitHubAppRepositorySelection,
+  JwtBearerClient,
+  JwtBearerConnectionTemplateVersion,
   Namespace,
   OAuthCredentialSource,
   OAuthConnectionGrant,
@@ -13,7 +15,7 @@ import type {
 import type { Driver } from "../index.ts";
 
 /** Public OAuth Clients use metadata only. The oauth2 entry covers confidential Clients. */
-export type CredentialClientPurpose = CredentialClient["kind"] | "oauth2-public";
+export type CredentialClientPurpose = CredentialClientSecretInstance["kind"] | "oauth2-public";
 export type CredentialClientScope = "installation" | "namespace";
 export type TokenServiceClientScopes = Readonly<
   Partial<Record<CredentialClientPurpose, readonly CredentialClientScope[]>>
@@ -39,8 +41,14 @@ export type GitHubAppClientSecretInstance = CredentialClientSecretOwner & {
   readonly appId: string;
 };
 
+/** TokenService receives only the approved version, never an Agent-supplied signing request. */
+export type JwtBearerClientSecretInstance = CredentialClientSecretOwner &
+  Omit<JwtBearerClient, "displayName" | "createdAt"> & {
+    readonly template: JwtBearerConnectionTemplateVersion;
+  };
+
 export type CredentialClientSecretInstance =
-  OAuthClientSecretInstance | GitHubAppClientSecretInstance;
+  OAuthClientSecretInstance | GitHubAppClientSecretInstance | JwtBearerClientSecretInstance;
 
 /** Endpoint approval belongs to registration and stays fixed when the secret rotates. */
 export type CredentialClientSecretRegistration = CredentialClientSecretInstance & {

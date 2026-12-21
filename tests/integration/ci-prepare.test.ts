@@ -2161,7 +2161,7 @@ process.exit(2);
     const laneTable = /^ {10}LANE_TABLE: \|\n((?: {12}.*\n)+)/m.exec(ciWorkflow);
     assert.ok(laneTable, "ci.yml declares the CI Impact lane table");
     const fullIntegration = await readFile(
-      join(repositoryRoot, ".github/workflows/full-integration-execution.yml"),
+      join(repositoryRoot, ".github/workflows/qa-matrix-full.yml"),
       "utf8",
     );
     const laneTableJson = laneTable[1];
@@ -2179,7 +2179,7 @@ process.exit(2);
       const lane = match[1];
       const profile = match[2];
       assert.ok(lane && profile);
-      toolProfiles.push(["full-integration-execution.yml " + lane, lane, profile]);
+      toolProfiles.push(["qa-matrix-full.yml " + lane, lane, profile]);
     }
     for (const [where, lane, profile] of toolProfiles) {
       if (manifest.lanes[lane]?.prepare?.codexSeccomp) {
@@ -2197,7 +2197,7 @@ process.exit(2);
     // so a channel-server outage fails every Compose QA run (finding 1056).
     const workflows = tuples([
       [".github/workflows/qa-advisory.yml", "qa"],
-      [".github/workflows/full-integration-execution.yml", "qa-matrix"],
+      [".github/workflows/qa-matrix-full.yml", "qa-matrix"],
     ]);
     for (const [path, jobName] of workflows) {
       const source = await readFile(join(repositoryRoot, path), "utf8");

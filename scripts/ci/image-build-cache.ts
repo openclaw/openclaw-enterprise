@@ -10,7 +10,7 @@ type ImageRole = "controller" | "runtime";
 type Progress = (lane: string, message: string) => void;
 type CachePhase = "probe" | "load" | "direct-publish";
 
-// Lanes that restore the hosted BuildKit cache. Only the main-only warm job
+// Lanes that restore the hosted BuildKit cache. Only the warm job
 // (ci-image-cache.yml) exports it, building with images-packaging's state.
 export const imageCacheLanes = new Map([
   ["slack", { localStore: false }],
@@ -56,9 +56,9 @@ function imageCacheOnlyArgs(buildArgs: string[], ...options: string[]) {
   return ["buildx", "build", "--output", "type=cacheonly", ...options, ...rest];
 }
 
-// Only main's warm job (ci-image-cache.yml) writes the cache. It runs for every
-// image input change, on a schedule, and before selected OpenShell runs. The
-// singleton queue prevents concurrent writers, but does not order source commits.
+// The warm job writes the cache on main for every image input change, on a
+// schedule, and before selected OpenShell runs. Full Integration PRs warm their
+// own merge ref. One queue per ref prevents concurrent writers for that ref.
 // CI lanes only restore: a lane export on main could land after a newer commit's warm export
 // and replace it, and on a pull request it cost about 40 s and filled only the
 // merge ref's scope. The warm job exports in a second build after the image is

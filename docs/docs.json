@@ -329,6 +329,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/jwt-bearer",
+                    "label": "JWT Bearer Grants"
+                  },
+                  {
                     "page": "reference/credential-sources/openshell",
                     "label": "OpenShell Custody"
                   },
@@ -614,6 +618,10 @@
                       {
                         "page": "guides/repository-credentials",
                         "label": "Setup"
+                      },
+                      {
+                        "page": "guides/repository-credentials/repository-token",
+                        "label": "GitHub Repository Tokens"
                       },
                       {
                         "page": "guides/repository-credentials/installation",

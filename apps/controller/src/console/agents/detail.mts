@@ -3564,6 +3564,12 @@ export async function renderAgentDetail(
     if (latestDeploymentValue.dataset.outcome !== outcome) {
       latestDeploymentValue.dataset.outcome = outcome;
     }
+    latestDeploymentValue
+      .querySelector(":scope > .badge")
+      ?.classList.toggle(
+        "progress-label",
+        !latestDeploymentUnavailable && deploymentPending(outcome),
+      );
     // The accepted version may be the current one too (embedded activation selects it at once);
     // the page then says it once.
     const currentIsAccepted = acceptedHidden && currentRevisionId === acceptedId;
@@ -5151,7 +5157,7 @@ export async function renderAgentDetail(
         // One status for the whole request, shown only if it outlasts 250 ms; it takes focus
         // from the disabled button so a keyboard reader is not dropped to the page (finding 1619).
         deployStatus.replaceChildren(
-          element("span", { className: "delayed-status" }, "Deploying…"),
+          element("span", { className: "delayed-status progress-label" }, "Deploying…"),
         );
         focusSaveOutcome(draftActions, [], deployStatus);
         let submitted = false;

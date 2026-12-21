@@ -105,9 +105,8 @@ interface AgentDraftDependencies {
   >;
   readonly repositoryPolicy: Pick<
     ReturnType<typeof createRepositoryPolicyOperations>,
-    | "repositorySettings"
     | "reconcileAgentBindings"
-    | "validateRepositoryClientSelection"
+    | "validateRepositoryDraftSelection"
     | "reviewRepositoryDraft"
     | "lockLiveReview"
     | "usesLiveGitHubPolicy"
@@ -632,21 +631,12 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         sources,
         releases,
       );
-      const repositoryAccess = dependencies.repositoryPolicy.repositorySettings(
-        namespace.id,
-        input.repositoryAccess,
-        "request",
-        review,
-      );
-      await dependencies.repositoryPolicy.validateRepositoryClientSelection(
+      const repositoryAccess = await dependencies.repositoryPolicy.validateRepositoryDraftSelection(
         state,
         principalId,
-        {
-          namespaceId: namespace.id,
-          ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
-        },
-        undefined,
-        review,
+        namespace.id,
+        input.repositoryAccess,
+        { review },
       );
       await dependencies.validateSavedAgentTopology(
         resolveHarness,
@@ -1120,22 +1110,17 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         );
       }
       const backendId = dependencies.backendId(input.backendId, agent.backendId);
-      const repositoryAccess = dependencies.repositoryPolicy.repositorySettings(
-        namespace.id,
-        input.repositoryAccess,
-        "request",
-        review,
-      );
-      await dependencies.repositoryPolicy.validateRepositoryClientSelection(
+      const repositoryAccess = await dependencies.repositoryPolicy.validateRepositoryDraftSelection(
         state,
         principalId,
+        namespace.id,
+        input.repositoryAccess,
         {
-          namespaceId: namespace.id,
-          ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
+          previous: agent.repositoryAccess,
+          review,
+          expected: input.expectedRepositoryAssignmentVersion,
+          savedAgent: agent,
         },
-        agent.repositoryAccess,
-        review,
-        input.expectedRepositoryAssignmentVersion,
       );
       // The pair as it will be stored. A pending workspace setup is delivered by the first
       // deployment, so it is checked against the Configuration this update names. A completed

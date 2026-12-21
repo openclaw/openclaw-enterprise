@@ -41,7 +41,7 @@ flowchart LR
 4. `credentialSourceHarnessAuthSnapshot` in
    [`harness-auth.ts`](../../packages/occ/src/harness-auth.ts) admits only direct
    delivery of a static API key Source. The revision stores it as a startup snapshot.
-   Migration `0161_dedicated_pi_startup` admits that snapshot in
+   Migration `0163_dedicated_pi_startup` admits that snapshot in
    `agent_revisions_credential_deployment`.
 5. Kubernetes Compute `validateAdmittedHarnessAuth` refuses `plugins.entries.acpx`
    and `executionCluster`, and accepts only `openai/` models for the topology.
