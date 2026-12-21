@@ -195,6 +195,7 @@
     {
       "path": "tests/integration/production-kubernetes-packaging.test.mjs",
       "expectedTests": [
+        "automatic tenant bindings are opt-in and limit bind authority to the chart roles",
         "OpenShell Envoy cleanup reports rejected deletes and continues remaining cleanup",
         "Helm rejects the retired OpenShell network audit exporter before installation or upgrade",
         "database CA mounts stay distinct from active production volume mounts",
@@ -220,6 +221,7 @@
       ],
       "ownership": {
         "cases": {
+          "automatic tenant bindings are opt-in and limit bind authority to the chart roles": "installation/create-namespace",
           "Only the API Pod receives Google workload identity for a configured provider": "drivers/token-service/renew",
           "Vault login identity mounts only in API and Worker containers": "drivers/secret/rotate",
           "the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets": "observability/trace-audit",

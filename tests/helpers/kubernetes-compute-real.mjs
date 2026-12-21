@@ -364,11 +364,16 @@ export async function authorized(namespaceName, actor, verb, kind) {
  * @param {import("./console-file-app.ts").CleanupRegistrar} context
  * @param {string} installationId
  * @param {string} platformNamespace
+ * @param {string} [account]
  * @returns {Promise<{authentication: Extract<import("../../apps/controller/src/drivers/kubernetes/authentication.ts").KubernetesAuthentication, {mode: "kubeconfig"}>, account: string, tenantRole: string}>}
  */
-export async function createScopedController(context, installationId, platformNamespace) {
+export async function createScopedController(
+  context,
+  installationId,
+  platformNamespace,
+  account = "openclaw-controller",
+) {
   const identifier = hash(installationId);
-  const account = "openclaw-controller";
   const namespaceRole = `oce-namespaces-${identifier}`;
   const tenantRole = `oce-tenant-${identifier}`;
   const binding = `oce-controller-${identifier}`;
