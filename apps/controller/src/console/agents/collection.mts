@@ -12,6 +12,7 @@ import { GENERIC_DENIAL, type RequestOptions, requestFailure } from "../api-clie
 import { resourceActionIcon } from "../resource-actions.mjs";
 import {
   button,
+  collectionSearch,
   element,
   mayReturnFocus,
   setText,
@@ -253,14 +254,20 @@ export function renderAgentList(context: AgentListContext) {
   const { view } = context;
   // Row actions replace an Agent with the API's response, so the table shows its new state.
   const items = [...context.items];
-  const search = element("input", {
-    type: "search",
-    "aria-label": "Search Agents",
-    "aria-description":
-      "Down Arrow to browse results. Enter opens a single match. Escape clears search.",
-    "data-refocus-key": "agent-search",
-    placeholder: "Search Agents by name or ID",
-  });
+  const {
+    search,
+    field: searchField,
+    clear,
+  } = collectionSearch(
+    {
+      "aria-label": "Search Agents",
+      "aria-description":
+        "Down Arrow to browse results. Enter opens a single match. Escape clears search.",
+      "data-refocus-key": "agent-search",
+      placeholder: "Search Agents by name or ID",
+    },
+    resourceActionIcon("remove"),
+  );
   const savedSearch = context.drafts.get("agent-search");
   search.value = typeof savedSearch === "string" ? savedSearch : "";
   context.drafts.track("agent-search", () => search.value || undefined);
@@ -436,7 +443,7 @@ export function renderAgentList(context: AgentListContext) {
     element(
       "div",
       { className: "collection-toolbar agent-list-toolbar" },
-      search,
+      searchField,
       hints,
       nameHints,
       create,
@@ -1329,8 +1336,7 @@ export function renderAgentList(context: AgentListContext) {
     }
     if (event.key === "Escape" && search.value) {
       event.preventDefault();
-      search.value = "";
-      render();
+      clear();
       return;
     }
     const first = rowControls.values().next().value?.name;
