@@ -108,17 +108,22 @@ actions through the adapter. Review the module as privileged code.
 
 ### Load the approved bytes
 
-1. At startup the API and Worker require exactly one of `inline` or `file`
-   per entry. Accept a single self-contained UTF-8 ES module. Resolve a
-   sibling `.mjs` file under the trusted manifest mount. Reject traversal,
-   external links, unsafe ownership, URLs and invalid or unapproved bytes.
-   The controller never evaluates the source or installs dependencies.
-2. Admission matches the registration, extension ID, and SHA-256 against
-   Installation policy. Reject unknown or duplicate requests. If an
-   extension requires `harnessFile.write`, require a matching `harnessFile`
-   grant with a valid path. Refuse the deployment before handoff when a
-   required grant is missing. A policy grant alone does not enable the
-   helper. Freeze the resolved ID, digest, and matched grant in the revision.
+1. At startup the API and Worker validate the YAML as
+   `PlatformManifestSource`. Require exactly one of `inline` or `file`
+   per entry and reject unknown or duplicate capability requests. Accept a
+   single self-contained UTF-8 ES module. Resolve a sibling `.mjs` file
+   under the trusted manifest mount. Reject traversal, external links,
+   unsafe ownership, URLs and invalid bytes. Hash the decoded module
+   bytes and retain them by SHA-256 in the local registration. The
+   controller never evaluates the source or installs dependencies.
+2. To build the normalized `PlatformManifest` for a selected registration,
+   match its registration ID, extension ID, and SHA-256 against
+   Installation policy. Resolve each requested `harnessFile.write` to a
+   matching `harnessFile` grant with a valid path. Refuse the deployment
+   before handoff when the approval or a required grant is missing. A policy
+   grant alone does not enable the helper. Validate the normalized manifest
+   before OCC copies it into the admission input. The revision snapshot
+   keeps only each extension's ID, digest, and matched grant.
    Before stopping a predecessor, Compute checks all plugin IDs, paths,
    policy, and deployment authority. Reject conflicts with existing plugins,
    explicit denies, or disabled plugins.
@@ -218,9 +223,10 @@ file contents out of the snapshot and operational logs.
 
 ### Driver contracts
 
-Extend `gateway` in the operator's
-[Platform manifest](../../packages/contracts/src/drivers/platform/index.ts)
-with the optional field `extensions?: readonly GatewayExtensionSource[]`.
+Use separate schemas for the operator's YAML and the normalized manifest.
+`ExistingPlatformManifest` below denotes the
+[current Platform manifest type](../../packages/contracts/src/drivers/platform/index.ts#L52-L91).
+Both shapes keep its other fields and the existing Gateway container fields.
 Extend Installation policy with the optional field
 `gatewayExtensions?: readonly GatewayExtensionApproval[]`.
 
@@ -251,17 +257,36 @@ interface GatewayExtensionDescriptor {
   readonly sha256: string;
   readonly harnessFile?: HarnessFileGrant;
 }
+
+type PlatformManifestSource = Omit<ExistingPlatformManifest, "gateway"> & {
+  readonly gateway?: NonNullable<ExistingPlatformManifest["gateway"]> & {
+    readonly extensions?: readonly GatewayExtensionSource[];
+  };
+};
+
+type PlatformManifest = Omit<ExistingPlatformManifest, "gateway"> & {
+  readonly gateway?: NonNullable<ExistingPlatformManifest["gateway"]> & {
+    readonly extensions?: readonly GatewayExtensionDescriptor[];
+  };
+};
 ```
 
 The `file` form names a sibling `.mjs` file. A grant path names a workspace
 file and remains subject to the existing File Transfer path policy.
+`PlatformBinding.manifest` exposes the normalized shape.
+[OCC admission](../../packages/occ/src/agent-deployment-admission.ts#L1620-L1672)
+checks the selected binding against Installation policy before copying it
+into the input for `Compute.admitPlatform`. Admission freezes that same
+shape in `PlatformSnapshot.manifest`. Inline source, source file names,
+and capability requests stay out of the snapshot. Only a matching grant
+can add a destination from Installation policy.
+
 `prepareRevision(context: PlatformRevisionContext): GatewayContribution`
-keeps its signature. The returned `manifest.gateway.extensions` field
-contains the optional readonly list of resolved `GatewayExtensionDescriptor`
-values. The registration ID remains on `GatewayContribution`. The descriptor
-contains `harnessFile` only when admission matches the request to an approved
-grant. Compute loads the module on the Gateway. The Sandbox Driver
-continues to provision its existing Harness.
+keeps its signature. It validates the frozen manifest against the
+normalized schema and returns that shape in `GatewayContribution.manifest`.
+The registration ID remains on `GatewayContribution`. Compute loads the
+module by the approved digest. The Sandbox Driver continues to provision
+its existing Harness.
 
 ## Simplifications
 
@@ -275,7 +300,9 @@ rules for that path.
 Use a synthetic binary file for the generic transfer checks.
 
 - **AC-1** Deploy each source form and verify both load the same approved
-  module digest. An unselected Agent and the Harness load no customer code.
+  module digest. Verify the frozen manifest contains only the approved
+  extension descriptor. An unselected Agent and the Harness load no
+  customer code.
 - **AC-2** Refuse ambiguous sources, path escapes, digest mismatches,
   plugin collisions, and missing required grants before stopping a healthy
   predecessor. Refuse transfers for a session without `operator.write`, a
@@ -307,6 +334,8 @@ different delivery design.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 10:30 PST — Define the source and normalized Platform manifest types and the admission boundary. (b8e91a8c9)
 
 - 2026-12-21 10:29 PST — Define extension capability requests and Gateway adapter authority. (28e13dc88)
 
