@@ -12,8 +12,10 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 
 ## Problem and Decision
 
-QA Matrix runs feature scenarios. End2End runs use cases. Assign each
-test case in each supported configuration to **exactly one automatic tier**.
+QA Matrix runs feature scenarios. End2End runs use cases.
+Assign one owner to every case and configuration. Each approved combination
+has **exactly one automatic tier**. List explicit-only combinations separately
+with the reason and required approval.
 
 ## Selection labels
 
@@ -44,9 +46,11 @@ Update [ci.md](../../docs/testing/ci.md), the [taxonomy](../../docs/testing/scen
 and [CI flow](../../docs/flows/github-actions-testing.md) with each change.
 
 **Preserve shared setup and teardown for every test.** Before setup, reject
-plans that split users of one fixture across jobs or tiers. For each request,
-keep the original grouping, helpers, images, order, concurrency, retries and
-recovery. The original owner sets up and tears down each shared fixture once, even across tiers.
+plans that split tests sharing a live fixture across jobs or tiers. Each request
+keeps the original owner, grouping, one setup and one teardown per live fixture.
+Separate requests never share live state.
+Retain immutable image and artifact producers and consumers. Preserve helpers,
+order, concurrency, retries and recovery.
 
 ## Implementation
 
@@ -66,7 +70,7 @@ recovery. The original owner sets up and tears down each shared fixture once, ev
 for every move. For identical selections, match cases, jobs, installations,
 concurrency, shared setup and teardown. Prove cleanup after failure.
 Check elapsed time and runner cost.
-Only PRs 1–6 had a timing waiver.
+The matched timing waiver covered PRs 1–6 only.
 
 ### 3. Refactor QA Advisory into parallel lanes
 
@@ -83,7 +87,7 @@ Only PRs 1–6 had a timing waiver.
   interface sketch and conformance cases. Stopped [result reuse](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
   before changing the lane table. Resolved conflicts and checked [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49643020903).
 - [x] **[PR 8](https://github.com/openclaw/openclaw-enterprise/pull/8804)** assigned installed lanes, the demo and three Smoke flows.
-  Compared shared cleanup after resolving conflicts. Checked [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648219600).
+  Compared shared cleanup after resolving conflicts. Verified [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648219600).
 - [x] **[PR 9](https://github.com/openclaw/openclaw-enterprise/pull/8814)** recorded remaining owners, [tags](../../docs/testing/scenario-taxonomy.md#read-the-selection-tags),
   direct calls, native images and staging. Checks reject missing owners,
   duplicates and unexplained fixture changes. The [final comparison](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648581690)
@@ -99,7 +103,7 @@ Only PRs 1–6 had a timing waiver.
 
 ### 5. Deliver End2End and switch release qualification
 
-Open checks below merged PRs still need proof. Bootstrap and First Agent stay opt-in until PR 18.
+Bootstrap and First Agent stay opt-in until PR 18.
 
 - [x] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) merged.** Added two [manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check)
   without run tags. Both reject unsupported targets before setup.
@@ -110,9 +114,8 @@ Open checks below merged PRs still need proof. Bootstrap and First Agent stay op
   - [ ] Verify cleanup after partial installation on both paths.
 - [x] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) merged.** Added [First Agent by API](../../docs/testing/ci.md#run-first-agent)
   for dedicated Codex on k3d with OpenShell. Reused deployment, Slack and cleanup helpers.
-  - [x] The OCE team can label a reviewed merge `e2e-first-agent-api`.
-    The same member approves the PR environment. Check read-only Agent
-    and observer grants independently of the PR App's write permissions.
+  - [x] One OCE member labels a reviewed merge `e2e-first-agent-api` and approves the PR environment.
+    Verify read-only Agent and observer grants separately from the PR App's write access.
     The [PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/49944985209/job/153942748131)
     proved both services in Slack, recall and cleanup.
   - [x] [#8879](https://github.com/openclaw/openclaw-enterprise/pull/8879) merged the catalog fix.
@@ -152,8 +155,8 @@ Open checks below merged PRs still need proof. Bootstrap and First Agent stay op
     jobs failed. The amd64 runner lost contact. The arm64 check expected
     OpenClaw `8ed97a8df`. The image contained `779f305ee`.
     Qualification failed. Nothing was published.
-  - [x] The new planner matched all 35 lanes and 644 files. On replay, both
-    aggregates rejected the failed job, missing result and 212 missing ownership entries.
+  - [x] Both plans matched 35 lanes and 644 files. Both aggregates rejected
+    the failed job, missing result and 212 missing ownership entries.
     The [build record](#pr-14-release-rehearsal) lists the image digests.
   - [ ] [Verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
     after fixing manifest and runtime differences, before retiring Full Integration.
@@ -164,34 +167,35 @@ At [`786f7fd0f`](https://github.com/openclaw/openclaw-enterprise/commit/786f7fd0
 the [catalog](../../scripts/ci/qa-scenarios.json) lists 76 QA Matrix and 11 End2End
 scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 21 jobs for `all`.
 
-- [x] **PR 15 — Select from the catalog and tags.** [#8989](https://github.com/openclaw/openclaw-enterprise/pull/8989)
-  - [x] Derive `ci` and `full` from [run tags](../../scripts/ci/test-suites.json).
-    Check owners, missing cases and duplicates. Preserve shared setup and teardown.
-  - [x] Compare with `0fb6b3731`. All 619 mandatory files, 654 hosted Full
-    Integration files, direct callers, untagged cases and older source plans match.
-    Each of 48 Advisory topic and child pairs selects each configuration once.
+- [x] **[PR 15](https://github.com/openclaw/openclaw-enterprise/pull/8989) — Select by tag.**
+  - [x] Derive `ci` and `full` from [run tags](../../scripts/ci/test-suites.json). Check ownership, omissions and duplicates.
+  - [x] Matched `0fb6b3731` on 619 mandatory files, 654 hosted Full Integration files,
+    direct callers, untagged cases and older sources. Each of 48 Advisory topic and
+    child pairs selects each configuration once.
 - [ ] **[PR 16](https://github.com/openclaw/openclaw-enterprise/pull/8995) — Share QA Matrix execution.**
-  - [x] [Verify the selected job](../../scripts/ci/qa-matrix-jobs.mjs) before setup.
+  - [x] [Verify each job](../../scripts/ci/qa-matrix-jobs.mjs) before setup.
     Preserve static checks, docs-only and test-only filters and one `CI Required` result.
     Separate CI and Advisory triggers, credentials and results. Leave broad QA off on merge.
-  - [x] Match `268af50c3` on 174 Advisory requests, including labels,
-    filters and schedules. Six jobs share one runtime build.
+  - [x] Match `268af50c3` on 174 Advisory requests (labels, filters and schedules).
+    Six jobs share one runtime build.
   - [x] On `bab137413`, [CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50884542554)
     matched 13,450 tests across 619 files. [Advisory](https://github.com/openclaw/openclaw-enterprise/actions/runs/50884643288)
     matched 162 tests across 25 file results. All 21 lanes in each run passed cleanup.
   - [ ] Compare repeated matched timings and runner costs before merge.
-- [ ] **PR 17 — Assign every test.**
-  - Reconcile discovery, manifests and [direct callers](../../scripts/ci/direct-test-callers.json), including Smoke, demo,
-    quickstart, interface sketches, native images, staging and release.
+- [ ] **PR 17 — Assign every test and move direct callers.**
+  - Reconcile discovery, manifests and [direct callers](../../scripts/ci/direct-test-callers.json).
     Identify each executable case or selector by its implementation and configuration.
     Expand generated cases. Merge aliases. Keep both `bootstrap/k3d` journeys distinct.
-    Assign each outcome one scenario. Execute `console-secrets` once for both outcomes.
-  - Group shared fixtures across callers before assigning one executor and tier.
+    Assign each outcome one scenario and executor. Execute `console-secrets` once for both outcomes.
+  - Group live fixtures across callers before assigning tiers.
     Preserve shared installations across presets and separate Vault and Podman jobs.
     Keep interactive launchers local. Run their checks to completion in approved
     environments with automatic cleanup.
-  - Keep triggers unchanged. Compare plans with discovery. Record
-    release, `all`, label and focused selections independently of automatic tiers.
+  - Record release, `all`, label and focused selections separately.
+    Move remaining hosted tests, including Smoke, demo, quickstart, interface sketches,
+    native images, staging and release, to the two executors. Verify unchanged triggers,
+    permissions, selection, evidence and failure consequences for each caller.
+    Compare all three plans without activating the new tiers.
 - [ ] **PR 18 — Switch the three automatic tiers once.**
   - Update [CI Impact](../../scripts/ci/impact.ts) and tag checks together.
     Keep static checks and one `CI Required` result. Skip test lanes for allowlisted
@@ -222,7 +226,7 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
 | Required outcome | Proof to collect before the switch |
 | --- | --- |
 | Ownership | Prove each scenario through its caller or classify supporting checks under the flow they verify. |
-| Exactly one tier | [Validate](../../scripts/ci/check-test-ownership.ts) expanded plans at one SHA on every PR. Each discovered case and configuration must occur exactly once. Reject missing, duplicate or unknown assignments. |
+| Exactly one tier | [Validate](../../scripts/ci/check-test-ownership.ts) expanded plans at one SHA on every PR. Match independent discovery. Require each approved case and configuration once. Reject omissions, duplicates, unknown and explicit-only entries. |
 | Execution | Compare hosted docs-only, test-only, full, scheduled and requested runs with their plans at the same SHA. Reject missing, extra, duplicate or skipped cases. |
 | Shared fixtures | Match setup and teardown counts for identical inputs. Verify cleanup after success, partial setup, failure and cancellation. |
 | Merge time | Require under 20 minutes from mandatory push through queue and cleanup, cold and on each of seven overlapping pushes. Verify state isolation. |
@@ -236,7 +240,7 @@ and aggregate, then repeat affected checks. Failed qualification blocks publicat
 
 - CI maintainers must confirm capacity, isolated accounts and access before PR 18.
   The [Advisory sample](../rfcs/20261130-integration-test-strategy/merge.md#what-the-timing-data-shows) covers different tests.
-  Missing infrastructure or approval blocks the switch.
+  Missing infrastructure or approval for planned automatic tests blocks the switch.
 - Release and feature maintainers must approve new release cases and environments.
 
 ## Delivery record
@@ -278,8 +282,7 @@ No multi-platform image qualified.
 
 ### Remaining work
 
-Verify the manual Azure case separately. Recheck changed selections after
-each refresh. Stages 4–6 remain open pending the checks above.
+Verify manual Azure separately. Recheck changed selections after each refresh.
 
 ## Manual Notes
 
@@ -287,7 +290,7 @@ each refresh. Stages 4–6 remain open pending the checks above.
 
 ## Changelog
 
-- 2026-12-21 13:03 PST — Record PR 16 results. Separate schedules from release selection and preserve fixture groups. (authoring-run/675596b7-87b1-4e9d-a9fc-3cce68e830ff - c7a0d42177be0ac653db2452b14264e4e52256da)
+- 2026-12-21 13:05 PST — Record PR 16 proof. Clarify schedules, protected requests, execution and shared fixtures. (authoring-run/675596b7-87b1-4e9d-a9fc-3cce68e830ff - c7a0d42177be0ac653db2452b14264e4e52256da)
 
 - 2026-12-21 20:51 UTC — Preserve CI impact selection in PR 18. (authoring-run/f20df0ec-fc7c-447a-9edd-856fd170bcdd - c7a0d42177be0ac653db2452b14264e4e52256da)
 
