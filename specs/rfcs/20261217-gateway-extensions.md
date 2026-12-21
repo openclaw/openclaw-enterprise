@@ -14,9 +14,10 @@ author: kevinlin-openai
 
 Let an Installation operator add a JavaScript module to a Platform Driver's
 `gateway.extensions` list. Supply the module inline or as a local file. OCE
-loads it as an OpenClaw plugin in the selected Agent's Gateway. An optional
-grant lets the extension write one approved file to the Agent's dedicated
-Harness through its existing paired node and File Transfer plugin.
+loads it as an OpenClaw plugin in the selected Agent's Gateway. An
+extension can request `harnessFile.write` to write one file through the
+existing paired Harness node and File Transfer plugin. Installation policy
+approves the capability and specifies the destination.
 
 ## Motivation
 
@@ -54,6 +55,7 @@ can carry both files. The Agent selects `platformDrivers: [example-transfer]`.
 gateway:
   extensions:
     - id: sample-file
+      requires: [harnessFile.write]
       file: sample-file.mjs
 ```
 
@@ -65,6 +67,7 @@ value as `sample-file.mjs`.
 gateway:
   extensions:
     - id: sample-file
+      requires: [harnessFile.write]
       inline: |
         import { readFile } from "node:fs/promises"
 
@@ -74,10 +77,15 @@ gateway:
         }
 ```
 
-The Installation policy pins the decoded UTF-8 module bytes, including one
-final newline. The optional `harnessFile` grant names one file relative to the
-Harness workspace. The example uses a path under the default inbound write
-rule. For a Gateway-only plugin, omit the grant and use `register(api)`.
+The manifest's `requires` list declares which platform capabilities the
+module needs. Version 1 accepts `harnessFile.write`, a request to write one
+file in the Agent's Harness workspace. A Gateway-only extension omits
+`requires` or sets it to `[]` and uses `register(api)`.
+
+Installation policy pins the decoded UTF-8 module bytes, including one
+final newline. Only `harnessFile.path` in that policy sets the destination
+relative to the Harness workspace. The example uses the default inbound
+write rule.
 
 ```yaml
 platformPolicy:
@@ -89,8 +97,14 @@ platformPolicy:
         path: media/inbound/openclaw-staged-example/payload.bin
 ```
 
-Only Installation operators can change code or grants. An extension runs with
-the Gateway process's authority. Review the module as privileged code.
+Only Installation operators can change code or grants. An authorized deployer
+starts the Agent revision with its approved extensions. The Gateway adapter
+carries out approved background requests on behalf of the revision and
+extension. It records the revision, registration, extension ID, and outcome
+in operational events.
+
+An extension runs with the Gateway process's authority. The grant limits
+actions through the adapter. Review the module as privileged code.
 
 ### Load the approved bytes
 
@@ -99,11 +113,15 @@ the Gateway process's authority. Review the module as privileged code.
    sibling `.mjs` file under the trusted manifest mount. Reject traversal,
    external links, unsafe ownership, URLs and invalid or unapproved bytes.
    The controller never evaluates the source or installs dependencies.
-2. Admission matches the registration, extension ID and SHA-256 against
-   policy. Freeze the resolved ID, digest and optional grant in the revision.
+2. Admission matches the registration, extension ID, and SHA-256 against
+   Installation policy. Reject unknown or duplicate requests. If an
+   extension requires `harnessFile.write`, require a matching `harnessFile`
+   grant with a valid path. Refuse the deployment before handoff when a
+   required grant is missing. A policy grant alone does not enable the
+   helper. Freeze the resolved ID, digest, and matched grant in the revision.
    Before stopping a predecessor, Compute checks all plugin IDs, paths,
-   policy, and deployment authority together. Reject
-   conflicts with existing plugins, explicit denies or disabled plugins.
+   policy, and deployment authority. Reject conflicts with existing plugins,
+   explicit denies, or disabled plugins.
 3. Compute stages the approved module and generated plugin manifest in a
    revision-owned immutable ConfigMap mounted read-only on the Gateway.
    Enable the exact directory and ID in OpenClaw. Preserve existing plugin
@@ -133,8 +151,9 @@ flowchart TB
   D -->|existing node connection| E
 ```
 
-OCE generates the entry point that calls `register(api, { provideFile })`
-for a module with a file grant. The helper accepts one reader.
+OCE calls `register(api, { provideFile })` when the extension requests
+`harnessFile.write` and the revision carries the matching grant. The
+helper accepts one reader.
 
 ```ts
 type HarnessFileReader = () => Promise<Uint8Array | null>;
@@ -147,14 +166,20 @@ with at most one read in flight. The reader returns bytes to write or
 Retry on the next poll. File delivery runs after deployment and does not
 gate Gateway or Harness readiness.
 
-The OCE Gateway adapter selects the current revision's enrolled node. It
-resolves the grant path within that node's workspace and invokes the
-existing `file.write` command through the authenticated Gateway
-`node.invoke` path. File Transfer applies its existing caller, command,
-and path checks. The extension supplies bytes through `provideFile`.
-OCE retains the destination, node identity, and operator connection.
-[The plugin service SDK scopes node calls to the command owner](https://github.com/openclaw/openclaw/blob/bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca/src/plugins/service-nodes.ts#L46-L71).
-The adapter uses the regular authorized dispatch path.
+The OCE Gateway adapter opens a backend connection to the local OpenClaw
+Gateway with the per-Agent Gateway password provisioned by Kubernetes
+Compute. Request only `operator.write` and confirm the authenticated session
+grants it before sending bytes. The existing `operator.read` loopback probe
+continues to read plugin status. [OCE loopback probe](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts)
+· [OpenClaw RPC scopes](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/method-scopes.ts#L150-L159)
+
+The adapter selects the current revision's enrolled node and resolves the
+approved path under its workspace. It dispatches `node.invoke` for
+`file.write` through the normal command and File Transfer policy checks.
+The adapter holds the connection and credentials. The extension supplies
+only bytes through `provideFile`. If authentication fails or the session
+lacks `operator.write`, record the failure and wait for the next poll.
+[OpenClaw's plugin service API limits node calls to the command owner](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/service-nodes.ts#L46-L71).
 
 Reject absolute paths, traversal, symlink escapes, denied destinations, and
 payloads above the existing File Transfer limits. Skip a write when the
@@ -200,9 +225,15 @@ Extend Installation policy with the optional field
 `gatewayExtensions?: readonly GatewayExtensionApproval[]`.
 
 ```ts
-type GatewayExtensionSource =
-  | { readonly id: string; readonly inline: string; readonly file?: never }
-  | { readonly id: string; readonly file: string; readonly inline?: never };
+type GatewayExtensionCapability = "harnessFile.write";
+
+type GatewayExtensionSource = {
+  readonly id: string;
+  readonly requires?: readonly GatewayExtensionCapability[];
+} & (
+  | { readonly inline: string; readonly file?: never }
+  | { readonly file: string; readonly inline?: never }
+);
 
 interface HarnessFileGrant {
   readonly path: string;
@@ -227,9 +258,10 @@ file and remains subject to the existing File Transfer path policy.
 `prepareRevision(context: PlatformRevisionContext): GatewayContribution`
 keeps its signature. The returned `manifest.gateway.extensions` field
 contains the optional readonly list of resolved `GatewayExtensionDescriptor`
-values. The registration ID remains on `GatewayContribution`. An omitted
-grant installs the module without a file reader. Compute loads the module on
-the Gateway. The Sandbox Driver continues to provision its existing Harness.
+values. The registration ID remains on `GatewayContribution`. The descriptor
+contains `harnessFile` only when admission matches the request to an approved
+grant. Compute loads the module on the Gateway. The Sandbox Driver
+continues to provision its existing Harness.
 
 ## Simplifications
 
@@ -244,11 +276,13 @@ Use a synthetic binary file for the generic transfer checks.
 
 - **AC-1** Deploy each source form and verify both load the same approved
   module digest. An unselected Agent and the Harness load no customer code.
-- **AC-2** Refuse ambiguous sources, path escapes, digest mismatches, and
-  plugin collisions before stopping a healthy predecessor. Refuse transfers
-  for denied destinations, disconnected nodes, and stale revisions.
-- **AC-3** Use the existing node and File Transfer plugin on native
-  Kubernetes and OpenShell. Verify byte-for-byte initial and updated writes
+- **AC-2** Refuse ambiguous sources, path escapes, digest mismatches,
+  plugin collisions, and missing required grants before stopping a healthy
+  predecessor. Refuse transfers for a session without `operator.write`, a
+  denied destination, or a disconnected or stale node. Verify a policy
+  grant alone leaves `provideFile` unavailable.
+- **AC-3** Verify the backend adapter receives `operator.write` and uses
+  existing node and File Transfer policy on native Kubernetes and OpenShell. Verify byte-for-byte initial and updated writes
   without redeployment. Include an otherwise eligible OpenShell deployment
   with `development` omitted.
 - **AC-4** Disconnect and reconnect the node, then stop or detach the Agent.
@@ -273,6 +307,8 @@ different delivery design.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 10:29 PST — Define extension capability requests and Gateway adapter authority. (28e13dc88)
 
 - 2026-12-21 09:47 PST — Reuse Harness node file transfer for generic writes under existing admission rules. (4d2abd2f9)
 
