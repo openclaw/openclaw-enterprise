@@ -166,10 +166,10 @@ type ProvideFile = (read: HarnessFileReader) => void;
 ```
 
 OCE calls the reader after pairing, on reconnect, and every five seconds
-with at most one read in flight. The reader returns bytes to write or
-`null` to skip the write. A rejected read leaves the last file in place.
-Retry on the next poll. File delivery runs after deployment and does not
-gate Gateway or Harness readiness.
+with at most one read-and-write cycle in flight per grant. The reader
+returns the current bytes or `null` to skip the poll. A rejected read
+leaves the last file in place. Retry on the next poll. File delivery runs
+after deployment and does not gate Gateway or Harness readiness.
 
 The OCE Gateway adapter opens a backend connection to the local OpenClaw
 Gateway with the per-Agent Gateway password provisioned by Kubernetes
@@ -188,14 +188,26 @@ lacks `operator.write`, record the failure and wait for the next poll.
 
 Reject absolute paths, traversal, symlink escapes, denied destinations, and
 payloads above the existing File Transfer limits. Skip a write when the
-revision or enrolled node is no longer current. Report a refusal or transport
-failure without logging file bytes. Retry on the next poll for the current
-node. Stop the reader when the extension unloads.
+revision or enrolled node is no longer current. For each destination on the
+current node connection, the adapter keeps the last acknowledged SHA-256
+in memory. Skip a write when the bytes match that digest. Record a digest
+only after a successful acknowledgement from the current connection. If a
+dispatched write fails or has an unknown outcome, clear the digest and retry
+with the current bytes on the next poll. Report failures without logging
+file bytes.
+
+On node reconnect, clear the digest and publish the current bytes once
+after valid enrollment, even if the bytes match the last acknowledged
+write on the old connection. Ignore late acknowledgements from the old
+connection. Stop the reader when the extension unloads.
 
 The file follows workspace permissions and retention. File Transfer
 [can overwrite an existing file in place](https://github.com/openclaw/openclaw/blob/bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca/extensions/file-transfer/src/node-host/file-write.ts#L209-L245).
 The application owns coordination with readers, expiry, and deletion.
-The workspace can retain the file after Stop or detach.
+Stop and replacement use the existing workload teardown without a separate
+file-write drain. A dispatched write can finish or be interrupted, and the
+caller can lose the acknowledgement even if the file changed. The workspace
+can retain the file after Stop or detach.
 
 For a Kerberos use case, the sidecar retains its broker token and keytab.
 The customer decides which tickets to export and configures its local
@@ -309,12 +321,16 @@ Use a synthetic binary file for the generic transfer checks.
   denied destination, or a disconnected or stale node. Verify a policy
   grant alone leaves `provideFile` unavailable.
 - **AC-3** Verify the backend adapter receives `operator.write` and uses
-  existing node and File Transfer policy on native Kubernetes and OpenShell. Verify byte-for-byte initial and updated writes
-  without redeployment. Include an otherwise eligible OpenShell deployment
-  with `development` omitted.
-- **AC-4** Disconnect and reconnect the node, then stop or detach the Agent.
-  Verify a valid current enrollment is needed to resume delivery, that
-  unloading stops publication, and that the file follows workspace retention.
+  existing node and File Transfer policy on native Kubernetes and OpenShell.
+  Verify byte-for-byte initial and updated writes without redeployment.
+  Verify unchanged bytes cause no repeat write after acknowledgement and
+  that an unconfirmed write is retried. Include an otherwise eligible
+  OpenShell deployment with `development` omitted.
+- **AC-4** Disconnect and reconnect the node with unchanged source bytes.
+  Verify those bytes are republished only after valid current enrollment.
+  Verify the retired adapter sends no new writes after Stop or replacement,
+  and that detach ends publication. Verify workspace retention applies.
+  An already dispatched write can have an unknown outcome.
 
 ## Delivery and verification
 
@@ -334,6 +350,8 @@ different delivery design.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 10:37 PST — Specify acknowledged write deduplication, reconnect publication, and existing Stop behavior. (41357bc8b)
 
 - 2026-12-21 10:30 PST — Define the source and normalized Platform manifest types and the admission boundary. (b8e91a8c9)
 

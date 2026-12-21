@@ -23,7 +23,8 @@ Follow the [RFC transfer contract](../rfcs/20261217-gateway-extensions.md#write-
 | Load either source form and verify its digest                | Platform registration and Kubernetes Compute       | AC-1  |
 | Check approvals before handoff and enforce authorized writes | OCC admission, Worker preflight, and File Transfer | AC-2  |
 | Deliver bytes on native Kubernetes and OpenShell             | Gateway adapter and existing paired Harness node   | AC-3  |
-| Resume after reconnect and stop publication on unload        | Gateway adapter and existing node enrollment       | AC-4  |
+| Skip acknowledged duplicates and retry unconfirmed writes    | Gateway adapter                                    | AC-3  |
+| Republish on reconnect and preserve existing Stop behavior   | Gateway adapter and existing node enrollment       | AC-4  |
 
 ## Implementation
 
@@ -81,11 +82,11 @@ file on native Kubernetes and OpenShell.
    configuration. Use normal deployment admission.
 2. Bind `provideFile` to the approved extension instance in the generated
    Gateway entry point after admission matches its request and grant.
-   Accept one reader per grant. Run one read and write
-   at a time. Start after pairing, run on reconnect and every five seconds,
-   and stop on unload. Treat `null` as a skipped write. Retry reader and
-   transport errors on a later poll. Report stable failure codes and omit
-   payloads and source bytes from logs.
+   Accept one reader and run one read-and-write cycle at a time per grant.
+   Start after pairing, run on reconnect and every five seconds, and stop
+   on unload. Treat `null` as a skipped poll. Retry reader and transport
+   errors on the next poll. Report stable failure codes and omit payloads
+   and source bytes from logs.
 3. Open a local backend operator session from the Gateway adapter using
    the per-Agent Gateway password. Request only `operator.write` and check
    the scope on the authenticated connection. Prove one authorized binary
@@ -99,11 +100,21 @@ file on native Kubernetes and OpenShell.
    and [File Transfer policy](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/extensions/file-transfer/src/shared/node-invoke-policy.ts#L267-L351),
    size limits, and acknowledgement. Attribute the result to the Agent
    revision, registration, and extension. The module supplies only bytes.
-5. Use the same command on both Harness topologies. For OpenShell, use the
+5. Keep an in-memory acknowledgement digest for each extension grant and
+   destination on the current revision's node connection. Hash the bytes
+   returned by the reader and skip dispatch if they match the acknowledged
+   digest. Update it only after a successful acknowledgement for that
+   connection. Clear it after a failed or unconfirmed dispatch, since an
+   in-place write may already have changed the destination. Retry using
+   the bytes from the next read.
+6. Use the same command on both Harness topologies. For OpenShell, use the
    [existing runtime provider and node route](../../docs/reference/drivers/openshell-sandbox/harness-providers.md#dedicated-runtime-providers).
    Leave the Harness launcher and Sandbox contract as they are. Verify the
-   current revision and authenticated node again before each write. Discard
-   results from a replaced extension or connection.
+   current revision and authenticated node again before each write. On
+   reconnect, clear the digest and schedule a read as soon as valid
+   enrollment and the current cycle allow. Send those bytes even when
+   unchanged. Discard results from a replaced extension or connection so
+   late acknowledgements cannot suppress that write.
 
 ## Updates and recovery
 
@@ -111,21 +122,24 @@ After a successful write, workspace retention and permissions apply to the
 destination. The existing write can replace bytes in place. Applications
 coordinate with their readers and own file expiry and deletion.
 A disconnected or superseded node cannot accept a new write from the adapter.
-Resume only after current enrollment is valid. Stop and detach end the
-extension's publication, and existing workspace retention determines what
-happens to the last file.
+Resume only after current enrollment is valid. Stop and replacement follow
+existing workload teardown. Stop issuing new writes when a revision is no
+longer current or the extension unloads. A dispatched write may finish or
+be interrupted, and a lost reply leaves its outcome unknown. Detach ends
+publication. Existing workspace retention determines what happens to the
+last file.
 
 ## Verification
 
 Use the [RFC acceptance criteria](../rfcs/20261217-gateway-extensions.md#acceptance-criteria).
 Record safe IDs, status and timing. Omit payloads and source bytes from evidence.
 
-| Criteria | Checks to run                                                                                                                                                                                                                                                                                                                                              | Result  |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| AC-1     | Deploy both source forms. Verify the loaded digest and observe the service on the selected Gateway. Check an unselected Agent and the Harness for absence of the extension.                                                                                                                                                                                | Planned |
-| AC-2     | Extend [conformance coverage](../../tests/conformance/platform-driver.test.ts) for source exclusivity, path validation and policy. Check missing and unused grants. Confirm preflight leaves the serving revision intact. Verify a read-only session cannot write. Exercise denied paths, stale revisions, and a disconnected node.                        | Planned |
-| AC-3     | Use the real [native](../../tests/integration/platform-driver-real.test.ts) and [OpenShell](../../tests/integration/openshell-withdrawal-real.test.ts) lanes. Verify the authenticated adapter scope and compare the initial and updated binary files byte for byte without redeploying. Omit `development` on an otherwise eligible OpenShell deployment. | Planned |
-| AC-4     | Disconnect and reconnect the same Harness. Confirm that delivery resumes only on the authenticated current node. Stop or detach and confirm publication stops and workspace retention applies.                                                                                                                                                             | Planned |
+| Criteria | Checks to run                                                                                                                                                                                                                                                                                                                                                                                                                                               | Result  |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| AC-1     | Deploy both source forms. Verify the loaded digest and observe the service on the selected Gateway. Check an unselected Agent and the Harness for absence of the extension.                                                                                                                                                                                                                                                                                 | Planned |
+| AC-2     | Extend [conformance coverage](../../tests/conformance/platform-driver.test.ts) for source exclusivity, path validation and policy. Check missing and unused grants. Confirm preflight leaves the serving revision intact. Verify a read-only session cannot write. Exercise denied paths, stale revisions, and a disconnected node.                                                                                                                         | Planned |
+| AC-3     | Use the real [native](../../tests/integration/platform-driver-real.test.ts) and [OpenShell](../../tests/integration/openshell-withdrawal-real.test.ts) lanes. Verify the adapter scope and initial and updated bytes without redeploying. Count writes across unchanged polls after acknowledgement. Drop a reply for changed bytes and verify a retry, including when the source returns to the previous digest. Omit `development` on eligible OpenShell. | Planned |
+| AC-4     | Reconnect the same Harness with unchanged source bytes and observe a fresh write after valid enrollment. Stop or replace the revision and verify the retired adapter starts no new writes even if one was already dispatched. Verify detach ends publication and workspace retention applies.                                                                                                                                                               | Planned |
 
 **Separate Kerberos qualification.** Use a disposable realm, the intended
 broker and a local client. Verify the issued service tickets work through
@@ -148,6 +162,8 @@ the application and workspace retention policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 10:37 PST — Plan acknowledged write deduplication and verify reconnect and Stop behavior. (41357bc8b)
 
 - 2026-12-21 10:29 PST — Define extension capability requests and Gateway adapter authority. (28e13dc88)
 
