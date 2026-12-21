@@ -94,14 +94,17 @@ export async function verifyFailedExtension({
       assert.notEqual(deployment.status, "succeeded", "failed service was admitted");
       return deployment;
     };
-    const candidate = await until("live Gateway service failure", async () => {
-      const deployment = await status();
-      assert.notEqual(deployment.status, "failed", JSON.stringify(deployment.error));
-      const pod = (await pods(gatewayNamespace)).find(
+    const currentGateways = async () =>
+      (await pods(gatewayNamespace)).filter(
         (item) =>
+          !item.metadata.deletionTimestamp &&
           item.metadata.labels["openclaw.dev/workload-role"] === "gateway" &&
           item.metadata.labels["openclaw.dev/revision"] === revision.id,
       );
+    const candidate = await until("live Gateway service failure", async () => {
+      const deployment = await status();
+      assert.notEqual(deployment.status, "failed", JSON.stringify(deployment.error));
+      const [pod] = await currentGateways();
       const gateway = pod?.status.containerStatuses?.find((c) => c.name === "gateway");
       if (!gateway?.state.running) {
         return;
@@ -122,7 +125,14 @@ export async function verifyFailedExtension({
           probe,
           "failed-start",
         ),
-      );
+      ).catch(async (error) => {
+        // OpenShell can replace the bootstrap Gateway while we probe it.
+        // Never suppress an exec failure on the current Pod.
+        if ((await currentGateways()).some((item) => item.metadata.uid === pod.metadata.uid)) {
+          throw error;
+        }
+        return undefined;
+      });
       return state === "service-failed" && pod;
     });
     const snapshot = candidate.spec.volumes.find((v) => v.name === "openclaw-configuration")
