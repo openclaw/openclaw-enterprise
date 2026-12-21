@@ -81,6 +81,7 @@ iam:
           credential_source:operate,
           namespace:read,
           namespace:delete,
+          agent:interact,
         ]
   defaultUserGroups: [default-user]
   ownerRole: owner
@@ -92,6 +93,13 @@ iam:
       role: namespace_creator
       scope: installation
 ```
+
+The sample Owner can use [HTTP chat](../agent-http-chat.md) through `agent:interact`.
+Its `agent:administer` opens the [native admin UI](../agent-native-admin.md#who-can-open-it),
+which also includes chat. For browser chat without native administration,
+keep `agent:interact` and remove `agent:administer`. Grant `agent:operate`
+separately for operations such as Stop. A custom Owner receives only the
+permissions in its Role through the Owner binding.
 
 Do not bind the Owner Role to a Group. A Namespace-wide binding grants every
 member the Role's permissions throughout that Namespace, subject to Restrictions.
@@ -113,6 +121,14 @@ to IAM policy in one transaction:
 | Role `<id>`        | Installation Role `role_config_<id>`, named `<id>`.       |
 | Group `<name>`     | Installation Group `group_config_<name>`, named `<name>`. |
 | Binding in a scope | Group binding `binding_config_<digest>` with no resource. |
+
+If the [chat upgrade](../../guides/deploy/one-off-upgrades.md#agent-chat-permissions)
+converted configured Roles, the first startup checks all
+configured Roles, Groups and bindings against the migrated policy. Preserve the
+permission order and append `agent:interact` once to each Role with `agent:operate`.
+Use the same reviewed file on the API and worker. A mismatch stops startup and
+keeps the check pending. After a successful check you can change chat and
+operations independently.
 
 OCC adds the rows that are missing and updates a Role's permissions when they
 changed. It deletes each `binding_config_` binding that the configuration no

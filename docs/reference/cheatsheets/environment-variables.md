@@ -1,11 +1,9 @@
 # Environment variables cheat sheet
 
-Find supported environment variables for the CLI, controller, worker, bootstrap,
-and local development. The controller reads its process environment; it does
-not load `.env` automatically. See [Settings](../settings.md) for configuration
-precedence and [Testing](../../testing/README.md) for test-only variables.
-Variables generated internally for Agent containers or development tooling are
-not listed unless they are also documented settings.
+The controller reads its process environment and does not load `.env` automatically.
+See [Settings](../settings.md) for configuration precedence and
+[Testing](../../testing/README.md) for test-only variables. This list omits
+undocumented variables generated for Agent containers and development tools.
 
 ## CLI
 
@@ -38,7 +36,8 @@ console uses the current origin and has no separate environment settings.
 - `OCC_PORT` — API listener port; no process default.
 - `OCC_CONSOLE_THEME_DIRECTORY` — Host directory consumed by the [Compose theme override](../../guides/deploy/console-theme.md#podman-or-docker-compose); not read by the API.
 - `OCC_CONSOLE_THEME_DIR` — Optional absolute directory for the API's public [console theme bundle](../console/theming.md); applied at startup.
-- `OCC_CONFIG_PATH` — Absolute path to trusted Installation YAML; required in production and shared with the worker.
+- `OCC_CONFIG_PATH` — Absolute path to trusted Installation YAML. Required in production.
+- `OCC_INSTALLATION_CHECKSUM` — Optional lowercase SHA-256 hex digest of the [exact startup file](../configuration.md#installation-startup-configuration). Helm uses `controlPlane.installationChecksum`.
 - `OCC_AUTH_SECRET` — Signs sessions and provides key material for device-login handles and challenges. Production requires a high-entropy secret. Development has a local-only fallback.
 - `OCC_AUTH_BASE_URL` — Authentication, cookie, and exact development browser origin; required in production; default in development: `http://127.0.0.1:3000`.
 - `OCC_AUTH_RECOVERY_USER_ID` — Existing local password administrator protected for recovery when Google or OIDC sign-in is enabled.
@@ -110,7 +109,7 @@ and [development defaults](../settings/development.md#required-development-contr
 
 ## Worker
 
-The worker shares `NODE_ENV`, `OCC_DATABASE_URL`, and `OCC_CONFIG_PATH` with
+The worker shares `NODE_ENV`, `OCC_DATABASE_URL`, `OCC_CONFIG_PATH` and `OCC_INSTALLATION_CHECKSUM` with
 the API. It does not use API listener or session-authentication settings. See
 [worker settings](../settings/operations.md#controller-worker-environment).
 

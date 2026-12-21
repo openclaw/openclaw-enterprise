@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   CONFIGURED_IAM_ID_PREFIXES,
   isName,
@@ -657,7 +658,8 @@ export function createIAMPolicyOperations({
       // the rest of its policy.
       const listed = new Set(configuredPolicy(namespaces).bindings.map(({ id }) => id));
       const availableIds = new Set(available.map((namespace) => namespace.id));
-      const kept = (await state.iamPolicy.listConfiguredPolicy()).bindings.filter(
+      const current = await state.iamPolicy.listConfiguredPolicy();
+      const kept = current.bindings.filter(
         (binding) =>
           binding.namespaceId !== undefined &&
           !availableIds.has(binding.namespaceId) &&
@@ -667,6 +669,22 @@ export function createIAMPolicyOperations({
         ...desired,
         bindings: [...desired.bindings, ...kept],
       };
+      // The first startup must preserve the migration's grants. A failed check rolls
+      // back the marker too. Later configuration changes may revoke chat independently.
+      if (await state.installations.consumeAgentInteractCheck()) {
+        for (const field of ["roles", "groups", "bindings"] as const) {
+          const stored = new Map(current[field].map((row) => [row.id, row] as const));
+          if (
+            policy[field].length !== stored.size ||
+            policy[field].some((row) => !isDeepStrictEqual(row, stored.get(row.id)))
+          ) {
+            throw new IAMPolicyValidationError(
+              "/iam",
+              `The startup IAM ${field} differ from the migrated policy. Apply the reviewed agent:interact configuration before startup.`,
+            );
+          }
+        }
+      }
       const changes = await iamPolicyOperation(() =>
         driver.applyConfiguredPolicy!({ policy: state.iamPolicy }, { policy }),
       );

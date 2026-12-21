@@ -610,6 +610,7 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("delete"),
   Type.Literal("deploy"),
   Type.Literal("operate"),
+  Type.Literal("interact"),
   Type.Literal("administer"),
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
@@ -823,7 +824,7 @@ export const CreateAgentBody = Type.Object(
     nativeAdmin: Type.Optional(
       Type.Boolean({
         description:
-          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent operate; full administration requires Agent administer.",
+          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent interact; full administration requires Agent administer.",
       }),
     ),
     expectedConfigurationGeneration: Type.Optional(ConfigurationGeneration),

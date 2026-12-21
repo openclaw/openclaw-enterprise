@@ -753,8 +753,8 @@ read_live_installation() {
     die "cannot read the selected Installation Secret key. Keep the maintenance freeze and original evidence. Reconcile the Secret before resuming."
 }
 
-verify_changed_installation() {
-  [[ -f "$evidence_dir/installation-changed" ]] || return 0
+verify_prepared_installation() {
+  [[ -f "$evidence_dir/installation-checksum" ]] || return 0
   read_live_installation
   cmp -s "$live_installation" "$candidate_installation" || die "$installation_drift"
 }
@@ -1355,11 +1355,11 @@ if ((resume)); then
   [[ ! -e "$evidence_dir/completed" && ! -L "$evidence_dir/completed" ]] ||
     die "a completion marker exists; this upgrade cannot be resumed. Preserve its evidence and investigate if completion was unexpected."
   [[ -f "$evidence_dir/prepared" ]] || die "evidence is not a prepared deployment. The prepared marker is unavailable. Earlier operations may have taken effect. Preserve the evidence and sibling journals. Reconcile preflight resources and prior operations, including Agent deployments. Do not retry while any outcome is unknown."
-  migration_status_args=()
+  migration_status_args=(migration-status "$upgrade_evidence_dir")
   if ((migration_apply_only)); then
-    migration_status_args=(--require-protected-parent)
+    migration_status_args+=(--require-protected-parent)
   fi
-  migration_progress=$(python3 scripts/upgrade-preflight-state.py migration-status "$upgrade_evidence_dir" "${migration_status_args[@]}") ||
+  migration_progress=$(python3 scripts/upgrade-preflight-state.py "${migration_status_args[@]}") ||
     die "cannot use the original separate migration journal; preserve both evidence locations and reconcile the operation."
   if ((migration_apply_only == 0)); then
     jq -e 'length == 0 or (.verify.state == "cleaned" and .verify.history == "completed")' <<<"$migration_progress" >/dev/null ||
@@ -1757,6 +1757,7 @@ run_preflight_jobs() {
               [split("\n")[] | fromjson? | objects |
                 select(.event | strings | startswith("migration.")) | [.event, .code]] |
               if . == [["migration.failed", "MIGRATION_HISTORY_UNSUPPORTED"]] then "unsupported"
+              elif . == [["migration.failed", "MIGRATION_AGENT_INTERACT_INVALID"]] then "agent-interact"
               elif . == [["migration.failed", "MIGRATION_DEVICE_LOGIN_PENDING"]] then "login"
               elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
@@ -1777,7 +1778,9 @@ run_preflight_jobs() {
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
             migration_failure=''
           fi
-          if [[ "$migration_failure" == namespace-secrets ]]; then
+          if [[ "$migration_failure" == agent-interact ]]; then
+            message="Agent chat access cannot be preserved (MIGRATION_AGENT_INTERACT_INVALID). Review invalid, duplicate or oversized IAM Role permissions and any agent:interact grant without agent:operate on the installed release before retrying. No ${writer_qualifier}OCC writer was stopped."
+          elif [[ "$migration_failure" == namespace-secrets ]]; then
             message="Namespace Secrets block the upgrade (MIGRATION_NAMESPACE_SECRETS_REMAIN). No ${writer_qualifier}Agent or OCC writer was stopped. Remove references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == harness-bindings ]]; then
             message="Old Harness bindings block the upgrade (MIGRATION_LEGACY_HARNESS_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. On the installed release, remove Namespace Secret references from Agent drafts and Presets and settle pending provisioning. Back up affected workspaces before deleting Agents with old revisions. Deleting an Agent permanently removes its workspace and version history. Keep any stopped writers stopped."
@@ -1990,6 +1993,7 @@ preflight_startup() {
   fi
   cleanup_preflight || die "startup preflight cleanup is incomplete; no ${writer_qualifier}OCC writer was stopped."
   recheck_prepared_migration_secrets
+  check_agent_chat_cutover
   touch "$evidence_dir/startup-preflight-passed"
 }
 
@@ -2207,7 +2211,14 @@ migration_history_result() {
     [split("\n")[] | (try fromjson catch empty) |
       objects | select(.event == "migration.failed" or
         (result_event and (stock_telemetry | not)))] |
-    select(length == 1 and .[0].event == $event) | .[0].history |
+    select(length == 1 and .[0].event == $event) | .[0] |
+    select(((has("agentInteractPending") | not) and .history != "preAgentInteract") or
+      (.agentInteractPending == true and .history != "completed" and .history != "empty")) |
+    if $mode == "agent-chat" then
+      if .agentInteractPending then "pending"
+      elif .history == "completed" then "completed"
+      else "other" end
+    else .history end |
     # Inline preflight can report empty or a legacy name. Separate upgrades
     # require the installed history identifier recorded in the handoff.
     select(type == "string") |
@@ -2215,6 +2226,34 @@ migration_history_result() {
     else select(. != "empty" and test("\\A[A-Za-z][A-Za-z0-9]{0,79}\\z"))
     end
   ' "$2"
+}
+
+# Bind the one-time IAM exception to the history the candidate actually checked.
+# An older image without the pending flag can never admit a permission change.
+check_agent_chat_cutover() {
+  local event=migration.checked status marker="$upgrade_evidence_dir/agent-interact-cutover"
+  [[ -z "$guarded_migration_id" ]] || event=migration.checked-for-installation
+  status=$(migration_history_result "$event" "$evidence_dir/preflight-migration.log" agent-chat) ||
+    die "cannot confirm the Agent chat migration state. Preserve the upgrade evidence."
+  if ((resume)); then
+    if [[ -f "$marker" ]]; then
+      if [[ "$status" != pending ]]; then
+        [[ "$status" == completed && "$migration_history_checked" == 1 &&
+          ( -f "$upgrade_evidence_dir/helm-started" || -f "$upgrade_evidence_dir/database-migration-handoff.json" ) ]] ||
+          die "Agent chat migration state changed outside the recorded upgrade. Keep writers stopped and reconcile the database."
+      fi
+    elif [[ "$status" == pending ]]; then
+      die "Agent chat migration was not pending during preparation. Reconcile migration history before resuming."
+    fi
+  elif [[ "$status" == pending ]]; then
+    [[ "$agent_chat_policy" != omitted ]] ||
+      die "Agent chat migration requires --candidate-installation. Append agent:interact to every Role with agent:operate before stopping writers."
+    [[ -n "$controller_compatibility_results" ]] ||
+      die "Agent chat migration requires --controller-compatibility-results for the installed reader and selected controller before stopping writers."
+    touch "$marker"
+  elif [[ "$agent_chat_policy" == converted ]]; then
+    die "Agent chat migration is not pending. Leave IAM unchanged to preserve independent permissions."
+  fi
 }
 
 capture_migration_check_values() {
@@ -2278,6 +2317,9 @@ check_migration() {
   history=$(migration_history_result migration.checked "$evidence_dir/preflight-migration.log") ||
     die "the installed database check did not report one nonempty, recognized migration history. See preflight-migration.log in $evidence_dir."
   legacy_proxy_report checked >&2
+  if [[ "$(migration_history_result migration.checked "$evidence_dir/preflight-migration.log" agent-chat)" == pending ]]; then
+    progress "Agent chat migration is pending. Supply --controller-compatibility-results and append agent:interact to every Role with agent:operate in the reviewed Installation."
+  fi
   printf '%s\n' "$history" >"$upgrade_evidence_dir/migration-check-passed"
   printf 'Migration check passed (history: %s). The temporary Job and its Pod are gone. Evidence: %s\n' \
     "$history" "$evidence_dir"
@@ -2878,6 +2920,22 @@ if ! yaml_json "${candidate_installation}.requested" || ! jq -se '
 ' <<<"$yaml_text" >/dev/null; then
   die "Retired Codex catalog. Review hosted discovery access and pass --candidate-installation with catalogSource: hosted."
 fi
+project_yaml "$evidence_dir/before-installation.yaml" '.' "$evidence_dir/installation-guard.json"
+project_yaml "${candidate_installation}.requested" '.' "$evidence_dir/candidate-installation-guard.json"
+# Use the same IAM comparison as the offline plan. Projection changes only the
+# guard copy. The reviewed candidate and live Secret still have to match exactly.
+agent_chat_policy=$(jq -cn --slurpfile before "$evidence_dir/installation-guard.json" \
+  --slurpfile after "$evidence_dir/candidate-installation-guard.json" \
+  '[$before, $after] | map(map(with_entries(select(.key == "iam"))))' |
+  python3 scripts/upgrade-evidence.py agent-chat-policy) ||
+  die "candidate Installation changes a protected setting. Only append agent:interact once to every Role that grants agent:operate."
+if [[ "$agent_chat_policy" == converted ]]; then
+  [[ -n "$controller_compatibility_results" ]] ||
+    die "The Agent chat conversion requires --controller-compatibility-results."
+  jq -S --slurpfile candidate "$evidence_dir/candidate-installation-guard.json" \
+    '.iam = $candidate[0].iam' "$evidence_dir/installation-guard.json" >"$evidence_dir/converted-installation-guard.json"
+  mv "$evidence_dir/converted-installation-guard.json" "$evidence_dir/installation-guard.json"
+fi
 if ((channel_egress_one_off)); then
   # This validator checks only the named channel transformation. All live-input,
   # Installation identity, Secret ownership and migration checks still run.
@@ -2904,8 +2962,6 @@ if jq -e --slurpfile candidate "$evidence_dir/candidate-values-guard.json" '
 ' "$evidence_dir/values-guard.json" >/dev/null; then
   project_yaml "$evidence_dir/before-values.yaml" "$values_guard | del(.agentNativeAdmin.sharedCookieDomain)" "$evidence_dir/values-guard.json"
 fi
-project_yaml "$evidence_dir/before-installation.yaml" '.' "$evidence_dir/installation-guard.json"
-project_yaml "${candidate_installation}.requested" '.' "$evidence_dir/candidate-installation-guard.json"
 # TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
 # callers when no supported upgrade or recovery starts from flat Gateway settings.
 python3 scripts/upgrade-gateway-routing.py "$evidence_dir" "$namespace" "$release" ||
@@ -3085,6 +3141,12 @@ if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]] ||
     check_installation_update_access "Obtain update access before upgrading."
   fi
   touch "$evidence_dir/installation-changed"
+else
+  # An unchanged Secret may use different whitespace from the reviewed local file.
+  # Run startup checks against the bytes the new Pods will actually mount.
+  cp "$evidence_dir/before-live-installation.yaml" "$candidate_installation"
+fi
+if [[ -f "$evidence_dir/installation-changed" || -n "$controller_compatibility_results" ]]; then
   installation_checksum=$(
     python3 -c \
       'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
@@ -3284,10 +3346,11 @@ live_installation="$evidence_dir/current-live-installation.yaml"
 installation_drift="the live Installation Secret does not match the prepared bytes. Keep the maintenance freeze and original evidence. Reconcile the Secret and Helm state before resuming."
 read_live_installation
 replace_installation_secret=0
-if [[ ! -f "$evidence_dir/installation-changed" ]]; then
+if [[ ! -f "$evidence_dir/installation-checksum" ]]; then
   matches_yaml "$live_installation" "$candidate_installation" ||
     die "the live Installation Secret changed outside this upgrade."
-elif [[ ! -f "$evidence_dir/before-candidate-installation-secret.json" && ! -f "$evidence_dir/helm-started" ]] &&
+elif [[ -f "$evidence_dir/installation-changed" && ! -f "$evidence_dir/before-candidate-installation-secret.json" &&
+  ! -f "$evidence_dir/helm-started" ]] &&
   cmp -s "$live_installation" "$evidence_dir/before-live-installation.yaml"; then
   # Only the original live bytes can still need replacement. Helm intent follows
   # the write, so seeing those bytes again after intent also requires reconciliation.
@@ -3718,7 +3781,7 @@ PYTHON
           >"$evidence_dir/installation-secret-apply.txt"
     fi
   fi
-  verify_changed_installation
+  verify_prepared_installation
   recheck_prepared_migration_secrets
   # The marker precedes the request, so a crash cannot turn an unknown Helm
   # outcome into an automatic retry or an unsafe return to the old image.
@@ -3765,7 +3828,7 @@ for component in api worker; do
       --selector "app.kubernetes.io/name=openclaw-enterprise,app.kubernetes.io/instance=$release,app.kubernetes.io/component=$component" \
       --output json >"$evidence_dir/after-$component-installation-pods.json"
   fi
-  if [[ -f "$evidence_dir/installation-changed" ]]; then
+  if [[ -f "$evidence_dir/installation-checksum" ]]; then
     installation_checksum=$(cat "$evidence_dir/installation-checksum")
     jq -e --arg checksum "$installation_checksum" \
       '.spec.template.metadata.annotations["openclaw.dev/installation-checksum"] == $checksum' \
@@ -3778,7 +3841,7 @@ if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
   python3 scripts/upgrade-helm-state.py verify-installation "$evidence_dir" "$release" "$execution_kubeconfig" "$context" "$namespace" ||
     die "the deployed Installation consumers do not match the staged reference."
 fi
-verify_changed_installation
+verify_prepared_installation
 
 if [[ "$repository_enabled" == true ]]; then
   # Check the exact ready Pods, their controlling ReplicaSets, and the selected
@@ -4617,7 +4680,7 @@ if [[ "$repository_enabled" == true ]]; then
   done
 fi
 
-verify_changed_installation
+verify_prepared_installation
 final_helm_refusal="the final Helm release is not this submission's deployed revision; completion was not recorded."
 record_deployed_helm_status after "$final_helm_refusal"
 jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_dir/helm-started" '
