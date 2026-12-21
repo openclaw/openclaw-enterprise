@@ -103,7 +103,8 @@ The matched timing waiver covered PRs 1–6 only.
 
 ### 5. Deliver End2End and switch release qualification
 
-Bootstrap and First Agent stay opt-in until PR 18.
+Bootstrap and First Agent stay opt-in across the switch.
+Scheduling either requires separate approval.
 
 - [x] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) merged.** Added two [manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check)
   without run tags. Both reject unsupported targets before setup.
