@@ -556,6 +556,7 @@
           "a first visit to a deep link asks to sign in; a tab whose session expired says so": "identity/sign-in",
           "a page address with a trailing slash opens that page": "console/navigate",
           "login ignores untrusted returns and resolves an opaque Agent key only after authentication": "identity/sign-in",
+          "native recovery remains usable with exact Agent administer and no Namespace read": "agent/open-native-admin",
           "a refused provider exchange discards its pending login destination": "identity/sign-in",
           "Agent recovery survives a transient session check and tab refocus": "identity/sign-in",
           "a naturally expired session returns to the requested page after sign-in": "identity/sign-in",
