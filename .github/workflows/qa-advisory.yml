@@ -166,7 +166,7 @@ jobs:
           qa-request: advisory
           lane: dev-up-k3d
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"
@@ -233,7 +233,7 @@ jobs:
           qa-request: advisory
           lane: qa-matrix
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: tests/integration/qa-matrix-real.test.mjs
           profile: full
           node-version: "24.22.1"
@@ -319,7 +319,7 @@ jobs:
           qa-request: advisory
           lane: ${{ matrix.lane }}
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           profile: podman
           node-version: "24.22.1"
           artifact-prefix: qa-advisory-podman-${{ matrix.lane }}
@@ -425,7 +425,7 @@ jobs:
           qa-request: advisory
           lane: openshell
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"
@@ -467,7 +467,7 @@ jobs:
           runtime-artifact-run-id: ${{ needs.runtime-artifact.outputs.run-id }}
           runtime-artifact-attempt: ${{ needs.runtime-artifact.outputs.producer-attempt }}
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-21 18:33"
-last_updated_session: "authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8"
+updated: "2026-12-21 11:45"
+last_updated_session: "authoring-run/3d2ab4dc-266f-44fd-b2a5-95b7c4fa1e95"
 ---
 
 # GitHub Actions testing flow
@@ -21,22 +21,23 @@ last_updated_session: "authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8"
 ```mermaid
 graph TD
   A["CI event"] --> S["Select impact mode"]
-  A --> AQ["Select advisory scope"]
-  AQ -->|eligible; focused source verified| AJ["Run selected Advisory jobs"]
+  AQ["Advisory event"] -->|eligible and verified| B
   A --> N["Audit and static checks"]
-  S --> O["Check test scenarios and shared setup"]
-  O -->|valid full PR| Q["Report affected packages"]
-  O -->|valid full or tests| B["Selected CI lanes"]
+  S --> O["Check scenarios and setup"]
+  O -->|full PR| Q["Report affected packages"]
+  O -->|full or tests| B["Resolve QA Matrix job"]
   O -->|invalid| G
-  B --> F["Prepare owned resources"]
-  F -->|prepared| H["Run tests and validate cases"]
-  F -->|preparation fails| J["Owned-resource cleanup"]
+  B -->|match| F["Prepare resources"]
+  B -->|mismatch| J
+  F -->|prepared| H["Run and verify tests"]
+  F -->|failure| J["Clean up"]
   H --> J
   H --> K["Sanitized lane results"]
-  J --> G["CI Required"]
+  J -->|CI| G["CI Required"]
+  J -->|Advisory| AJ["Verify cases and cleanup"]
   S --> G
   N --> G
-  K --> G
+  K -->|CI| G
   G -->|full or tests| L["Aggregate same-source lane results"]
   G -->|docs| M["Documentation coverage result"]
   L --> R["CI coverage"]
@@ -77,8 +78,7 @@ or `k8s.ts:install`. `result.sh` checks cleanup.
 
 ### 1. Select one source commit and coverage group
 
-`scripts/ci/test-suites.ts:loadTestSuites` derives `ci` and `full` in tag order
-or reads older groups.
+`scripts/ci/test-suites.ts:loadTestSuites` uses tag order or older groups.
 [Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require unfocused runs.
 `parseArgs` rejects unknown flags and repeated `--test-name`.
 `selectLane` validates paths and names. `runFile` escapes and anchors them.
@@ -89,26 +89,27 @@ profiles and callers. For full CI, `ci.yml:matrix` checks `require-on-every-merg
 against runners and the runtime image fixture.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external credentials.
 
-PRs use the first parent's policy and diff. The second parent must match the PR head.
-Pushes verify `before`→`after` under the `before` policy. Preserve filename BOMs.
+PRs use the first parent's policy and diff. Verify the second parent against the head.
+Pushes use the `before` policy for `before`→`after`. Preserve filename BOMs.
 Force pushes, older policies and missing history require full CI.
 `impact.ts:documentationPath` accepts approved Markdown, `docs/docs.json` and
 `specs/rfcs/**/*.png`. Generated API references, other images, executables and symlinks require full CI.
 
-Registered test edits allow docs and matching manifests. Possible exports in
-either tree require full CI for dynamic imports. `.export()` stays
-eligible. Combine both trees’ lanes with `checks-baseline-2` for TypeScript
-or `checks-baseline-1` for fixtures alone. Other changes and test-only main
-pushes require full CI. Reject unverifiable inputs.
+Test-only PRs allow docs and matching manifests. Possible exports in either
+tree require full CI for dynamic imports. `.export()` stays eligible.
+Combine both trees’ lanes. Add `checks-baseline-2` for TypeScript or
+`checks-baseline-1` for fixtures alone. Other edits and test-only main pushes require full CI.
 
-`CI Required` verifies impact (mode, reason, lanes), static checks, selected jobs
-and skips. Full/tests aggregate same-source results. Docs omits test artifacts.
+`CI Required` checks impact, static checks, jobs and skips. Full/tests aggregate
+same-source results. Docs omits test artifacts.
 `affected-packages` reports dependents for verified full PRs.
 
-`qa-advisory.yml:eligibility` preserves file and label scope. Focused PRs verify SHA
-and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
-before credential setup. `scripts/ci/qa-matrix-jobs.mjs:advisoryJobs` groups jobs by setup and image.
-`selectedAdvisoryJob` checks positions before and after execution.
+`qa-advisory.yml:eligibility` checks files, labels and focused PR commits.
+`scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
+before credentials. `advisoryJobs` groups jobs by setup and image.
+
+`scripts/ci/qa-matrix-jobs.mjs:selectedRow` matches the CI or Advisory job and index.
+`run-ci-lane` prepares and runs that selection. `selectedAdvisoryJob` rechecks after cleanup.
 
 For [PRs](../testing/ci/full-integration.md#run-the-full-suite-on-a-pr),
 `scripts/ci/end2end/pr-request.ts:verifyFullIntegrationPrRequest` verifies
@@ -307,6 +308,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 11:45: Trace shared job selection. (authoring-run/3d2ab4dc-266f-44fd-b2a5-95b7c4fa1e95 - 268af50c3d6837421c8bccc497c5f16a660a9d7f)
 
 - 2026-12-21 18:33: Trace selection by run tag. (authoring-run/e60f7339-f00e-420f-b99d-cf2610b575e8 - 0fb6b373190798684ee404ee114b565d235d9e66)
 

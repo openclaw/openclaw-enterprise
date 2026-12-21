@@ -8,6 +8,10 @@ last_verified: "2026-11-04"
 
 Every pull request runs static checks. CI selects integration tests from the
 changed files. A passing `CI Required` check covers only the selected tests.
+CI and [Advisory](ci/qa-advisory.md#trigger) share the [QA Matrix runner](../../.github/actions/run-ci-lane/action.yml).
+It checks the job, matrix position, lane and file before setup. Each job keeps
+its shared resources through cleanup. Advisory runs separately, so a label
+cannot replace a required run or add another merge check.
 See the [workflow cheat sheet](../reference/cheatsheets/github-actions.md) for
 workflow triggers and failure consequences.
 
