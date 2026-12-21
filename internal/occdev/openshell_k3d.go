@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -489,7 +490,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	if state.SandboxDriver == "openshell" {
-		if err := r.configureManagedOpenShellTenant(ctx, state, tenant, namespaceID); err != nil {
+		if err := r.configureManagedOpenShellTenant(ctx, state, tenant, namespaceID, timeout); err != nil {
 			return startupError("openshell-managed-tenant", err)
 		}
 	}
@@ -1732,21 +1733,35 @@ func developmentOpenShellNetworkPolicies(state *developmentState, namespace stri
 
 // Bind workload access only in the initial OCE tenant Namespace, never in the
 // separate Namespace that OpenShell creates for its Workspace.
-func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *developmentState, tenant, namespaceID string) error {
+func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *developmentState, tenant, namespaceID string, timeout time.Duration) error {
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(namespaceID)))
 	if tenant != "oce-"+digest[:15] {
 		return fmt.Errorf("the bootstrap Kubernetes Namespace does not match its OCE Namespace ID")
 	}
-	const namespaceRole = "openclaw-enterprise-openclaw-namespace-worker"
-	patch, err := json.Marshal(map[string]any{"rules": []any{
-		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "verbs": []string{"get", "list"}},
-		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "resourceNames": []string{tenant}, "verbs": []string{"patch", "delete"}},
-		map[string]any{"nonResourceURLs": []string{"/version"}, "verbs": []string{"get"}},
-	}})
+	// The chart renders the Worker's Namespace rules. A direct patch would take
+	// their ownership from Helm, so a later upgrade would conflict or restore
+	// cluster-wide writes. The saved value keeps the limit in every upgrade.
+	valuesPath := filepath.Join(state.directory, "helm-values.json")
+	data, err := os.ReadFile(valuesPath)
 	if err != nil {
 		return err
 	}
-	if err := r.run(ctx, "kubectl", "patch", "clusterrole/"+namespaceRole, "--type=merge", "--patch", string(patch)); err != nil {
+	var values map[string]any
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	values["namespaceWorker"] = map[string]string{"tenantNamespace": tenant}
+	data, err = json.Marshal(values)
+	if err != nil {
+		return err
+	}
+	if err := replaceDevelopmentFile(valuesPath, data); err != nil {
+		return err
+	}
+	if err := r.helmUpgrade(ctx, state, valuesPath, timeout); err != nil {
+		return err
+	}
+	if err := r.verifyWorkerNamespaceWriteLimit(ctx, tenant); err != nil {
 		return err
 	}
 	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
@@ -1765,6 +1780,39 @@ func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *dev
 		items = append(items, openShellExternalHarnessEgressPolicy(state.openShellExternal, tenant, labels))
 	}
 	return r.writeAndApply(ctx, state, "managed-openshell-tenant-access", map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
+}
+
+// A selected chart from before namespaceWorker.tenantNamespace accepts the value
+// and still renders cluster-wide Namespace writes.
+func (r *runner) verifyWorkerNamespaceWriteLimit(ctx context.Context, tenant string) error {
+	data, err := r.output(ctx, "kubectl", "get", "clusterrole/openclaw-enterprise-openclaw-namespace-worker", "-o", "json")
+	if err != nil {
+		return err
+	}
+	var role struct {
+		Rules []struct {
+			Resources     []string `json:"resources"`
+			ResourceNames []string `json:"resourceNames"`
+			Verbs         []string `json:"verbs"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(data, &role); err != nil {
+		return fmt.Errorf("invalid Worker Namespace ClusterRole: %w", err)
+	}
+	for _, rule := range role.Rules {
+		if !slices.Contains(rule.Resources, "namespaces") && !slices.Contains(rule.Resources, "*") {
+			continue
+		}
+		for _, verb := range rule.Verbs {
+			if verb == "get" || verb == "list" {
+				continue
+			}
+			if (verb != "patch" && verb != "delete") || !slices.Equal(rule.ResourceNames, []string{tenant}) {
+				return fmt.Errorf("the selected Helm chart does not limit Worker Namespace writes to the bootstrap Namespace; select a chart that supports namespaceWorker.tenantNamespace")
+			}
+		}
+	}
+	return nil
 }
 
 func developmentTenantBindings(platform, tenant string, labels map[string]string) []any {

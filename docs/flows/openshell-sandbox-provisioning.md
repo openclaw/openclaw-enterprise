@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-16
-last_updated_session: authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045
+updated: 2026-12-21
+last_updated_session: authoring-run/da403e2c-d24d-412b-b626-351570d250a0
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -39,7 +39,14 @@ graph TD
 The [Kubernetes-only launcher](docker-compose-development.md#5-prepare-the-optional-openshell-development-profile)
 installs a managed OpenShell Gateway, OpenShell workspace StorageClass and private
 Envoy routes. It scopes API and worker workload access to the bootstrap OCE
-Namespace, not the OpenShell Harness namespace. Compose installs the same
+Namespace, not the OpenShell Harness namespace. After Compute creates that
+Namespace, `internal/occdev/openshell_k3d.go:configureManagedOpenShellTenant`
+checks its name against the OCE Namespace ID and saves the name in the Helm value
+[`namespaceWorker.tenantNamespace`](../reference/drivers/kubernetes-compute/networking-and-isolation.md#limit-worker-namespace-writes).
+It upgrades the release and checks the installed ClusterRole before it applies
+the tenant RoleBindings. Helm renders and
+owns the Worker's Namespace rules, so later upgrades from the saved or live
+values keep the limit. Compose installs the same
 managed integration and retains the administrator kubeconfig for its disposable
 cluster. Both profiles manage the Harness through the OpenShell API. The
 launcher enables `enable_gateway_service_routing` in the OpenShell 0.1.11 chart
@@ -253,6 +260,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 12:21: Trace how the release keeps the Worker's Namespace write limit. (authoring-run/da403e2c-d24d-412b-b626-351570d250a0 - 4645e7a2bb420081dfd3c0fbc992e454529ec0aa)
 
 - 2026-12-16 11:45: Trace inventory failure before Workspace deletion. (authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045 - e8b43e25c284bffb9fd7d8e2f4d9d970a4cca667)
 
