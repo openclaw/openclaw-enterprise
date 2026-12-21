@@ -4515,7 +4515,8 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
   );
   assert.equal(suspendedSandbox.spec.operatingMode, "Suspended");
 
-  // A managed credential requires a completed Stop before another revision.
+  // This Agent has GitHub App repository access, so its managed credential still requires a
+  // completed Stop before another revision: deployment prepares the GitHub Source first.
   // Refusal must leave the old revision and its exact Pod-less Sandbox in place.
   const path = topology.agentPath;
   const revisions = async () =>

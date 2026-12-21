@@ -65,8 +65,8 @@ current rendering before creation. For an oversized rendering, the worker
 logs `worker.compute-prepare-failed` with code `KUBERNETES_CONFIGURATION_INVALID`,
 step `gateway_config_map` and a message that names the 1 MiB limit.
 The worker leaves the Gateway ConfigMap absent. Shorten the Configuration
-and deploy a new version; if an active staged managed-credential revision
-is running, complete Stop first.
+and deploy a new version. For a running managed-credential version, check
+the [replacement rules](../agents.md#replace-managed-credential-version).
 
 ## Immutable runtime inputs
 

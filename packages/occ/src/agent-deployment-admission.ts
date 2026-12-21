@@ -1806,7 +1806,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           );
         }
       }
-      await refuseActiveStagedReplacement(state, lockedAgent);
+      const activeStaged = await activeStagedRevision(state, lockedAgent);
+      // Set when the saved revision must still prove exclusive replacement.
+      let stopReason: string | undefined;
+      if (activeStaged) {
+        stopReason = "Stop the current version to remove its access to managed credentials.";
+        // GitHub preparation ran before this lock, so repeat its refusal here.
+        if (repository) {
+          throw managedCredentialReplacementConflict(lockedAgent.desiredRuntimeState, stopReason);
+        }
+        refuseWithoutExclusiveReplacement(lockedAgent, stopReason, activeStaged);
+      }
       if (repository) {
         await dependencies.sandboxPolicy.authorizeRepositoryDeployment(
           principalId,
@@ -1965,10 +1975,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         modelSource !== undefined &&
         startupModel === undefined
       ) {
-        throw managedCredentialReplacementConflict(
-          lockedAgent.desiredRuntimeState,
-          "Stop the current version before the new version can use managed credentials.",
-        );
+        const reason =
+          "Stop the current version before the new version can use managed credentials.";
+        refuseWithoutExclusiveReplacement(lockedAgent, reason);
+        stopReason ??= reason;
       }
       requireStartupModelDelivery(startupModel, modelSource, compute, metadata.secretBindings);
       const stagedSource = startupModel ? undefined : modelSource;
@@ -2494,10 +2504,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         selectedPlugins.filter(({ sourceId }) => admittedSources.templates.has(sourceId)),
         driver?.revisionSelections?.bind(driver),
       );
+      const exclusive = compute.requiresStoppedPredecessors?.(revision) === true;
+      // The Driver decides exclusive replacement for each revision. Without it, the Worker
+      // would prepare this revision while the active one still runs.
+      if (stopReason !== undefined && !exclusive) {
+        throw managedCredentialReplacementConflict(lockedAgent.desiredRuntimeState, stopReason);
+      }
       if (
         lockedAgent.activeRevisionId &&
-        (lockedAgent.desiredRuntimeState === "stopped" ||
-          compute.requiresStoppedPredecessors?.(revision) === true)
+        (lockedAgent.desiredRuntimeState === "stopped" || exclusive)
       ) {
         const replacement = await state.agents.findPredecessorReplacement(
           namespace.id,
@@ -2544,23 +2559,67 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return dependencies.transactions.transact(admit, { readCommitted: true });
   }
 
-  async function refuseActiveStagedReplacement(
+  async function activeStagedRevision(
     state: Pick<PlatformReadView, "revisions">,
     agent: Readonly<Agent>,
-  ) {
+  ): Promise<Readonly<AgentRevision> | undefined> {
     if (agent.activeRevisionId === undefined) {
-      return;
+      return undefined;
     }
     const active = await state.revisions.findRevision(
       agent.namespaceId,
       agent.id,
       agent.activeRevisionId,
     );
-    if (active?.credentialDeployment !== undefined) {
+    return active?.credentialDeployment === undefined ? undefined : active;
+  }
+
+  // GitHub preparation runs before the Worker can stop the active revision, so it needs Stop.
+  async function refuseActiveStagedReplacement(
+    state: Pick<PlatformReadView, "revisions">,
+    agent: Readonly<Agent>,
+  ) {
+    if (await activeStagedRevision(state, agent)) {
       throw managedCredentialReplacementConflict(
         agent.desiredRuntimeState,
         "Stop the current version to remove its access to managed credentials.",
       );
+    }
+  }
+
+  /**
+   * A revision with managed credentials may replace or follow an active revision only after
+   * that revision stops, which removes its credential delivery. With exclusive replacement the
+   * Worker confirms that stop before it prepares the successor, so a running Agent needs no
+   * Stop first. A requested Stop must finish, and a Driver without it keeps the refusal.
+   * This is the early answer: admission asks the Driver about the saved revision before commit.
+   */
+  function refuseWithoutExclusiveReplacement(
+    agent: Readonly<Agent>,
+    reason: string,
+    activeStaged?: Readonly<AgentRevision>,
+  ) {
+    let exclusive = false;
+    let maintained = false;
+    try {
+      const compute = dependencies.selectedCompute();
+      const sandbox = dependencies.sandboxDriver();
+      exclusive = compute.requiresStoppedPredecessors !== undefined;
+      // TODO: The Worker ends a running revision's periodic maintenance when a newer revision
+      // exists, even one it refused before the stop. Remove this refusal when the Worker keeps
+      // those credential checks for a managed revision whose replacement never started.
+      maintained =
+        activeStaged !== undefined &&
+        (activeStaged.platform?.length ||
+          activeStaged.repositoryCredentials !== undefined ||
+          compute.maintenanceIntervalMs !== undefined ||
+          (sandbox?.id === activeStaged.sandboxDriverId &&
+            sandbox?.maintenanceIntervalMs !== undefined)) === true;
+    } catch {
+      // An unavailable Driver cannot promise exclusive replacement.
+    }
+    if (agent.desiredRuntimeState === "stopped" || !exclusive || maintained) {
+      throw managedCredentialReplacementConflict(agent.desiredRuntimeState, reason);
     }
   }
 

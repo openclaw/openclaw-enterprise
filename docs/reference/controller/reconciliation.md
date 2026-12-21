@@ -85,8 +85,9 @@ one attributable activation audit and completes the durable operation.
 Recovery for an already selected version repeats route activation and predecessor retirement
 before that audit and finalization. Kubernetes dedicated replacement stops all
 earlier runtimes before preparing the candidate and reuses the Harness-only RWO
-claim. This interrupts serving, including the gateway; a failed candidate needs
-retry or a new version, not automatic rollback. A candidate the worker refuses,
+claim. Each stop removes that runtime's managed credential delivery. This
+interrupts serving, including the gateway; a failed candidate needs retry or a
+new version, not automatic rollback. A candidate the worker refuses,
 for example after revoked authority, is stopped before its failure is recorded,
 so it never serves in place of the stopped selected version. See the
 [exclusive replacement contract](../drivers/compute.md#production-revision-stages).

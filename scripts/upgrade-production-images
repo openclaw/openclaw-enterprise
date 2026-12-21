@@ -4321,6 +4321,21 @@ while IFS= read -r deployment; do
     "${kube[@]}" --request-timeout="${remaining_seconds}s" get pods --all-namespaces \
       --selector "openclaw.dev/revision=$deployment_id" \
       --output json >"$pods"
+    if [[ "$execution_mode" == dedicated ]]; then
+      # A Sandbox Driver can own the Harness Pod of a dedicated Agent. That Pod has the Agent's
+      # labels and no revision label, because its Sandbox outlives the revision. The selected
+      # revision is active, so a live Pod of this kind runs that revision.
+      remaining_seconds=$((deadline - SECONDS))
+      ((remaining_seconds > 0)) ||
+        die "Agent $agent_id revision Pods did not become ready before the upgrade timeout."
+      "${kube[@]}" --request-timeout="${remaining_seconds}s" get pods --all-namespaces \
+        --selector "openclaw.dev/namespace=$namespace_id,openclaw.dev/agent=$agent_id,!openclaw.dev/revision" \
+        --output json |
+        jq --slurpfile revision "$pods" \
+          '.items |= ($revision[0].items + map(select(any(.spec.containers[]; .name == "agent"))))' \
+          >"$pods.sandbox"
+      mv "$pods.sandbox" "$pods"
+    fi
     # During replacement, a deleting Pod can still report Running and Ready.
     # Select Doctor targets from current Pods and keep the full list in the evidence.
     jq '.items |= map(select(.metadata.deletionTimestamp == null and .status.phase != "Succeeded" and .status.phase != "Failed"))' \

@@ -52,10 +52,12 @@ import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { channelEgressOptions } from "../helpers/channel-egress.ts";
+import { managedBoxSelection, selection as strandsBoxOptions } from "../fixtures/strands-box.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { redirectProviderFetch, startProviderServer } from "../helpers/provider-http-transport.ts";
@@ -1552,6 +1554,40 @@ test(
     }
   },
 );
+
+// Admission and stop run on the real KubernetesComputeDriver. Workload readiness is controlled,
+// and each lifecycle call is recorded in order.
+function recordingCompute(
+  fixture: RevisionFixture,
+  events: string[],
+  realCompute: KubernetesComputeDriver,
+) {
+  return Object.assign(Object.create(realCompute), {
+    async prepareRevision(revision: AgentRevision) {
+      realCompute.validateExecutionAdmission(revision, "stored");
+      events.push(`prepare:${revision.id}`);
+      return {
+        ...(await fixture.compute.prepareRevision(revision)),
+        ready: true,
+      };
+    },
+    async activateRevision(revision: AgentRevision) {
+      realCompute.validateExecutionAdmission(revision, "stored");
+      events.push(`activate:${revision.id}`);
+    },
+    async deactivateRevision(revision: AgentRevision) {
+      events.push(`deactivate:${revision.id}`);
+    },
+    async stopRevision(revision: AgentRevision) {
+      events.push(`stop:${revision.id}`);
+      await realCompute.stopRevision(revision);
+    },
+    async retireRevision(revision: AgentRevision) {
+      events.push(`retire:${revision.id}`);
+      await realCompute.retireRevision(revision);
+    },
+  }) as ComputeDriver;
+}
 
 function recordingActiveGateway(
   namespaceId: string,
@@ -3608,7 +3644,8 @@ cases.revisionTest(
       [{ state: "ready", config: { provider_preset: "openai" } }],
     );
 
-    // Clearing the draft’s model must not permit replacing an active staged revision.
+    // A draft without a model credential is not deployable. The refusal must leave the active
+    // managed-credential revision selected, with no new revision or work that could replace it.
     await controller.updateAgent(
       actorId,
       {
@@ -3624,7 +3661,7 @@ cases.revisionTest(
       controller.deployAgent(actorId, { namespaceId, agentId: owner.id }, resolveApprovedHarness),
       (error: unknown) =>
         error instanceof ResourceStateConflictError &&
-        /select Stop Agent in Danger zone/.test(error.message),
+        /explicit Harness authentication binding/.test(error.message),
     );
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.equal(preparations, 1);
@@ -3884,7 +3921,205 @@ cases.revisionTest(
 );
 
 cases.revisionTest(
-  "staged predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration",
+  "a running direct-delivery revision moves to managed credentials without Stop only with exclusive replacement",
+  async (fixture, context) => {
+    // The two Installations below are the same except for what adding the Strands Box Sandbox
+    // and Credential Proxy changes.
+    const installation = buildSandboxInstallation();
+    const { network } = installation.drivers.compute.configuration;
+    Reflect.deleteProperty(network, "gatewayClients");
+    Object.assign(network, { excludedCidrs: managedBoxSelection.excludedCidrs });
+    Object.assign(installation.drivers.compute.configuration, {
+      gatewayRouting: {
+        hostname: "agents.example.test",
+        gatewayName: "gateways",
+        gatewayNamespace: "occ-system",
+        envoyNamespace: "envoy",
+      },
+    });
+    installation.drivers.compute.id = fixture.compute.id;
+    const loadWith = (
+      box: { sandbox?: object; credential_proxy?: object },
+      servicePrincipalCredentials: object = { mode: "disabled" },
+    ) =>
+      loadInstallationFile(context, {
+        ...installation,
+        backend: [],
+        drivers: {
+          ...installation.drivers,
+          compute: {
+            ...installation.drivers.compute,
+            configuration: {
+              ...installation.drivers.compute.configuration,
+              servicePrincipalCredentials,
+            },
+          },
+          token_service: { id: "occ", configuration: {} },
+          sandbox: undefined,
+          ...box,
+        },
+      });
+
+    // Without a Sandbox Driver, a Dedicated Codex Harness reads a copy of the model key directly.
+    // A production Installation without a Sandbox Driver must project the Agent's identity token.
+    const unsandboxed = await loadWith(
+      {},
+      createInstallationDriverConfiguration().drivers.compute.configuration
+        .servicePrincipalCredentials,
+    );
+    assert.ok(unsandboxed?.computeDriver instanceof KubernetesComputeDriver);
+    const direct = await gatewaySourceWorkerFixture(fixture, context, {
+      compute: unsandboxed.computeDriver,
+    });
+    const { namespaceId, namespace, core, transport, harnessWrites } = direct;
+    const actorId = fixture.actor.id;
+    const { agent, revision: revision1 } = await gatewaySourceCandidate(fixture, direct, {
+      bindGateway: false,
+    });
+    assert.equal(revision1.credentialDeployment, undefined);
+    // Real Compute stages the revision, including the Harness key copy. Only readiness and
+    // activation are controlled.
+    const prepare = direct.compute.prepareRevision.bind(direct.compute);
+    context.mock.method(direct.compute, "prepareRevision", (async (candidate, credentials) => ({
+      ...(await prepare(candidate, credentials)),
+      ready: true,
+    })) satisfies ComputeDriver["prepareRevision"]);
+    context.mock.method(direct.compute, "activateRevision", async () => {});
+    await fixture.start(direct.compute, { transformDrivers: () => direct.runtime });
+    await fixture.work(
+      { id: revision1.id, idempotencyKey: `agent_revision:${revision1.id}:reconcile` },
+      "succeeded",
+    );
+    await fixture.stop();
+    assert.equal((await fixture.currentAgent(agent))?.activeRevisionId, revision1.id);
+    assert.equal(harnessWrites.length, 1);
+    const directKeyCopy = transport.key("Secret", harnessWrites[0]!, namespace);
+    assert.ok(transport.objects.has(directKeyCopy));
+
+    // The operator then adds the Strands Box Sandbox and Credential Proxy to the Installation,
+    // so the Agent's next revision receives its model key as a managed credential instead.
+    const managed = await loadWith({
+      sandbox: { id: "strands-box-sandbox", configuration: strandsBoxOptions(namespace) },
+      credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
+    });
+    assert.ok(managed?.secretDriver && managed.credentialDeliveryRegistration);
+    const realCompute = managed.computeDriver;
+    assert.ok(realCompute instanceof KubernetesComputeDriver);
+    Reflect.set(realCompute, "apiClients", Reflect.get(direct.compute, "apiClients"));
+    Reflect.set(managed.secretDriver, "client", Promise.resolve(core));
+    const wireController = async (compute: ComputeDriver) => {
+      const controller = new OpenClawController(fixture.installation, {
+        state: fixture.state,
+        ...installationControllerOptions(managed),
+        nativeWorkerSupport: "custom-image",
+        namespaceLifecycleBindings: managed.namespaceLifecycleBindings,
+        backends: managed.installation.backend,
+        recordOperations: true,
+      });
+      for (const capability of ["iam", "configuration"] as const) {
+        const selected = fixture.controller.selectedDriver(capability);
+        controller.registerDriver(selected);
+        controller.selectDriver(capability, selected.id);
+      }
+      controller.registerDriver(compute);
+      controller.selectDriver("compute", compute.id);
+      controller.registerDriver(managed.secretDriver!);
+      controller.selectDriver("secret", managed.secretDriver!.id);
+      installSelectedSandboxDrivers(controller, managed);
+      await installTokenServiceDriver(controller, managed, fixture.state);
+      return controller;
+    };
+    const events: string[] = [];
+    const compute = recordingCompute(fixture, events, realCompute);
+    const controller = await wireController(compute);
+    // The managed Proxy delivers only a static API key Source with the OpenAI preset.
+    const managedSource = await direct.enroll();
+    await controller.updateAgent(
+      actorId,
+      {
+        namespaceId,
+        agentId: agent.id,
+        configurationId: agent.configurationId,
+        harnessAuth: { method: "credential_source", sourceId: managedSource.id },
+        credentialSources: [{ sourceId: managedSource.id }],
+      },
+      resolveApprovedHarness,
+    );
+
+    // Moving a running Agent to managed credentials is safe only when Compute promises exclusive
+    // replacement. A Driver that offers none, or declines it for the new revision, keeps the
+    // refusal and saves nothing.
+    const declinedRevisionIds: string[] = [];
+    for (const requiresStoppedPredecessors of [
+      undefined,
+      (revision: AgentRevision) => {
+        declinedRevisionIds.push(revision.id);
+        return false;
+      },
+    ]) {
+      const declining = await wireController(
+        Object.assign(recordingCompute(fixture, events, realCompute), {
+          requiresStoppedPredecessors,
+        }),
+      );
+      await assert.rejects(
+        declining.deployAgent(actorId, { namespaceId, agentId: agent.id }, resolveApprovedHarness),
+        (error: unknown) =>
+          error instanceof ResourceStateConflictError &&
+          /^Stop the current version before the new version can use managed credentials\..*select Stop Agent in Danger zone/.test(
+            error.message,
+          ),
+      );
+      assert.equal((await fixture.currentAgent(agent))?.activeRevisionId, revision1.id);
+      const revisions = await fixture.observerPool.query(
+        `SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2`,
+        [namespaceId, agent.id],
+      );
+      assert.deepEqual(revisions.rows, [{ id: revision1.id }]);
+      const successorWork = await fixture.observerPool.query(
+        `SELECT idempotency_key FROM occ.controller_work
+         WHERE namespace_id=$1 AND agent_id=$2 AND revision_id<>$3`,
+        [namespaceId, agent.id, revision1.id],
+      );
+      assert.deepEqual(successorWork.rows, []);
+    }
+    assert.ok(declinedRevisionIds.length > 0);
+    assert.ok(!declinedRevisionIds.includes(revision1.id));
+
+    // With exclusive replacement the running Agent needs no Stop. The Worker removes the
+    // predecessor's direct key copy before it prepares the managed successor.
+    assert.equal((await fixture.currentAgent(agent))?.desiredRuntimeState, "running");
+    const revision2 = await controller.deployAgent(
+      actorId,
+      { namespaceId, agentId: agent.id },
+      resolveApprovedHarness,
+    );
+    assert.ok(revision2.credentialDeployment);
+    await fixture.start(compute, {
+      transformDrivers: (drivers) => ({
+        ...drivers,
+        installation: managed.installation,
+        secretDriver: managed.secretDriver,
+        namespaceLifecycleBindings: managed.namespaceLifecycleBindings,
+        sandboxRegistration: managed.sandboxRegistration,
+        credentialDeliveryRegistration: managed.credentialDeliveryRegistration,
+        sandboxDriver: managed.sandboxDriver,
+      }),
+    });
+    await fixture.work(
+      { id: revision2.id, idempotencyKey: `agent_revision:${revision2.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await fixture.currentAgent(agent))?.activeRevisionId, revision2.id);
+    assert.equal(transport.objects.has(directKeyCopy), false);
+    assert.ok(events.includes(`stop:${revision1.id}`));
+    assert.ok(events.includes(`activate:${revision2.id}`));
+    assert.ok(events.indexOf(`stop:${revision1.id}`) < events.indexOf(`prepare:${revision2.id}`));
+  },
+);
+
+cases.revisionTest(
+  "staged predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration and replaces a running managed-credential revision without Stop",
   async (fixture, context) => {
     const grant = {
       id: "model-egress",
@@ -4041,31 +4276,7 @@ cases.revisionTest(
     };
 
     const wrapCompute = (realCompute: KubernetesComputeDriver) =>
-      Object.assign(Object.create(realCompute), {
-        async prepareRevision(revision: AgentRevision) {
-          realCompute.validateExecutionAdmission(revision, "stored");
-          events.push(`prepare:${revision.id}`);
-          return {
-            ...(await fixture.compute.prepareRevision(revision)),
-            ready: true,
-          };
-        },
-        async activateRevision(revision: AgentRevision) {
-          realCompute.validateExecutionAdmission(revision, "stored");
-          events.push(`activate:${revision.id}`);
-        },
-        async deactivateRevision(revision: AgentRevision) {
-          events.push(`deactivate:${revision.id}`);
-        },
-        async stopRevision(revision: AgentRevision) {
-          events.push(`stop:${revision.id}`);
-          await realCompute.stopRevision(revision);
-        },
-        async retireRevision(revision: AgentRevision) {
-          events.push(`retire:${revision.id}`);
-          await realCompute.retireRevision(revision);
-        },
-      }) as ComputeDriver;
+      recordingCompute(fixture, events, realCompute);
 
     const computeA = wrapCompute(runtimeA.computeDriver);
     const controllerA = await wireController(runtimeA, computeA);
@@ -4169,47 +4380,50 @@ cases.revisionTest(
     await fixture.work(work1, "succeeded");
     assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, revision1.id);
 
-    // Seed Revision 1's staged target ConfigMap so real KubernetesComputeDriver.stopRevision
-    // exercises both Sandbox cleanup and staged Proxy deployment removal under config B.
-    const targetName = Reflect.apply(
-      Reflect.get(runtimeB.computeDriver, "credentialDeploymentTargetName") as (
-        revision: AgentRevision,
-      ) => string,
-      runtimeB.computeDriver,
-      [revision1],
-    );
-    const targetManifest = Reflect.apply(
-      Reflect.get(runtimeB.computeDriver, "manifest") as (
-        apiVersion: string,
-        kind: string,
-        name: string,
-        ownership: Record<string, string>,
-        namespace: { readonly name: string; readonly plane: "control" | "execution" },
-      ) => Parameters<typeof transport.save>[0],
-      runtimeB.computeDriver,
-      [
-        "v1",
-        "ConfigMap",
-        targetName,
-        {
-          namespaceId,
-          agentId: owner.id,
-          servicePrincipalId: owner.servicePrincipalId,
-          revisionId: revision1.id,
-        },
-        { name: k8sNamespace, plane: "control" },
-      ],
-    );
-    transport.save({
-      ...targetManifest,
-      immutable: true,
-      metadata: {
-        ...targetManifest.metadata,
-        uid: "target-uid-1",
-        resourceVersion: "1",
-      },
-      data: { sandboxId: "sandbox-rev-1" },
-    });
+    // A staged target ConfigMap is what tells the real KubernetesComputeDriver.stopRevision that
+    // a revision has a Proxy deployment to remove.
+    const seedStagedTarget = (revision: AgentRevision, uid: string, sandboxId: string) => {
+      const name = Reflect.apply(
+        Reflect.get(runtimeB.computeDriver, "credentialDeploymentTargetName") as (
+          revision: AgentRevision,
+        ) => string,
+        runtimeB.computeDriver,
+        [revision],
+      );
+      const manifest = Reflect.apply(
+        Reflect.get(runtimeB.computeDriver, "manifest") as (
+          apiVersion: string,
+          kind: string,
+          name: string,
+          ownership: Record<string, string>,
+          namespace: { readonly name: string; readonly plane: "control" | "execution" },
+        ) => Parameters<typeof transport.save>[0],
+        runtimeB.computeDriver,
+        [
+          "v1",
+          "ConfigMap",
+          name,
+          {
+            namespaceId,
+            agentId: owner.id,
+            servicePrincipalId: owner.servicePrincipalId,
+            revisionId: revision.id,
+          },
+          { name: k8sNamespace, plane: "control" },
+        ],
+      );
+      transport.save({
+        ...manifest,
+        immutable: true,
+        metadata: { ...manifest.metadata, uid, resourceVersion: "1" },
+        data: { sandboxId },
+      });
+      return name;
+    };
+
+    // Seed Revision 1's target so stopRevision exercises both Sandbox cleanup and staged Proxy
+    // deployment removal under config B.
+    const targetName = seedStagedTarget(revision1, "target-uid-1", "sandbox-rev-1");
 
     // Restart the Controller & Worker with Sandbox Driver configuration B (new configurationId).
     await fixture.stop();
@@ -4221,9 +4435,19 @@ cases.revisionTest(
       }
     };
     const proxyB = registrationB.require("credential_proxy");
+    // While this names a revision, the Proxy cannot remove that revision's managed credential
+    // delivery.
+    let failingRemovalRevisionId: string | undefined;
+    const failedRemovals: string[] = [];
     proxyB.removeDeployment = async (_context, removal) => {
       if ("targetRef" in removal) {
-        removedTargets.push(`${removal.targetRef.revisionId}:${removal.targetRef.sandboxId}`);
+        const target = `${removal.targetRef.revisionId}:${removal.targetRef.sandboxId}`;
+        if (removal.targetRef.revisionId === failingRemovalRevisionId) {
+          failedRemovals.push(target);
+          throw new Error("Credential Proxy deployment removal is unavailable.");
+        }
+        removedTargets.push(target);
+        events.push(`remove:${removal.targetRef.revisionId}`);
       }
     };
     const computeB = wrapCompute(runtimeB.computeDriver);
@@ -4273,5 +4497,124 @@ cases.revisionTest(
         deploy2Events.indexOf(`prepare:${revision2.id}`),
     );
     assert.ok(cleanedRevisions.includes(revision1.id));
+
+    // Replacing the running Revision 2 without Stop is safe only when Compute promises exclusive
+    // replacement. A Driver that offers none, or declines it for the new revision, keeps the
+    // refusal, and a revision saved before the Driver's answer must roll back with it.
+    const assertOnlyExistingRevisions = async () => {
+      assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, revision2.id);
+      const revisions = await fixture.observerPool.query(
+        `SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2`,
+        [namespaceId, owner.id],
+      );
+      assert.deepEqual(
+        revisions.rows.map((row) => row.id).sort(),
+        [revision1.id, revision2.id].sort(),
+      );
+      const successorWork = await fixture.observerPool.query(
+        `SELECT idempotency_key FROM occ.controller_work
+         WHERE namespace_id=$1 AND agent_id=$2 AND revision_id<>ALL($3)`,
+        [namespaceId, owner.id, [revision1.id, revision2.id]],
+      );
+      assert.deepEqual(successorWork.rows, []);
+    };
+    // Admission uses a separate configuration B process: a Compute Driver that has already run
+    // lifecycle operations cannot be wired into another Controller.
+    const admissionRuntime = await loadInstallationFile(
+      context,
+      buildConfig("baseline-b.example.test"),
+      {
+        createOpenShellBackend: (definition) =>
+          createOpenShellBackend(definition, {
+            gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
+          }),
+      },
+    );
+    assert.ok(admissionRuntime?.computeDriver instanceof KubernetesComputeDriver);
+    Reflect.set(admissionRuntime.computeDriver, "apiClients", Promise.resolve(k8sClients));
+    const declinedRevisionIds: string[] = [];
+    for (const requiresStoppedPredecessors of [
+      undefined,
+      (revision: AgentRevision) => {
+        declinedRevisionIds.push(revision.id);
+        return false;
+      },
+    ]) {
+      const compute = Object.assign(wrapCompute(admissionRuntime.computeDriver), {
+        requiresStoppedPredecessors,
+      });
+      const controller = await wireController(admissionRuntime, compute);
+      await assert.rejects(
+        controller.deployAgent(actorId, { namespaceId, agentId: owner.id }, resolveApprovedHarness),
+        (error: unknown) =>
+          error instanceof ResourceStateConflictError &&
+          /select Stop Agent in Danger zone/.test(error.message),
+      );
+      await assertOnlyExistingRevisions();
+    }
+    // The declining Driver was asked about a real new revision, so the rollback above is proved.
+    assert.ok(declinedRevisionIds.length > 0);
+    assert.ok(
+      declinedRevisionIds.every((id) => id !== revision1.id && id !== revision2.id),
+      "the Driver must be asked about the new revision",
+    );
+
+    // With exclusive replacement, and no periodic maintenance of the running revision, the Agent
+    // needs no Stop. The Worker must remove the predecessor's managed credential delivery before
+    // it prepares the successor, so a removal that fails must block the successor.
+    const target2Name = seedStagedTarget(revision2, "target-uid-2", "sandbox-rev-2");
+    failingRemovalRevisionId = revision2.id;
+    const eventsBeforeDeploy3 = events.length;
+    const revision3 = await controllerB.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    assert.equal(revision3.revision, revision2.revision + 1);
+    assert.ok(revision3.credentialDeployment);
+    const work3 = { id: revision3.id, idempotencyKey: `agent_revision:${revision3.id}:reconcile` };
+    await waitFor("the failed predecessor removal to requeue Revision 3", async () => {
+      const { rows } = await fixture.observerPool.query(
+        `SELECT state, attempt_count FROM occ.controller_work WHERE idempotency_key=$1`,
+        [work3.idempotencyKey],
+      );
+      return rows[0]?.state === "queued" && rows[0].attempt_count > 0 ? rows[0] : undefined;
+    });
+    assert.ok(failedRemovals.includes(`${revision2.id}:sandbox-rev-2`));
+    const failedEvents = events.slice(eventsBeforeDeploy3);
+    assert.ok(failedEvents.includes(`stop:${revision2.id}`));
+    assert.equal(failedEvents.includes(`prepare:${revision3.id}`), false);
+    assert.equal(failedEvents.includes(`activate:${revision3.id}`), false);
+    assert.equal(transport.objects.has(transport.key("ConfigMap", target2Name)), true);
+    const blocked = await fixture.currentAgent(owner);
+    assert.equal(blocked?.activeRevisionId, revision2.id);
+    assert.equal(blocked?.desiredRuntimeState, "running");
+
+    // Once the Proxy can remove the delivery, the same work completes the replacement. Advance
+    // only this retry; do not wait on the production backoff clock.
+    failingRemovalRevisionId = undefined;
+    await fixture.observerPool.query(
+      `UPDATE occ.controller_work SET available_at = clock_timestamp()
+       WHERE idempotency_key = $1 AND state = 'queued'`,
+      [work3.idempotencyKey],
+    );
+    await fixture.work(work3, "succeeded");
+
+    const deploy3Events = events.slice(eventsBeforeDeploy3);
+    assert.ok(removedTargets.includes(`${revision2.id}:sandbox-rev-2`));
+    assert.equal(transport.objects.has(transport.key("ConfigMap", target2Name)), false);
+    assert.ok(deploy3Events.includes(`prepare:${revision3.id}`));
+    assert.ok(deploy3Events.includes(`activate:${revision3.id}`));
+    assert.ok(deploy3Events.includes(`retire:${revision2.id}`));
+    assert.ok(
+      deploy3Events.indexOf(`stop:${revision2.id}`) <
+        deploy3Events.indexOf(`prepare:${revision3.id}`),
+    );
+    // The successful removal, not only the stop request, precedes the successor's preparation.
+    assert.ok(
+      deploy3Events.indexOf(`remove:${revision2.id}`) <
+        deploy3Events.indexOf(`prepare:${revision3.id}`),
+    );
+    assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, revision3.id);
   },
 );

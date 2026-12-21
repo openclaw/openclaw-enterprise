@@ -188,7 +188,9 @@ bindings and requests that never created an Agent, see
 
 For managed Dedicated execution, select a compatible Sandbox and Credential Proxy.
 
-Replacing a revision from or to managed credential delivery currently returns `409` before queueing. Complete Stop before deploying again. See [implementation status](credential-sources.md#implementation-status).
+<a id="replace-managed-credential-version"></a>
+
+Kubernetes Dedicated Agents need no Stop to deploy from or to managed credential delivery ([exclusive replacement](drivers/compute.md#production-revision-stages), [RFC](../../specs/rfcs/20261221-managed-credential-exclusive-replacement.md)). The Worker stops the old version, removing its delivery, then prepares the new one. The Agent [does not serve](agents/deployment.md#the-selected-version-after-a-failed-deployment) meanwhile. OCC still returns `409` in [some cases](agents/deployment.md#managed-versions-that-need-stop). Stop first.
 
 For SSH embedded OpenClaw, use `{ "method": "runtime" }`. The operator supplies
 credentials in the protected host environment file; OCC neither reads nor
