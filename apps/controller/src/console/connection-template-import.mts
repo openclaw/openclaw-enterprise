@@ -23,12 +23,12 @@ export function templateImport(
     "Use JSON",
     () => {
       const parsed = jsonObjectDiagnostic(editor.value);
-      let error = parsed.kind === "valid" ? templateDraftProblem(parsed.value) : parsed.message;
-      if (parsed.kind === "valid" && !error) {
-        error = onUse(parsed.value as TemplateDraft);
-        if (!error) {
-          return;
-        }
+      const error =
+        parsed.kind === "valid"
+          ? (templateDraftProblem(parsed.value) ?? onUse(parsed.value as TemplateDraft))
+          : parsed.message;
+      if (!error) {
+        return;
       }
       setFieldError(editor, error);
       editor.focus();

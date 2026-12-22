@@ -46,6 +46,7 @@ import {
   AgentDeletingError,
   AuditAppendUnavailableError,
   AuthorizationDeniedError,
+  CallerStateDeniedError,
   ComputeGatewaySettingError,
   ComputeProvisioningRefusedError,
   ComputeRepositoryCredentialsUnsupportedError,
@@ -175,11 +176,13 @@ interface ProvisioningWorkerDependencies {
   readonly now: () => Date;
   readonly timestamp: () => string;
   readonly nextId: (kind: "configuration" | "agent") => string;
+  readonly holdAuthority: (state: PlatformUnitOfWork) => Promise<void>;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authorizeRecord: ReturnType<
     typeof createProvisioningRequests
   >["authorizeProvisioningRecord"];
   readonly bindCreator: IAMPolicyOperations["bindCreator"];
+  readonly auditAgentOperateGrant: AgentCredentialAccess["auditAgentOperateGrant"];
   readonly ensureAgentOperateGrants: AgentCredentialAccess["ensureAgentOperateGrants"];
   readonly backendId: (ref: BackendRef | undefined) => string | null;
   readonly repository: Pick<
@@ -316,6 +319,8 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
               "The Agent provisioning lifecycle changed before handoff.",
             );
           }
+          await dependencies.holdAuthority(state);
+          await state.installations.holdSandboxNetworkPolicyCeiling("shared");
           await fenceAgentProvisioning(state, claim);
           const revision = await handoffClaim.run(claim, () =>
             dependencies.deploy(
@@ -614,6 +619,10 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     // Take it before the Namespace lock: applying the configuration holds it exclusively and
     // then locks each Namespace it writes a configured binding into.
     await state.installations.holdIAMConfiguration("shared");
+    // Serialize account disablement with each checkpoint, including the first Owner grants.
+    if (!(await state.installations.holdPrincipalAccount(record.actorId))) {
+      throw new CallerStateDeniedError("The account that requested provisioning is disabled.");
+    }
     const namespace = await lockNamespace(state, record.namespaceId);
     if (namespace.status !== "ready") {
       throw new NamespaceNotReadyError();
@@ -1179,6 +1188,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           configurationId: metadata.id,
           backendId,
           harnessAuth: plan.harnessAuth,
+          ...(plan.modelProviderId === undefined ? {} : { modelProviderId: plan.modelProviderId }),
           // Guided provisioning has one model source; store it in the canonical
           // list so the same binding and withdrawal invariants govern deployment.
           ...(plan.harnessAuth.method === "credential_source"
@@ -1215,12 +1225,14 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         });
       }
       // The provisioning fence already locked and authorized these Sources in this transaction.
-      await dependencies.ensureAgentOperateGrants(
+      for (const binding of await dependencies.ensureAgentOperateGrants(
         state,
         namespaceId,
         agent,
         provisioningSources(namespaceId, plan),
-      );
+      )) {
+        await dependencies.auditAgentOperateGrant(state, record.actorId, agent, binding);
+      }
       return commitProvisioningCheckpoint(state, claim, {
         completedPhase: "configuration",
         status: "running",

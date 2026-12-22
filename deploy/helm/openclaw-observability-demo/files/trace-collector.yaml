@@ -1,0 +1,90 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        tls:
+          cert_file: ${env:OCE_TRACE_TLS_CERT}
+          key_file: ${env:OCE_TRACE_TLS_KEY}
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  transform/clear_identity:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - keep_keys(attributes, [])
+  k8s_attributes:
+    auth_type: serviceAccount
+    wait_for_metadata: true
+    wait_for_metadata_timeout: 30s
+    filter:
+      # An empty namespace selects a cluster-wide Pod watch.
+      namespace: ${env:OCE_TRACE_GATEWAY_NAMESPACE}
+      labels:
+        - {key: openclaw.dev/workload-role, value: gateway, op: equals}
+        - {key: openclaw.dev/trace-export, value: enabled, op: equals}
+    pod_association:
+      - sources:
+          - from: connection
+    extract:
+      metadata: [k8s.pod.uid]
+      labels:
+        - {tag_name: openclaw.namespace.id, key: openclaw.dev/namespace, from: pod}
+        - {tag_name: openclaw.agent.id, key: openclaw.dev/agent, from: pod}
+        - {tag_name: openclaw.revision.id, key: openclaw.dev/revision, from: pod}
+  filter/approved:
+    error_mode: propagate
+    traces:
+      span:
+        - 'resource.attributes["openclaw.namespace.id"] == nil or resource.attributes["openclaw.agent.id"] == nil or resource.attributes["openclaw.revision.id"] == nil'
+        - 'not IsMatch(name, "^openclaw\\.(run|harness\\.run|model\\.call|tool\\.execution|message\\.processed)$")'
+        - 'Len(links) > 0'
+      spanevent:
+        - 'true'
+  transform/metadata:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - keep_keys(attributes, ["openclaw.namespace.id", "openclaw.agent.id", "openclaw.revision.id"])
+          - set(attributes["service.name"], "openclaw-gateway")
+      - context: span
+        statements:
+          - keep_keys(attributes, ["openclaw.outcome", "openclaw.errorCategory", "openclaw.model_call.observation_unit", "gen_ai.request.model", "gen_ai.tool.name"])
+          - truncate_all(attributes, 128)
+          - set(status.message, "")
+  batch:
+    timeout: 1s
+    send_batch_size: 128
+    send_batch_max_size: 256
+
+exporters:
+  otlp_http:
+    endpoint: ${env:OCE_TRACE_BACKEND_ENDPOINT}
+    timeout: 5s
+    sending_queue:
+      queue_size: 64
+    retry_on_failure:
+      initial_interval: 1s
+      max_interval: 5s
+      max_elapsed_time: 20s
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/clear_identity, k8s_attributes, filter/approved, transform/metadata, batch]
+      exporters: [otlp_http]
+  telemetry:
+    logs:
+      level: warn

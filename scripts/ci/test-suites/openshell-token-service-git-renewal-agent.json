@@ -21,6 +21,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-token-service-git-renewal-agent-real.test.ts",
+      "ownership": { "targetWorkflow": "end2end", "scenario": "repository/renew-and-withdraw" },
       "expectedTests": [
         "A Dedicated OpenClaw Agent reads a private repository after OpenShell GitHub App renewal and loses private access on withdrawal"
       ]

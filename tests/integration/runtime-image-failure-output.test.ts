@@ -28,6 +28,7 @@ const {
   containerLogTail,
   gatewayLogsThroughReady,
   gatewayReadinessReport,
+  hasDeferredAgentIntegrityGate,
   listGatewayPlugins,
   waitForGatewayReady,
 } = await import("../helpers/runtime-image-gateway-observations.ts");
@@ -176,6 +177,26 @@ test("Gateway startup log entries include a gateway ready line logged after the 
     level: "info",
     message: "gateway ready",
   });
+});
+
+test("retained Gateway logs must show the pending integrity gate for the replacement's Agent", () => {
+  const gate =
+    "agent database integrity gate for main: reason=no-proof, mode=deferred, outcome=pending, elapsedMs=47";
+  const previous = JSON.stringify({ hostname: "previous", message: gate });
+  const retained = (message: string) =>
+    [previous, JSON.stringify({ hostname: "replacement", message })].join("\n");
+
+  // A previous boot's valid gate must not mask a missing or failed check on this boot.
+  assert.equal(hasDeferredAgentIntegrityGate(previous, "replacement"), false);
+  for (const message of [
+    "agent database stale lease: owner-pid-dead; previous release not observed",
+    gate.replace("main", "other"),
+    gate.replace("deferred", "full"),
+    gate.replace("pending", "failed"),
+  ]) {
+    assert.equal(hasDeferredAgentIntegrityGate(retained(message), "replacement"), false, message);
+  }
+  assert.equal(hasDeferredAgentIntegrityGate(retained(gate), "replacement"), true);
 });
 
 test("a follower whose docker wait never returns takes the exit, and its time, from inspect", async (t) => {

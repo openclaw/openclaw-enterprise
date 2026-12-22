@@ -5,20 +5,15 @@ TokenService owns the Source. Sandbox installs each Agent's approved Repository
 network rules, and Credential Proxy prepares the token Provider. Choose an
 [access level](../reference/repository-credentials/access-levels.md) for the task.
 
+For Git-only access without a GitHub App, see [Use a repository token](repository-credentials/repository-token.md).
+
 The prepared repository sender is a separate no-Sandbox path outside Credential
 Design 1.0. Its exact-ref and draft-PR features do not belong to Source-backed Git
 and do not require the legacy egress proxy.
 
 ## Strands Box on EKS
 
-Before [managed bootstrap](deploy/installation-profiles.md#choose-a-profile),
-set `stockBox.github` to `"git"` for `github.com:443` or `"git-and-api"`
-to include `api.github.com:443` for issues and pull requests.
-Both enable [public Git reads](../reference/repository-credentials/public-git-reads.md)
-by default. To restrict Git to selected repositories, set top-level
-`sandboxNetworkPolicyDefaults: []` and review other rules. The API option still
-permits public metadata reads for selected repositories. For private access, [register the App](#register-the-app),
-[assign repositories](#assign-repositories) and [grant Agent access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
+Use [the managed stock profile](repository-credentials/strands-box.md).
 
 <a id="select-a-github-source-for-an-openshell-agent"></a>
 
@@ -80,7 +75,9 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 
 1. Open a repository, such as `acme/site`. A Namespace Client shows its own
    Namespace. For a shared Client, add each Namespace that needs access.
-2. Choose **Read** or **Write** for each Namespace. **Write** adds push.
+2. Review each Namespace before saving. New grants start at **Write** when
+   permitted. **Write** allows pushes. Choose **Read** to prevent pushes or
+   **No grant** to remove access through this Client.
    Where permitted, Agents can file or edit issues and open, review, approve
    or merge pull requests. Check the
    [Write limits](../reference/repository-credentials/access-levels.md#writing-issues-and-pull-requests).
@@ -91,19 +88,25 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone grants no access through that account.
 4. Select repositories by name or ask the authorized editor to select them.
-   Check each [selection](../reference/console/repository-access.md) before saving.
-   New selections start at **Read/write Git** when available.
-   Use the same account and access for all selections. For **Read/write Git**,
-   the repositories must also have matching [pull request permissions](../reference/repository-credentials/access-levels.md#pull-request-creation).
+   Under **Selected repositories**, choose **Git access for all selected repositories**
+   and review the list before saving. See [selection limits and defaults](../reference/console/repository-access.md).
 5. Save the draft. If the Agent is running, select **Stop** and wait until it has
    no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any
    replacements. Verify Git access from the deployed Agent.
 
-If saving repository access reports that the GitHub account assignment changed
-(`409 RESOURCE_CONFLICT`), select **Reload draft**. Review the current assignment
-and choose repositories again before saving. The refused save leaves the current
-assignment and selection intact.
+For [API edits to saved assignments](../reference/api.md#patch-namespacesnamespaceidagentsagentid),
+copy `data.repositoryAssignmentVersion` from the reviewed draft to the top-level
+`expectedRepositoryAssignmentVersion`. Ordinary saves can omit it. Update or
+retire scripts that do. If grants still permit writes, a delayed save can
+replace **Read-only Git** with **Read/write Git**.
+
+Clearing the account requires its version and an Installation administrator.
+Coordinate first assignments because unassigned drafts lack this version.
+
+On an assignment conflict (`409 RESOURCE_CONFLICT`), select **Reload draft**
+or reread the Agent. Review the saved assignment and grants before rebuilding
+the rejected edit.
 
 To remove a grant, choose **No grant** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue

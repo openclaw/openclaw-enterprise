@@ -37,7 +37,7 @@ func TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning(t *testing.T)
 		"unknown root":             {input: "filesystem: {}\n" + pythonNetworkPolicy, yamlError: true},
 		"unknown endpoint":         {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: skip\n        hostname: ignored", 1), path: "/policy/networkPolicies/0/endpoints/0", code: "UNKNOWN_FIELD"},
 		"unknown binary":           {input: strings.Replace(pythonNetworkPolicy, "path: /usr/bin/python3.11", "path: /usr/bin/python3.11\n        executable: ignored", 1), path: "/policy/networkPolicies/0/binaries/0", code: "UNKNOWN_FIELD"},
-		"invalid port":             {input: strings.Replace(pythonNetworkPolicy, "443", "70000", 1), code: "INVALID_VALUE"},
+		"invalid port":             {input: strings.Replace(pythonNetworkPolicy, "443", "70000", 1), path: "/policy/networkPolicies/0/endpoints/0/ports/0", code: "INVALID_VALUE"},
 		"invalid TLS":              {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: invalid", 1), path: "/policy/networkPolicies/0/endpoints/0/tls", code: "INVALID_VALUE"},
 		"reserved rule":            {input: strings.Replace(pythonNetworkPolicy, "python-web", "workspace-node-enrollment", 1), path: "/policy/networkPolicies/0/name", code: "INVALID_VALUE"},
 		"generated rule collision": {input: pinnedPublicGit + strings.Replace(pythonNetworkPolicy, "python-web", "oce-public-git-reads", 1), path: "/sandboxNetworkPolicyDefaults/0", code: "INVALID_VALUE"},
@@ -176,6 +176,8 @@ assert.deepEqual(Object.keys(defaults).sort(), process.argv.slice(4));
 			if err := json.Unmarshal(data, restored, json.RejectUnknownMembers(true)); err != nil {
 				t.Fatal(err)
 			}
+			// Local Setup discovers fresh cluster ranges after loading its saved state.
+			restored.clusterExclusions = []string{"10.42.0.0/24", "10.43.0.0/16", "172.30.42.3/32"}
 			if err := writeInstallation(restored, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 				t.Fatal(err)
 			}

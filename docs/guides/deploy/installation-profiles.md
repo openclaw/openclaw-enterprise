@@ -19,14 +19,14 @@ accounts, repository registries or Slack consumers.
 
 All three profiles select OCC TokenService.
 
-For a fresh [Strands Box installation on EKS](strands-box-installation.md),
-`stockBox.credentialDelivery` defaults to `"dedicated-key"`. Set it to
-`"managed"` before bootstrap for [managed OpenAI inference](../../reference/drivers/strands-box.md#use-a-managed-openai-source).
-Both modes default to `api.openai.com:443`. Managed sites can
-[add GitHub](../repository-credentials.md#strands-box-on-eks) before bootstrap.
-Keep both selections through bind and unbind. Managed Agents need a static OpenAI preset Source
-without a Template and an empty Agent plugin list. The admission dry run
-checks the selected Pod shape. Verify credential delivery separately before enrollment.
+`stock-box` requires `stockBox.credentialDelivery: "managed"`; omission and
+`"dedicated-key"` are invalid. It selects the paired Proxy. Top-level
+`sandboxNetworkPolicyDefaults` accepts omission, `[]`, or `["github-public-git"]`,
+without GitHub enrollment. [Optional GitHub setup](../repository-credentials/strands-box.md)
+uses `stockBox.github`. Keep selections unchanged through bind/unbind;
+unsupported deployments need manual deletion.
+See [stock installation](strands-box-installation.md) for prerequisites, grants,
+verification and recovery.
 
 The `openclaw` and `codex` profiles select their bundled PluginDriver.
 
@@ -95,15 +95,18 @@ Set `presets.includeDefaults` to `false` (default `true`) to seed only the
 listed files; saved Presets remain. To keep **Start with default Preset**, name
 your starter Preset `default-codex`.
 
-The optional prepared Git sender uses a broker, GitHub Backend, Repo Driver
-and Compute peer. Its registry needs Namespace IDs. Bootstrap first, create
-the registry, then render with `repository.enabled: true`. Stock Box uses
-the Console-managed Backend and rejects `repository`.
+Repository support is optional. When enabled, the renderer wires the broker
+container, GitHub Backend, Repo Driver, and Compute peer. The repository registry
+needs Namespace IDs that only exist after the first bootstrap, so most installs
+render with repositories disabled, bootstrap the platform, create the registry,
+then rerender with `repository.enabled: true`.
 
 ## Prepare inputs
 
 Create a JSON file outside the repository or under an ignored local output
-directory. The renderer rejects any field it does not consume.
+directory. The renderer rejects any field it does not consume. For the
+`openclaw` and `codex` profiles on OpenShift, see
+[let OpenShift assign Pod identity](openshift.md#let-openshift-assign-pod-identity).
 `controlPlane.releaseName` must satisfy Helm's lowercase
 release-name syntax and be at most 53 characters. Image references in
 `controlPlane.controllerImage`, `runtime.image`, and enabled `repository.image`
@@ -387,13 +390,15 @@ the install as ready:
   `runtime.gatewayStorageClassName` for gateway state.
 - For Codex, the configured localhost seccomp profile installed and verified on
   every node selected by `runtime.nodeSelector`.
+- For `stock-box` and managed channel egress, supply Pod, Service and node
+  ranges (including public node addresses) in `channels.excludedCidrs`.
+  The renderer sets [Compute exclusions](../../reference/drivers/kubernetes-compute/configuration.md#network).
+  `stock-box` requires `channels.managedEgress: false`.
 - For Slack, [managed channel egress](../../reference/drivers/kubernetes-compute/channel-egress.md)
-  with EnvoyPatchPolicy support. `channels.managedEgress` defaults to true;
-  explicit false disables the fleet. `channels.excludedCidrs` produces matching
-  Helm and Compute settings. Supply
-  actual Pod, Service and node ranges, including public node addresses. Rendering
-  the fleet does not enable channel consumers. Slack Agents require dedicated
-  Codex execution; customer upstream proxies are not supported.
+  with EnvoyPatchPolicy support. On `openclaw` and `codex`, `channels.managedEgress`
+  defaults to true. Explicit false disables the fleet. The renderer supplies
+  the same exclusions to Helm and Compute. Enable Slack separately on
+  dedicated Codex Agents. Customer upstream proxies are unsupported.
 - For Codex hosted plugin discovery and runtime authentication, a same-Namespace
   `codex_pat` token Secret, a PAT entered during Agent creation, or a Codex OAuth
   Source created by successful ChatGPT sign-in. See
@@ -402,7 +407,7 @@ the install as ready:
   admin Secret, workspace authority, and app connections described in
   [Configure the ChatGPT Backend](../integrations/chatgpt.md). Treat managed
   issuance as unverified until the admin credential flow is separately proven.
-- For the prepared Git sender, create the registry ConfigMap after the first bootstrap
+- For repositories, create the registry ConfigMap after the first bootstrap
   creates Namespace IDs, then rerender with repository support enabled.
   If you restrict Worker egress, allow HTTPS to GitHub for Git and API requests
   in your network policy. The renderer rejects `repository.upstreamCidrs`.

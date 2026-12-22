@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +12,8 @@ import {
   readReleaseNodeBase,
   releaseWorkflow,
   publicationAlias,
+  repository,
+  validateContext,
   validatePackage,
   verifyEnvironment,
   verifyGhcr,
@@ -37,6 +38,8 @@ import {
 } from "./container-release/registry.ts";
 
 import { verifyProducer } from "./release-oce.ts";
+import { verifyPatchSource } from "./release-patch.ts";
+import { verifyReleaseSource } from "./release-source.ts";
 
 type Target = { image: string; destination: string; digest: string };
 
@@ -251,19 +254,19 @@ async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv
   match(sourceSha, /^[a-f0-9]{40}$/);
   const workflowSha = env.GITHUB_WORKFLOW_SHA;
   match(workflowSha, /^[a-f0-9]{40}$/);
-  assert.equal(
-    execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-    workflowSha,
-  );
-  execFileSync("git", ["merge-base", "--is-ancestor", sourceSha, workflowSha]);
   match(env.PRODUCER_RUN_ID, integerPattern);
   assert.equal(env.PRODUCER_ATTEMPT, "1");
   assert.ok(env.GITHUB_EVENT_PATH);
   const inputs = field(await json(env.GITHUB_EVENT_PATH), "inputs");
   assert.equal(field(inputs, "images_only") === "true", imagesOnly, "Unexpected release mode.");
-  assert.equal(field(inputs, "source_sha"), sourceSha);
+  if (!env.RELEASE_PATCH_BASE) {
+    verifyReleaseSource(env);
+  }
   assert.equal(field(inputs, "image_tag") ?? "", env.IMAGE_TAG ?? "");
-  assert.equal(field(inputs, "recovery_run_id") || env.GITHUB_RUN_ID, env.PRODUCER_RUN_ID);
+  // A fresh qualification after a failed patch build produces its own archives.
+  const retry = env.RELEASE_PATCH_BASE && env.PRODUCER_RUN_ID === env.GITHUB_RUN_ID;
+  const recoveryRun = retry ? undefined : field(inputs, "recovery_run_id");
+  assert.equal(recoveryRun || env.GITHUB_RUN_ID, env.PRODUCER_RUN_ID);
   if (phase !== "preflight") {
     assert.equal(
       field(inputs, "publish"),
@@ -280,7 +283,12 @@ async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv
       })
     : workflowSha;
   const verify = async () => {
-    await verifyMainSource(env, releaseWorkflow);
+    if (env.RELEASE_PATCH_BASE) {
+      validateContext(env, await github(`repos/${repository}`), releaseWorkflow);
+      verifyPatchSource(env);
+    } else {
+      await verifyMainSource(env, releaseWorkflow);
+    }
     if (phase !== "preflight") {
       await verifyEnvironment();
     }

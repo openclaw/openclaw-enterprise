@@ -116,15 +116,14 @@ test("mounted theme brands sign-in, Agent navigation and mobile without losing s
   assert.equal(await page.title(), "Example Agents");
   assert.equal(await page.locator(".brand-name").textContent(), "Example Agents");
   assert.equal(await page.locator(".brand img").getAttribute("src"), "/console/theme/logo.png");
-  assert.equal(
-    await page.evaluate(() =>
-      globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-accent")
-        .trim(),
-    ),
-    "#2457C5",
-  );
+  const signInButton = page.getByRole("button", { name: "Sign in", exact: true });
+  const buttonFill = () =>
+    signInButton.evaluate((node) => globalThis.getComputedStyle(node).backgroundColor);
+  await page.emulateMedia({ colorScheme: "light" });
+  assert.equal(await buttonFill(), "rgb(36, 87, 197)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.equal(await buttonFill(), "rgb(155, 201, 255)");
+  await page.emulateMedia({ colorScheme: "light" });
   assert.deepEqual(
     await page
       .locator(".brand img")
@@ -180,9 +179,9 @@ const mobile = {
 };
 
 // Match the accent to the surface so an accent-colored label or underline disappears.
-for (const { name, accent, text, canvas } of [
-  { name: "pale", accent: "#F7F5F0", text: "#17212B", canvas: "rgb(247, 245, 240)" },
-  { name: "dark", accent: "#101820", text: "#F1F5F9", canvas: "rgb(16, 24, 32)" },
+for (const { name, accent, text, renderedAccent } of [
+  { name: "pale", accent: "#F7F5F0", text: "#17212B", renderedAccent: "rgb(247, 245, 240)" },
+  { name: "dark", accent: "#101820", text: "#F1F5F9", renderedAccent: "rgb(16, 24, 32)" },
 ]) {
   test(`mounted ${name} accent keeps keyboard selection readable at phone width`, async (t) => {
     const directory = await temporaryDirectory(t, "occ-browser-theme-");
@@ -198,7 +197,9 @@ for (const { name, accent, text, canvas } of [
     };
     await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
     const { fixture, namespace, agent } = await createThemeFixture(t, directory);
-    const { page } = await newPage(t, fixture, mobile);
+    const { page } = await newPage(t, fixture, {
+      context: { ...mobile.context, colorScheme: "light" },
+    });
     await login(
       page,
       fixture,
@@ -206,17 +207,113 @@ for (const { name, accent, text, canvas } of [
     );
     assert.deepEqual(
       await page.locator("html").evaluate((node) => {
-        const style = globalThis.getComputedStyle(node);
-        return {
-          accent: style.getPropertyValue("--color-accent").trim(),
-          canvas: style.backgroundColor,
-        };
+        const probe = globalThis.document.createElement("span");
+        probe.style.color = "var(--color-accent)";
+        globalThis.document.body.append(probe);
+        const accent = globalThis.getComputedStyle(probe).color;
+        probe.remove();
+        return { accent, canvas: globalThis.getComputedStyle(node).backgroundColor };
       }),
-      { accent, canvas },
+      { accent: renderedAccent, canvas: renderedAccent },
     );
     await checkSelectedNavigation(page, "phone");
   });
 }
+
+test("matching page and surface colors keep the Agent tab overflow cue visible at phone width", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-browser-theme-");
+  const page = "#F7F5F0";
+  const renderedPage = "rgb(247, 245, 240)";
+  const text = "#17212B";
+  const colors = {
+    bg: page,
+    surface: page,
+    surface2: page,
+    surfaceHover: page,
+    accent: page,
+    onAccent: text,
+    text,
+    focus: text,
+  };
+  await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
+  const { fixture, namespace, agent } = await createThemeFixture(t, directory);
+  const { page: browserPage } = await newPage(t, fixture, {
+    context: { ...mobile.context, colorScheme: "light" },
+  });
+  await login(
+    browserPage,
+    fixture,
+    `/console/agents/${agent.id}?namespace=${namespace.id}&tab=logs`,
+  );
+  const frame = browserPage.locator(".agent-tabs-frame");
+  await frame.waitFor();
+  await frame.locator(".agent-tabs").evaluate((node) => {
+    node.scrollLeft = Math.floor((node.scrollWidth - node.clientWidth) / 2);
+  });
+  await nextFrames(browserPage);
+  const styles = await frame.evaluate((node) => {
+    // The tab frame is transparent. Resolve the theme colors in its active scheme.
+    const probe = globalThis.document.createElement("span");
+    probe.style.backgroundColor = "var(--color-surface)";
+    probe.style.color = "var(--color-text)";
+    node.append(probe);
+    const { backgroundColor: surface, color: textColor } = globalThis.getComputedStyle(probe);
+    probe.remove();
+    const before = globalThis.getComputedStyle(node, "::before");
+    const after = globalThis.getComputedStyle(node, "::after");
+    return {
+      moreBefore: node.hasAttribute("data-more-before"),
+      moreAfter: node.hasAttribute("data-more-after"),
+      beforeOpacity: before.opacity,
+      afterOpacity: after.opacity,
+      beforeBackground: before.backgroundImage,
+      afterBackground: after.backgroundImage,
+      beforeLeft: before.left,
+      afterRight: after.right,
+      surface,
+      pageColor: globalThis.getComputedStyle(globalThis.document.documentElement).backgroundColor,
+      textColor,
+    };
+  });
+  assert.deepEqual(
+    { page: styles.pageColor, surface: styles.surface },
+    { page: renderedPage, surface: renderedPage },
+    "the theme makes the page and tab surface match",
+  );
+  assert.notEqual(
+    styles.textColor,
+    styles.pageColor,
+    "the tab text still differs from the matching surfaces",
+  );
+  assert.deepEqual(
+    {
+      moreBefore: styles.moreBefore,
+      moreAfter: styles.moreAfter,
+      beforeOpacity: styles.beforeOpacity,
+      afterOpacity: styles.afterOpacity,
+    },
+    {
+      moreBefore: true,
+      moreAfter: true,
+      beforeOpacity: "1",
+      afterOpacity: "1",
+    },
+    "both overflow cues stay active",
+  );
+  assert.match(styles.beforeBackground, /^linear-gradient\(/);
+  assert.match(styles.afterBackground, /^linear-gradient\(/);
+  assert.deepEqual(
+    {
+      beforeLeft: styles.beforeLeft,
+      afterRight: styles.afterRight,
+    },
+    {
+      beforeLeft: "0px",
+      afterRight: "0px",
+    },
+    "each cue anchors to its own edge",
+  );
+});
 
 async function checkSelectedNavigation(page: Page, layout: "desktop" | "phone") {
   const textColor = await page
@@ -713,10 +810,19 @@ test("console browser flow keeps Namespace URL state across global pages and log
   await page.getByRole("menuitem", { name: "Settings" }).click();
   await page.getByRole("heading", { name: "Settings" }).waitFor();
   assert.match(page.url(), new RegExp(`/console/settings\\?namespace=${beta.id}$`));
+  // A slow ceiling read must not turn Back into a refused in-flight write.
+  const ceilingRead = await holdRequests(
+    t,
+    page,
+    `${fixture.origin}/installation/sandbox-network-policy-ceiling`,
+    { method: "GET", once: true },
+  );
   await page.reload();
+  await ceilingRead.requested;
   await page.locator("#main").getByText(fixture.credentials.email.toLowerCase()).waitFor();
   await page.goBack();
   await page.getByRole("heading", { name: "Backends" }).waitFor();
+  ceilingRead.release();
   assert.match(page.url(), new RegExp(`/console/backends\\?namespace=${beta.id}$`));
 
   await page.getByRole("link", { name: "Agents" }).click();
@@ -1112,7 +1218,6 @@ test("an unchanged retained view without a Namespace selection selects the defau
   assert.equal(new URL(page.url()).searchParams.get("namespace"), null);
   // A settled view is retained reusable, so returning to it takes the unchanged fast path.
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-
   await openShellMenu(page);
   const scimRead = page.waitForResponse(fixture.origin + "/api/auth/scim");
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();

@@ -22,7 +22,7 @@ export const GATEWAY_MANAGED_MODE_DENIED =
   "Not authorized: changing gatewayManagedMode needs Installation administer. Omit it, or ask an Installation administrator to change it.";
 // The native admin host names the grant but no Agent: the host, not the caller, names the Agent.
 export const NATIVE_ADMIN_DENIED =
-  "Not authorized: opening this Agent's browser UI needs Agent operate or administer on it. Ask an Installation administrator to grant it.";
+  "Not authorized: opening this Agent's browser UI needs Agent interact or administer on it. Ask an Installation administrator to grant it.";
 // An IAM AccessBinding subject that is an email, and one that is no eligible principal: an unknown
 // ID gets the same answer as an ineligible one (finding D753).
 export const BINDING_SUBJECT_EMAIL =
@@ -87,10 +87,6 @@ export const notIncluded = (task, grant) =>
   `Your access does not include ${task}. ${askForGrant(grant)}`;
 export const AGENT_STOP_DENIED = notIncluded("stopping this Agent", "Agent operate on it");
 export const AGENT_DELETE_DENIED = notIncluded("deleting this Agent", "Agent delete on it");
-export const AGENT_STOP_AND_DELETE_DENIED = notIncluded(
-  "stopping or deleting this Agent",
-  "Agent operate and Agent delete on it",
-);
 // Deploy's status line on the draft for a reader without Agent deploy names the grant (D753).
 export const AGENT_DEPLOY_NOT_INCLUDED = notIncluded("deploying this Agent", "Agent deploy on it");
 // The Stop confirmation, on the Agents list and the Agent page, by what the page read of the
@@ -134,8 +130,8 @@ export const VERSION_READ_DENIED =
 // The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
   "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
-// The API has no route to Slack (SlackRouteNotConfiguredError, apps/controller/src/drivers/channel/
-// slack.ts). A member reads who to ask, not Helm keys; the guide lists them (findings D750, D753).
+// The API has no route to the provider (requireRoute, apps/controller/src/drivers/channel/
+// transport.ts). A member reads who to ask, not Helm keys; the guide lists them (findings D750, D753).
 export const SLACK_ROUTE_NOT_CONFIGURED =
   "Managed channel egress is not configured for OCC provider requests. Ask an Installation administrator to enable the channel egress fleet.";
 // Agent-side save controls, from the caller's permission answer (findings 2441, 2459).
@@ -266,7 +262,7 @@ export const selectableModelOffProvider = (policy, provider) =>
 // A provider catalog row (`provider` such as models.providers.openai) that names no selected
 // model; with no model selected at all, the refusal names the model setting instead.
 export const catalogRowUnselected = (provider) =>
-  `Configuration setting ${provider}.models may list only entries whose id names a primary or fallback model set in agents.defaults.model or agents.entries.`;
+  `Configuration setting ${provider}.models may list only a primary, fallback, or selectable model configured for this provider.`;
 export const catalogRowNoModel = (provider) =>
   `Configuration setting ${provider}.models lists models, but no model is selected: set agents.defaults.model or an agents.entries model.`;
 // Deployment progress that asks an administrator to act, in fixed copy that never shows the
@@ -286,6 +282,8 @@ export const DEPLOYMENT_FAILED = {
     "The Backend this revision was admitted with is no longer configured on the Installation. Ask an Installation administrator to restore it, or move the Agent to a configured Backend, then deploy again.",
   DEPENDENCY_UNAVAILABLE:
     "A dependency the controller needs stayed unavailable through every attempt. Deploy again; if it keeps failing, ask an Installation administrator to check the controller worker log.",
+  INVALID_GATEWAY_CONFIGURATION:
+    "This version's saved Configuration has a tools, skills or agents setting Compute cannot apply, so the controller did not retry. Fix the setting, then deploy a new version; a new deploy or the worker log names the setting.",
   REPOSITORY_BINDING_UNAVAILABLE:
     "A repository this revision binds, or its access level, is no longer approved for the Agent's Namespace. Choose approved repository access on the Agent, or ask an Installation administrator to approve it again, then deploy again.",
   REPOSITORY_DRIVER_MISMATCH:
@@ -424,14 +422,19 @@ const CHANNEL_BINDING_PLACES =
 export const CHANNEL_BINDING_CONSOLE_REMEDY =
   "Select a Credential Source for each missing Slack binding below, then save Configuration.";
 export const CHANNEL_BINDING_CREDENTIALS_REMEDY = `To fix it, ${CHANNEL_BINDING_PLACES}`;
-// The Slack card of an Embedded Agent, on Create Agent and the Agent page's Channels tab.
+// Each channel card of an Embedded Agent, on Create Agent and the Agent page's Channels tab.
 export const CHANNELS_NEED_DEDICATED =
   "Channels require Dedicated execution. Embedded Agents can only keep channels disabled.";
 // Kubernetes Compute's Configuration rule for an uninstalled channel provider, at
 // Configuration and Preset save and at deployment (apps/controller/src/drivers/compute/kubernetes/
-// configuration-rules.ts). `setting` is channels.<name>.
-export const unsupportedChannelRefusal = (setting) =>
-  `Configuration setting ${setting} is not a supported channel: use slack, or set its enabled to false.`;
+// configuration-rules.ts). `setting` is channels.<name>; `installed` lists the installed Channel
+// Driver providers, in installation order.
+export const unsupportedChannelRefusal = (setting, installed = ["slack"]) =>
+  `Configuration setting ${setting} is not a supported channel: use ${installed.join(" or ")}, or set its enabled to false.`;
+// Kubernetes Compute's Configuration rule for channel proxy environment, at Configuration and
+// Preset save and at deployment (same module). `setting` is env.<NAME> or env.vars.<NAME>.
+export const channelProxyEnvironmentRefusal = (setting) =>
+  `Configuration setting ${setting} must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust.`;
 // The Slack card's setup step, shown until both token Sources are bound (finding 2438), and never
 // on an Embedded Agent, which cannot have channels (finding D708).
 export const SLACK_SETUP_HINT =
@@ -501,8 +504,6 @@ export const CREDENTIAL_PROXY_INSTALLATION_PREVIEW =
   "Installation-wide repository access (profile github-installation) needs the OpenShell Credential Proxy's observed-hook preview, which this Installation does not enable. Choose another profile, or ask an Installation administrator to enable the preview.";
 export const PROXY_REGISTRATION_UNAVAILABLE =
   "The OpenShell gateway does not offer the protected egress middleware the Credential Proxy is configured to use. Ask an operator to check the gateway's middleware registration, protocol and capabilities, then retry.";
-export const storedCredentialSourceConfig = (field) =>
-  `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
 // The version exists. Its last access check failed, and Refresh can check again.
 export const VERSION_READ_DENIED_HEADING = "Access to this version was denied";
 // The version draft a reader without Agent update views (finding 2421), and its plugin list.
@@ -551,7 +552,7 @@ export const currentHarnessAuthDenied = (grant, target) =>
 // Native admin status for a caller without Agent administer, on an Installation with native admin
 // off: the grant alone would not open it (finding D762).
 export const nativeAdminOffDenied = (target) =>
-  `${callerDenied("Agent operate", target)} Native admin is also off on this Installation, so the grant alone would not open it.`;
+  `${callerDenied("Agent interact", target)} Native admin is also off on this Installation, so the grant alone would not open it.`;
 // A workspace file read or write on an Agent with no running version, after the Agent grant
 // (finding D768): stopped or never deployed, or a deployment still starting.
 export const workspaceWithoutRunningVersion = (agentId) =>

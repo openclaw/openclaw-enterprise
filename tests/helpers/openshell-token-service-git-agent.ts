@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 
-import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
+import { ANY_EXECUTABLE, type SandboxPolicyViewWire } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   openShellProviderName,
@@ -359,6 +359,28 @@ export async function verifyNativeGitAgent(
           host: tcpControl.host,
           port: tcpControl.port,
         };
+    if (publicMetadata) {
+      const path = `${agentPath}/sandbox-policy/networking`;
+      await data("PATCH", `${path}/editing`, 200, { enabled: true });
+      const current = await data<SandboxPolicyViewWire>("GET", path, 200);
+      assert.equal(
+        current.ceiling.length,
+        0,
+        "Use an empty ceiling for the public metadata check.",
+      );
+      // A repository grant must not let the editor add unrestricted transport to the API host.
+      const refused = await request("PUT", path, 409, {
+        expectedVersion: current.policy.version,
+        additions: [{ id: "github", host: "api.github.com", ports: [{ from: 443, to: 443 }] }],
+      });
+      assert.partialDeepStrictEqual(await refused.json(), {
+        error: { details: [{ code: "OUTSIDE_CEILING" }] },
+      });
+      assert.deepEqual(
+        (await data<SandboxPolicyViewWire>("GET", path, 200)).policy,
+        current.policy,
+      );
+    }
     if (access === "read" && route) {
       const path = `${agentPath}/sandbox-policy/networking`;
       await data("PATCH", `${path}/editing`, 200, { enabled: true });
@@ -515,6 +537,10 @@ export async function verifyNativeGitAgent(
         .map(({ binaries, ports }) => ({ binaries, ports })),
       [{ binaries: [{ path: "/**" }], ports: [443] }],
     );
+    await verifyRepositoryDiscovery(contributor.agentId, [
+      [writableRepository, "push+pr"],
+      [sibling, "read"],
+    ]);
     const proof = {
       repository: writableRepository,
       repositoryId: target.repositoryId,
@@ -757,6 +783,31 @@ export async function verifyNativeGitAgent(
     return result.choices[0].message.content?.trim() ?? "";
   }
 
+  // Ask before any checkout, shell probe or user message names a repository. Keep the
+  // model reply out of assertion failures because it comes from a credentialed Agent.
+  async function verifyRepositoryDiscovery(
+    agentId: string,
+    grants: [string, "read" | "push" | "push+pr"][],
+  ) {
+    const reply = await chat(
+      agentId,
+      "Without using tools, list every managed repository in your instructions, one line per repository. " +
+        "Write the canonical owner/repo, one space, then read for read-only Git, push for Git write " +
+        "or push+pr for Git write with permission to create pull requests. Ignore other operations. " +
+        "Return only these lines, without bullets, headings or Markdown.",
+    );
+    const lines = reply
+      .toLowerCase()
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .sort();
+    const expected = grants.map(([repository, access]) => `${repository} ${access}`).sort();
+    assert.ok(
+      lines.length === expected.length && expected.every((line, index) => lines[index] === line),
+      "The first turn must identify exactly the selected repositories and distinguish Git and PR access.",
+    );
+  }
+
   // The Harness runs the probes in its native shell. Management exec stages
   // the script and checks its exit marker without supplying a token.
   async function runInHarness(runtime: typeof reader, script: string) {
@@ -863,7 +914,7 @@ export async function verifyNativeGitAgent(
     });
     assert.equal(metadata.length, 1, "The loaded policy must have one GitHub metadata endpoint.");
     const { binaries, route } = metadata[0]!;
-    assert.deepEqual(binaries, [{ path: "/usr/bin/curl" }]);
+    assert.deepEqual(binaries, [{ path: ANY_EXECUTABLE }]);
     assert.deepEqual(route.ports, [443]);
     assert.equal(route.path, selectedPath);
     assert.equal(route.protocol, "rest");
@@ -872,12 +923,16 @@ export async function verifyNativeGitAgent(
     assert.equal(route.credential_binding, undefined, "Metadata must have no Provider binding.");
 
     // The Harness sends no credentials and returns only a completion marker.
-    // Distinct Supervisor decisions prove both failed requests were blocked inside this Sandbox.
+    // Distinct Supervisor decisions distinguish Sandbox denials from GitHub errors.
     const { repositoryId } = selectedRepository;
     assert.match(repositoryId, /^\d+$/);
     const curl = "/usr/bin/curl -q --silent --show-error --fail --max-time 20";
+    const verifyMetadata =
+      "process.exit(repo.full_name.toLowerCase() === process.argv[1] && String(repo.id) === process.argv[2] " +
+      `&& repo.private === false ? 0 : 1)' '${allowedName}' '${repositoryId}'`;
     const forbidden = [
       { method: "GET", path: `/repos/${deniedName}` },
+      { method: "GET", path: `${selectedPath}/commits` },
       { method: "HEAD", path: selectedPath },
     ];
     await expectNativeDecisions(
@@ -899,8 +954,11 @@ export async function verifyNativeGitAgent(
           [
             `${curl} 'https://${apiHost}${selectedPath}' | node -e '` +
               'const repo = JSON.parse(require("node:fs").readFileSync(0, "utf8")); ' +
-              "process.exit(repo.full_name.toLowerCase() === process.argv[1] && String(repo.id) === process.argv[2] " +
-              `&& repo.private === false ? 0 : 1)' '${allowedName}' '${repositoryId}'`,
+              verifyMetadata,
+            `node --input-type=module -e 'const response = await fetch("https://${apiHost}${selectedPath}", ` +
+              '{redirect:"error", signal:AbortSignal.timeout(20000)}); if (!response.ok) process.exit(1); ' +
+              "const repo = await response.json(); " +
+              verifyMetadata,
             ...forbidden.map(
               ({ method, path }) =>
                 `code=0; ${curl}${method === "HEAD" ? " --head" : ""} -o /dev/null ` +
@@ -994,6 +1052,9 @@ export async function verifyNativeGitAgent(
     assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
   }
 
+  if (proof === "git") {
+    await verifyRepositoryDiscovery(reader.agentId, [[allowedName, "read"]]);
+  }
   if (openClaw) {
     assert.equal(revision.harness.id, "openclaw");
     assert.equal(revision.harness.mode, "dedicated");
@@ -1076,6 +1137,9 @@ export async function verifyNativeGitAgent(
       contributor.sandbox.spec.providers.includes(writerProvider) &&
       !contributor.sandbox.spec.providers.includes(gitProvider),
   );
+  await verifyRepositoryDiscovery(contributor.agentId, [
+    [allowedName, writer.scope.permissions.pull_requests === "write" ? "push+pr" : "push"],
+  ]);
   await verifyNativeGitPush({
     repository: allowedName,
     runReader: (script) =>

@@ -377,9 +377,11 @@ for (const [driver, name] of [
       assert.ok(revision.harness.id === "codex" && revision.harness.mode === "dedicated");
       assert.equal(revision.harnessAuth.method, "credential_source");
       assert.equal(revision.development, false, "Qualify the normal isolated deployment path.");
+      const grants = revision.repositoryCredentials?.grants;
       assert.ok(
         revision.sandboxDriverId &&
-          revision.repositoryCredentials?.grants?.some((g) => g.repository === fixture.repository),
+          grants &&
+          grants.some((g) => g.repository === fixture.repository),
         "The revision must admit the selected repository through a Sandbox.",
       );
       if (driver === "strands-box") {
@@ -395,12 +397,47 @@ for (const [driver, name] of [
         );
         assert.ok(
           policies.items.some(
-            (p: { spec: { egress?: { to?: { ipBlock?: { cidr?: string } }[] }[] } }) =>
-              p.spec.egress?.some((r) => r.to?.some((peer) => peer.ipBlock?.cidr === "0.0.0.0/0")),
+            (p: {
+              spec: {
+                egress?: {
+                  to?: { ipBlock?: { cidr?: string } }[];
+                  ports?: { port: number; protocol?: string }[];
+                }[];
+              };
+            }) =>
+              p.spec.egress?.some(
+                (r) =>
+                  r.to?.some((peer) => peer.ipBlock?.cidr === "0.0.0.0/0") &&
+                  r.ports?.some(
+                    ({ port, protocol }) => port === 443 && (protocol ?? "TCP") === "TCP",
+                  ),
+              ),
           ),
-          "Use Box public-https-443 mode; pinned-endpoints cannot qualify wildcard downloads.",
+          "The admitted Actions destinations require public HTTPS egress on TCP port 443.",
         );
       }
+      // Check discovery in a fresh chat before the download script supplies a repository name.
+      // Avoid printing model output or the private fixture name on failure.
+      const discovery = await request(`/agents/${agent.agentId}/chat`, {
+        user: `ACTIONS_DISCOVERY_${randomUUID()}`,
+        stream: false,
+        messages: [
+          {
+            role: "user",
+            content:
+              "Without tools, list the managed repositories where your instructions allow reading GitHub Actions logs. " +
+              "Return only canonical owner/repo names, one per line.",
+          },
+        ],
+      });
+      const message = discovery.choices?.[0]?.message;
+      assert.ok(message?.role === "assistant" && typeof message.content === "string");
+      const listed = (message.content as string).trim().toLowerCase().split(/\s+/u);
+      const admitted = grants.map(({ repository }) => repository);
+      assert.ok(
+        listed.includes(fixture.repository) && listed.every((name) => admitted.includes(name)),
+        "The Agent must identify the Actions repository without naming unselected repositories.",
+      );
       const directory = `.oce-actions-${randomUUID()}`;
       const proof = randomUUID();
       const observe = (action: string) =>

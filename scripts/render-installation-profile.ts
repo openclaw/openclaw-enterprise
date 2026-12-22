@@ -21,17 +21,24 @@ import { modelEgressWarning } from "../apps/controller/src/drivers/compute/kuber
 
 import {
   normalizeOpenAiBaseUrl,
-  openAiBaseUrlRewritesIpv4,
   openAiBaseUrlSpellingMessage,
+  openAiBaseUrlSpellingProblem,
 } from "../apps/controller/src/drivers/openai-endpoint.ts";
+import {
+  baseUrlRewritesIpv4,
+  ipv4HostRewritten,
+  stripUrlEdges,
+  writtenUrlHost,
+  writtenUserinfo,
+} from "../packages/utils/src/index.ts";
 import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
+import type { SandboxNetworkPolicyDefault } from "../packages/contracts/src/index.ts";
 import { sha256ImageReferenceProblem } from "../packages/occ/src/image-reference.ts";
 import {
   REPOSITORY_DRIVER_ID,
   preparedRepositoryBackend,
   preparedRepositoryInstallation,
 } from "./lib/prepared-repository-installation.ts";
-import type { SandboxNetworkPolicyDefault } from "../packages/contracts/src/index.ts";
 
 type OidcEnrollmentValues = Omit<ReturnType<typeof oidcEnrollmentPolicy>, "createAccount"> & {
   createAccount:
@@ -130,7 +137,11 @@ interface ProfileValues extends SecretValues {
     trustedProxy?: { preset: string; cidrs: unknown[]; clientAddressHeader?: string };
   };
   cluster: { cidrs: unknown[] };
-  controlPlane: { nodeSelector?: InputRecord; installationChecksum?: string };
+  controlPlane: {
+    podIdentity?: "admission";
+    nodeSelector?: InputRecord;
+    installationChecksum?: string;
+  };
   dns: { namespace: string; podLabels: InputRecord };
   gatewayRouting: {
     enabled: boolean;
@@ -157,6 +168,7 @@ interface ResourceRequests {
   limits: { cpu: string; memory: string };
 }
 interface ComputeConfiguration {
+  podIdentity?: "admission";
   stockTenantAdmission?: StockTenantAdmission;
   authentication: { mode: string };
   images: { gateway: string; agent: string; requireImmutableDigest: boolean };
@@ -167,6 +179,7 @@ interface ComputeConfiguration {
   };
   network: {
     dns: { namespace: string; podLabels: InputRecord };
+    excludedCidrs?: readonly string[];
     gatewayPort: number;
     gatewayTrustedProxyCidrs: unknown[];
     pluginStatusProxySourceCidrs: unknown[];
@@ -188,6 +201,7 @@ interface ComputeConfiguration {
   };
 }
 interface RenderedInstallation {
+  sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   occ: { cluster: string };
   observability?: { url: string };
   backend: Backend[];
@@ -204,7 +218,6 @@ interface RenderedInstallation {
     sandbox?: Driver;
   };
   repository?: Driver | ReturnType<typeof preparedRepositoryInstallation>;
-  sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
 }
 
 // Site JSON stays unknown until the owning field validator consumes it. Invalid
@@ -500,7 +513,7 @@ function sharedModelBaseUrl(runtime: InputRecord, diagnostics: Diagnostics) {
   );
   // Normalize only after the raw spelling is accepted. `https://192.168.1/v1` would otherwise
   // become `https://192.168.0.1/v1` and pass Compute.
-  if (typeof value === "string" && value !== "" && openAiBaseUrlRewritesIpv4(value)) {
+  if (openAiBaseUrlSpellingProblem(value) === undefined && baseUrlRewritesIpv4(value)) {
     diagnostics.errors.push(
       `${field} IPv4 host must be four decimal octets from 0 to 255 with no leading zeros; other spellings parse as a different address.`,
     );
@@ -510,7 +523,7 @@ function sharedModelBaseUrl(runtime: InputRecord, diagnostics: Diagnostics) {
   if (url === undefined && value !== "") {
     diagnostics.errors.push(
       openAiBaseUrlSpellingMessage(field, value) ??
-        `${field} requires HTTPS, a nonzero port, and a path ending in /v1 without credentials, wildcards, query, or fragment.`,
+        `${field} requires HTTPS, a nonzero port, and no credentials, wildcards, query, or fragment.`,
     );
   }
   // Compute startup warns too: an operator's own NetworkPolicy can admit it (finding 2284).
@@ -551,27 +564,6 @@ function sharedModelProvider(runtime: InputRecord, diagnostics: Diagnostics) {
   };
 }
 
-// URL parsing strips only C0 controls and spaces (U+0000 to U+0020) from the ends.
-function stripUrlEdges(value: string) {
-  let start = 0;
-  let end = value.length;
-  while (start < end && value.charCodeAt(start) <= 0x20) {
-    start += 1;
-  }
-  while (end > start && value.charCodeAt(end - 1) <= 0x20) {
-    end -= 1;
-  }
-  return value.slice(start, end);
-}
-
-// Node drops an empty user info (https://@host, https://:@host, https:@host) and publishes the
-// host alone; Helm's URL parser keeps it, and the chart refuses an @ in the auth base URL. Like
-// URL parsing, this drops tabs and newlines and skips slashes or backslashes after the scheme,
-// so any @ before the host counts.
-function writtenUserinfo(value: string) {
-  return /^[a-z][a-z\d+.-]*:[/\\]*[^/\\?#]*@/i.test(stripUrlEdges(value).replace(/[\t\n\r]/g, ""));
-}
-
 // The API and the bootstrap Job accept only an absolute HTTP(S) origin (validHttpBaseURL).
 // Like the chart, this also refuses spellings URL parsing repairs: https:host, /. and /%2e,
 // and other Unicode spaces or invisible characters at either end (NBSP, U+3000, U+FEFF,
@@ -587,7 +579,7 @@ function writtenUserinfo(value: string) {
 // hex digit is 0-7 (https://ex%61mple.com, https://example.com%2e). Node publishes the decoded
 // host instead. Escapes whose first hex digit is 8-F stay, because Helm decodes those and
 // then checks the host (https://ex%C3%A4.com). %25, a truncated %, and %GG already fail URL
-// parsing. An IPv4 host that contains % and decodes to an IPv4 address stays on ipv4HostKept.
+// parsing. An IPv4 host that contains % and decodes to an IPv4 address gets the origin error first.
 // The chart runs its character checks on the decoded host too. Node drops some invisible
 // characters such as U+00AD and U+200B from a host, so https://ex%C2%ADample.com parses here
 // and fails in the chart; check the decoded written host. (Node already refuses the chart's
@@ -610,6 +602,7 @@ function httpOrigin(value: string) {
   } catch {
     return false;
   }
+  const writtenHost = writtenUrlHost(stripped);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
     url.username.length !== 0 ||
@@ -618,12 +611,10 @@ function httpOrigin(value: string) {
     url.pathname !== "/" ||
     url.search.length !== 0 ||
     url.hash.length !== 0 ||
-    !ipv4HostKept(value, url)
+    ipv4HostRewritten(url, writtenHost)
   ) {
     return false;
   }
-  // Same written host as ipv4HostKept: C0 and space edges, then the origin's host group.
-  const writtenHost = /^[a-z][a-z\d+.-]*:\/\/([^/?#:]+)/i.exec(stripped)?.[1];
   if (writtenHost !== undefined && /%[0-7][0-9A-Fa-f]/.test(writtenHost)) {
     return "host must not percent-encode an ASCII byte; the chart's URL parser rejects it.";
   }
@@ -645,20 +636,6 @@ function httpOrigin(value: string) {
     }
   }
   return true;
-}
-
-// The same rule as the chart and OCC_AUTH_BASE_URL: a leading zero is octal, and
-// hex, shorthand, a single integer or a trailing dot publish a different host. isIP accepts
-// only four decimal octets from 0 to 255 with no leading zeros, and the parser serializes every
-// IPv4 host that way, so the written host must equal the parsed one. Callers refuse user info
-// first (writtenUserinfo), so the host follows scheme:// directly.
-function ipv4HostKept(raw: string, url: URL) {
-  if (isIP(url.hostname) !== 4) {
-    return true;
-  }
-  const stripped = stripUrlEdges(raw);
-  const written = /^[a-z][a-z\d+.-]*:\/\/([^/?#:]+)/i.exec(stripped)?.[1];
-  return written === url.hostname;
 }
 
 // KubernetesComputeDriver.validateCodexSeccompProfile. A localhost profile is a
@@ -696,13 +673,6 @@ function parsedObservabilityUrl(value: string) {
     return undefined;
   }
   return url;
-}
-
-// ipv4HostKept is the chart and OCC_AUTH_BASE_URL written-host rule. Node's URL parser
-// already refuses an octet above 255, so a parsed IPv4 hostname never has one.
-function observabilityDestination(value: string) {
-  const url = parsedObservabilityUrl(value);
-  return url !== undefined && ipv4HostKept(value, url);
 }
 
 // The controller image's top-level symlinks (root Dockerfile runtime stage, node:24-bookworm-slim):
@@ -1539,8 +1509,8 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
           "runtime",
           "channels",
           "stockBox",
-          "presets",
           "sandboxNetworkPolicyDefaults",
+          "presets",
         ]
       : [
           "controlPlane",
@@ -1554,6 +1524,35 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
     diagnostics,
   );
   const stockBox = isStockBox ? section(input, "stockBox", diagnostics) : undefined;
+  let sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
+  if (isStockBox) {
+    let rules: typeof import("../packages/contracts/src/index.ts") | undefined;
+    try {
+      rules = createRequire(import.meta.url)("../packages/contracts/src/index.ts");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "MODULE_NOT_FOUND" && code !== "ERR_MODULE_NOT_FOUND") {
+        throw error;
+      }
+      diagnostics.errors.push(
+        "Install dependencies with pnpm install to validate sandboxNetworkPolicyDefaults.",
+      );
+    }
+    if (rules !== undefined) {
+      try {
+        sandboxNetworkPolicyDefaults = rules.parseSandboxNetworkPolicyDefaults(
+          input.sandboxNetworkPolicyDefaults,
+        );
+      } catch (error) {
+        if (!(error instanceof rules.ConfigurationValidationError)) {
+          throw error;
+        }
+        diagnostics.errors.push(
+          ...error.error.details.map(({ path, message }) => `${path}: ${message}`),
+        );
+      }
+    }
+  }
   const controlPlane = section(input, "controlPlane", diagnostics);
   const runtime = section(input, "runtime", diagnostics);
   const channels = section(input, "channels", diagnostics, false);
@@ -1581,6 +1580,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
       "namespace",
       "clusterName",
       "controllerImage",
+      ...(isStockBox ? [] : ["podIdentity"]),
       "authBaseUrl",
       "adminEmail",
       "bootstrapCredentialsSecretName",
@@ -1626,7 +1626,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
     channels,
     "channels",
     isStockBox
-      ? ["managedEgress"]
+      ? ["managedEgress", "excludedCidrs"]
       : ["managedEgress", "excludedCidrs", "upstreamProxies", "proxyTrust"],
     diagnostics,
   );
@@ -1694,7 +1694,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
 
   return {
     stockBox,
-    sandboxNetworkPolicyDefaults: input.sandboxNetworkPolicyDefaults,
+    sandboxNetworkPolicyDefaults,
     controlPlane,
     runtime,
     channels,
@@ -1922,17 +1922,11 @@ function configureStockBox(
       diagnostics,
     );
   }
-  const delivery = optionalString(stock, ["stockBox", "credentialDelivery"], diagnostics, {
-    validate: (mode) => mode === "dedicated-key" || mode === "managed",
-    description: "dedicated-key or managed",
+  asString(stock, ["stockBox", "credentialDelivery"], diagnostics, {
+    validate: (mode) => mode === "managed",
+    description: "managed",
   });
-  const github = optionalString(stock, ["stockBox", "github"], diagnostics, {
-    validate: (mode) => mode === "git" || mode === "git-and-api",
-    description: "git or git-and-api",
-  });
-  if (github && delivery !== "managed") {
-    diagnostics.errors.push("stockBox.github requires stockBox.credentialDelivery: managed.");
-  }
+  const github = asBoolean(stock, ["stockBox", "github"], diagnostics, false);
   if (stock.policyVersion !== "v1.36") {
     diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
   }
@@ -2021,12 +2015,7 @@ function configureStockBox(
     baseUrl: "https://api.openai.com/v1",
     supportsStandaloneWebSearch: false,
   };
-  const endpoints = [{ host: "api.openai.com", ports: [443] }];
   if (github) {
-    endpoints.push({ host: "github.com", ports: [443] });
-    if (github === "git-and-api") {
-      endpoints.push({ host: "api.github.com", ports: [443] });
-    }
     installation.backend.push({
       id: "github-primary",
       type: "github",
@@ -2038,13 +2027,8 @@ function configureStockBox(
       configuration: { sessionDurationSeconds: 600 },
     };
     diagnostics.prerequisites.push(
-      "For private access, register the GitHub App in Console, approve repositories and assign Agent access. Unless sandboxNetworkPolicyDefaults is [], new revisions also allow public Git reads.",
+      "Register the GitHub App in Console, approve repositories and assign Agent access. Deployment derives authenticated Git and API routes from reviewed grants.",
     );
-    if (github === "git-and-api") {
-      diagnostics.warnings.push(
-        "The GitHub API permits public metadata reads for selected repositories, even with sandboxNetworkPolicyDefaults: [].",
-      );
-    }
   }
   installation.drivers.sandbox = {
     id: "strands-box-sandbox",
@@ -2062,15 +2046,13 @@ function configureStockBox(
           },
         },
       },
-      policy: { network: { endpoints } },
+      policy: { networkPolicies: [] },
     },
   };
-  if (delivery === "managed") {
-    installation.drivers.credential_proxy = {
-      id: installation.drivers.sandbox.id,
-      implementation: "strands-box",
-    };
-  }
+  installation.drivers.credential_proxy = {
+    id: installation.drivers.sandbox.id,
+    implementation: "strands-box",
+  };
 
   diagnostics.warnings.push(
     "File validation only. Do not deploy an Agent or deliver credentials until the operator verifies the live tenant and admission protections.",
@@ -2219,12 +2201,29 @@ function buildRendered(
   if (profile.name === "stock-box" && managedEgressEnabled) {
     diagnostics.errors.push("channels.managedEgress must be disabled for stock-box.");
   }
-  const exclusions = managedEgressEnabled
-    ? (stringArray(channels, ["channels", "excludedCidrs"], diagnostics, {
-        validate: isCidr,
-        description: "a canonical installation network CIDR",
-      }) as string[])
-    : [];
+  let exclusions: readonly string[] = [];
+  if (
+    managedEgressEnabled ||
+    profile.name === "stock-box" ||
+    channels.excludedCidrs !== undefined
+  ) {
+    // A checkout without installed dependencies must still produce a preflight report.
+    try {
+      const rules: typeof import("../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts") =
+        createRequire(import.meta.url)(
+          "../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts",
+        );
+      rules.validateClusterExclusions(channels.excludedCidrs);
+      exclusions = channels.excludedCidrs;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      diagnostics.errors.push(
+        code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND"
+          ? "Install dependencies with pnpm install to validate channels.excludedCidrs."
+          : "channels.excludedCidrs must list 1 to 128 unique canonical Pod, Service and node CIDRs.",
+      );
+    }
+  }
   const upstreamProxies: ChannelUpstreamProxyEndpoint[] = [];
   if (channels.upstreamProxies !== undefined) {
     if (!Array.isArray(channels.upstreamProxies) || channels.upstreamProxies.length > 32) {
@@ -2350,8 +2349,9 @@ function buildRendered(
       ? parsedObservabilityUrl(rawObservabilityUrl)
       : undefined;
   const rewrittenObservabilityIpv4 =
+    typeof rawObservabilityUrl === "string" &&
     parsedObservability !== undefined &&
-    !ipv4HostKept(rawObservabilityUrl as string, parsedObservability);
+    ipv4HostRewritten(parsedObservability, writtenUrlHost(stripUrlEdges(rawObservabilityUrl)));
   // A tab or newline is deleted. A backslash before the query becomes a slash. A backslash
   // in the query does not change the host. Userinfo already has its own message, including
   // when a tab sits in `http:\t//@host`.
@@ -2370,7 +2370,7 @@ function buildRendered(
     rewrittenObservabilityIpv4 || observabilityHostChars
       ? undefined
       : optionalString(controlPlane, ["controlPlane", "observabilityUrl"], diagnostics, {
-          validate: observabilityDestination,
+          validate: () => parsedObservability !== undefined,
           description: "an absolute HTTP or HTTPS URL without credentials or a fragment",
         });
   if (rewrittenObservabilityIpv4) {
@@ -2390,6 +2390,20 @@ function buildRendered(
     diagnostics,
     false,
   );
+  const admissionIdentity = controlPlane.podIdentity === "admission";
+  if (controlPlane.podIdentity !== undefined && !admissionIdentity) {
+    diagnostics.errors.push("controlPlane.podIdentity must be admission when supplied.");
+  }
+  if (admissionIdentity && collectorEnabled) {
+    diagnostics.errors.push(
+      "controlPlane.podIdentity: admission does not support controlPlane.loggingCollector.enabled.",
+    );
+  }
+  if (admissionIdentity && runtime.codexSeccompProfile !== undefined) {
+    diagnostics.errors.push(
+      "controlPlane.podIdentity: admission does not support runtime.codexSeccompProfile.",
+    );
+  }
   const collectorExporterValues = collectorExporter(
     loggingCollector,
     collectorEnabled,
@@ -2468,6 +2482,7 @@ function buildRendered(
       ...(clusterPort === undefined ? {} : { port: clusterPort }),
     },
     controlPlane: {
+      ...(admissionIdentity ? { podIdentity: "admission" } : {}),
       ...(controlPlane.nodeSelector === undefined
         ? {}
         : {
@@ -2542,6 +2557,9 @@ function buildRendered(
   };
 
   const installation: RenderedInstallation = {
+    ...(parsed.sandboxNetworkPolicyDefaults !== undefined && {
+      sandboxNetworkPolicyDefaults: parsed.sandboxNetworkPolicyDefaults,
+    }),
     occ: { cluster: clusterName },
     ...(observabilityUrl === undefined ? {} : { observability: { url: observabilityUrl } }),
     backend: [],
@@ -2566,6 +2584,7 @@ function buildRendered(
       compute: {
         id: "compute-kubernetes",
         configuration: {
+          ...(admissionIdentity ? { podIdentity: "admission" } : {}),
           authentication: { mode: "inCluster" },
           images: {
             gateway: runtimeImage,
@@ -2605,6 +2624,7 @@ function buildRendered(
             },
           },
           network: {
+            ...(exclusions.length > 0 && { excludedCidrs: exclusions }),
             dns: {
               namespace: values.dns.namespace,
               podLabels: values.dns.podLabels,
@@ -2654,7 +2674,7 @@ function buildRendered(
             ...(runtime.modelProvider === undefined
               ? {}
               : { modelProvider: sharedModelProvider(runtime, diagnostics) }),
-            ...(profile.name === "codex"
+            ...(profile.name === "codex" && !admissionIdentity
               ? {
                   codexSeccompProfile: asString(
                     runtime,
@@ -3011,26 +3031,6 @@ export async function renderInstallationProfile(args: RenderArguments) {
   ]);
   const parsed = buildInput(rawInput, diagnostics, profile.name);
   const { values, installation } = buildRendered(profile, parsed, diagnostics);
-  if (parsed.stockBox && parsed.sandboxNetworkPolicyDefaults !== undefined) {
-    // Load the shared parser only for an explicit selection. Other renders need no workspace packages.
-    const { ConfigurationValidationError, parseSandboxNetworkPolicyDefaults } =
-      await import("../packages/contracts/src/index.ts");
-    try {
-      const defaults = parseSandboxNetworkPolicyDefaults(parsed.sandboxNetworkPolicyDefaults);
-      if (defaults?.length && !parsed.stockBox.github) {
-        diagnostics.errors.push("github-public-git requires stockBox.github.");
-      }
-      if (defaults !== undefined) {
-        installation.sandboxNetworkPolicyDefaults = defaults;
-      }
-    } catch (error) {
-      if (!(error instanceof ConfigurationValidationError)) {
-        throw error;
-      }
-      const { path, message } = error.error.details[0];
-      diagnostics.errors.push(`${path}: ${message}`);
-    }
-  }
 
   if (diagnostics.errors.length === 0) {
     const installationYaml = renderYaml(installation);

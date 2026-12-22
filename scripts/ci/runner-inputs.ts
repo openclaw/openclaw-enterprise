@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { constants, readFileSync } from "node:fs";
 import { access, readdir } from "node:fs/promises";
@@ -6,7 +7,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openShellHarnessError } from "./openshell-model-inputs.ts";
-import { loadTestSuites } from "./test-suites.ts";
+import { predecessorUpgrade, upgradeLane } from "./suite-selection.ts";
+import { baselineLanes, installedLanes, loadTestSuites } from "./test-suites.ts";
 import { isRecord } from "./records.ts";
 
 type IssueDetails = {
@@ -17,6 +19,7 @@ type IssueDetails = {
 export type RunnerIssue = IssueDetails & { code: string; message: string };
 
 export type RunnerFile = {
+  ownership?: Record<string, unknown>;
   path: string;
   expectedTests: string[];
   env: Record<string, string>;
@@ -188,8 +191,16 @@ function normalizeFile(
     }
   }
 
+  // Historical manifests can predate baseline scenario ownership.
+  const useOwnership =
+    installedLanes.has(laneName) || (baselineLanes.has(laneName) && file.ownership !== undefined);
+  const ownership = useOwnership ? file.ownership : undefined;
+  if (useOwnership && !isRecord(ownership)) {
+    issues.push(issue("invalid-manifest", `${path}: missing scenario ownership`));
+  }
   return {
     path: file.path,
+    ...(isRecord(ownership) && { ownership }),
     expectedTests: stringArray(file.expectedTests, `${path}.expectedTests`, issues),
     env: envObject(file.env, `${path}.env`, issues),
     requiredEnv: stringArray(file.requiredEnv, `${path}.requiredEnv`, issues),
@@ -549,6 +560,7 @@ function shouldRemoveInheritedEnv(name: string) {
     name === "NODE_TEST_CONTEXT" ||
     name === "NODE_TEST_WORKER_ID" ||
     name === "OPENCLAW_CI_COMPLETE_PHASE" ||
+    name === "OCC_CI_ADVISORY_OWNER" ||
     name === "OCC_MIGRATION_HISTORY_DATABASE_URL" ||
     name === "OCC_MIGRATION_HISTORY_CONTAINER" ||
     name === "OCC_MIGRATION_HISTORY_DATABASE_PREFIX" ||
@@ -617,6 +629,29 @@ export function fileConcurrency(lane: RunnerLane, issues: RunnerIssue[]) {
     return 1;
   }
   return value;
+}
+
+// Keep the original job, environment and cleanup. This is the complete
+// scheduled selection, so it must not inherit focused-file permissions.
+export function scheduledFullLane(lane: RunnerLane): RunnerLane {
+  if (lane.name !== upgradeLane) {
+    return lane;
+  }
+  const files = lane.files.filter((file) => file.path === predecessorUpgrade);
+  const override = "OCC_TEST_OPENSHELL_PREDECESSOR_SHA";
+  assert.equal(files.length, 1, "Expected one predecessor upgrade");
+  assert.deepEqual(
+    lane.files.filter(
+      (file) => file.optionalEnv.includes(override) || file.requiredEnv.includes(override),
+    ),
+    files,
+    "Only the predecessor upgrade can use a different starting commit",
+  );
+  return {
+    ...lane,
+    files,
+    parallelFiles: lane.parallelFiles.filter((path) => path === predecessorUpgrade),
+  };
 }
 
 export function selectLane(

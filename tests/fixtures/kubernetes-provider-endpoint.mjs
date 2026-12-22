@@ -351,6 +351,9 @@ export function providerEndpointFixture({
           },
         });
       };
+      if (kind === "Deployment" || kind === "Service") {
+        api[`createNamespaced${kind}`] = api[`patchNamespaced${kind}`];
+      }
     }
   }
   driver.apiClients = Promise.resolve(clients);

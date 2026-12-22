@@ -72,11 +72,12 @@ export async function ensurePostgresAgentBootstrap(
  * @param [options.repositoryAdmission] Bind a configured Installation repository policy.
  * @param [options.stateOptions]
  * @param [options.sandboxDriver]
+ * @param [options.computeDriverId] Match an installation-selected Compute identity in transport fixtures.
  * @param [options.configurationDriver]
  * @param [options.secretDriver]
  * @param [options.transportDatabaseUrl]
  * @param [options.poolOptions]
- * @returns `{ pool, state, controller, computeDriver, app, principal, inject, deployAgent }`.
+ * @returns `{ pool, databaseUrl, state, controller, computeDriver, app, principal, inject, deployAgent }`.
  *   `inject(method, url, body)` sends an administrator request. `deployAgent(name)` creates a
  *   ready Namespace, an Agent Configuration and an Agent using the fixture Compute
  *   Driver’s runtime authentication. It deploys the Agent and returns
@@ -98,6 +99,7 @@ export async function createPostgresAgentApp(
     sandboxDriver,
     bootstrapDatabaseUrl = databaseUrl,
     transportDatabaseUrl = bootstrapDatabaseUrl,
+    computeDriverId = `${label}-pg-compute`,
     configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` }),
     secretDriver = createTestSecretDriver({ id: `${label}-pg-secret` }),
     poolOptions = {},
@@ -123,7 +125,7 @@ export async function createPostgresAgentApp(
   });
   const iamDriver = new NativeIAMDriver(state, { id: `${label}-pg-iam` });
   const computeDriver = createRuntimeLogComputeDriver({
-    id: `${label}-pg-compute`,
+    id: computeDriverId,
     ...(sandboxDriver === undefined ? {} : { sandboxNamespaceName: kubernetesNamespaceName }),
   });
   const options = {
@@ -150,6 +152,8 @@ export async function createPostgresAgentApp(
     controller.registerDriver(sandboxDriver);
     controller.selectDriver("sandbox", sandboxDriver.id);
   }
+  // This fixture owns explicit trusted initialization; the generic HTTP adapter never seeds State.
+  await controller.initializeSandboxNetworkPolicyCeiling();
   function createApp(selectedController = controller) {
     const auditSink = createAuditSink(state.auditSink);
     const created = createFastifyApp({
@@ -247,6 +251,7 @@ export async function createPostgresAgentApp(
 
   return {
     pool,
+    databaseUrl: transportDatabaseUrl,
     state,
     controller,
     computeDriver,

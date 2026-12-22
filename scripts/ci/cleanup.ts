@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startObservabilityPhase } from "./observability-phase-notice.ts";
+import { advisoryOwner } from "./resource-names.ts";
 import { withStateLock } from "./state-lock.ts";
 import { quoteIdentifier, runPostgresAdmin } from "./postgres-admin.ts";
 import { runCommand } from "./command-supervision.ts";
@@ -1002,13 +1003,17 @@ async function dropDatabases(
   return results;
 }
 
-async function readStateIfPresent(
-  path: string,
-  { requireJournal, expectedStateSha256, expectedCleanupOwner }: CleanupAuthority,
-) {
+async function readStateIfPresent(path: string, authority: CleanupAuthority) {
+  const { requireJournal, expectedStateSha256, expectedCleanupOwner } = authority;
   requireJournal?.(true);
   try {
-    return await readState(path, expectedStateSha256, expectedCleanupOwner !== undefined);
+    const state = await readState(path, expectedStateSha256, expectedCleanupOwner !== undefined);
+    if (expectedCleanupOwner !== undefined) {
+      assert.equal(state.cleanupOwner, expectedCleanupOwner, "CI cleanup owner mismatch");
+      assert.equal(state.statePath, path, "CI cleanup state path mismatch");
+      assert.equal(state.lane, authority.expectedCleanupLane, "CI cleanup lane mismatch");
+    }
+    return state;
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
       requireJournal?.(false);
@@ -1016,6 +1021,19 @@ async function readStateIfPresent(
     }
     throw error;
   }
+}
+
+// Validate before the runner opens environment or provenance files, and before
+// cleanup can attribute a failure to a sibling's result. Cleanup checks again
+// under the journal lock before acting on any resources.
+export async function advisoryJournal(lane: string, path: string, results?: string) {
+  const owner = advisoryOwner(lane, path, results);
+  if (owner === undefined) {
+    return undefined;
+  }
+  const authority = { expectedCleanupOwner: owner, expectedCleanupLane: lane };
+  const state = await readStateIfPresent(path, authority);
+  return { authority, present: state !== undefined };
 }
 
 async function stateExists(path: string, regularFile = false) {
@@ -1045,11 +1063,6 @@ async function cleanupLockedResourceIds(
   if (!state) {
     assert.equal(authority.expectedStateSha256, undefined, "bound cleanup state is missing");
     return false;
-  }
-  if (authority.expectedCleanupOwner !== undefined) {
-    assert.equal(state.cleanupOwner, authority.expectedCleanupOwner, "CI cleanup owner mismatch");
-    assert.equal(state.statePath, path, "CI cleanup state path mismatch");
-    assert.equal(state.lane, authority.expectedCleanupLane, "CI cleanup lane mismatch");
   }
   if (authority.k3dIdentity) {
     assert.equal(state.resources.length, 1, "bound cleanup requires exactly one cluster resource");
@@ -1137,6 +1150,12 @@ async function main() {
   if (!args.state) {
     throw new Error("--state is required.");
   }
+  const job = await advisoryJournal(basename(args.state, ".json"), args.state, args.results);
+  if (job && !job.present) {
+    // Setup may have failed before creating a journal. Never certify existing results then.
+    assert.ok(!args.results || !(await stateExists(args.results)), "Missing Advisory journal");
+    return;
+  }
   // Match the composite's lane paths even when preparation left no journal.
   const runnerTemp = process.env.RUNNER_TEMP;
   const finishTiming =
@@ -1153,8 +1172,8 @@ async function main() {
   try {
     let processedState: boolean;
     try {
-      const owner = args["cleanup-owner"];
-      const lane = args.lane;
+      const owner = job?.authority.expectedCleanupOwner ?? args["cleanup-owner"];
+      const lane = job?.authority.expectedCleanupLane ?? args.lane;
       assert.equal(
         owner !== undefined,
         lane !== undefined,

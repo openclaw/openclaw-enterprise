@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import { createConnection, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -64,6 +64,7 @@ interface NativeApiOptions {
   origin?: string;
   exchange?: boolean;
   nativeAdminEnabled?: boolean;
+  poolOptions?: Pick<pg.PoolConfig, "max" | "connectionTimeoutMillis">;
   auditSink?: (sink: PostgresPlatformState["auditSink"]) => PostgresPlatformState["auditSink"];
 }
 type NativeApi = Awaited<ReturnType<typeof createApi>>;
@@ -78,6 +79,7 @@ const authBaseURL = publicOrigin;
 const cookieDomain = "example.test";
 export const nativeDomain = `native-pg.${cookieDomain}`;
 export const nativeGatewayApiKey = `native-postgres-gateway-key-${randomUUID()}`;
+export const nativeBrowserCredential = randomBytes(32).toString("hex");
 // Production renews every 25 s and bounds each renewal at 5 s, which is the documented
 // 30 s revocation bound. A short interval proves the same renewal path without the wait.
 const leaseIntervalMs = 500;
@@ -87,6 +89,35 @@ export const requiresPostgres = {
     ? false
     : "Set OCC_TEST_DATABASE_URL to a migrated disposable PostgreSQL database.",
 };
+
+export function assertNativeGitCoauthorClaim(
+  headers: IncomingHttpHeaders,
+  expected?: { name: string | null; email: string },
+) {
+  assert.equal(headers["x-occ-git-coauthor-name"], undefined);
+  assert.equal(headers["x-occ-git-coauthor-email"], undefined);
+  assert.equal(headers["x-occ-git-coauthor-email-verified"], undefined);
+  const assertion = headers["x-occ-git-coauthor-assertion"];
+  if (!expected) {
+    assert.equal(assertion, undefined);
+    return;
+  }
+  assert.ok(typeof assertion === "string");
+  const envelope = /^v1\.([\w-]+)\.([0-9a-f]{64})$/u.exec(assertion);
+  assert.ok(envelope);
+  const [, payload, mac] = envelope;
+  assert.ok(payload);
+  assert.deepEqual(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), [
+    expected.name,
+    expected.email,
+  ]);
+  assert.equal(
+    mac,
+    createHmac("sha256", Buffer.from(nativeBrowserCredential, "hex"))
+      .update(JSON.stringify(["oce-git-coauthor:v1", headers["x-occ-identity"], payload]))
+      .digest("hex"),
+  );
+}
 
 function nativeOriginForAgent(
   installationId: string,
@@ -104,31 +135,25 @@ function nativeOriginForAgent(
 }
 
 function nativeComputeDriver(upstreamPort: number): ComputeDriver {
-  const { supportsGatewayManagedMode: _managedMode, ...driver } = createReadyComputeDriver(
-    "native-admin-postgres-compute",
-    {
-      implementation: "native-admin-postgres-test-upstream",
-      validateHarnessAuth() {},
-      async getGatewayBrowserRequest(revision, { principalId, mode }) {
-        return {
-          endpoint: `wss://localhost:${upstreamPort}/native-browser/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`,
-          subject: `test:${principalId}`,
-          headers: {
-            "x-occ-identity": `test:${principalId}`,
-            "x-occ-browser-key": "server-browser-credential",
-            "x-openclaw-scopes": mode === "admin" ? "operator.admin" : "operator.sessions.write",
-          },
-        };
-      },
-      getGatewayEndpoint(
-        revision: Parameters<NonNullable<ComputeDriver["getGatewayEndpoint"]>>[0],
-      ) {
-        return `wss://localhost:${upstreamPort}/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`;
-      },
+  return createReadyComputeDriver("native-admin-postgres-compute", {
+    implementation: "native-admin-postgres-test-upstream",
+    validateHarnessAuth() {},
+    async getGatewayBrowserRequest(revision, { principalId, mode }) {
+      const subject = `oce:v1:${createHash("sha256").update(principalId).digest("hex")}`;
+      return {
+        endpoint: `wss://localhost:${upstreamPort}/native-browser/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`,
+        subject,
+        headers: {
+          "x-occ-identity": subject,
+          "x-occ-browser-key": nativeBrowserCredential,
+          "x-openclaw-scopes": mode === "admin" ? "operator.admin" : "operator.sessions.write",
+        },
+      };
     },
-  );
-  // The HTTPS upstream is no OC Gateway, so this Compute applies no managed mode.
-  return driver;
+    getGatewayEndpoint(revision: Parameters<NonNullable<ComputeDriver["getGatewayEndpoint"]>>[0]) {
+      return `wss://localhost:${upstreamPort}/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`;
+    },
+  });
 }
 
 export async function startNativeHttpsUpstream(t: TestContext) {
@@ -220,7 +245,11 @@ export async function createApi(
   upstreamPort: number,
   options: NativeApiOptions = {},
 ) {
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max: 6,
+    ...options.poolOptions,
+  });
   let closed = false;
   t.after(async () => {
     if (!closed) {
@@ -282,6 +311,8 @@ export async function createApi(
     controller.registerDriver(driver);
     controller.selectDriver(driver.capability, driver.id);
   }
+  // This direct fixture performs trusted API initialization before admitting an Agent.
+  await controller.initializeSandboxNetworkPolicyCeiling();
   const app = createFastifyApp({
     controller,
     iamDriver,
@@ -338,6 +369,7 @@ export async function createNativeAgent(
   api: NativeApi,
   session: NativeSession,
   upstream: NativeUpstream,
+  options: { gitCoauthor?: boolean; gatewayManagedMode?: boolean } = {},
 ) {
   const adminAccount = await api.pool.query(`SELECT id FROM occ."user" WHERE email = $1 LIMIT 1`, [
     adminEmail,
@@ -381,7 +413,7 @@ export async function createNativeAgent(
       name: `Native admin Agent ${randomUUID()}`,
       configurationId: configuration.id,
       harnessAuth: { method: "runtime" },
-      gatewayManagedMode: false,
+      gatewayManagedMode: options.gatewayManagedMode ?? false,
     },
   });
   const { data: agent } = fixtureResponse(
@@ -396,18 +428,26 @@ export async function createNativeAgent(
     agent.id,
     api.origin,
   );
+  const values = withNativeAdminGateway(
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+    nativeOrigin,
+  );
+  if (options.gitCoauthor) {
+    Object.assign(values.gateway.auth.trustedProxy, {
+      gitCoauthor: {
+        nameHeader: "x-occ-git-coauthor-name",
+        emailHeader: "x-occ-git-coauthor-email",
+        emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+      },
+    });
+  }
   const compatibleConfiguration = await inject(
     api.app,
     "PATCH",
     `/namespaces/${namespace.id}/configurations/${configuration.id}`,
     {
       session,
-      body: {
-        values: withNativeAdminGateway(
-          createHarnessConfiguration("openclaw", "gpt-4.1"),
-          nativeOrigin,
-        ),
-      },
+      body: { values },
     },
   );
   assert.equal(compatibleConfiguration.statusCode, 200, compatibleConfiguration.body);
@@ -509,16 +549,6 @@ export async function createAgentPermissionSession(
     credentials,
     roleId,
   };
-}
-
-export async function createReadOperateSession(
-  api: NativeApi,
-  namespaceId: string,
-  agentId: string,
-  label: string,
-  action: PermissionAction = "operate",
-) {
-  return createAgentPermissionSession(api, namespaceId, agentId, label, ["read", action]);
 }
 
 export function trustLocalUpstreamCertificate(t: TestContext, cert: string) {

@@ -103,18 +103,19 @@ import { waitUntil } from "../helpers/wait-for.ts";
 // Shared with the API tests, which drive the same fixture without a browser.
 export { authorizationDenials, grantMember } from "../helpers/console-app.mjs";
 
-export async function publishNamespacePlugin(
+export async function publishPluginRelease(
   fixture: Fixture,
-  namespaceId: string,
+  namespaceId: string | null,
   archiveBase64: string,
 ) {
-  const releases = `/namespaces/${namespaceId}/plugin-releases`;
+  const releases =
+    namespaceId === null ? "/plugin-releases" : `/namespaces/${namespaceId}/plugin-releases`;
   const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
   const { data } = fixture.fixtureResponse(
     preview,
     200,
     PluginPackagePreviewResponse,
-    "preview Namespace plugin",
+    "preview plugin release",
   );
   assert.ok("digest" in data, "Expected a single plugin preview");
   const { digest, archiveSha256 } = data;
@@ -134,9 +135,12 @@ export async function createSlackSourceConsoleFixture(
   t: TestContext,
   name: string,
   options: {
+    stateOwnedIAM?: boolean;
     defaultPresets?: unknown[];
     filesystemConfiguration?: boolean;
     computeImplementation?: string;
+    // The provider-to-Driver set for OCC and Compute; the default installs only Slack.
+    channelDrivers?: readonly { provider: string; driver: unknown }[];
     dedicatedModelDelivery?: () => "direct" | "proxy";
   } = {},
 ) {
@@ -215,7 +219,7 @@ export const AGENT_READ: typeof MEMBER_WRITE = [
 
 // The Credentials tab reports when Channel Source bindings are saved and ready for deployment.
 export const CHANNEL_SECRETS_SAVED = "Channel credential bindings saved.";
-export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deploy the new version to deliver them.`;
+export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.`;
 
 /**
  * Removes one [action, resourceKind] grant from member `label`'s Role, which must hold it.
@@ -464,7 +468,8 @@ export async function newPage(
   return { page, artifacts };
 }
 
-const signedInPath = /\/console\/(agents|backends|credentials|namespaces|plugins|settings|secrets)/;
+const signedInPath =
+  /\/console\/(agents|backends|credentials|model-providers|namespaces|plugins|settings|secrets)/;
 
 function assertCredentials(credentials: unknown): asserts credentials is Credentials {
   assert.ok(
@@ -844,9 +849,9 @@ export function nativeValues(
 }
 
 // Exercise the visible chip control rather than writing its hidden serialized value.
-export async function setSlackSelection(input: Locator, value: string) {
+export async function setDirectorySelection(input: Locator, value: string) {
   const field = input.locator("..").locator("..");
-  const remove = field.locator(".slack-directory-chip button");
+  const remove = field.locator(".channel-directory-chip button");
   while (await remove.count()) {
     await remove.first().click();
   }
@@ -859,11 +864,11 @@ export async function setSlackSelection(input: Locator, value: string) {
   }
 }
 
-export async function slackSelectionValue(input: Locator) {
+export async function directorySelectionValue(input: Locator) {
   return input
     .locator("..")
     .locator("..")
-    .locator(".slack-directory-chip")
+    .locator(".channel-directory-chip")
     .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("title")).join(", "));
 }
 

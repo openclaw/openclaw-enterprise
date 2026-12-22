@@ -14,6 +14,15 @@ describe the former Gateway OAuth refresh, generic credential injection, and
 in-place network policy tests.
 See [current Source verification](../reference/credential-sources.md#implementation-status).
 
+## Installation ceiling qualification gap
+
+The retired `sandbox-policy` QA scenario contained the saved Installation ceiling
+checks. That scenario used retired revision contracts and cannot qualify current
+behavior. PostgreSQL and HTTP tests cover saved ceiling administration and
+admission. A supported real Agent workflow still needs to prove ceiling changes
+and allowed and denied traffic with OpenShell and model execution. The retained
+OpenShell scenarios do not provide that proof.
+
 ## Gateway tool policy
 
 Select `openshell-gateway-tool-policy-real.test.ts` with either
@@ -64,21 +73,58 @@ A refused Codex PAT revision collects a bounded diagnostic before preserving the
 original failure. See [native permission diagnostics](openshell-permission-diagnostics.md)
 for requirement/grant comparisons, fallback-source observations and proof limits.
 
+## Private inference
+
+Run [Dedicated Codex and OpenClaw](../../scripts/ci/test-suites/openshell-private-model.json)
+in parallel against controlled HTTPS servers. Each test has its
+own database and namespaces in the same disposable cluster. For a local
+controller build, [export `NODE_BASE_IMAGE`](openshell.md#openshell)
+to an approved Node 24 image pinned by digest. The tests use synthetic
+credentials, a local OAuth issuer and scripted model replies.
+
+```sh
+(
+  set -e
+  run=$(mktemp -d)
+  trap 'node scripts/ci/cleanup.ts --state "$run/state.json"' EXIT
+  node scripts/ci/prepare.ts --lane openshell-private-model --state "$run/state.json"
+  node scripts/ci/run-tests.ts run openshell-private-model \
+    --state "$run/state.json" --results "$run/results.json"
+)
+```
+
+The server runs on the private k3d network outside the
+[protected cluster ranges](../reference/drivers/kubernetes-compute/configuration.md#network).
+Each Harness first calls the private IPv4 address on port 8443 with a static
+key. A closed port then blocks Codex startup. A certificate name mismatch
+blocks OpenClaw startup.
+
+Both recover using a saved provider at a headless Service’s DNS name.
+The test simulates the browser redirect and exchanges the code through OCC.
+The server checks the injected token and tool result before and after renewal
+on the same revision. Codex uses Responses. OpenClaw uses Chat Completions.
+After withdrawal, the Supervisor must deny the next attempt in the same Sandbox.
+The server must receive no new authenticated request. These tests do not
+check model quality or enforce TLS for arbitrary Sandbox clients.
+
 ## Outages
 
 The upstream outage case uses a dedicated Codex Agent, TokenService, and the
 OpenShell Credential Proxy. Supply `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`.
 The case needs no GitHub or Codex PAT. It uses the OpenAI preset for the standard
 endpoint or a Namespace-scoped Static Template for an approved custom HTTPS
-endpoint with a DNS host and a base path ending in `/v1`. Native OpenClaw
-qualification remains separate.
+endpoint with a DNS hostname. Native OpenClaw qualification remains separate.
 
 After a successful Gateway shell turn, the test suspends the original provider
 Sandbox and waits for its Pod to disappear. Redeploying the active Agent must be
 refused. Stop retires the old Sandbox. The replacement must serve the same
 Workspace file. The supervisor trusts the Workspace Gateway CA for inspected
-node enrollment and the Git receiver CA for the relay. Redirecting the model
-hostname to a receiver with an untrusted certificate must fail the TLS handshake
+node enrollment and the Git receiver CA for the relay.
+
+Both model DNS overrides use private k3d peers outside the
+[protected cluster ranges](../reference/drivers/kubernetes-compute/configuration.md#network).
+Each peer forwards TCP to one test Pod without terminating TLS. For the first
+override, OpenShell must reach the receiver and reject its untrusted certificate
 without sending an HTTP request. The test restores DNS before checking the outages.
 
 - **Git upstream.** A local GitHub App issuer grants read access to one repository.

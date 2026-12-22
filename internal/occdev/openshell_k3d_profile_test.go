@@ -3,6 +3,7 @@ package occdev
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -1194,6 +1195,13 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 			if browserTLS["metadata"].(map[string]any)["name"] != "occ-development-browser-tls" {
 				t.Fatal("HTTPS Console must retain its TLS Secret")
 			}
+			// A TCP probe must stop before the proxy opens a connection to an API Pod
+			// that may be shutting down during a Helm upgrade.
+			proxy := readJSONFile(t, filepath.Join(state.directory, "api-proxy.json"))
+			container := field(t, proxy, "spec", "template", "spec", "containers", 0)
+			if port := field(t, container, "readinessProbe", "tcpSocket", "port"); port != "https" {
+				t.Fatalf("bare TCP probes must reach the TLS listener, got %v", port)
+			}
 			if helmErr != nil {
 				t.Log("helm is not installed; skipping chart rendering of the generated values")
 				return
@@ -1507,5 +1515,84 @@ func TestDevelopmentChannelEgressOptInAndValidation(t *testing.T) {
 	instEgress, ok := runtimeCfg["channelEgress"].(map[string]any)
 	if !ok || instEgress["gatewayName"] != "openclaw-channel-egress" || !reflect.DeepEqual(instEgress["excludedCidrs"], wantCIDRs) {
 		t.Fatalf("expected installation.yaml runtime.channelEgress with gatewayName and excludedCidrs=%#v, got %#v", wantCIDRs, runtimeCfg["channelEgress"])
+	}
+}
+
+func TestManagedOpenShellTenantSavesTheNamespaceWriteLimitInTheRelease(t *testing.T) {
+	const namespaceID = "ns_fixture"
+	tenant := fmt.Sprintf("oce-%x", sha256.Sum256([]byte(namespaceID)))[:19]
+	limited := `{"rules":[{"apiGroups":[""],"resources":["namespaces"],"verbs":["get","list"]},` +
+		`{"apiGroups":[""],"resources":["namespaces"],"resourceNames":["` + tenant + `"],"verbs":["patch","delete"]},` +
+		`{"nonResourceURLs":["/version"],"verbs":["get"]}]}`
+	for _, scenario := range []string{"saved", "another Namespace", "Helm refused", "chart ignores the value", "chart limits another Namespace"} {
+		t.Run(scenario, func(t *testing.T) {
+			state := kubernetesOnlyOpenShellState(t)
+			valuesPath := filepath.Join(state.directory, "helm-values.json")
+			if err := os.WriteFile(valuesPath, []byte(`{"installation":{"secretName":"occ-installation-startup"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			helm := `"upgrade openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`
+			if scenario == "Helm refused" {
+				helm = `"upgrade openclaw-enterprise deploy/helm/openclaw-enterprise "*) exit 1 ;;`
+			}
+			role := limited
+			switch scenario {
+			case "chart ignores the value":
+				// A chart from before the value renders its default cluster-wide rule.
+				role = `{"rules":[{"apiGroups":[""],"resources":["namespaces"],"verbs":["get","list","create","patch","delete"]}]}`
+			case "chart limits another Namespace":
+				role = strings.Replace(limited, tenant, "oce-0123456789abcde", 1)
+			}
+			commands := fakeProfileCommands(t, map[string]string{
+				"kubectl": `"get clusterrole/openclaw-enterprise-openclaw-namespace-worker -o json") printf '%s' ` + shellQuote(role) + ` ;;
+"apply -f "*) ;;`,
+				"helm": helm,
+			})
+			r := newRunner(Options{Repository: state.Repository})
+			selected := tenant
+			if scenario == "another Namespace" {
+				selected = "oce-0123456789abcde"
+			}
+
+			err := r.configureManagedOpenShellTenant(context.Background(), state, selected, namespaceID, 31*time.Second)
+
+			calls := commands()
+			values := readJSONFile(t, valuesPath)
+			if scenario == "another Namespace" {
+				// The launcher grants nothing for a Namespace it cannot tie to the bootstrap ID.
+				if err == nil || len(calls) != 0 || values["namespaceWorker"] != nil {
+					t.Fatalf("an unverified Namespace must change nothing: %v %v", err, calls)
+				}
+				return
+			}
+			// Later launcher and operator upgrades read this file or the live release
+			// values, so the limit must be in both before the tenant bindings exist.
+			if !reflect.DeepEqual(values, jsonValue(t, map[string]any{
+				"installation":    map[string]string{"secretName": "occ-installation-startup"},
+				"namespaceWorker": map[string]string{"tenantNamespace": tenant},
+			})) {
+				t.Fatalf("unexpected saved values: %#v", values)
+			}
+			if len(calls) == 0 || !strings.HasPrefix(calls[0], "helm upgrade openclaw-enterprise ") ||
+				!strings.Contains(calls[0], " -f "+valuesPath+" --wait --timeout 31s") {
+				t.Fatalf("Helm must apply the saved values first: %v", calls)
+			}
+			if scenario == "Helm refused" {
+				if err == nil || len(calls) != 1 {
+					t.Fatalf("a refused upgrade must not bind tenant access: %v %v", err, calls)
+				}
+				return
+			}
+			if scenario != "saved" {
+				// Tenant access must wait until the installed role holds the limit.
+				if err == nil || len(calls) != 2 || !strings.HasPrefix(calls[1], "kubectl get clusterrole/") {
+					t.Fatalf("a role without the limit must not bind tenant access: %v %v", err, calls)
+				}
+				return
+			}
+			if err != nil || len(calls) != 3 || !strings.HasPrefix(calls[2], "kubectl apply -f "+filepath.Join(state.directory, "managed-openshell-tenant-access.json")) {
+				t.Fatalf("bind tenant access after the release holds the limit: %v %v", err, calls)
+			}
+		})
 	}
 }

@@ -575,28 +575,57 @@ for (const [name, upstream, reason] of [
   });
 }
 
-test("hosted plugin discovery bounds and cancels an oversized streamed response", async (t) => {
-  let cancelled = false;
+test("hosted search retries an oversized page without skipping its first result", async (t) => {
+  const cursor = "opaque/+page?offset=20&rank=a b";
+  const signals: AbortSignal[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const { searchParams } = new URL(url);
+    assert.equal(searchParams.get("pageToken"), cursor);
+    assert.equal(searchParams.get("q"), "discovery-fixture");
+    assert.ok(init.signal);
+    signals.push(init.signal);
+    if (Number(searchParams.get("limit")) > 4) {
+      return new Response(null, { headers: { "Content-Length": String(4 * 1024 * 1024 + 1) } });
+    }
+    return Response.json({ plugins: [plugin()], pagination: { next_page_token: "after" } });
+  });
+  const page = await new CodexPluginDriver().discoverCatalog({
+    ...oauthCredential(),
+    cursor,
+    q: "discovery-fixture",
+  });
+  assert.deepEqual(
+    page.plugins.map((entry) => entry.remoteId),
+    [pluginId],
+  );
+  assert.equal(page.nextCursor, "after");
+  // A smaller page must share the original deadline.
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0], signals[1]);
+});
+
+test("hosted plugin discovery cancels oversized streams and stops at one entry", async (t) => {
+  const cancelled: number[] = [];
   t.mock.method(
     globalThis,
     "fetch",
-    async () =>
+    async (url: string) =>
       new Response(
         new ReadableStream({
           start(controller) {
             controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1));
           },
           cancel() {
-            cancelled = true;
+            cancelled.push(Number(new URL(url).searchParams.get("limit")));
           },
         }),
       ),
   );
-  await assert.rejects(new CodexPluginDriver().discoverCatalog({ accessToken }), {
+  await assert.rejects(new CodexPluginDriver().discoverCatalog(oauthCredential()), {
     name: "PluginDiscoveryError",
     reason: "invalid_response",
   });
-  assert.equal(cancelled, true);
+  assert.deepEqual(cancelled, [20, 4, 1]);
 });
 
 test("hosted app-only plugins remain available without legacy executor metadata", async (t) => {

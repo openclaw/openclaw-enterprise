@@ -282,6 +282,9 @@ true
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- with .Values.installation.platformManifestConfigMap -}}
+{{- include "openclaw.validateResourceName" (dict "label" "installation.platformManifestConfigMap" "value" .) -}}
+{{- end -}}
 {{- if not .Values.installation.secretName -}}{{- fail "installation.secretName must name the operator-created installation startup Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "installation.key" "value" .Values.installation.key) -}}
 {{- if not (kindIs "bool" .Values.installation.provisionSecretStore) -}}{{- fail "installation.provisionSecretStore must be a boolean" -}}{{- end -}}
@@ -329,6 +332,10 @@ true
 {{- /* Allowlists are checked whether or not their provider is enabled, as the API does, and
 an allowlist without its provider is refused: the API treats it as a startup error. */ -}}
 {{- $googleLists := $google -}}
+{{- /* With an execution cluster, this role creates the control cluster's gateway Namespaces. */ -}}
+{{- if and .Values.namespaceWorker.tenantNamespace (or .Values.preprovisionedNamespace .Values.executionCluster.enabled) -}}
+{{- fail "namespaceWorker.tenantNamespace requires a single-cluster installation without preprovisionedNamespace" -}}
+{{- end -}}
 {{- with $binding := .Values.preprovisionedNamespace -}}
 {{- if or (ne (len $binding) 2) (not (regexMatch "^ns_[a-zA-Z0-9_-]{1,60}$" (toString $binding.namespaceId))) (not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString $binding.uid))) -}}
 {{- fail "preprovisionedNamespace requires exactly namespaceId and Kubernetes uid" -}}
@@ -925,10 +932,16 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 {{- end -}}
 
 {{- define "openclaw.podSecurity" -}}
+{{- $admission := eq (default "" .Values.controlPlane.podIdentity) "admission" -}}
+{{- if and $admission .Values.logging.collector.enabled -}}
+{{- fail "controlPlane.podIdentity: admission does not support logging.collector.enabled: the Pod-log collector requires hostPath" -}}
+{{- end -}}
 runAsNonRoot: true
+{{- if not $admission }}
 runAsUser: 1000
 runAsGroup: 1000
 fsGroup: 1000
+{{- end }}
 seccompProfile:
   type: RuntimeDefault
 {{- end -}}
@@ -1035,9 +1048,14 @@ capabilities:
 {{- end }}
 {{- end -}}
 
-{{/* API and worker startup and the Installation check use the same chart listener
-     settings when they compose the selected Drivers. */}}
-{{- define "openclaw.listenerEnv" -}}
+{{/* API, worker and Installation check must load the same reviewed startup file. */}}
+{{- define "openclaw.startupEnv" -}}
+- name: OCC_CONFIG_PATH
+  value: /etc/openclaw/installation/installation.yaml
+{{- with .Values.controlPlane.installationChecksum }}
+- name: OCC_INSTALLATION_CHECKSUM
+  value: {{ . | quote }}
+{{- end }}
 {{- if not .Values.installation.provisionSecretStore }}
 - name: OCC_CHART_SECRET_STORE
   value: "false"

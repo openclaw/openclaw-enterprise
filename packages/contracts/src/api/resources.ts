@@ -117,7 +117,14 @@ export const AgentDeviceAuthorizationResponse = Type.Object(
 export const AgentModelListResponse = Type.Object(
   {
     data: Type.Array(
-      Type.Object({ id: Type.String(), name: Type.String() }, { additionalProperties: false }),
+      Type.Object(
+        {
+          id: Type.String(),
+          name: Type.String(),
+          contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
+        },
+        { additionalProperties: false },
+      ),
     ),
     meta: Meta,
   },
@@ -403,6 +410,7 @@ const PluginCatalogEntrySchema = Type.Object(
     available: Type.Optional(Type.Boolean()),
     unavailableReason: Type.Optional(Type.String()),
     unavailableHelp: Type.Optional(PluginCatalogLinkSchema),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     selectableWithoutTools: Type.Optional(Type.Boolean()),
     policyScope: Type.Optional(Type.Literal("enablement_only")),
     tools: Type.Union([
@@ -615,6 +623,7 @@ const InstallationCapabilitiesSchema = Type.Object(
     dedicatedModelDelivery: Type.Optional(
       Type.Union([Type.Literal("direct"), Type.Literal("interceptor"), Type.Literal("proxy")]),
     ),
+    savedModelProviders: Type.Optional(Type.Literal(true)),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
     ),
@@ -725,6 +734,7 @@ export const AgentSchema = Type.Object(
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: HarnessExecutionModeSchema,
     gatewayManagedMode: GatewayManagedModeSchema,
+    platformDrivers: Type.Optional(Type.Array(Type.String())),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     pluginDriver: Type.Optional(Type.Ref("PluginDriverIdentity")),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
@@ -827,6 +837,7 @@ export const PluginDesiredSelectionSchema = Type.Object(
     enabled: Type.Boolean(),
     approvers: Type.Optional(Type.Ref("PluginApprovers")),
     toolDefaults: Type.Optional(Type.Ref("PluginToolDefaults")),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     driverPolicy: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
     tools: Type.Optional(PluginToolPolicyMapSchema),
   },
@@ -1056,13 +1067,26 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   },
 );
 
-export const CredentialSourceSchema = Type.Union([
-  StaticCredentialSourceSchema,
-  OAuthCredentialSourceSchema,
-  Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
-    additionalProperties: false,
-  }),
-]);
+export const CredentialSourceSchema = Type.Union(
+  [
+    StaticCredentialSourceSchema,
+    Type.Object(
+      {
+        ...CredentialSourceCommon,
+        type: Type.Literal("gcp-workload-identity"),
+        directCapable: DirectCapable,
+        serviceAccountEmail: Type.String(),
+        connectionTemplateId: ConnectionTemplateId,
+      },
+      { additionalProperties: false },
+    ),
+    OAuthCredentialSourceSchema,
+    Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
+      additionalProperties: false,
+    }),
+  ],
+  { title: "Credential Source" },
+);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
   {
@@ -1110,7 +1134,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         modelDelivery: Type.Optional(
           Type.Pick(
             InstallationCapabilitiesSchema,
-            ["dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
+            ["dedicatedModelDelivery", "savedModelProviders", "deviceAuthorization", "openclaw"],
             {
               description:
                 "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
@@ -1124,6 +1148,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
         deploy: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        interact: Type.Boolean({
+          description:
+            "Whether the caller has Agent interact for native and HTTP chat. Credentials, runtime state and later checks still apply. Agent administer separately permits native administration.",
         }),
         operate: Type.Boolean({
           description:
@@ -1158,6 +1186,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
           description:
             "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
         }),
+        deployGrantsSources: Type.Boolean({
+          description:
+            "True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission.",
+        }),
         sandboxPolicyRead: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read.",
@@ -1178,10 +1210,60 @@ export const NamespaceAgentCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
       {
-        capabilities: Type.Omit(InstallationCapabilitiesSchema, ["agentProvisioning"], {
+        capabilities: Type.Object(InstallationCapabilitiesSchema.properties, {
           additionalProperties: false,
           description:
-            "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration.",
+            "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them, including browser-access availability and guided provisioning.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+// One setting's display hint, as the OpenClaw runtime reports it. OCC passes hints through; a
+// later runtime can add fields.
+const AgentConfigurationUiHint = Type.Object(
+  {
+    advanced: Type.Optional(Type.Boolean()),
+    label: Type.Optional(Type.String()),
+    help: Type.Optional(Type.String()),
+    group: Type.Optional(Type.String()),
+    order: Type.Optional(Type.Number()),
+    sensitive: Type.Optional(Type.Boolean()),
+    placeholder: Type.Optional(Type.String()),
+    docsUrl: Type.Optional(Type.String()),
+    presentation: Type.Optional(Type.String()),
+    inheritedDefault: Type.Optional(Type.Boolean()),
+    tags: Type.Optional(Type.Array(Type.String())),
+  },
+  { additionalProperties: true },
+);
+
+// The configuration JSON Schema of the OpenClaw runtime that this controller's source pins, with
+// the display hints of that runtime's Control UI.
+export const AgentConfigurationSchemaResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        runtime: Type.Object(
+          {
+            commit: Type.String({
+              minLength: 1,
+              description: "The OpenClaw source commit the schema and hints describe.",
+            }),
+          },
+          { additionalProperties: false },
+        ),
+        schema: Type.Record(Type.String(), Type.Unknown(), {
+          description:
+            "The JSON Schema (draft-07) that `openclaw config schema` prints at that commit. It describes the native configuration document an Agent Configuration holds in `values`.",
+        }),
+        uiHints: Type.Record(Type.String(), AgentConfigurationUiHint, {
+          description:
+            "The display hints of the OpenClaw Control UI at that commit, keyed by dotted setting path. `*` stands for any map key and `[]` for any list entry, as in `agents.entries.*.model`.",
         }),
       },
       { additionalProperties: false },
@@ -1417,6 +1499,24 @@ export const RepositoryOptionSchema = Type.Object(
 
 export const InstallationResponse = Type.Object(
   { data: InstallationSchema, meta: Meta },
+  { additionalProperties: false },
+);
+
+const AgentSystemPromptTemplate = Type.Union([Type.String(), Type.Null()], {
+  description:
+    "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes.",
+});
+
+export const InstallationAgentSystemPromptUpdateBody = Type.Object(
+  { template: AgentSystemPromptTemplate },
+  { additionalProperties: false },
+);
+
+export const InstallationAgentSystemPromptResponse = Type.Object(
+  {
+    data: Type.Object({ template: Type.String() }, { additionalProperties: false }),
+    meta: Meta,
+  },
   { additionalProperties: false },
 );
 
@@ -1725,6 +1825,7 @@ export const AgentRevisionSchema = Type.Object(
       description:
         "Gateway managed mode requested for this Agent version. It does not report Gateway runtime state.",
     }),
+    platformDrivers: Type.Optional(Type.Array(Type.String())),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     harness: RevisionHarnessSchema,
     compute: Type.Object(
@@ -1831,6 +1932,7 @@ export const AgentRevisionSummarySchema = Type.Object(
       "backendId",
       "configurationId",
       "configurationGeneration",
+      "platformDrivers",
       "networkProxy",
       "createdAt",
     ]).properties,
@@ -2424,6 +2526,7 @@ export type AgentRevisionWire = Type.Static<typeof AgentRevisionSchema>;
 export type AgentDeploymentStatusWire = Type.Static<typeof AgentDeploymentStatusSchema>;
 export type AgentDeploymentDiagnosticsWire = Type.Static<typeof AgentDeploymentDiagnosticsSchema>;
 export type InstallationResponse = Type.Static<typeof InstallationResponse>;
+export type AgentConfigurationSchemaResponse = Type.Static<typeof AgentConfigurationSchemaResponse>;
 export type NamespaceAgentCapabilitiesResponse = Type.Static<
   typeof NamespaceAgentCapabilitiesResponse
 >;

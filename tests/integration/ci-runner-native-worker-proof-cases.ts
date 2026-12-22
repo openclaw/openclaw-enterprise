@@ -129,8 +129,54 @@ export function registerNativeWorkerProofCases(): void {
       content: marker,
       __openclaw: { runId: history.runId },
     };
+    // chat.history can project the worker's progress as a separate assistant
+    // message with the same run ID and no tool call or stop reason.
+    const progress = {
+      role: "assistant",
+      content: [{ type: "text", text: marker }],
+      openclawStreamFallback: { source: "segment", itemId: "progress", replacementText: marker },
+      __openclaw: final.__openclaw,
+    };
+    const progressCall = {
+      ...final,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", name: "exec", arguments: { command: "private-command" } }],
+    };
+    const different = { ...final, content: "Different answer" };
     for (const [name, messages, toolPresent, finalPresent, flag, counters] of [
       ["valid", [tool, final], true, true, "false"],
+      [
+        "progress contradicts the final reply",
+        [progress, progressCall, tool, different],
+        true,
+        false,
+        "false",
+        [["historyFinalMarkerCount", 1]],
+      ],
+      ["reply before proof", [final, tool], true, false, "false"],
+      ["later answer overrides marker", [tool, final, different], true, false, "false"],
+      ["progress after proof", [tool, progress], true, false, "false"],
+      ["aborted reply", [tool, { ...final, stopReason: "aborted" }], true, false, "false"],
+      [
+        "cancelled partial reply",
+        [tool, { ...final, openclawAbort: { aborted: true } }],
+        true,
+        false,
+        "false",
+      ],
+      [
+        "last reply in this run",
+        [
+          progress,
+          progressCall,
+          tool,
+          { ...final, stopReason: "length" },
+          { ...different, __openclaw: { runId: "other" } },
+        ],
+        true,
+        true,
+        "false",
+      ],
       [
         "wrapped",
         [{ ...tool, content: JSON.stringify({ value: { aggregated: output } }) }, final],
@@ -198,6 +244,7 @@ export function registerNativeWorkerProofCases(): void {
       const evidence = nativeWorkerHistoryEvidence({ ...history, messages });
       assert.equal(Boolean(evidence.tool), toolPresent, name);
       assert.equal(Boolean(evidence.final), finalPresent, name);
+      assert.equal(evidence.observation.historyFinalProofPresent, finalPresent, name);
       assert.equal(evidence.observation.historyExecErrorFlag, flag, name);
       for (const [counter, expected] of counters ?? []) {
         assert.equal(evidence.observation[counter], expected, `${name}: ${counter}`);

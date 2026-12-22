@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { openclawBuildArguments, readOpenclawSource } from "../lib/openclaw-source.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
+import { usesPreparedOpenShellRuntime } from "./qa-runtime-image.mjs";
 import {
   assertRuntimeArtifactTagAvailable,
   loadRuntimeArtifact,
@@ -156,6 +157,7 @@ const defaultStatePath = join(
   process.env.RUNNER_TEMP ?? tmpdir(),
   "openclaw-enterprise-ci-state.json",
 );
+const slackHelmFile = "tests/integration/channel-egress-helm-real.test.ts";
 const fixtureLanes = new Set([
   "k3d-fixture-configuration",
   "k3d-fixture-state",
@@ -601,7 +603,8 @@ async function buildRuntimeImages(
     }
   };
   const importDeadlineMs =
-    runtimeArtifact && ["docker-model", "gateway-routing", "production-tui"].includes(state.lane)
+    runtimeArtifact &&
+    ["docker-model", "gateway-routing", "openshell", "production-tui"].includes(state.lane)
       ? imageBuildDeadlineMs()
       : undefined;
   const importBudgetMs = importDeadlineMs === undefined ? undefined : importDeadlineMs - Date.now();
@@ -1460,7 +1463,12 @@ async function prepareLane({
   const relativeFile = selectedLaneFile(name, file);
   const runtimeArtifact = runtimeArtifactSelection(process.env);
   if (runtimeArtifact) {
+    const openShellConsumer =
+      name === "openshell" &&
+      suiteView !== "full-integration" &&
+      usesPreparedOpenShellRuntime(relativeFile, lanePrepare(name));
     if (
+      !openShellConsumer &&
       ![
         "docker-model",
         "gateway-routing",
@@ -1471,12 +1479,10 @@ async function prepareLane({
         "images-runtime-startup-3",
       ].includes(name)
     ) {
-      throw new Error(
-        "Runtime artifacts are supported only by Docker Model Runtime, Gateway Routing, Production TUI and the ordinary image lanes.",
-      );
+      throw new Error("This lane or file cannot consume the shared runtime artifact.");
     }
     const conflictingImages = [];
-    if (name === "gateway-routing") {
+    if (name === "gateway-routing" || openShellConsumer) {
       conflictingImages.push(
         "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
         "OCC_TEST_KUBERNETES_AGENT_IMAGE",
@@ -1507,6 +1513,17 @@ async function prepareLane({
   state.selectedFile = relativeFile;
   if (cleanupOwner !== undefined) {
     state.cleanupOwner = cleanupOwner;
+  }
+  if (name === "slack" && (relativeFile === undefined || relativeFile === slackHelmFile)) {
+    // Validate before any Slack file can post. Persist only the selection so a
+    // separate run command cannot lose the credentials and report Slack alone.
+    const { readHelmTeamsCredentials } = await import("../../tests/helpers/qa-secrets.ts");
+    if (await readHelmTeamsCredentials(process.env)) {
+      state.env = { OCC_TEST_TEAMS_LIVE: "1" };
+      progress(name, "Helm will check Slack, Teams and combined deployments.");
+    } else {
+      progress(name, "No Teams bot selected. Helm will check Slack only.");
+    }
   }
   const env = baseEnv(resolvedStatePath, state);
   await persistState(resolvedStatePath, state, { exclusive: true });
@@ -1865,6 +1882,8 @@ async function prepareLane({
         OCC_TEST_OBSERVABILITY_GRAFANA_IMAGE: demo.images.grafana,
         OCC_TEST_OBSERVABILITY_PROMETHEUS_IMAGE: demo.images.prometheus,
         OCC_TEST_OBSERVABILITY_LOKI_IMAGE: demo.images.loki,
+        OCC_TEST_OBSERVABILITY_TEMPO_IMAGE: demo.images.tempo,
+        OCC_TEST_OBSERVABILITY_COLLECTOR_IMAGE: demo.images.traceCollector,
         OCC_TEST_PRODUCTION_NODE_IMAGE: inputs.NODE_BASE_IMAGE,
       };
       const [cluster] = await timedPreparation(name, "cluster-and-pulls", () =>
@@ -1966,6 +1985,9 @@ async function prepareLane({
       await prepareLaneLogging(resolvedStatePath, state, env, cluster);
       break;
     }
+    case "openshell-private-model":
+    case "openshell-private-model-codex":
+    case "openshell-private-model-openclaw":
     case "openshell-installers":
     case "openshell-policy":
     case "openshell": {
@@ -1986,6 +2008,7 @@ async function prepareLane({
         buildController: true,
         buildRuntime: true,
         reuseEngineImages: !fullOpenShellSourceBuild,
+        runtimeArtifact,
       });
       const routing = await prepareGatewayRouting({ cluster, execFile });
       Object.assign(env, routing.env);
@@ -2040,6 +2063,9 @@ async function prepareLane({
         source: agentSandbox.sourceImage!,
         reference: agentSandbox.reference!,
       });
+      if (name.startsWith("openshell-private-model")) {
+        break;
+      }
       // The OAuth2 refresh proof's Keycloak: pulled here with pullImage's retry and
       // imported, so the cluster never pulls it from the registry.
       env.OCC_TEST_KEYCLOAK_IMAGE = (
@@ -2268,7 +2294,17 @@ async function prepareFileWithState({
   const env = baseEnv(resolvedStatePath, effectiveState);
   const resourceIds: string[] = [];
 
-  if (name === "slack" && relativeFile === "tests/integration/channel-egress-helm-real.test.ts") {
+  if (name === "slack" && env.OCC_TEST_TEAMS_LIVE === "1") {
+    requireEnv([
+      "OCC_TEST_TEAMS_APP_ID",
+      "OCC_TEST_TEAMS_TENANT_ID",
+      "OCC_TEST_TEAMS_APP_PASSWORD_FILE",
+    ]);
+    if (relativeFile !== slackHelmFile) {
+      delete env.OCC_TEST_TEAMS_LIVE;
+    }
+  }
+  if (name === "slack" && relativeFile === slackHelmFile) {
     env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS = await prepareSlackHelmPluginStatusProxy(
       effectiveState,
       env,
@@ -2367,6 +2403,9 @@ async function prepareFileWithState({
     }
     if (relativeFile === "tests/integration/postgres-prepared-repository-git-broker.test.ts") {
       env.OCC_TEST_REPOSITORY_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-audit-otlp.test.ts") {
+      env.OCC_TEST_AUDIT_OTLP_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-worker-audit.test.ts") {
       env.OCC_TEST_WORKER_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
@@ -2488,7 +2527,7 @@ export {
   prepareLane,
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   runPreparationCli(process.argv.slice(2), { prepareFile, prepareLane }).catch((error) => {
     console.error((error as Error).message);
     process.exitCode = 1;

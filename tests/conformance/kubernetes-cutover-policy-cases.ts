@@ -449,14 +449,16 @@ export async function checkLifecycleCleanupFailurePrecedence() {
   );
   const fullContext = { ...context, ...authContext(revision) };
   // Fail the API write after the lifecycle starts so the real reconciliation and cleanup run.
-  const patchDeployment = clients.apps.patchNamespacedDeployment;
   let outage: Error | undefined;
-  clients.apps.patchNamespacedDeployment = async (request) => {
-    if (started && outage !== undefined) {
-      throw outage;
-    }
-    return patchDeployment(request);
-  };
+  for (const method of ["createNamespacedDeployment", "patchNamespacedDeployment"] as const) {
+    const write = clients.apps[method];
+    clients.apps[method] = async (request) => {
+      if (started && outage !== undefined) {
+        throw outage;
+      }
+      return write(request);
+    };
+  }
   const failure = (operation: Promise<unknown>): Promise<unknown> =>
     operation.then(
       () => assert.fail("the operation must fail"),

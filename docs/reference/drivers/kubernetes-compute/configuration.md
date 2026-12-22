@@ -3,6 +3,7 @@
 **Contents**
 
 - [Authentication](#authentication)
+- [Pod identity](#pod-identity)
 - [Images and resources](#images-and-resources)
 - [Network](#network)
 - [Workload identity](#workload-identity)
@@ -32,6 +33,23 @@ See the [implementation limits](../kubernetes-compute.md#limits) before deployme
 
 Kubernetes API certificates must be verified in either mode. Credentials remain
 in the controller's ServiceAccount or protected kubeconfig, not inline YAML values.
+
+## Pod identity
+
+By default, Compute requests UID and primary GID `1000` and requests `fsGroup:
+1000` for Pods with private home volumes. Set `podIdentity: admission` to let
+cluster admission assign the numeric nonroot UID and filesystem group without
+specifying a primary GID. Compute still requires nonroot execution and
+`RuntimeDefault` seccomp. This mode rejects `runtime.codexSeccompProfile` and
+`stockTenantAdmission`.
+
+The admitted UID must own the private state directories. The storage provider
+must honor the assigned filesystem group where Compute uses group access to
+volume roots. The init container refuses private state directories owned by a
+different UID instead of moving them or changing their permissions. Use the
+[OpenShift installation settings](../../../guides/deploy/openshift.md#let-openshift-assign-pod-identity)
+for the control plane and standard Embedded OpenClaw or Dedicated Codex
+workloads. This setting does not select the identity of provider-owned Sandboxes.
 
 ## Images and resources
 
@@ -74,11 +92,28 @@ for label constraints, egress rules, and source-address verification.
 | `network.dns`                          | peer         | Required    | Cluster DNS namespace and Pod labels.                                                                                                      |
 | `network.gatewayPort`                  | integer      | Required    | `1`–`65535`; cannot use runtime-status port `18791`. Sandbox routing also reserves the next port.                                          |
 | `network.gatewayTrustedProxyCidrs`     | string array | Required    | Nonempty proxy socket-source CIDRs; all-source ranges are rejected.                                                                        |
+| `network.excludedCidrs`                | string array | Optional    | Protected cluster ranges, required with the bundled Strands Box or OpenShell Sandbox. See the requirements and OpenShell fallback below.   |
 | `network.gatewayClients`               | peer array   | Optional    | Nonempty without `gatewayRouting`; must be omitted with private routing.                                                                   |
 | `network.pluginStatusProxySourceCidrs` | string array | Optional    | API-server Pod-proxy sources, preferably `/32` or `/128`. Omission adds no diagnostics ingress.                                            |
 | `network.repositoryCredentials`        | object       | Optional    | Broker peer plus `port` (`1`–`65535`). Omission adds no broker peer rule.                                                                  |
 | `network.publicGithubRead`             | object       | Optional    | Reader peer plus IPv4 ClusterIP `address`; single-cluster only. No reader rule by default.                                                 |
 | `network.providerHarness`              | object       | Optional    | Revision-specific `namespace` route for the same cluster, or a fixed peer with an IP address. A port is required. No route set by default. |
+
+Bundled Kubernetes Compute requires the cluster inventory with either bundled
+Sandbox. OpenShell TokenService alone does not require it.
+For `network.excludedCidrs`, list the installation's actual Pod, Service and
+node ranges, including public node addresses. Use 1–128 unique canonical CIDRs.
+Omit `/0` ranges and use IPv4 notation for IPv4 addresses. Compute does not
+discover these ranges. When [managed channel egress](channel-egress.md#configuration)
+is enabled, both settings must contain the same CIDRs. OpenShell uses
+`runtime.channelEgress.excludedCidrs` if `network.excludedCidrs` is absent.
+Earlier controllers refuse this key: [add it during the image upgrade](../../../guides/deploy/one-off-upgrades.md#openshell-cluster-exclusions).
+
+Compute saves a digest of the sorted exclusions at deployment admission.
+The Worker refuses first launch and recovery under different exclusions.
+Changing only their order has no effect. Stop and cleanup remain available.
+Before changing them, retire dependent workloads with the original Worker.
+Deploy new versions after [reviewing the rules](../sandbox.md#optional-network-policy-operations).
 
 For a same-cluster, revision-specific Harness Pod, set `mode: namespace` and
 `port` (`1`–`65535`). For a fixed peer, set `namespace`, `podLabels`, IP
@@ -197,10 +232,8 @@ UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
 Installation-private Secrets in a separate Namespace. `stockTenantAdmission`
-guards the Namespace independently of credential delivery: omit the Credential
-Proxy for a dedicated API key, or select the Strands Box Credential Proxy with
-the `occ` TokenService for managed multi-Agent delivery (OpenAI, Git, direct API
-Sources, and token renewal) without an extra opt-in flag.
+supports dedicated keys or the paired Strands Box Proxy and `occ` TokenService.
+Managed routes and renewal follow per-revision grants.
 
 ```yaml
 stockTenantAdmission:
@@ -242,12 +275,10 @@ Keep the guard and writer restrictions active throughout the Baseline
 interval. Restricted audit and warn only report violations. Repeat qualification
 after a Kubernetes or policy version change.
 
-Compute checks policy and ownership before preparing
-the tenant, and the Strands Box Sandbox and Credential Proxy Drivers recheck the
-pinned Namespace UID, Gateway membership, and Pod Security labels before
-sensitive Kubernetes writes (provisioning, listener receipts, credential
-material, launch release, and refresh Secrets). A missing, replaced, or changed
-Namespace blocks access. Other managed Namespaces use Restricted enforcement.
+Compute checks ownership and leaves Namespace metadata to the operator.
+Sandbox and Proxy recheck its pinned identity, Gateway membership and Pod
+Security before provisioning, listener, material, release and refresh writes.
+Drift blocks access. Other managed Namespaces keep Restricted.
 
 To remove the binding, stop the tenant's workloads and remove their material
 while the guard is active. Stop the API and workers, restore Restricted on the

@@ -13,6 +13,7 @@ import {
   ModelProviderModelSchema,
   ModelProviderSchema,
   OAuthConnectionTemplateVersionSchema,
+  JwtBearerConnectionTemplateVersionSchema,
   occApiRoutes,
   PluginApproversSchema,
   PluginDesiredSelectionSchema,
@@ -23,9 +24,8 @@ import {
   PRESET_JSON_MAX_BYTES,
   PushAgentCredentialsBody,
   PushAgentCredentialsResponse,
-  RegisterGitHubAppTokenServiceSourceBody,
-  RegisterTokenServiceSourceBody,
-  StaticKeyConnectionTemplateVersionSchema,
+  CredentialSourceRegistrationSchemas,
+  ExplicitMethodsConnectionTemplateVersionSchema,
   UpdateTokenServiceSourceBody,
   type BackendSummary,
   type ChannelProviderDriver,
@@ -97,6 +97,7 @@ import {
   validateTrustedDevelopmentCidrs,
   validAuthorizationEvidence,
   writesSandboxPolicy,
+  writesInstallationCeiling,
   type DevelopmentAdmission,
 } from "./http/request-admission.ts";
 import { createRequestAudit } from "./http/request-audit.ts";
@@ -201,12 +202,12 @@ const SHARED_SCHEMAS = [
   AgentRuntimeCredentialResponse,
   CredentialSourceResponse,
   OAuthConnectionTemplateVersionSchema,
+  JwtBearerConnectionTemplateVersionSchema,
   ConnectionTemplateSchema,
-  StaticKeyConnectionTemplateVersionSchema,
+  ExplicitMethodsConnectionTemplateVersionSchema,
   ModelProviderModelSchema,
   ModelProviderSchema,
-  RegisterTokenServiceSourceBody,
-  RegisterGitHubAppTokenServiceSourceBody,
+  ...Object.values(CredentialSourceRegistrationSchemas),
   UpdateTokenServiceSourceBody,
   PushAgentCredentialsBody,
   PushAgentCredentialsResponse,
@@ -235,7 +236,7 @@ function routeBodyLimit(
   operation: OccApiRoute,
   maxBodyBytes: number | undefined,
 ): number | undefined {
-  if (writesSandboxPolicy(operation)) {
+  if (writesSandboxPolicy(operation) || writesInstallationCeiling(operation)) {
     return maxBodyBytes ?? SANDBOX_POLICY_BODY_LIMIT;
   }
   if (isPluginReleaseUpload(operation)) {
@@ -460,6 +461,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           schema.title ??= schema.$id;
           switch (schema.$id) {
             case "RegisterTokenServiceSourceBody":
+            case "RegisterGcpWorkloadIdentitySourceBody":
             case "RegisterGitHubAppTokenServiceSourceBody":
             case "UpdateTokenServiceSourceBody":
             case "PushAgentCredentialsBody":
@@ -504,7 +506,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openShellRuntimeAudit: options.openShellRuntimeAudit,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     setAuditReadTarget: requestAudit.setAuditReadTarget,
-    createPolicyEvent: (operation, request, context, target, kind, details, decision) =>
+    logRequestAuditFailure: requestAudit.logRequestAuditFailure,
+    createPolicyEvent: (operation, request, context, target, kind, details, decision, id) =>
       requestAudit.event(
         operation,
         request,
@@ -512,7 +515,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         kind,
         context,
         undefined,
-        { outcome: "success", details },
+        { ...(id === undefined ? {} : { id }), outcome: "success", details },
         undefined,
         decision,
       ),
@@ -553,6 +556,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     event: requestAudit.event,
   });
   const namespaceHandlers = createNamespaceHandlers({
+    computeDriver: options.computeDriver,
     nativeAdminEnabled: options.nativeAdmin?.enabled === true,
     setAuditReadTarget: requestAudit.setAuditReadTarget,
     event: requestAudit.event,
