@@ -100,7 +100,7 @@ preflight_reject() {
 # in a long preparation, so name each gap here with its host remediation.
 preflight_podman_engine() {
   local preflight_mode="${1:-strict}"
-  [ "$(uname -s)" = "Linux" ] || return 0 # podman-machine runs a rootful VM
+  [ "$host_os" = "Linux" ] || return 0
   socket_dir="$(dirname "$podman_socket")"
   case "$podman_socket" in
     /run/user/*) start_hint="systemctl --user start podman.socket" ;;
@@ -180,6 +180,64 @@ Enable it for this session (reverts at reboot):
   fi
 }
 
+# Validate raw bytes before shell capture or argv decoding can alter the path.
+# Exit 2 on an unsafe/ambiguous address; exit 1 when absent or not a socket.
+resolve_macos_podman_socket() {
+  node -e '
+    const { isUtf8 } = require("node:buffer");
+    const { readFileSync, realpathSync, statSync } = require("node:fs");
+    const check = (bytes) => {
+      if (!isUtf8(bytes) || /[\x00-\x1f\x7f?#%]|\p{White_Space}$/u.test(bytes.toString())) process.exit(2);
+    };
+    let input = readFileSync(0);
+    if (process.argv[1] === "machine" && input.at(-1) === 10) input = input.subarray(0, -1);
+    check(input);
+    if (!input.length) process.exit(1);
+    const path = input.toString().replace(/^unix:\/\//, "");
+    if (!path.startsWith("/")) process.exit(2);
+    try {
+      const target = realpathSync.native(path, { encoding: "buffer" });
+      check(target);
+      if (!statSync(target).isSocket()) process.exit(1);
+      process.stdout.write(target);
+    } catch { process.exit(1); }
+  ' "$1"
+}
+
+# Resolve each explicit selector independently before comparing endpoints, or
+# fall back to default Podman Machine discovery when none is set.
+select_macos_podman_socket() {
+  local override="$podman_socket" selector value target selected_by="" status
+  for selector in CONTAINER_HOST DOCKER_HOST "$1"; do
+    if [ "$selector" = CONTAINER_HOST ] || [ "$selector" = DOCKER_HOST ]; then
+      value="${!selector:-}"
+      [ -n "$value" ] || continue
+      [[ "$value" == unix://* ]] || fail "$selector must select a local Podman Unix socket"
+    else
+      value="$override"
+      [ -n "$value" ] || continue
+    fi
+    status=0
+    target="$(printf '%s' "$value" | resolve_macos_podman_socket explicit)" || status=$?
+    [ "$status" -ne 2 ] || fail "cannot resolve the selected local Podman socket to a safe path"
+    [ "$status" -eq 0 ] || fail "$selector must select an existing local Podman socket"
+    if [ -n "$selected_by" ] && [ "$target" != "$podman_socket" ]; then
+      fail "$selector and $selected_by must select the same Podman socket"
+    fi
+    podman_socket="$target"
+    selected_by="$selector"
+  done
+  if [ -n "$selected_by" ]; then
+    explicit_socket="true"
+    return 0
+  fi
+  status=0
+  podman_socket="$("$podman_bin" machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null |
+    resolve_macos_podman_socket machine)" || status=$?
+  [ "$status" -ne 2 ] || fail "cannot resolve the selected local Podman socket to a safe path"
+  [ "$status" -eq 0 ]
+}
+
 configure_podman() {
   podman_bin="$(command -v podman)" || return 1
   podman_compose_bin="$(command -v podman-compose)" || return 1
@@ -187,36 +245,31 @@ configure_podman() {
   # preflight instead of falling back to Docker. The rootful Podman socket
   # behaves closest to the Docker daemon the k3d lanes expect, so
   # podman-rootful selects it without further configuration.
+  local socket_source="OCC_K3D_PODMAN_SOCKET"
   explicit_socket="false"
   podman_socket="${OCC_K3D_PODMAN_SOCKET:-}"
-  [ -n "$podman_socket" ] && explicit_socket="true"
-  if [ -z "$podman_socket" ] && [ "${OCC_K3D_CONTAINER_ENGINE:-}" = "podman-rootful" ]; then
+  if [ -n "$podman_socket" ]; then
+    explicit_socket="true"
+  elif [ "${OCC_K3D_CONTAINER_ENGINE:-}" = "podman-rootful" ]; then
     podman_socket="/run/podman/podman.sock"
+    socket_source="OCC_K3D_CONTAINER_ENGINE=podman-rootful"
     explicit_socket="true"
   fi
-  if [ -z "$podman_socket" ]; then
-    docker_host="${DOCKER_HOST:-}"
-    if [ "${docker_host#unix://}" != "$docker_host" ]; then
+  if [ "$host_os" = "Darwin" ]; then
+    select_macos_podman_socket "$socket_source" || return 1
+  else
+    if [ -z "$podman_socket" ] && [[ "${DOCKER_HOST:-}" == unix://* ]]; then
       # Honor an explicitly exported Docker socket, the docker-client convention.
-      podman_socket="${docker_host#unix://}"
+      podman_socket="${DOCKER_HOST#unix://}"
       explicit_socket="true"
     fi
-  fi
-  podman_socket="${podman_socket#unix://}"
-  if [ "$explicit_socket" != "true" ]; then
-    case "$(uname -s)" in
-      Darwin)
-        podman_socket="$($podman_bin machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null)" ||
-          return 1
-        ;;
-      Linux)
-        podman_socket="$($podman_bin info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null)" ||
-          return 1
-        ;;
-      *) return 1 ;;
-    esac
+    if [ "$explicit_socket" != "true" ]; then
+      [ "$host_os" = "Linux" ] || return 1
+      podman_socket="$("$podman_bin" info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null)" ||
+        return 1
+    fi
     podman_socket="${podman_socket#unix://}"
-    [ -S "$podman_socket" ] || return 1
+    [ "$explicit_socket" = "true" ] || [ -S "$podman_socket" ] || return 1
   fi
 
   local preflight_mode="${1:-strict}"
@@ -226,29 +279,27 @@ configure_podman() {
   preflight_podman_engine "$preflight_mode" || return 1
 
   engine="podman"
-  if [ "$(uname -s)" = "Darwin" ]; then
+  container_bin="$podman_bin"
+  export DOCKER_HOST="unix://$podman_socket"
+  if [ "$host_os" = "Darwin" ]; then
     engine_label="Podman"
+    [ -z "${CONTAINER_CONNECTION:-}" ] ||
+      fail "unset CONTAINER_CONNECTION when selecting a Podman socket"
+    export CONTAINER_HOST="$DOCKER_HOST"
   else
     case "$podman_socket" in
       /run/user/*) engine_label="Podman" ;;
       *) engine_label="Podman (rootful)" ;;
     esac
-  fi
-  container_bin="$podman_bin"
-  export DOCKER_HOST="unix://$podman_socket"
-  if [ "$(uname -s)" = "Linux" ]; then
-    # k3d bind-mounts the socket named by DOCKER_SOCK into its tools node and
-    # otherwise defaults to /var/run/docker.sock, which rootless Podman never
-    # provides on Linux.
-    export DOCKER_SOCK="$podman_socket"
-    # The Linux podman CLI ignores DOCKER_HOST; CONTAINER_HOST routes it to the
-    # same socket so image pulls and builds reach the storage k3d reads.
-    export CONTAINER_HOST="$DOCKER_HOST"
-    # A named Podman connection overrides CONTAINER_HOST, so an inherited
-    # selector would route the CLI and the preflight probe to another service
-    # while k3d uses the pinned socket. Clear it to keep every Podman command
-    # on one socket and one image store.
-    unset CONTAINER_CONNECTION
+    if [ "$host_os" = "Linux" ]; then
+      # k3d bind-mounts DOCKER_SOCK into its tools node (otherwise defaults to
+      # /var/run/docker.sock); CONTAINER_HOST routes the Podman CLI to the same
+      # socket, and clearing CONTAINER_CONNECTION keeps named connections from
+      # overriding CONTAINER_HOST.
+      export DOCKER_SOCK="$podman_socket"
+      export CONTAINER_HOST="$DOCKER_HOST"
+      unset CONTAINER_CONNECTION
+    fi
   fi
   export PODMAN_COMPOSE_PROVIDER="$podman_compose_bin"
 }
@@ -319,6 +370,10 @@ select_engine() {
       configure_docker || fail "Docker and Docker Compose must be running and available"
       ;;
     "")
+      if [ "$host_os" = "Darwin" ] && [[ "${CONTAINER_HOST:-}" == unix://* || -n "${OCC_K3D_PODMAN_SOCKET:-}" ]]; then
+        configure_podman || fail "the explicitly selected Podman API socket is unavailable"
+        return
+      fi
       case "${DOCKER_HOST:-}" in
         *podman*)
           configure_podman ||
@@ -487,7 +542,28 @@ apply_model_options() {
 for command in node k3d kubectl; do
   require_command "$command"
 done
+host_os="$(uname -s)"
+
+# Reject relative, non-UTF-8, or '..' state paths before discovery: bash
+# follows symlinks before '..', whereas Node path.resolve resolves lexically.
+state_base="${XDG_STATE_HOME:-${HOME}/.local/state}"
+printf '%s' "${OCC_K3D_STATE_DIR:-$state_base}" | node -e '
+  const bytes = require("node:fs").readFileSync(0);
+  if (!require("node:buffer").isUtf8(bytes)) process.exit(1);
+  const path = bytes.toString();
+  if (!path.startsWith("/") || path.split("/").includes("..")) process.exit(1);
+' || fail "state directory must be an absolute UTF-8 path without .. components"
+
+# On macOS, repeat the original selection so only default Machine discovery
+# retains its legacy cleanup behavior. Check the resolved endpoint below.
+invocation_docker_host="${DOCKER_HOST:-}"
+invocation_container_host="${CONTAINER_HOST:-}"
 select_engine
+if [ "$engine" = "podman" ] && [ "$host_os" = "Linux" ]; then
+  # Discovery may have used a named connection that selection has since cleared.
+  invocation_docker_host="$DOCKER_HOST"
+  invocation_container_host="$CONTAINER_HOST"
+fi
 
 # The system and user Podman sockets both select engine=podman, so the state
 # directory alone cannot tell them apart; preparation records this endpoint in
@@ -496,6 +572,21 @@ case "$engine" in
   podman) container_endpoint="$DOCKER_HOST" ;;
   docker) container_endpoint="${DOCKER_HOST:-docker-default}" ;;
 esac
+# A socket alias or the default Machine can change between Harnesses. The
+# parent endpoint can only restrict cleanup, never grant legacy eligibility.
+if [ "$action" = "down" ] && [ -n "${OCC_K3D_PARENT_ENDPOINT:-}" ] &&
+  [ "$container_endpoint" != "$OCC_K3D_PARENT_ENDPOINT" ]; then
+  fail "the container endpoint changed during cleanup; re-select the original endpoint before continuing"
+fi
+unset OCC_K3D_PARENT_ENDPOINT
+forwarded_podman=false
+if [ "$engine" = "podman" ] && [ "$host_os" = "Darwin" ]; then
+  forwarded_podman="$explicit_socket"
+  if [ "$forwarded_podman" = "true" ]; then
+    "$podman_bin" info >/dev/null 2>&1 ||
+      fail "the selected Podman API socket is unavailable. Start the selected Podman service or select a working socket and retry."
+  fi
+fi
 export OCC_K3D_CONTAINER_ENDPOINT="$container_endpoint"
 
 if [ "$harness" = "openclaw" ] && { [ "$action" = "demo" ] || [ "$action" = "test" ]; }; then
@@ -528,14 +619,37 @@ unset OCC_TEST_KUBERNETES_RUNTIME_IMAGE
 unset OCC_TEST_KUBERNETES_CODEX_IMAGE
 unset OCC_TEST_PRODUCTION_CONTROLLER_IMAGE
 
-state_base="${XDG_STATE_HOME:-${HOME}/.local/state}"
+# Only genuinely absent entries qualify for recovery. A dangling symlink,
+# non-file or failed lookup must go through the ownership check.
+entries_are_absent() {
+  node -e '
+    const { lstatSync } = require("node:fs");
+    for (const file of process.argv.slice(1)) {
+      try {
+        lstatSync(file);
+        process.exit(1);
+      } catch (error) {
+        if (error.code !== "ENOENT") process.exit(1);
+      }
+    }
+  ' "$@" </dev/null
+}
+
+has_forwarded_markers() {
+  [ "$forwarded_podman" = true ] && ! entries_are_absent "$1"/{demo.json,env,ready,reset}
+}
+
 if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ] && [ "$action" = "down" ]; then
   found_state="false"
   for candidate_harness in codex openclaw; do
     candidate_state_dir="$state_base/openclaw-enterprise/k3d-$engine-$candidate_harness"
-    if [ -f "$candidate_state_dir/state.json" ] || [ -f "$candidate_state_dir/demo.json" ]; then
+    if ! entries_are_absent "$candidate_state_dir/state.json" ||
+       [ -f "$candidate_state_dir/demo.json" ] || has_forwarded_markers "$candidate_state_dir"; then
       found_state="true"
-      "$script_dir/k3d" down --harness "$candidate_harness"
+      OCC_K3D_PARENT_ENDPOINT="$container_endpoint" \
+        OCC_K3D_CONTAINER_ENGINE="${OCC_K3D_CONTAINER_ENGINE:-$engine}" \
+        DOCKER_HOST="$invocation_docker_host" CONTAINER_HOST="$invocation_container_host" \
+        "$script_dir/k3d" down --harness "$candidate_harness"
     fi
   done
   if [ "$found_state" = "false" ]; then
@@ -545,10 +659,76 @@ if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ] && [ "$a
 fi
 
 state_dir="${OCC_K3D_STATE_DIR:-$state_base/openclaw-enterprise/k3d-$engine-$harness}"
-case "$state_dir" in
-  /*) ;;
-  *) fail "OCC_K3D_STATE_DIR must be absolute" ;;
-esac
+
+journal_recovery="Restore a verified state.json for this environment and endpoint, or keep this directory and start a new environment with a separate OCC_K3D_STATE_DIR. See docs/flows/local-k3d-launcher.md for legacy cleanup."
+
+require_state_endpoint() {
+  # Recorded endpoints are mandatory for reuse. Cleanup can recover a pre-journal
+  # environment on its original default engine, never through a forwarded socket.
+  # shellcheck disable=SC2016
+  node -e '
+    const { closeSync, constants, fstatSync, openSync, readFileSync, statSync } = require("node:fs");
+    const [file, allowLegacy, allowIncomplete, recovery, action] = process.argv.slice(1);
+    const reject = (message) => { console.error("k3d: " + message); process.exit(1); };
+    // The read-only status command can describe an incomplete journal without
+    // trusting its contents. A recorded mismatch is always a hard refusal.
+    const unverified = (message) => {
+      if (allowIncomplete !== "true") reject(message);
+      process.stdout.write("incomplete");
+      process.exit(0);
+    };
+    const unreadable = "prepared state is unreadable; run ./scripts/k3d down on its creating engine after restoring the journal";
+    let state;
+    try {
+      let bytes;
+      if (action === "copy") {
+        const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const entry = fstatSync(fd);
+          if (!entry.isFile() || entry.nlink !== 1) throw new Error(unreadable);
+          bytes = readFileSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+      } else {
+        if (!statSync(file).isFile()) unverified(unreadable);
+        bytes = readFileSync(file);
+      }
+      if (!require("node:buffer").isUtf8(bytes)) unverified(unreadable);
+      state = JSON.parse(bytes.toString());
+    } catch { unverified(unreadable); }
+    if (!state || typeof state !== "object" || Array.isArray(state)) {
+      unverified(unreadable);
+    }
+    const recorded = state.containerEndpoint;
+    const selected = process.env.OCC_K3D_CONTAINER_ENDPOINT;
+    if (recorded === undefined && allowLegacy === "true") process.exit(0);
+    if (typeof recorded !== "string" || !recorded) {
+      unverified("prepared state does not record the container endpoint that created it. " + recovery);
+    }
+    if (recorded === selected) process.exit(0);
+    reject(`prepared state belongs to the ${recorded} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint or use a separate OCC_K3D_STATE_DIR. A historical socket alias cannot prove which endpoint created the journal.`);
+  ' "$state_file" "${1:-false}" "${2:-false}" "$journal_recovery" "$action"
+}
+
+copy_selected_password() {
+  local marker index state_file
+  # Only the selector knows which Harness owns the single eligible demo.
+  # Check its journal before starting the clipboard. Leave the password on stdin.
+  IFS= read -r marker || return 1
+  case "$marker" in
+    ready:[01]) index="${marker#ready:}" ;;
+    *) return 1 ;;
+  esac
+  [ -n "${demo_files[$index]:-}" ] || return 1
+  state_file="${demo_files[$index]%/*}/state.json"
+  if ! entries_are_absent "$state_file"; then
+    require_state_endpoint </dev/null || return 1
+  elif [ "$forwarded_podman" = "true" ]; then
+    fail "local state has no ownership journal. $journal_recovery"
+  fi
+  "${clipboard_command[@]}"
+}
 
 if [ "$action" = "copy" ]; then
   case "$value_field" in
@@ -569,15 +749,28 @@ if [ "$action" = "copy" ]; then
   if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ]; then
     demo_files=("$state_base/openclaw-enterprise/k3d-$engine-"{codex,openclaw}/demo.json)
   fi
+  # shellcheck disable=SC2016
   node -e '
-    const { readFileSync, statSync } = require("node:fs");
+    const { closeSync, constants, fstatSync, openSync, readFileSync } = require("node:fs");
     const [key, ...files] = process.argv.slice(1);
-    let password;
-    for (const file of files) {
+    const rejectLink = () => {
+      console.error("k3d: cannot copy from a linked demo.json; use a separate file in each state directory");
+      process.exit(1);
+    };
+    let selected;
+    for (const [index, file] of files.entries()) {
       let value;
       try {
-        if (!statSync(file).isFile()) continue;
-        const state = JSON.parse(readFileSync(file, "utf8"));
+        const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        let state;
+        try {
+          const entry = fstatSync(fd);
+          if (!entry.isFile()) continue;
+          if (entry.nlink !== 1) rejectLink();
+          state = JSON.parse(readFileSync(fd, "utf8"));
+        } finally {
+          closeSync(fd);
+        }
         if (!state || typeof state !== "object" || Array.isArray(state)) continue;
         value = state[key];
         if (typeof value !== "string" || !value) continue;
@@ -586,25 +779,23 @@ if [ "$action" = "copy" ]; then
         const pidNumber = Number(pid);
         if (!Number.isSafeInteger(pidNumber)) continue;
         process.kill(pidNumber, 0);
-      } catch {
+      } catch (error) {
+        if (error.code === "ELOOP" || error.code === "EMLINK") rejectLink();
         continue;
       }
-      if (password !== undefined) {
+      if (selected !== undefined) {
         console.error("k3d: multiple active k3d demos have passwords; pass --harness codex or --harness openclaw");
         process.exit(1);
       }
-      password = value;
+      selected = { index, password: value };
     }
-    if (password === undefined) {
+    if (selected === undefined) {
       console.error("k3d: demo password is unavailable; start ./scripts/k3d and wait for it to report readiness");
       process.exit(1);
     }
-    process.stdout.write("ready\n");
-    process.stdout.write(password);
-  ' "$demo_key" "${demo_files[@]}" | {
-    # Consume only the readiness line. The remaining bytes go straight to the clipboard.
-    IFS= read -r marker && [ "$marker" = ready ] && "${clipboard_command[@]}"
-  } ||
+    process.stdout.write(`ready:${selected.index}\n`);
+    process.stdout.write(selected.password);
+  ' "$demo_key" "${demo_files[@]}" | copy_selected_password ||
     fail "demo field '$value_field' could not be copied"
   echo "Copied $value_field to the clipboard."
   exit 0
@@ -654,43 +845,6 @@ checkout_built_state() {
     const state = JSON.parse(readFileSync(process.argv[1], "utf8"));
     process.exit(state.env?.OCC_K3D_OPENCLAW_COMMIT ? 0 : 1);
   ' "$state_file" 2>/dev/null
-}
-
-require_state_endpoint() {
-  # Reuse semantics: a journal must record the endpoint that created it and
-  # match the current selection. The embedded JavaScript must not use shell
-  # interpolation.
-  # shellcheck disable=SC2016
-  node -e '
-    const { readFileSync } = require("node:fs");
-    let state;
-    try {
-      state = JSON.parse(readFileSync(process.argv[1], "utf8"));
-    } catch {
-      state = undefined;
-    }
-    const selected = process.env.OCC_K3D_CONTAINER_ENDPOINT;
-    const reject = (message) => {
-      console.error(`k3d: ${message}`);
-      process.exit(1);
-    };
-    if (!state || typeof state !== "object" || Array.isArray(state)) {
-      reject("prepared state is unreadable; run ./scripts/k3d down");
-    }
-    if (
-      typeof state.containerEndpoint !== "string" ||
-      state.containerEndpoint.length === 0
-    ) {
-      reject(
-        "prepared state does not record the container endpoint that created it; run ./scripts/k3d down and prepare again",
-      );
-    }
-    if (state.containerEndpoint !== selected) {
-      reject(
-        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, or run ./scripts/k3d down`,
-      );
-    }
-  ' "$state_file"
 }
 
 validate_prepared_environment() {
@@ -762,33 +916,6 @@ validate_prepared_environment() {
       reject("prepared environment does not select the owned k3d cluster");
     }
   ' "$state_file" "$env_file" "$repo_root" "$prepared_lane"
-}
-
-verify_prepared_endpoint() {
-  # Cleanup must stay usable as the recovery action, so a state that predates
-  # endpoint recording remains cleanable; only a recorded mismatch is refused.
-  # The embedded JavaScript must not use shell interpolation.
-  # shellcheck disable=SC2016
-  node -e '
-    const { readFileSync } = require("node:fs");
-    let state;
-    try {
-      state = JSON.parse(readFileSync(process.argv[1], "utf8"));
-    } catch {
-      process.exit(0);
-    }
-    const selected = process.env.OCC_K3D_CONTAINER_ENDPOINT;
-    if (
-      typeof state.containerEndpoint !== "string" ||
-      state.containerEndpoint === selected
-    ) {
-      process.exit(0);
-    }
-    console.error(
-      `k3d: prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, then run down again.`,
-    );
-    process.exit(1);
-  ' "$state_file"
 }
 
 release_lifecycle_lock() {
@@ -896,6 +1023,21 @@ case "$action" in
   demo | test | reset | down) acquire_lifecycle_lock ;;
 esac
 
+# Check before reading demo details or removing any marker. Mutating callers
+# hold the lifecycle lock for the entire check and subsequent operation.
+endpoint_status=""
+if ! entries_are_absent "$state_file"; then
+  allow_legacy_cleanup=false
+  allow_incomplete=false
+  if [ "$forwarded_podman" = "false" ]; then
+    [ "$action" != "down" ] || allow_legacy_cleanup=true
+    [ "$action" != "info" ] || allow_incomplete=true
+  fi
+  endpoint_status="$(require_state_endpoint "$allow_legacy_cleanup" "$allow_incomplete")"
+elif has_forwarded_markers "$state_dir"; then
+  fail "local state has no ownership journal. $journal_recovery"
+fi
+
 if [ "$action" = "info" ]; then
   if [ -f "$state_file" ] && [ -f "$env_file" ] && [ -f "$ready_file" ]; then
     prepared_status="ready"
@@ -911,7 +1053,10 @@ if [ "$action" = "info" ]; then
   namespace_id="not available"
   agent_id="not available"
   demo_process="not running"
-  if [ ! -f "$demo_file" ]; then
+  if [ "$endpoint_status" = incomplete ]; then
+    prepared_status="incomplete"
+    demo_status="not available"
+  elif [ ! -f "$demo_file" ]; then
     demo_status="not running"
   elif [ ! -s "$demo_file" ]; then
     demo_status="starting"
@@ -943,7 +1088,7 @@ if [ "$action" = "info" ]; then
   fi
   postgres_status="not prepared"
   cluster_containers_status="not prepared"
-  if [ -f "$state_file" ]; then
+  if [ "$endpoint_status" != incomplete ] && [ -f "$state_file" ]; then
     if postgres_project="$(read_state_resource_name compose-postgres 2>/dev/null)"; then
       postgres_status="$(container_status "$postgres_project")"
     fi
@@ -953,18 +1098,8 @@ if [ "$action" = "info" ]; then
   fi
   kubeconfig="not available"
   context="not available"
-  if [ -f "$state_file" ] && [ -f "$env_file" ]; then
-    if ! endpoint_err="$(require_state_endpoint 2>&1)"; then
-      case "$endpoint_err" in
-        *"belongs to the "*" container endpoint"*)
-          printf '%s\n' "$endpoint_err" >&2
-          exit 1
-          ;;
-      esac
-      if [ "$prepared_status" = "ready" ]; then
-        prepared_status="incomplete"
-      fi
-    elif validate_prepared_environment >/dev/null 2>&1 &&
+  if [ "$endpoint_status" != incomplete ] && [ -f "$state_file" ] && [ -f "$env_file" ]; then
+    if validate_prepared_environment >/dev/null 2>&1 &&
       (load_environment) >/dev/null 2>&1; then
       load_environment
       kubeconfig="${OCC_TEST_KUBERNETES_KUBECONFIG:-not available}"
@@ -1033,15 +1168,15 @@ if [ "$action" = "get" ]; then
 fi
 
 if [ "$action" = "down" ]; then
-  remove_stale_demo_state cleanup
+  if demo_is_running; then fail "a demo is running; stop it with Ctrl-C before cleanup"; fi
   if [ ! -f "$state_file" ]; then
+    rm -f "$demo_file"
     echo "$engine_label-backed k3d environment is already down."
     exit 0
   fi
-  verify_prepared_endpoint
   info "Removing the owned cluster, images, and PostgreSQL resources."
   node scripts/ci/cleanup.ts --state "$state_file"
-  rm -f "$env_file" "$ready_file" "$reset_file"
+  rm -f "$env_file" "$ready_file" "$reset_file" "$demo_file"
   echo "$engine_label-backed k3d environment removed."
   exit 0
 fi
@@ -1097,13 +1232,6 @@ export NODE_RUNTIME_BASE_IMAGE
 
 if [ -f "$state_file" ] && checkout_built_state; then
   fail "prepared native OpenClaw image predates the pinned runtime; run './scripts/k3d down --harness $harness' before retrying"
-fi
-
-# Existing state is reused or resumed, never silently re-homed: admit the
-# recorded endpoint before any preparation side effect. The reset-resume
-# branch would otherwise recreate the database before validation runs.
-if [ -f "$state_file" ]; then
-  require_state_endpoint
 fi
 
 # These subprocesses prepare resources only. The direct model tests below retain
