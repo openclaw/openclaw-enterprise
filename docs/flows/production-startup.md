@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-12-16"
-last_updated_session: "authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/c32361bf-f0ec-4a2f-bba1-cca5931ad4f4"
 ---
 
 # Production Startup Flow
@@ -100,6 +100,8 @@ verifies account, ARN, endpoint and CA. TLS hostname matching ignores ASCII case
 and preserves kubectl's SNI. It reads EKS interfaces, the API Service and
 EndpointSlices twice under one deadline. A change to either address list
 stops output.
+With `--eks-inventory`, context and ARN must match the plan before provider or
+cluster calls. Diagnosis still compares saved and current addresses.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -411,6 +413,8 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-22 20:58: Preserve reviewed inventory and current startup checks. (authoring-run/c32361bf-f0ec-4a2f-bba1-cca5931ad4f4 - 26f8effe9b9bda385bd4b3f7020d94477ebe1db8)
+
 - 2026-12-16 15:07: Trace Installation checksum verification before startup. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-11 10:02: Trace admission-assigned identity for Helm initialization and controller Pods (authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5 - e7893ec1990726686417e610f2dc3feb3633f056)
 
@@ -432,6 +436,8 @@ The shell initializes the missing annotation, patches with UID and
 - 2026-12-04 00:56: Trace OpenShell selection, operator credentials and store validation. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
 
 - 2026-12-03 16:46: Trace Helm routing before Driver validation. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
+
+- 2026-12-03 18:42: Reuse reviewed EKS addresses. (authoring-run/0ec1e0e7-7c1b-4f57-ac48-e1c8082c5fef - cc00d2a48c7144a642cb64d6259c7332a2ddd90c)
 
 - 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
 
