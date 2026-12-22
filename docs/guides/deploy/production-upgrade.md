@@ -140,15 +140,15 @@ Candidates support [separate migrations](separate-database-upgrade.md) and [immu
 If `codex-plugin` uses `catalogSource: openai-curated`, check
 [hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
 Set `catalogSource: hosted` in the file you pass to `--candidate-installation`.
+For OpenShell, add [cluster exclusions](one-off-upgrades.md#openshell-cluster-exclusions) there.
 See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
 and preserve `auth.baseUrl` and `agentNativeAdmin.domain` for cookie scope.
-The helper preserves the baseline during preparation. Other configuration
-changes are unsupported.
-Review image, draft and credential compatibility before maintenance; startup
-preflight does not prove external access.
-Candidate files cannot change IAM, authentication, Installation identity, database credentials,
+For migration 0163, [convert Agent chat grants](one-off-upgrades.md#agent-chat-permissions)
+and supply the required controller report. Review images, drafts and credentials
+before maintenance. Check external access separately.
+Candidates cannot change other IAM settings, authentication, Installation identity, database credentials,
 bootstrap, native administration, Compute identity or cluster trust, or repository
 settings, including the GitHub Backend, registry path, Repo Driver and Compute credential-service peer.
 Select images with their flags; do not edit image fields or the managed
@@ -177,6 +177,7 @@ unchanged for recovery.
 Unsupported candidate settings stop the helper with `candidate
 Installation changes a protected setting`. Apply other changes, such as newly
 recommended resource values, [separately](production-installation-changes.md).
+The installed controller refuses [new cluster exclusions](one-off-upgrades.md#openshell-cluster-exclusions).
 
 ## Bind the Installation once
 

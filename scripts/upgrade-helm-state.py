@@ -368,15 +368,29 @@ def contains(actual, expected):
     return actual == expected
 
 
-def same_security_context(actual, expected):
-    # Kubernetes defaults an absent Pod context to {}; preserve every supplied
-    # setting and refuse admission rewrites, even equivalent inherited settings.
-    left, right = actual.get("securityContext"), expected.get("securityContext")
-    return ({} if left is None else left) == ({} if right is None else right)
+def same_security_context(actual, expected, *, delegated=(), defaults=None):
+    # Only expect values from the candidate, or fixed-mode defaults. A field
+    # explicitly set by the candidate is never delegated.
+    right = dict(expected.get("securityContext") or {})
+    left = {key: value for key, value in (actual.get("securityContext") or {}).items()
+            if key not in delegated or key in right}
+    for key, value in (defaults or {}).items():
+        if key in left:
+            right.setdefault(key, value)
+    return left == right
 
 
-def pod_matches(actual, expected):
-    if not same_security_context(actual, expected):
+# Fields OpenShift SCC admission sets when the Pod omits them (sccmatching
+# CreatePodSecurityContext and CreateContainerSecurityContext).
+SCC_POD_FIELDS = ("supplementalGroups", "fsGroup", "seLinuxOptions", "seccompProfile")
+SCC_CONTAINER_FIELDS = ("runAsUser", "runAsNonRoot", "seLinuxOptions", "capabilities",
+                        "readOnlyRootFilesystem", "allowPrivilegeEscalation")
+
+
+def pod_matches(actual, expected, *, admission_identity=False, pod_defaults=None):
+    pod_identity = SCC_POD_FIELDS if admission_identity else ()
+    container_identity = SCC_CONTAINER_FIELDS if admission_identity else ()
+    if not same_security_context(actual, expected, delegated=pod_identity, defaults=pod_defaults):
         return False
     normalized = json.loads(json.dumps(expected))
     normalized.pop("securityContext", None)
@@ -387,7 +401,7 @@ def pod_matches(actual, expected):
         if len(left) != len(right):
             return False
         for live, candidate in zip(left, right):
-            if not same_security_context(live, candidate):
+            if not same_security_context(live, candidate, delegated=container_identity):
                 return False
             candidate.pop("securityContext", None)
             if "env" in live or "env" in candidate:
@@ -454,7 +468,39 @@ def release_matches(state, rendered, values, release, namespace):
     return ordinary, actual_hooks
 
 
-def verify_hook(desired, actual, nonce, kube):
+def admission_owns_pod_identity(release):
+    # Callers have checked the deployed values against the original attempt.
+    control_plane = release.get("config", {}).get("controlPlane") or {}
+    return control_plane.get("podIdentity") == "admission"
+
+
+def retained_initializer_matches(pod, expected, admission_identity):
+    actual = pod["spec"]
+    if not pod["metadata"].get("annotations", {}).get("openshift.io/scc"):
+        return pod_matches(actual, expected)
+    if admission_identity:
+        return pod_matches(actual, expected, admission_identity=True)
+
+    # Fixed identity: accept a level-only MCS label and a group that gives no
+    # container access it does not already have through its primary group.
+    security = expected.get("securityContext") or {}
+    defaults = {}
+    selinux = (actual.get("securityContext") or {}).get("seLinuxOptions") or {}
+    level = selinux.get("level") or ""
+    categories = re.fullmatch(r"s0:c([0-9]{1,4}),c([0-9]{1,4})", level)
+    if categories:
+        first, second = map(int, categories.groups())
+        if first != second and max(first, second) <= 1023:
+            defaults["seLinuxOptions"] = {"level": level}
+    gid = security.get("runAsGroup")
+    if type(gid) is int and all(
+            (container.get("securityContext") or {}).get("runAsGroup", gid) == gid
+            for placement in ("containers", "initContainers") for container in expected.get(placement, [])):
+        defaults["supplementalGroups"] = [gid]
+    return pod_matches(actual, expected, pod_defaults=defaults)
+
+
+def verify_hook(desired, actual, nonce, kube, *, admission_identity):
     metadata = actual["metadata"]
     require(metadata.get("uid") and not metadata.get("deletionTimestamp"),
             "an initialization hook is missing or being deleted")
@@ -484,7 +530,8 @@ def verify_hook(desired, actual, nonce, kube):
                 and any(owner.get("uid") == metadata["uid"] and owner.get("controller") is True
                         and owner.get("kind") == "Job" for owner in pod["metadata"].get("ownerReferences", []))
                 and pod.get("status", {}).get("phase") == "Succeeded"
-                and pod_matches(pod["spec"], desired["spec"]["template"]["spec"]),
+                and retained_initializer_matches(pod, desired["spec"]["template"]["spec"],
+                                                 admission_identity),
                 "initializer Pod identity, specification or completion differs")
         for field, spec_field in (("initContainerStatuses", "initContainers"),
                                   ("containerStatuses", "containers")):
@@ -520,6 +567,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
             and before["info"]["status"] in ("pending-upgrade", "failed"),
             "only the original interrupted candidate can be recovered")
     ordinary, hooks = release_matches(before, root / "rendered.yaml", root / "values.yaml", release, namespace)
+    admission_identity = admission_owns_pod_identity(before)
     removed = predecessor_only(submission, before, namespace)
     changed_workloads = workload_changes(submission, before, namespace)
     custom_specs = changed_custom_specs(submission, before, namespace)
@@ -533,7 +581,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
         require(metadata.get("uid") and not metadata.get("deletionTimestamp"),
                 "a recovery resource is missing or being deleted")
         if desired in hooks:
-            pod = verify_hook(desired, actual, record["nonce"], kube)
+            pod = verify_hook(desired, actual, record["nonce"], kube, admission_identity=admission_identity)
             if pod is not None:
                 observed.append((pod, pod))
         else:
@@ -667,7 +715,8 @@ def verify_installation_consumers(directory, release, kubeconfig, context, names
     require(len(jobs) == 1, "expected exactly one candidate initialization Job")
     job = get_resource(jobs[0], kubeconfig, context, namespace)
     kube = ["kubectl", "--kubeconfig", kubeconfig, "--context", context]
-    pod = verify_hook(jobs[0], job, record["nonce"], kube)
+    pod = verify_hook(jobs[0], job, record["nonce"], kube,
+                      admission_identity=admission_owns_pod_identity(current))
     for spec in (job["spec"]["template"]["spec"], pod["spec"]):
         # The migration/bootstrap containers use database inputs; only this
         # init container reads the Installation in the production chart.

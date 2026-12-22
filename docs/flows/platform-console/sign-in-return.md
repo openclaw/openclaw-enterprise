@@ -219,7 +219,7 @@ the destination and any expected key without another exchange.
 
 The Linux browser case with Namespace read and no Agent read uses the
 Controller and fixture Compute Driver. Expect Agent detail `403`, **Open chat**
-and no automatic launch. Revoke `operate` and choose **Refresh access**.
+and no automatic launch. Revoke `interact` and choose **Refresh access**.
 Expect **Access denied**. The other recovery cases simulate native responses
 and provider redirects. They do not verify a deployed provider or Gateway.
 

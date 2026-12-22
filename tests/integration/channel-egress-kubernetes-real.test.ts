@@ -18,6 +18,7 @@ import {
   gatewayServes,
   observeRetriedGateway,
   probeChannelConnect,
+  queuedGatewayWait,
 } from "../helpers/channel-egress-probe.ts";
 import { createControlledChannelProxy } from "../helpers/channel-upstream-proxy.ts";
 import { verifySlackChannelAccess } from "../helpers/slack-delivery.ts";
@@ -143,13 +144,8 @@ async function waitForDeployment(
   revisionId: string,
   phase?: "Agent A's replacement" | "the queued candidate's retry",
 ) {
-  // The two deliberate refusals can leave the candidate in PostgreSQL backoff
-  // even after a listener is free. Allow at most one queue backoff in total.
-  const queuedCandidate = phase === "the queued candidate's retry";
-  const deploymentMs = 240_000;
-  const maxBackoffMs = 300_000;
-  const startedAt = Date.now();
-  let backoffMs = 0;
+  const retry =
+    phase === "the queued candidate's retry" ? queuedGatewayWait(Date.now()) : undefined;
   let description = "Gateway deployment to finish";
   await waitFor(
     () => description,
@@ -158,20 +154,16 @@ async function waitForDeployment(
       if (phase) {
         description = `${phase} to finish (last Gateway deployment status was ${status})`;
       }
-      if (queuedCandidate && status !== "succeeded") {
+      if (retry && status !== "succeeded") {
         const now = Date.now();
         if (nextAttemptAt !== null && nextAttemptAt > now) {
-          backoffMs = Math.max(backoffMs, Math.min(nextAttemptAt - now, maxBackoffMs));
           description += `, next attempt at ${new Date(nextAttemptAt).toISOString()}`;
         }
-        assert.ok(
-          now - startedAt < deploymentMs + backoffMs,
-          `Timed out waiting for ${description}.`,
-        );
+        assert.ok(!retry.expired(now, nextAttemptAt), `Timed out waiting for ${description}.`);
       }
       return status === "succeeded";
     },
-    queuedCandidate ? deploymentMs + maxBackoffMs : undefined,
+    retry?.timeoutMs,
   );
 }
 
@@ -993,20 +985,7 @@ test(
       );
     };
     let details = "the retried Gateway";
-    const observe = async () => {
-      assert.ok(
-        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
-          .status === "succeeded",
-        "The retried deployment must remain complete.",
-      );
-      assert.ok(
-        isDeepStrictEqual(await readSlots(), finalSlots),
-        "The reused and winning bindings must remain current.",
-      );
-      const current = await readGateway("Deployment");
-      assert.ok(current.identity.uid === deployment.uid, "The Gateway Deployment changed.");
-      checkListener(record(record(current.object.spec).template));
-
+    const observePods = async () => {
       const selected = await pods(loser.id, loser.revisionId, "gateway");
       const observation = observeRetriedGateway(selected, reused.id);
       details = observation.details;
@@ -1027,14 +1006,35 @@ test(
         () => assert.fail("Cannot read the Gateway ReplicaSets."),
       );
       checkGatewayOwners(selected, sets, deployment);
+      return observation;
+    };
+    const observe = async (converging = false) => {
+      assert.ok(
+        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
+          .status === "succeeded",
+        "The retried deployment must remain complete.",
+      );
+      assert.ok(
+        isDeepStrictEqual(await readSlots(), finalSlots),
+        "The reused and winning bindings must remain current.",
+      );
+      const current = await readGateway("Deployment");
+      assert.ok(current.identity.uid === deployment.uid, "The Gateway Deployment changed.");
+      checkListener(record(record(current.object.spec).template));
 
+      const observation = await observePods();
       const { identity: service } = await readGateway("Service");
       const slices = await listed(
         "endpointslices",
         placement,
         `kubernetes.io/service-name=${gatewayName}`,
       ).catch(() => assert.fail("Cannot read Gateway endpoints."));
-      const serving = gatewayServes(slices, service, observation.current);
+      const serving = await gatewayServes(
+        slices,
+        service,
+        observation.current,
+        converging ? observePods : undefined,
+      );
       if (!serving) {
         details += " No serving Gateway endpoint.";
       }
@@ -1049,7 +1049,10 @@ test(
         serviceUid: service.uid,
       };
     };
-    const gateway = await waitFor(() => details, observe);
+    const gateway = await waitFor(
+      () => details,
+      () => observe(true),
+    );
     const probe = async (target: string, serverName?: string) => {
       const result = await probeChannelConnect(
         placement,

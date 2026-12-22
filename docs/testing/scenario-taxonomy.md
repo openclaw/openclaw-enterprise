@@ -29,10 +29,12 @@ Each test inherits its lane's [`runTags`](../../scripts/ci/test-suites.json)
 for that configuration. A tag cannot grant access to credentials.
 
 - `require-on-every-merge` selects the 21 ordinary lanes in `full` CI mode.
-  The tags, `ci` group and runner table must agree. Keep
+  These lanes form the `ci` group. They must match the runner table
+  and runtime image fixture. Keep
   [PR impact selection and docs exceptions](ci.md#when-does-ordinary-ci-run-integration-tests).
-- `full-integ` identifies Full Integration cases, including protected
-  End2End cases. The `full` group and the approved request still select them.
+- `full-integ` selects [Full Integration cases](ci/full-integration.md#scenarios)
+  across QA Matrix and End2End. The [selector](../../scripts/ci/suite-selection.ts)
+  builds the `full` group in tag order. A focused request selects one caller.
 - `[]` means neither group. The existing caller selects the test, for
   example a local command or an Advisory label.
 
@@ -43,12 +45,17 @@ OpenClaw jobs without live model credentials. Each job inherits its source
 lane's tags. Older sources keep two jobs.
 
 [Direct callers](../../scripts/ci/direct-test-callers.json) can use the same
-file in a different configuration. Native image smoke selects 26 files from
-three manifests. It uses one setup per architecture and keeps its release
+file in a different configuration. [Native runtime smoke](../../scripts/ci/direct-tests.ts) selects 27 files
+from three manifests. It uses one setup per architecture and keeps its release
 conditions. First Agent Smoke runs in full CI mode with neither tag.
 Its failure still affects publication. A case can support a scenario
 without proving the entire flow. For example, the staged image-pair test
 checks controller and broker compatibility. It does not run a model turn.
+
+[Preview the configurations](ci.md#compare-test-selections) to see which
+requests share one implementation. An alias of a mixed file must specify
+the exact case in `aliasCase`. The Platform Driver selector for OpenShell
+runs the Gateway check alone. A shared helper does not make two tests aliases.
 
 The [QA matrix selectors](../../scripts/ci/test-suites/qa-matrix.json) list
 the Full Integration configurations under `fullIntegration`. For example,
@@ -126,6 +133,7 @@ the [Sandbox Driver](../reference/drivers/sandbox.md).
 | `drivers/configuration/apply`                   | [Configuration](../reference/drivers/configuration.md)           | Valid settings reach the workload. Rejected settings leave it unchanged.                                         |
 | `drivers/credential-proxy/authorize`            | [Credential Proxy](../reference/drivers/credential-proxy.md)     | Only the approved client reaches the permitted provider.                                                         |
 | `drivers/iam/grant-access`                      | [IAM](../reference/drivers/iam.md)                               | A grant applies to one resource. Withdrawal stops access.                                                        |
+| `drivers/platform/customize-gateway`            | [Platform](../reference/drivers/platform.md)                     | The selected Agent Gateway receives only approved sidecars, mounts and routes.                                   |
 | `drivers/plugin/approve-action`                 | [Plugin approvals](../flows/agent-plugin-approvals.md)           | Only the approved request changes the service. A retry does not repeat the change.                               |
 | `drivers/plugin/publish`                        | Plugin catalog                                                   | A maintainer publishes a package. The consumer can select the intended version and inspect its requested access. |
 | `drivers/plugin/use-tool`                       | [Plugin](../reference/drivers/plugin.md)                         | The selected tool reaches the service. Removing the plugin stops access.                                         |

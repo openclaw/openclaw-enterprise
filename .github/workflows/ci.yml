@@ -149,7 +149,7 @@ jobs:
           LANE_TABLE: |
             [
               {"lane": "checks-baseline-1", "title": "Checks and Conformance 1", "profile": "baseline", "timeout": 25, "runner": "blacksmith-4vcpu-ubuntu-2404"},
-              {"lane": "checks-baseline-2", "title": "Checks and Conformance 2", "profile": "baseline", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
+              {"lane": "checks-baseline-2", "title": "Checks and Conformance 2", "profile": "baseline-upgrade", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "checks-browser", "title": "Console Browser", "profile": "baseline", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "checks-browser-2", "title": "Console Browser 2", "profile": "baseline", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "postgres", "title": "PostgreSQL Migrations", "profile": "postgres", "timeout": 25, "runner": "blacksmith-4vcpu-ubuntu-2404"},
@@ -183,20 +183,23 @@ jobs:
           const path = "scripts/ci/test-suites.json";
           assert.match(git("ls-tree", head, "--", path), /^100644 blob /, "Expected a regular suite index");
           const { version, lanes, groups, runTags } = JSON.parse(git("cat-file", "blob", head + ":" + path));
-          assert.ok(version === 1 && lanes && groups && runTags, "Incomplete CI suite index");
+          assert.ok(version === 1 && lanes && groups === undefined && runTags, "Expected the tagged CI suite index");
           const names = Object.keys(lanes).sort();
           assert.deepEqual(Object.keys(runTags).sort(), names, "Each lane needs an explicit tag list");
           const merge = "require-on-every-merge";
           for (const tags of Object.values(runTags)) {
-            assert.deepEqual(tags, [merge, "full-integ"].filter(tag => tags.includes(tag)), "Invalid run tags");
+            assert.ok(Array.isArray(tags), "Invalid run tags");
+            if (tags.length) {
+              assert.deepEqual(tags, tags.includes(merge) ? [merge, "full-integ"] : ["full-integ"], "Invalid run tags");
+            }
           }
-          const selected = tag => names.filter(lane => runTags[lane].includes(tag));
-          const required = selected(merge);
-          // The OpenShell caller also selects the private model files when present.
-          const full = groups.full.flatMap(lane => lane === "openshell" && Object.hasOwn(lanes, "openshell-private-model")
-            ? [lane, "openshell-private-model"] : [lane]);
-          assert.deepEqual(selected("full-integ"), full.sort(), "Full Integration tag mismatch");
-          assert.deepEqual(required, groups.ci.toSorted(), "CI tag mismatch");
+          // The OpenShell caller owns both private model jobs. A tag change
+          // cannot move either into ordinary CI or drop it from Full Integration.
+          if (Object.hasOwn(lanes, "openshell-private-model")) {
+            assert.deepEqual(runTags.openshell, ["full-integ"], "Missing OpenShell caller");
+            assert.deepEqual(runTags["openshell-private-model"], ["full-integ"], "Missing private models");
+          }
+          const required = names.filter(lane => runTags[lane].includes(merge));
           const jobs = JSON.parse(process.env.LANE_TABLE).map(row => row.lane);
           assert.deepEqual(required, [...jobs, "runtime-image-fixture"].sort(), "CI runner mismatch");
           console.log(JSON.stringify(required));
@@ -474,9 +477,27 @@ jobs:
           # Sign-in profile tests compare real historical controller/catalog inputs.
           fetch-depth: ${{ matrix.lane == 'checks-baseline-2' && '0' || '1' }}
           persist-credentials: false
+      - name: Select the incumbent for the OpenShell upgrade test
+        if: matrix.lane == 'checks-baseline-2'
+        env:
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|workflow_dispatch) base=$(git rev-parse --verify 'HEAD^1') ;;
+            merge_group) base=$GROUP_BASE ;;
+            push) base=$PUSH_BASE ;;
+            *) exit 1 ;;
+          esac
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$base^{commit}" || git fetch --no-tags --depth=1 origin "$base"
+          printf 'OCC_TEST_OPENSHELL_PREDECESSOR_SHA=%s\n' "$base" >> "$GITHUB_ENV"
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
+          qa-index: ${{ strategy.job-index }}
           lane: ${{ matrix.lane }}
           profile: ${{ matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
@@ -521,6 +542,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
+          qa-index: ${{ strategy.job-index }}
           lane: ${{ matrix.lane }}
           # Startup 3 needs the images profile's Buildx setup only when building from source.
           profile: ${{ matrix.lane == 'images-runtime-startup-3' && needs.runtime-artifact.outputs.artifact-id != '' && 'docker-only' || matrix.profile }}
@@ -555,6 +578,7 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
           lane: runtime-image-fixture
           profile: postgres
           node-version: ${{ env.NODE_VERSION }}

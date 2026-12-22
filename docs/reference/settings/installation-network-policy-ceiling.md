@@ -4,9 +4,9 @@ The Installation stores one versioned network policy ceiling in PostgreSQL.
 Preview, save, application admission, and deployment admission use its current
 rules. Pending worker applications recheck them before provider effects. The
 ceiling grants no access by itself; an empty ceiling permits no additions.
-Direct Template credential routes use their separate
-[Source authority](../credential-sources.md#bind-a-source-to-an-agent); the
-ceiling does not select the executable for these routes.
+[Model and direct API requests](../sandbox-policies.md#managed-requests) and
+[public repository metadata](../repository-credentials/access-levels.md#public-repository-metadata)
+use separate authority.
 Changes do not revoke running access or replace Sandbox Driver defaults.
 
 `GET` and `PUT /installation/sandbox-network-policy-ceiling` require `administer`
@@ -47,9 +47,9 @@ rules or disables administrator edits. API replicas need no ceiling ownership
 lease or coordinated restart to change the saved rules. The retired
 `sandboxNetworkPolicyCeilingOverwriteOnStartup` setting is rejected.
 
-Each rule has `id`, an absolute `binary` path or glob, a DNS `host`, and `ports`
-containing inclusive `{from,to}` ranges. For example, this startup seed permits
-future requests for one service:
+Each rule requires `id`, `binary`, `host` and inclusive `ports` ranges.
+Use `binary: "/**"` to delegate access to the whole Agent. This OpenShell
+example delegates access for a specific executable.
 
 ```yaml
 sandboxNetworkPolicyCeiling:
@@ -61,19 +61,37 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The complete requested scope must fit the ceiling. The `binary` text must match
-exactly, including any glob. OpenShell uses `/**` for every executable path. A
-symlink or alternate interpreter path is a different value.
-`*.example.com` covers one DNS label, not the apex or deeper subdomains. A
-wildcard addition requires that exact wildcard in the ceiling. Port coverage may
-combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
-unsupported constraints. Policy documents allow at most 16,384 grants and 16 ranges
-per grant. OpenShell additionally limits each grant to 1024 distinct ports.
+The `binary` text must match exactly, including any glob. A symlink or alternate
+interpreter path is a different value. A ceiling for `/usr/bin/curl` cannot
+authorize a whole-Agent addition. For conflict checks, `/**` includes curl.
 
-Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Users cannot submit
-arbitrary provider policy YAML, alter defaults, share policies, or change their
-Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
-Policies are created and removed with the Agent; there is no standalone
-create/delete or policy-reference API. Exact policy AccessBindings and
-Restrictions are removed with their policy.
+Each host pattern must cover the whole requested name or pattern.
+`*.example.com` covers one DNS label, excluding the apex and deeper names.
+OCC permits up to 262,144 public-only port ranges per snapshot after splitting
+exact and wildcard coverage. Preview, save and deployment refuse larger results.
+Combine duplicate additions or reduce the number of disjoint ports.
+
+A wildcard never authorizes an IP literal or a private DNS answer. For
+example, a ceiling for `*.example.com` on port 443 can authorize an exact
+addition for `docs.example.com` on 443. That addition remains limited to
+public addresses. Private answers require explicit ceiling coverage for
+`docs.example.com` on that port with the same `binary`. This also applies
+after DNS changes. Protected addresses remain excluded.
+
+If the ceiling names `docs.example.com` on 8443 but covers 443 only via
+`*.example.com`, a single addition for both ports permits private addresses
+only on 8443. The revision keeps that distinction even if an administrator
+expands the ceiling. [OpenShell](../drivers/openshell-sandbox.md#configuration)
+and [Box](../drivers/strands-box.md#network-rules) refuse combinations they
+cannot enforce.
+
+For a Plugin route subject to the ceiling, an exact host needs exact ceiling
+coverage for the same executable and every requested port. A wildcard alone
+cannot authorize that route, even if the host currently resolves to a public
+address. The public-only restriction for Agent additions cannot apply to an
+independent Plugin request.
+
+Adjacent port ranges can combine. Gaps remain unauthorized. See [network rules](../sandbox-policies.md#network-rules)
+and [capacity limits](../sandbox-policies.md#installation-ceiling).
+
+For a policy change, [review and save the limits](../../guides/topics/agent-sandbox-policy.md#manage-installation-network-limits).

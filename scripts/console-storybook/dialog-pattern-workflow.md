@@ -161,11 +161,25 @@ tab. The same page should appear. The catalog is simulated. Do not save selectio
 
 ## Create a template while configuring an Agent
 
+Open **Pages / Agent detail / Use a Google service account for a Plugin**.
+Choose **Reports reader**. No sign-in is needed for this saved account.
+Open **Create connection template** and check that only OAuth is available.
+Cancel and confirm that the Reports Plugin still uses **Reports reader**.
+
+In **Components / Credentials / Direct API credentials, editor and active
+withdrawal**, switch the draft to **Reports reader** and save. Check that
+the active revision keeps the original Reports API key.
+
 Open **Pages / Agent detail / Create a Google template from a plugin**.
 Check that all three server URLs and their six scopes are checked.
 Clear Calendar and inspect **Enable required Google APIs**. The link should list
-only Gmail and Drive. Keep each read-only scope and save the template. Check
-that the account dialog shows the missing OAuth client.
+only Gmail and Drive. Keep only the read-only scopes. Under **Configure OAuth
+scopes**, choose **Copy**. Paste into a text editor and check for two full
+scope URLs, one per line. Check that the links point to Google Auth Platform’s
+**Data Access** and **Clients** pages. Do not change a Google project.
+Clear both servers and check that the setup steps disappear. Select Gmail and
+Drive again, then save the template. The account dialog should show the missing
+OAuth client.
 
 In **Choose a Microsoft Graph template**, select **Connect account**.
 Check that **Create from plugin** lists the three Graph examples. Choose
@@ -173,6 +187,8 @@ Check that **Create from plugin** lists the three Graph examples. Choose
 and check that the existing Templates remain available.
 
 In **Connect an account from a saved Plugin slot**, choose **Discover from MCP**.
+Check that **Authentication method** is fixed to **OAuth**. Existing service
+accounts belong in the Plugin's credential picker, not the sign-in dialog.
 Check the server URL and select **Discover OAuth settings**. The preview
 simulates the metadata response.
 

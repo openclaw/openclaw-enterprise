@@ -72,7 +72,7 @@ import {
   pathRequests,
   recordFocusTrail,
   repositoryCheckbox,
-  setSlackSelection,
+  setDirectorySelection,
   settlePageRequests,
   stopFocusTrail,
   waitForCondition,
@@ -248,8 +248,13 @@ for (const width of [1440, 390]) {
     const dialog = page.getByRole("dialog");
     await tabTo(dialog.getByRole("button", { name: "Add rule", exact: true }));
     await page.keyboard.press("Enter");
-    const executable = dialog.getByRole("textbox", { name: "Executable path", exact: true });
-    assert.equal(await isFocused(executable), true, "Add rule focuses Executable path");
+    const scope = dialog.getByRole("combobox", { name: "Applies to", exact: true });
+    assert.equal(await isFocused(scope), true, "Add rule focuses its scope");
+    assert.equal(await scope.locator("option:checked").innerText(), "Whole Agent");
+    assert.equal(await dialog.getByRole("textbox", { name: "Executable path" }).count(), 0);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    assert.equal(await isFocused(dialog.getByRole("textbox", { name: "Executable path" })), true);
     const add = dialog.getByRole("button", { name: "Add Port ranges", exact: true });
     const starts = dialog.getByRole("spinbutton", { name: "Start port", exact: true });
     const ends = dialog.getByRole("spinbutton", { name: "End port", exact: true });
@@ -331,14 +336,8 @@ test("Agent policy ceiling rejection is announced in view and preserves unsaved 
   await page.getByRole("button", { name: "Back to rules", exact: true }).click();
   await page.getByLabel("Actions for network rule 1", { exact: true }).click();
   await page.getByRole("button", { name: "Remove rule", exact: true }).click();
-  assert.equal(
-    await page.getByRole("textbox", { name: "Executable path", exact: true }).count(),
-    0,
-  );
+  assert.equal(await page.getByRole("combobox", { name: "Applies to", exact: true }).count(), 0);
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
-  await page
-    .getByRole("textbox", { name: "Executable path", exact: true })
-    .fill("/usr/bin/python3.11");
   await page
     .getByRole("textbox", { name: "Destination hostname", exact: true })
     .fill("outside.example.org");
@@ -757,6 +756,9 @@ test("Agent policy proposals save separately or atomically request application t
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
   await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
+  await page
     .getByRole("textbox", { name: "Executable path", exact: true })
     .fill(delegatedPolicyGrant.binary);
   await page
@@ -891,7 +893,10 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
     body: { expectedVersion: initial.version, additions: [grant] },
   });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
-  assert.deepEqual(accepted.data, { success: true, data: { additions: [grant] } });
+  assert.deepEqual(accepted.data, {
+    success: true,
+    data: { additions: [grant], restrictions: [] },
+  });
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -903,6 +908,9 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
   await page.getByRole("button", { name: "Add Port ranges", exact: true }).click();
   await page.getByRole("spinbutton", { name: "Start port", exact: true }).fill("443");
   await page.getByRole("spinbutton", { name: "End port", exact: true }).fill("443");
+  await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
   const executable = page.getByRole("textbox", { name: "Executable path", exact: true });
   await executable.click();
   // Keyboard insertion exercises native maxlength handling; fill() can bypass it.
@@ -922,7 +930,7 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
   assert.equal(previewResponse.status(), 200);
   assert.deepEqual(record(await previewResponse.json()).data, {
     success: true,
-    data: { additions: [grant] },
+    data: { additions: [grant], restrictions: [] },
   });
   const saved = page.waitForResponse(
     (response) => response.request().method() === "PUT" && response.url().endsWith(base),
@@ -1568,9 +1576,16 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   ]);
   assert.equal(clients[0].namespaceId, namespaceId);
   assert.equal(await access.getByRole("combobox").count(), 1);
-  await access.getByLabel("Repository grants", { exact: true }).selectOption("read");
+  const level = access.getByLabel("Repository grants", { exact: true });
+  assert.equal(await level.inputValue(), "write");
+  await level.selectOption("read");
   await access.getByRole("button", { name: "Save repository access" }).click();
-  await access.getByText("Saved access for acme/site.").waitFor();
+  await access.getByRole("button", { name: /acme\/site.*Read/ }).click();
+  assert.equal(await level.inputValue(), "read");
+  assert.equal(
+    await access.getByRole("button", { name: "Save repository access" }).isDisabled(),
+    true,
+  );
   await access.getByRole("button", { name: "Close" }).click();
 
   const { page: editor, agents } = await openRepositoryCreate(t, setup);
@@ -2254,9 +2269,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const manage = page.getByRole("button", { name: /Manage repositories for/ });
   await manage.click();
   await access.getByRole("button", { name: /acme\/renamed/ }).click();
-  const level = access.getByLabel("Repository grants", { exact: true });
-  assert.equal(await level.inputValue(), "none");
-  await level.selectOption("write");
+  assert.equal(await level.inputValue(), "write");
   await access.getByRole("button", { name: "Save repository access" }).click();
   await access.getByText("Saved access for acme/renamed.").waitFor();
   await access.getByRole("button", { name: "Close" }).click();
@@ -2413,7 +2426,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
 test("Shared GitHub Client edits preserve other grants and respect a separate Installation limit", async (t) => {
   const { fixture, namespaceId, github } = await discoveryConsole(t);
-  const operations = await fixture.createNamespace("Operations", { ready: true });
   const key = {
     appId: fixtureAppId,
     privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
@@ -2441,6 +2453,30 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const scoped = repositories(await register("Scoped", namespaceId));
   const sharedId = await register("Shared");
   const shared = repositories(sharedId);
+  const read = async (path: string) =>
+    (await fixture.request("GET", path + "?savedOnly=true")).data;
+
+  // A shared Client with one ready Namespace offers a grant without saving it.
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  const manage = page.getByRole("button", { name: "Manage repositories for Shared" });
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const engineering = access.getByLabel("Repository grants", { exact: true });
+  const save = access.getByRole("button", { name: "Save repository access" });
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/site/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
+  assert.equal(await save.isEnabled(), true);
+  await engineering.selectOption("none");
+  assert.equal(
+    await accessibleDescription(engineering),
+    "No repository access through this account.",
+  );
+  assert.equal(await save.isDisabled(), true);
+  await access.getByRole("button", { name: "Close" }).click();
+  assert.deepEqual((await read(shared)).limits, []);
+
+  const operations = await fixture.createNamespace("Operations", { ready: true });
   const site = { repositoryId: "73", repository: "acme/site" };
   const payroll = { repositoryId: "74", repository: "acme/payroll" };
   // Open a searchable account so a save must preserve the administrator's filter.
@@ -2452,8 +2488,6 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
       repository: "acme/project-" + id,
     })),
   ]);
-  const read = async (path: string) =>
-    (await fixture.request("GET", path + "?savedOnly=true")).data;
   // An existing Client grants Write on site. A separate administrator action
   // limits payroll to Read. The shared Client must not change either decision.
   const original = { ...site, namespaces: [{ namespaceId, access: "write" }] };
@@ -2471,15 +2505,11 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   });
   assert.equal(existing.status, 200);
 
-  const { page } = await newPage(t, fixture);
-  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.reload();
   const requests = apiRequests(page, fixture.origin);
-  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
-  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  await manage.click();
   const search = access.getByLabel("Find a repository");
   const assign = access.getByLabel("Assign a Namespace");
-  const engineering = access.getByLabel("Repository grants", { exact: true });
-  const save = access.getByRole("button", { name: "Save repository access" });
   await search.fill("site");
   await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
   assert.equal(await engineering.inputValue(), "write");
@@ -2489,16 +2519,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   );
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
-  assert.equal(
-    await accessibleDescription(operationsAccess),
-    "No repository access through this account.",
-  );
-  await operationsAccess.selectOption("read");
-  assert.equal(
-    await accessibleDescription(operationsAccess),
-    "Clone and fetch code without pushing changes.",
-  );
-  await operationsAccess.selectOption("write");
+  assert.equal(await operationsAccess.inputValue(), "write");
+  assert.equal(pathRequests(requests, "PUT", shared).length, 0);
   assert.equal(await access.getByRole("checkbox").count(), 0);
   assert.equal(
     await accessibleDescription(operationsAccess),
@@ -2512,6 +2534,13 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
     apiLimits: { pull_requests: "write" },
   };
   assert.deepEqual((await read(shared)).limits[0].namespaces, [...original.namespaces, added]);
+  await operationsAccess.selectOption("read");
+  assert.equal(
+    await accessibleDescription(operationsAccess),
+    "Clone and fetch code without pushing changes.",
+  );
+  await operationsAccess.selectOption("write");
+  assert.equal(await save.isDisabled(), true);
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
@@ -2520,6 +2549,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByRole("button", { name: /acme\/payroll/ }).click();
   await access.getByText(/Installation policy limits this repository to Read/).waitFor();
   await assign.selectOption(namespaceId);
+  assert.equal(await engineering.inputValue(), "none");
+  assert.equal(await save.isDisabled(), true);
   await engineering.selectOption("read");
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
@@ -2538,7 +2569,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByRole("button", { name: /acme\/site.*Operations.*Saved only/ }).waitFor();
   assert.equal(await access.getByRole("button", { name: /acme\/payroll/ }).count(), 0);
-  github.setRepositories([site, payroll, { repositoryId: "79", repository: "acme/docs" }]);
+  const docs = { repositoryId: "79", repository: "acme/docs" };
+  github.setRepositories([site, payroll, docs]);
   await access.getByRole("button", { name: "Check GitHub again" }).click();
   await access.getByRole("button", { name: /acme\/docs.*No grant/ }).waitFor();
   const restricted = { ...payroll, installationLimit: "read", namespaces: [] };
@@ -2555,7 +2587,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const savedSite = access.getByRole("button", { name: /acme\/site.*Operations/ });
   await savedSite.click();
   await assign.selectOption(namespaceId);
-  await engineering.selectOption("write");
+  assert.equal(await engineering.inputValue(), "write");
   github.installations[0]!.permissions.issues = "read";
   const refused = responseTo(page, "PUT", fixture.origin + shared);
   await save.click();
@@ -2588,6 +2620,33 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(githubSelection.access, "write");
   assert.equal(githubSelection.apiLimits.pull_requests, "write");
   assert.equal(githubSelection.issueCreation, false);
+
+  // Losing PR writes still permits pushes. Save must omit the PR limit.
+  await access.getByRole("button", { name: "Close" }).click();
+  github.installations[0]!.permissions.pull_requests = "read";
+  assert.equal((await fixture.request("GET", scoped)).status, 409);
+  await page.getByRole("button", { name: "Manage repositories for Scoped" }).click();
+  await access.getByRole("button", { name: /acme\/docs.*No grant/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
+  await save.click();
+  await access.getByText("Saved access for acme/docs.").waitFor();
+  assert.deepEqual((await read(scoped)).limits, [
+    original,
+    restricted,
+    { ...docs, namespaces: [{ namespaceId, access: "write" }] },
+  ]);
+  await access.getByRole("button", { name: "Close" }).click();
+
+  // After discovery records a Contents downgrade, PR permission alone cannot grant Git Write.
+  github.installations[0]!.permissions.pull_requests = "write";
+  github.installations[0]!.permissions.contents = "read";
+  assert.equal((await fixture.request("GET", shared)).status, 409);
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/docs.*No grant/ }).click();
+  await assign.selectOption(namespaceId);
+  assert.equal(await engineering.inputValue(), "none");
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No grant", "Read"]);
+  assert.equal(await save.isDisabled(), true);
 });
 
 test("GitHub saved-only edits preserve narrower Write grants after key rotation and respect caps and suspension", async (t) => {
@@ -2941,6 +3000,9 @@ test("Agent policy combined save preserves the original policy when the revision
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
   await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
+  await page
     .getByRole("textbox", { name: "Executable path", exact: true })
     .fill(delegatedPolicyGrant.binary);
   await page
@@ -2988,30 +3050,31 @@ test("Agent policy combined save preserves the original policy when the revision
 });
 
 test("Agent policy conflict reload retains the draft and revalidates the new version", async (t) => {
+  const grant = { ...delegatedPolicyGrant, binary: "/**" };
   const {
     fixture,
     namespace: rawNamespace,
     agent: rawAgent,
     base,
-  }: PolicyConsoleFixture = await createPolicyConsole(t, [delegatedPolicyGrant]);
+  }: PolicyConsoleFixture = await createPolicyConsole(t, [grant]);
   const namespace = resource(rawNamespace);
   const agent = agentFields(rawAgent);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "policy"));
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
-  await page.getByRole("textbox", { name: "Rule ID", exact: true }).fill(delegatedPolicyGrant.id);
-  await page
-    .getByRole("textbox", { name: "Executable path", exact: true })
-    .fill(delegatedPolicyGrant.binary);
-  await page
-    .getByRole("textbox", { name: "Destination hostname", exact: true })
-    .fill(delegatedPolicyGrant.host);
+  await page.getByRole("textbox", { name: "Rule ID", exact: true }).fill(grant.id);
+  await page.getByRole("textbox", { name: "Destination hostname", exact: true }).fill(grant.host);
   await page.getByRole("button", { name: "Add Port ranges", exact: true }).click();
   await page.getByRole("spinbutton", { name: "Start port", exact: true }).fill("443");
   await page.getByRole("spinbutton", { name: "End port", exact: true }).fill("443");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save for later", exact: true }).waitFor();
+  await page
+    .getByRole("dialog")
+    .getByText("Whole Agent", { exact: true })
+    .filter({ visible: true })
+    .waitFor();
   // A separate supported API save advances the version after this browser's successful preview.
   assert.equal(
     (await fixture.request("PUT", base, { body: { expectedVersion: 1, additions: [] } })).status,
@@ -3019,17 +3082,20 @@ test("Agent policy conflict reload retains the draft and revalidates the new ver
   );
   await page.getByRole("button", { name: "Save for later", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "The policy changed" }).waitFor();
+  const current = record(record((await fixture.request("GET", base)).data).policy);
+  assert.equal(current.version, 2);
+  assert.deepEqual(current.additions, []);
   await page.getByRole("button", { name: "Refresh policy", exact: true }).click();
   await page.getByText(/Policy v2 reloaded. Your draft is retained/).waitFor();
   assert.equal(
     await page.getByRole("textbox", { name: "Rule ID", exact: true }).inputValue(),
-    delegatedPolicyGrant.id,
+    grant.id,
   );
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save for later", exact: true }).click();
   await page.getByText(/Policy v3 saved/).waitFor();
   assert.deepEqual(record(record((await fixture.request("GET", base)).data).policy).additions, [
-    delegatedPolicyGrant,
+    grant,
   ]);
 });
 
@@ -4302,11 +4368,11 @@ for (const action of ["disable", "drawer"]) {
       await page.getByRole("button", { name: "Disable Slack" }).click();
     } else {
       await page.getByRole("button", { name: "Edit Slack" }).click();
-      await setSlackSelection(
+      await setDirectorySelection(
         page.getByRole("combobox", { name: "Channels", exact: true }),
         "CPENDING123",
       );
-      await setSlackSelection(
+      await setDirectorySelection(
         page.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
         "UPENDING123",
       );

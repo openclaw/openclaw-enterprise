@@ -30,7 +30,7 @@ existing lane manifests. CI selects the lanes that own those tests and adds
 `Checks and Conformance 2` for TypeScript tests.
 For other changes, `CI Impact` selects `full` mode. It reads
 [`require-on-every-merge`](../scenario-taxonomy.md#read-the-selection-tags)
-from the tested commit. It checks the selected lanes against the `ci` group,
+from the tested commit. These lanes form the `ci` group. They must match
 the runner table and the separate runtime image fixture. A missing tag or a
 mismatch fails CI. Static checks run separately.
 A failed CI run for a push to `main` blocks standalone container and CLI publication for that commit.
@@ -68,6 +68,10 @@ The first column describes the tests. The last column preserves the job names
 shown in GitHub Actions and links to their test manifests. Runtime image metadata
 tests use real Docker containers with lightweight fixture images; they do not
 run a complete Agent or call a model provider.
+
+Checks and Conformance 2 also runs the [OpenShell upgrade check](../../../tests/integration/openshell-predecessor-upgrade.test.ts) with a bundled OpenShell Installation generated from the baseline commit. On a PR, the baseline is the first parent of the tested merge. For merge groups and pushes, CI uses the start of the event's commit range. Manual runs and Full Integration use the selected commit's first parent. The check runs the upgrade plan and the image helper's startup preflight for the API and Worker with local Kubernetes and PostgreSQL fixtures.
+
+To replay a pair locally, install the candidate's workspace dependencies and run the test from its checkout. Set `OCC_TEST_OPENSHELL_PREDECESSOR_SHA` to the incumbent's full commit SHA. When testing an older candidate, pass the absolute path to the test in the checkout that contains it.
 
 CI Impact selects coverage and checks test scenarios and shared setup before
 the test matrix starts. An ownership failure prevents those test jobs from starting.
@@ -185,6 +189,6 @@ The [CI flow](../../flows/github-actions-testing.md) describes result accounting
 ## Files
 
 - [CI workflow](../../../.github/workflows/ci.yml): selection, jobs, and merge gate.
-- [Suite index](../../../scripts/ci/test-suites.json): lane groups; individual manifests are linked above.
+- The [suite index](../../../scripts/ci/test-suites.json) lists lane manifests and run tags.
 - [Lane action](../../../.github/actions/run-ci-lane/action.yml): preparation, execution, artifacts, and cleanup.
 - [Test runner](../../../scripts/ci/run-tests.ts): inventory checks, execution, and aggregation.

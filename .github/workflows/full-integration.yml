@@ -1,8 +1,10 @@
 name: Full Integration
 
 on:
+  pull_request:
+    types: [labeled]
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "7 3,15 * * *"
   workflow_dispatch:
     inputs:
       lane:
@@ -36,6 +38,66 @@ env:
   NODE_VERSION: "24.22.1"
 
 jobs:
+  pr-approval:
+    name: Approve Full Integration for PR ${{ github.event.pull_request.number }} at ${{ github.sha }}
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'full-integ' && github.run_attempt == '1' &&
+      github.repository == 'openclaw/openclaw-enterprise' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+      github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User' &&
+      github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+      github.workflow_sha == github.sha
+    environment: integration-end2end-pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /scripts/ci/end2end/pr-request.ts
+            /scripts/ci/full-integration-preflight.ts
+            /scripts/ci/records.ts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Verify the team approval, label and current PR merge
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/end2end/pr-request.ts full-integ
+
+  execute-pr:
+    name: Execute
+    needs: pr-approval
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.run_attempt == '1' && needs.pr-approval.result == 'success' }}
+    concurrency:
+      group: full-integration-pr-${{ github.run_id }}
+      cancel-in-progress: false
+    uses: ./.github/workflows/qa-matrix-full.yml
+    with:
+      lane: all
+    # GitHub requires the caller to name even secrets defined only in a job's environment.
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
+      OCE_PR_OPENAI_API_KEY: ${{ secrets.OCE_PR_OPENAI_API_KEY }}
+      OCE_PR_QA_SLACK_CHANNEL_ID: ${{ secrets.OCE_PR_QA_SLACK_CHANNEL_ID }}
+      OCE_PR_SLACK_SENDER_TOKEN: ${{ secrets.OCE_PR_SLACK_SENDER_TOKEN }}
+      OCE_PR_SLACK_APP_TOKEN: ${{ secrets.OCE_PR_SLACK_APP_TOKEN }}
+      OCE_PR_SLACK_BOT_TOKEN: ${{ secrets.OCE_PR_SLACK_BOT_TOKEN }}
+
   manual-approval:
     name: Approve manual integration
     if: ${{ github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' }}
@@ -92,7 +154,7 @@ jobs:
       # Only an eligible full tick enters the automatic execution queue.
       group: ${{ github.event_name == 'workflow_dispatch' && format('full-integration-manual-{0}', github.run_id) || 'full-integration' }}
       cancel-in-progress: false
-    uses: ./.github/workflows/full-integration-execution.yml
+    uses: ./.github/workflows/qa-matrix-full.yml
     with:
       lane: ${{ inputs.lane || '' }}
     secrets: inherit

@@ -91,6 +91,7 @@ test("focused CI selection fails before tool setup or lane preparation", async (
   assert.ok(typeof step?.run === "string");
   const command = step.run;
   const event = join(await fixture(t), "event.json");
+  const output = join(await fixture(t), "selected");
   const paths = "credentials/manage-source";
   await writeFile(event, JSON.stringify({ inputs: { paths } }));
 
@@ -105,36 +106,119 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     const caller = (await readWorkflow(workflow)).jobs[job]?.steps?.find(
       (item) => item.uses === "./.github/actions/run-ci-lane",
     );
-    const request = optionalField(caller?.with, "qa-request");
+    const input = optionalField(caller?.with, "qa-request");
+    const request =
+      workflow === "qa-matrix-full"
+        ? workflowCondition(input, {
+            needs: { preflight: { outputs: { qa_request: "full-integ" } } },
+          })
+        : input;
     assert.ok(typeof request === "string");
     const env = {
       GITHUB_JOB: job,
+      GITHUB_OUTPUT: output,
       CI_QA_REQUEST: request,
       CI_SELECTED_TEST_FILE: "",
       CI_ADVISORY_PATHS: "",
-      CI_ADVISORY_INDEX: "0",
+      CI_QA_INDEX: "0",
       CI_SHARED_RUNTIME: "false",
       ...selection,
     };
+    await writeFile(output, "");
     const accepted = runShell(command, env);
     assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(
+      await readFile(output, "utf8"),
+      `lane=${selection.CI_SELECTED_LANE}\nfile=${env.CI_SELECTED_TEST_FILE}\n`,
+    );
+    await writeFile(output, "");
     for (const change of rejected) {
       const result = runShell(command, { ...env, ...change });
       assert.equal(result.status, 1);
       assert.match(result.stderr, /QA Matrix job does not match.*Compare the lane/);
       assert.doesNotMatch(result.stderr, /private error text/);
+      assert.equal(await readFile(output, "utf8"), "");
     }
   }
 
-  await checkJob("ci", "pr-safe", { CI_SELECTED_LANE: "postgres" }, [
-    { CI_SELECTED_LANE: "dev-up-k3d" },
-    { CI_SELECTED_LANE: "images-packaging" },
-    { CI_SELECTED_TEST_FILE: "private error text" },
-  ]);
+  // A test-only PR selects a subset. A mandatory sibling is still ineligible
+  // if it was omitted or another row owns this job's installation.
+  const impact = {
+    mode: "tests",
+    lanes: JSON.stringify(["postgres", "checks-baseline-2", "images-packaging"]),
+    matrix: JSON.stringify([{ lane: "checks-baseline-2" }, { lane: "postgres" }]),
+    "image-matrix": JSON.stringify([{ lane: "images-packaging" }]),
+    fixture: "false",
+  };
+  const ci = (changes = {}) => JSON.stringify({ ...impact, ...changes });
+  await checkJob(
+    "ci",
+    "pr-safe",
+    { CI_SELECTED_LANE: "postgres", CI_QA_INDEX: "1", CI_QA_IMPACT: ci() },
+    [
+      { CI_SELECTED_LANE: "dev-up-k3d" },
+      { CI_SELECTED_LANE: "postgres-auth" },
+      { CI_SELECTED_LANE: "images-packaging" },
+      { CI_SELECTED_TEST_FILE: "private error text" },
+      { CI_QA_INDEX: "0" },
+      { CI_QA_IMPACT: ci({ mode: "docs" }) },
+      { CI_QA_IMPACT: ci({ mode: "full" }) },
+      { CI_QA_IMPACT: ci({ "image-matrix": "[]" }) },
+      { CI_QA_IMPACT: ci({ "image-matrix": JSON.stringify([{ lane: "postgres" }]) }) },
+    ],
+  );
+  await checkJob(
+    "ci",
+    "image-lanes",
+    { CI_SELECTED_LANE: "images-packaging", CI_QA_IMPACT: ci() },
+    [
+      { CI_SELECTED_LANE: "images-runtime-startup" },
+      { CI_QA_IMPACT: ci({ matrix: impact["image-matrix"], "image-matrix": impact.matrix }) },
+    ],
+  );
+  await checkJob(
+    "ci",
+    "runtime-image-fixture",
+    {
+      CI_SELECTED_LANE: "runtime-image-fixture",
+      CI_QA_IMPACT: ci({
+        lanes: JSON.stringify([
+          "runtime-image-fixture",
+          "postgres",
+          "checks-baseline-2",
+          "images-packaging",
+        ]),
+        fixture: "true",
+      }),
+    },
+    [{ CI_QA_IMPACT: ci() }, { CI_QA_IMPACT: ci({ fixture: "true" }) }],
+  );
   await checkJob("observability-demo", "demo", { CI_SELECTED_LANE: "k3d-observability-demo" }, [
     { CI_SELECTED_LANE: "k3d-observability" },
     { CI_SELECTED_TEST_FILE: "tests/integration/observability-demo-chart.test.ts" },
   ]);
+  // Logging shares the full matrix but owns a separate focused job. Neither
+  // request may start the other job or take the End2End installation.
+  const dispatch = join(await fixture(t), "dispatch.json");
+  await writeFile(dispatch, JSON.stringify({ inputs: { lane: "logging-collector" } }));
+  await checkJob(
+    "qa-matrix-full",
+    "pr-safe-same-sha",
+    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: event },
+    [
+      { GITHUB_EVENT_PATH: dispatch },
+      {
+        CI_SELECTED_LANE: "skipper-prepared-git-installed",
+        GITHUB_JOB: "skipper-prepared-git-installed",
+      },
+    ],
+  );
+  await checkJob(
+    "qa-matrix-full",
+    "logging-collector",
+    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: dispatch },
+    [{ GITHUB_EVENT_PATH: event }, { CI_SELECTED_LANE: "postgres" }],
+  );
 
   // Both Codex cells cover this scenario. A sibling's position or runtime
   // cannot own the selected Compose cell's resources or results.
@@ -153,11 +237,7 @@ test("focused CI selection fails before tool setup or lane preparation", async (
       OCC_TEST_QA_SCENARIOS: "console-secrets",
       OCC_TEST_QA_CONTAINER_ENGINE: "",
     },
-    [
-      { CI_ADVISORY_INDEX: "1" },
-      { CI_SHARED_RUNTIME: "true" },
-      { OCC_TEST_QA_SCENARIOS: "http-chat" },
-    ],
+    [{ CI_QA_INDEX: "1" }, { CI_SHARED_RUNTIME: "true" }, { OCC_TEST_QA_SCENARIOS: "http-chat" }],
   );
   // A broken event is different from a valid request sent to the wrong job.
   // Parser diagnostics can contain the event payload.

@@ -124,6 +124,7 @@ function imageDigests(env: NodeJS.ProcessEnv) {
     prometheus: "OCC_TEST_OBSERVABILITY_PROMETHEUS_IMAGE",
     grafana: "OCC_TEST_OBSERVABILITY_GRAFANA_IMAGE",
     loki: "OCC_TEST_OBSERVABILITY_LOKI_IMAGE",
+    tempo: "OCC_TEST_OBSERVABILITY_TEMPO_IMAGE",
     pairController: "OCC_PROBE_CONTROLLER_IMAGE",
     pairBroker: "OCC_PROBE_BROKER_IMAGE",
     pairOldController: "OCC_PROBE_OLD_CONTROLLER_IMAGE",

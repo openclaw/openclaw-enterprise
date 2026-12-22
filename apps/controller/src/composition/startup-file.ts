@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
+import { containsInlineCredential } from "../drivers/inline-credential.ts";
 import { type LoggingConfiguration, operationalLoggingConfiguration } from "../logging.ts";
 import { closed, nonempty, object, type ConfigurationRecord } from "./installation-fields.ts";
 
@@ -18,9 +20,6 @@ interface LoadedStartupConfiguration {
 
 const FORBIDDEN_SECRET_KEY =
   /(?:password|passwd|api[_-]?key|(?:access[_-]?)?token|private[_-]?key|(?:client[_-]?)?secret|credentials?)$/i;
-const FORBIDDEN_SECRET_VALUE =
-  /\bBearer\s+[A-Za-z0-9._~-]+|\bsk-(?:proj-)?[A-Za-z0-9_-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[oprsu]|github_pat)_[A-Za-z0-9_]{12,}|\bAKIA[0-9A-Z]{16}\b/i;
-
 /**
  * Drops one leading UTF-8 byte order mark from hand-edited JSON, as Node's package.json
  * reader does. A second mark stays and still fails JSON parsing.
@@ -33,7 +32,7 @@ function safe(value: unknown, path: string): void {
   if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
     throw new Error(`${path} must be a safe integer.`);
   }
-  if (typeof value === "string" && FORBIDDEN_SECRET_VALUE.test(value)) {
+  if (typeof value === "string" && containsInlineCredential(value)) {
     throw new Error(`${path} must not contain a plaintext credential.`);
   }
   if (Array.isArray(value)) {
@@ -70,8 +69,9 @@ export async function startupConfiguration(
 ): Promise<LoadedStartupConfiguration> {
   const environment = options.environment ?? process.env;
   const path = environment.OCC_CONFIG_PATH;
+  const checksum = environment.OCC_INSTALLATION_CHECKSUM;
   if (path === undefined) {
-    if (!required) {
+    if (!required && checksum === undefined) {
       return {};
     }
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
@@ -83,11 +83,14 @@ export async function startupConfiguration(
     throw new Error("OCC_CONFIG_PATH must identify an absolute Installation startup YAML path.");
   }
 
-  let contents: string;
+  let contents: Buffer;
   try {
-    contents = await readFile(path, "utf8");
+    contents = await readFile(path);
   } catch {
     throw new Error("The configured Installation startup YAML is unavailable.");
+  }
+  if (checksum !== undefined && createHash("sha256").update(contents).digest("hex") !== checksum) {
+    throw new Error("The Installation startup YAML does not match OCC_INSTALLATION_CHECKSUM.");
   }
 
   // Imported on first use, so commands that run without a startup file (the migration command in CI
@@ -95,7 +98,7 @@ export async function startupConfiguration(
   const { loadYaml } = await import("@kubernetes/client-node");
   let parsed: unknown;
   try {
-    parsed = loadYaml(contents);
+    parsed = loadYaml(contents.toString("utf8"));
   } catch {
     throw new Error("The configured Installation startup file must contain valid YAML.");
   }
@@ -117,6 +120,7 @@ export async function startupConfiguration(
       "repository",
       "observability",
       "runtime",
+      "platformPolicy",
       "sandboxNetworkPolicyCeiling",
       "sandboxNetworkPolicyDefaults",
       "repositoryNetworkPolicyCeiling",

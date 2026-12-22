@@ -94,7 +94,7 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
         GITHUB_RUN_ID: "12",
         GITHUB_RUN_ATTEMPT: "3",
         GITHUB_JOB: jobs[lane],
-        CI_ADVISORY_INDEX: "0",
+        CI_QA_INDEX: "0",
         CI_SHARED_RUNTIME: String(lane === "gateway-routing"),
         CI_SELECTED_LANE: lane,
         CI_SELECTED_TEST_FILE: podman ? "" : file,
@@ -482,7 +482,7 @@ test("Full QA exposes only fixed failure labels and keeps blocked work separate"
   const evidence = join(directory, "qa-matrix-evidence");
   const output = join(directory, "output");
   const summary = join(directory, "summary");
-  const workflow = await readWorkflow("full-integration-execution");
+  const workflow = await readWorkflow("qa-matrix-full");
   const observer = workflow.jobs["qa-matrix"]?.steps?.find((step) => step.id === "snapshot");
   assert.ok(observer && typeof observer.run === "string");
   const command = observer.run;

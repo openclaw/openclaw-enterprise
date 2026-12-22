@@ -4506,7 +4506,7 @@ test("a native Agent link offers chat with Namespace read but no Agent read", as
     id: "chat-operator",
     namespaceId: namespace.id,
     resource: { kind: "agent", id: agent.id },
-    permissions: { agent: ["operate"] },
+    permissions: { agent: ["interact"] },
   });
 
   const { page } = await newPage(t, fixture, browserOptions);
@@ -4545,7 +4545,10 @@ test("a native Agent link offers chat with Namespace read but no Agent read", as
   await chat.waitFor();
 
   // A status refusal must remove the launch and restore the original Agent read refusal.
-  restrict(fixture.policy, "operate", "agent", { namespaceId: namespace.id, resourceId: agent.id });
+  restrict(fixture.policy, "interact", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
   const revoked = responseTo(page, "GET", fixture.origin + statusPath);
   await page.getByRole("button", { name: "Refresh access" }).click();
   assert.equal((await revoked).status(), 403);

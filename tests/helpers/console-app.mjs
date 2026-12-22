@@ -92,7 +92,6 @@ function computeDriver({
   channelRuntime = false,
   channelDrivers,
   routed = true,
-  discoverHarnessModels = async () => [],
   agentProvisioning = false,
   sandboxDriver,
   credentialDeliveryRegistration,
@@ -127,8 +126,6 @@ function computeDriver({
     // Most Console cases use drafts. Branch-selection tests can retain the actual
     // Compute capability while verifying that their flow avoids the durable queue.
     ...(agentProvisioning ? {} : { agentProvisioning: undefined }),
-    // Catalog data is the external Compute boundary; Console/OCC/IAM routes remain real.
-    discoverHarnessModels,
     async ensureNamespace(namespace) {
       return { namespaceId: namespace.id, namespaceReady: true };
     },
@@ -522,7 +519,6 @@ export async function createConsoleAppFixture(t, options = {}) {
         channelRuntime: options.channelRuntime === true,
         channelDrivers,
         routed: options.routed !== false,
-        discoverHarnessModels: options.discoverHarnessModels,
         agentProvisioning: options.agentProvisioning,
         modelProvider: options.modelProvider,
         sandboxDriver:
@@ -568,6 +564,7 @@ export async function createConsoleAppFixture(t, options = {}) {
           dedicatedModelDelivery: options.dedicatedModelDelivery,
         }),
         modelCredentialSourcePresets: options.modelCredentialSourcePresets,
+        supportsSavedModelProviders: options.supportsSavedModelProviders,
         ...(options.agentModelGrant === undefined
           ? {}
           : { agentModelGrant: options.agentModelGrant }),
