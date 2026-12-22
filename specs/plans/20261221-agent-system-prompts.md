@@ -8,7 +8,7 @@ rfc: ../rfcs/20261221-agent-system-prompts.md
 - **Delivery status** Planned
 - **Owner** OpenClaw Enterprise maintainers
 - **Authority** [Installation-managed Agent system prompts](../rfcs/20261221-agent-system-prompts.md)
-- **Source baseline** [cc07c31a76](https://github.com/openclaw/openclaw-enterprise/commit/cc07c31a761827d8515be01e15dbc9a4f5d49b19)
+- **Source baseline** [91a0d43f59](https://github.com/openclaw/openclaw-enterprise/commit/91a0d43f5996d6fd1354369dfdde82ac0211a6a7)
 
 ## Outcome and scope
 
@@ -23,19 +23,28 @@ workspace files and the Console unchanged.
 
 ### 1. Verify the runtime can deliver the instructions
 
-Start with the [pinned OpenClaw revision](../../deploy/runtime/openclaw-source.json).
-Trace embedded OpenClaw, dedicated OpenClaw and dedicated Codex from prompt
-assembly through the final model request. Check both new and resumed sessions.
-OpenClaw can [limit hook output](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-prompt-context.ts#L40-L69)
-and [retain the original prompt across turns](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/session-prompt-state.ts#L880-L945).
+Start with the [pinned runtime](../../deploy/runtime/openclaw-source.json).
+Trace embedded OpenClaw, dedicated OpenClaw and dedicated Codex through the
+last point where each Harness can stop a model request.
 
-The runtime must confirm the full managed section occurs once after all
-prompt changes. On a revision change, refresh the session prompt even when
-the new addition is empty. Refuse an incompatible resume or incomplete turn
-before model dispatch. Distinguish managed instructions from quoted history.
-If the runtime cannot do this, identify the missing upstream interface and
-hold rollout until a supported version passes these checks. Keep this
-decision independent of the API and storage work.
+1. Before choosing a [pinned prompt](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/run/attempt-prompt-build.ts#L335-L343),
+   check whether its managed section matches the revision. If it changed,
+   including a change to empty, reuse OpenClaw's internal
+   [`retireSessionSystemPrompt`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/session-prompt-state.ts#L958-L967)
+   to clear both cached prompts and record a restart. Preserve the transcript.
+   This requires runtime access. Use the equivalent thread instruction
+   refresh in dedicated Codex or reject the resume. Keep session state in
+   the runtime.
+2. Require the Harness to check the managed section after all hooks and
+   [context limits](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-prompt-context.ts#L40-L69).
+   Wait for success before dispatch. Verify one exact addition or, for
+   empty output, no managed section. Ignore quoted history. The
+   [`llm_input` observer](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/harness/lifecycle-hook-helpers.ts#L39-L51)
+   logs failures and returns immediately. It cannot stop a request.
+
+If either operation is unavailable, require upstream support and a qualified
+runtime image before enabling delivery. API and storage work can proceed
+independently.
 
 ### 2. Save the Installation template
 
@@ -43,8 +52,10 @@ decision independent of the API and storage work.
    optional private revision field. Extend the [snapshot constraint](../../migrations/0151_model_providers.sql)
    without rewriting historical rows. Validate active snapshots and exclude
    prompt text from retired rows. Update the [schema](../../packages/occ/src/state/postgres-schema.ts),
-   [Installation ports](../../packages/occ/src/ports/installations.ts), read view,
-   PostgreSQL and in-memory stores.
+   [Installation ports](../../packages/occ/src/ports/installations.ts),
+   [read view](../../packages/occ/src/ports/platform-read-view.ts),
+   [write bindings](../../packages/occ/src/ports/platform-unit-of-work.ts)
+   and both stores.
 2. Implement GET and PUT in the [route catalog](../../packages/contracts/src/api/routes.ts),
    [Installation handlers](../../apps/controller/src/http/installation-handlers.ts)
    and OCC. Check exact Installation `administer` authority. Use a conditional
@@ -64,38 +75,48 @@ decision independent of the API and storage work.
    to return the final operations per canonical repository with the existing
    [admission result](../../packages/occ/src/repository-policy.ts). Use the
    same Git, API, credential and Sandbox decisions that produced the routes.
-   Include operations in the existing consistency recheck. Never derive
-   statuses from the shared commit route.
+   Put the operations in `stagedAdmission`. The [existing comparison](../../packages/occ/src/agent-deployment-admission.ts#L2402-L2414)
+   checks the entire result, including operations with identical routes.
 2. Preserve the [first-deployment request digest](../../packages/occ/src/agent-deployment-requests.ts).
    In [deployment admission](../../packages/occ/src/agent-deployment-admission.ts),
    return authorized receipt matches before rendering. For a fresh revision,
    read the template and version together once after repository admission.
-   Render the sorted list or the empty string. Add the result to the private
-   revision before [Compute admission](../../packages/occ/src/deployment-revision.ts).
-3. Update [revision persistence](../../packages/occ/src/state/postgres-revisions.ts)
-   in both directions. Commit text, version and queued work together.
+   Render the template with the sorted list or the empty string. Attach
+   the result to the private revision at [Compute admission](../../packages/occ/src/deployment-revision.ts),
+   after Platform validation.
+3. In [`freezeAgentRevision`](../../packages/contracts/src/index.ts#L1439-L1469),
+   copy `systemPrompt` with `immutableCopy` before a Driver sees it.
+   Keep the field absent on legacy revisions. Store an explicit empty
+   addition when rendering produces no text. Verify the same immutable
+   value in the [in-memory store](../../packages/occ/src/state/platform-state.ts)
+   and on [PostgreSQL write and read](../../packages/occ/src/state/postgres-revisions.ts).
+   Commit text, version and queued work together.
    Check public revision, deployment and diagnostic responses for leaks.
    On restart, use the frozen result. Restoring settings or resuming a
    stopped Agent goes through fresh admission.
 
 ### 4. Connect Compute and roll out
 
-Add the [Compute capability](../rfcs/20261221-agent-system-prompts.md#driver-contracts).
-OCC rejects a nonempty addition when support is absent. Use [Kubernetes
-admission](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-to check settings and snapshot size before exclusive replacement can stop
-a working Agent. Deliver only the resolved text to the revision's Gateway.
-In [Gateway startup](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts),
-verify the platform implementation and its permissions before reporting
-ready. Respect explicit denials. Never grant conversation access based on
-a plugin name alone.
+Apply the [Compute capability rules](../rfcs/20261221-agent-system-prompts.md#driver-contracts)
+before exclusive replacement can stop a working Agent. Treat a resumable
+session as potentially stale unless the Driver can rule out reuse. Check
+settings and snapshot size in [Kubernetes admission](../../apps/controller/src/drivers/compute/kubernetes/index.ts).
+Deliver the frozen text to the Gateway even when it is empty.
 
-Migrate storage first. Upgrade readers, workers and runtime images before
-any writer admits the new field, including the automatic default. Verify an
-older worker cannot claim work that requires it. For downgrade, stop new
-admissions and drain incompatible work. Retain compatible readers until
-saved revisions no longer need them. Disabling the template affects future
-deployments only.
+If using the image hook, reserve its ID and exact image path in the
+[Gateway extension policy](../../apps/controller/src/drivers/compute/kubernetes/gateway-extension-policy.ts).
+At [startup](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts),
+verify the code origin, activation, conversation access and prompt modification
+permissions. Respect explicit denials. Check runtime support for clearing
+and blocking before reporting ready.
+
+Use the [existing maintenance window](../../docs/guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window).
+Pause deployments, settle queued work and stop all writers, including
+independent workers. Migrate storage and upgrade the API, workers and
+runtime images. Verify compatible versions before reopening admission.
+Keep the work queue unchanged. For recovery, repeat the pause and require
+a [compatible recovery controller](../../docs/guides/deploy/production-upgrade.md#upgrade-the-control-plane)
+that can read saved revisions. Disabling the template only affects new revisions.
 
 Regenerate the OpenAPI reference and update the [deployment guide](../../docs/reference/agents/deployment.md),
 [repository credential flow](../../docs/flows/agent-repository-credentials.md),
@@ -104,35 +125,49 @@ Explain who can see repository names and how to disable or restore the default.
 
 ## Verification
 
-Use the [RFC acceptance criteria](../rfcs/20261221-agent-system-prompts.md#acceptance-criteria)
-as the pass conditions. Register new integration cases in the QA matrix.
-All checks below are planned.
+Run these three scenarios against the [RFC acceptance criteria](../rfcs/20261221-agent-system-prompts.md#acceptance-criteria).
+Register new integration cases in the QA matrix. Use synthetic names in an
+isolated environment. Inspect final instructions and count model requests.
+Retain only pass conditions and counts. All checks are planned.
 
-- **AC-1 and AC-6.** Follow the [Installation policy integration](../../tests/integration/installation-network-policy-ceiling.test.ts)
-  with migrated PostgreSQL and separate admin and Agent-owner identities.
-  Exercise HTTP save, restart, stale and concurrent writes, reset and invalid
-  inactive branches. Compare rendered outputs with and without grants.
-- **AC-2.** Extend the [GitHub permission matrix](../../tests/integration/postgres-staged-github-source-admission.test.ts)
-  with checks-only and checks-plus-statuses cases. Use controlled repositories,
-  an authorized GitHub App and model credentials for [OpenShell Git turns](../../tests/helpers/openshell-token-service-git-agent.ts)
-  and [Actions on both Sandboxes](../../tests/integration/sandbox-github-actions-real.test.ts).
-  Ask the discovery question in a fresh chat before any scripted command
-  supplies a repository name. Verify an actual denied push.
-- **AC-3 and AC-5.** Extend [Gateway startup refusals](../../tests/integration/runtime-image-gateway-configuration-refusal-cases.ts)
-  and [Kubernetes worker restart coverage](../../tests/integration/kubernetes-compute-real.test.ts).
-  Use disposable Kubernetes, approved images and real model turns on each
-  supported Harness. Check new chats, resumed chats, channel turns, disabling,
-  withdrawal, restart and redeployment. Exercise denied hooks, truncation,
-  incompatible workers and unsupported Compute. Verify no incomplete prompt
-  reaches the model.
-- **AC-4.** Extend the [PostgreSQL first-deployment replay](../../tests/integration/postgres-staged-strands-credential-binding.test.ts#L606).
-  Discard the first successful response, edit the template, recover by GET
-  and repeat the same POST. Verify one receipt, one original revision and
-  no duplicate work.
+### 1. Admin configuration and rendering (AC-1, AC-6)
 
-Use synthetic names and distinct markers in an isolated environment.
-Inspect the outgoing instructions at the model boundary. Keep counts and
-pass conditions as evidence. Do not retain raw conversations or credentials.
+Follow the [Installation policy integration](../../tests/integration/installation-network-policy-ceiling.test.ts)
+with migrated PostgreSQL. Verify admin save, restart, stale writes, two
+competing edits, reset, metadata-only audit and denial for an Agent owner.
+Race a save with deployment and check that text and version come from one
+read. Exercise both branches with and without grants. Reject invalid syntax
+in either branch without changing the saved version.
+
+### 2. Repository discovery and enforcement (AC-2)
+
+Extend the [GitHub permission matrix](../../tests/integration/postgres-staged-github-source-admission.test.ts)
+with checks-only and checks-plus-statuses under identical routes. Use
+controlled repositories, an authorized GitHub App and model credentials
+for [OpenShell Git turns](../../tests/helpers/openshell-token-service-git-agent.ts)
+and [Actions on both Sandboxes](../../tests/integration/sandbox-github-actions-real.test.ts).
+On both dedicated Harnesses, ask two Agents with different grants in
+one Namespace about access before naming a repository or checking out code.
+Compare the instructions and replies with effective permissions. Verify a
+denied push. Check the empty list and preserved defaults on embedded OpenClaw.
+
+### 3. Revision lifecycle and recovery (AC-3, AC-4, AC-5)
+
+- On fresh and upgraded Installations, deploy with the default. Check legacy
+  revisions and verify that a Driver cannot change the addition or version
+  in either store. Follow the [PostgreSQL receipt replay](../../tests/integration/postgres-staged-strands-credential-binding.test.ts#L606).
+  Lose the response, edit the template and retry by GET and POST. Expect
+  the original receipt, one unchanged revision and no duplicate work.
+- Use disposable Kubernetes, approved images and real new, resumed and
+  channel turns on each supported Harness. Extend [worker restart coverage](../../tests/integration/kubernetes-compute-real.test.ts).
+  Restart a revision, then redeploy. Resume the same chat across replacement,
+  disabling, reset and removal of the last grant. Check history survives and
+  no old section remains. Confirm withdrawal blocks access before redeployment.
+  Separately resume a stopped Agent and restore earlier settings.
+- Extend [startup refusals](../../tests/integration/runtime-image-gateway-configuration-refusal-cases.ts)
+  for denied hooks, unsupported delivery and oversized output. At dispatch,
+  force missing, stale, duplicate and truncated sections and a failed check.
+  Expect zero model requests in every failure case.
 
 ## Delivery record
 
@@ -143,4 +178,5 @@ runtime evidence in step 1 and the integration results above.
 
 ## Changelog
 
+- 2026-12-22 00:26 UTC — Revised session handling, admission, rollout and verification against `91a0d43f59`.
 - 2026-12-21 23:40 UTC — Planned delivery and verification against `cc07c31a76`.

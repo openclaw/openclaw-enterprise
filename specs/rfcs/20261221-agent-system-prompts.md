@@ -8,7 +8,8 @@ author: kevinlin-openai
 
 - **ID:** RFC-20261221-agent-system-prompts
 - **Created:** 2026-12-21
-- **Last updated:** 2026-12-21
+- **Last updated:** 2026-12-22
+- **RFC PR:** [#9009](https://github.com/openclaw/openclaw-enterprise/pull/9009)
 - **Implementation plan** [Delivery and verification](../plans/20261221-agent-system-prompts.md)
 
 ## Summary
@@ -90,7 +91,8 @@ administrator can also use `{{else}}` to provide alternate guidance.
 - At deployment, render once as [plain text](https://handlebarsjs.com/api-reference/compilation.html)
   with the same syntax checks. Never evaluate the result as another template.
   Fail admission on a rendering error or output over 16 KiB in UTF-8.
-  Omit blank output. Otherwise append two newlines and the result once.
+  A blank result clears the managed section. Otherwise append two newlines
+  and the result once.
 - Preserve workspace instructions, skills, channel context and higher-priority
   runtime rules. Never put the addition in a user message or write it to
   `AGENTS.md`. Existing policy and credential checks still authorize operations.
@@ -100,8 +102,9 @@ administrator can also use `{{else}}` to provide alternate guidance.
 `{{repository_access}}` takes its name from [`occ.agents.repository_access`](../../packages/occ/src/state/postgres-schema.ts#L334),
 which stores requested access. [GitHub admission](../../apps/controller/src/composition/github-repository-admission.ts#L478)
 applies credential and Sandbox limits. Return each canonical `owner/repo`
-and its permitted operations alongside the routes in the [admission result](../../packages/occ/src/repository-policy.ts#L142).
-Include those operations in the [consistency check](../../packages/occ/src/agent-deployment-admission.ts#L2402).
+and its permitted operations alongside the routes in [`stagedAdmission`](../../packages/occ/src/repository-policy.ts#L142).
+The existing [deep comparison](../../packages/occ/src/agent-deployment-admission.ts#L2402-L2414)
+then detects changes to either the operations or the routes.
 
 OCC sorts names in byte order and renders fixed labels for Git read-only
 or read/write and any permitted API operations. Distinguish creating a pull
@@ -140,10 +143,13 @@ flowchart TB
   Policy -.->|read version| OCC["<b>OCC deployment</b><br/>Resolve once"]
   Grants["<b>GitHub admission</b><br/>Effective grants"] -.->|names and operations| OCC
   OCC -.->|commit| Rev[("<b>AgentRevision</b><br/>Frozen addition")]
-  Rev -.->|Compute prepares| Gateway["<b>Gateway</b><br/>Append once"]
-  Gateway -->|build turn| Harness["<b>Harness</b><br/>Model instructions"]
+  Rev -.->|Compute prepares| Gateway["<b>Gateway</b><br/>Supply frozen text"]
+  Gateway -.->|replace or clear| Harness["<b>Harness</b><br/>Assemble instructions"]
+  Harness -.->|verify before dispatch| Check{"Current section correct?"}
+  Check -.->|yes| Model["Model"]
+  Check -.->|no or unknown| Stop["Refuse turn"]
   classDef pending fill:#F3F4F6,stroke:#98A2AE,color:#44505F,stroke-width:1px,stroke-dasharray:4 4
-  class Admin,Policy,OCC,Rev,Gateway pending
+  class Admin,Policy,OCC,Rev,Gateway,Harness,Check,Stop pending
 ```
 
 1. Preserve [first-deployment receipt recovery](../../docs/reference/agents/deployment.md#guarded-first-deployment).
@@ -163,15 +169,22 @@ flowchart TB
    The handler ignores conversation data. OpenClaw requires both conversation
    access and prompt modification for this hook. Restrict them to verified
    platform code. Never override an explicit denial or trust a plugin by name.
-4. Require the complete addition on new and resumed turns, including channel
-   turns. Replace the previous managed section when the revision changes.
-   Reject an incompatible resume instead of retaining stale instructions.
-   Block activation if delivery is unsupported or disabled. Refuse the turn
-   if the runtime cannot include the full section. Verify the section at
-   final prompt assembly after all hooks and [context limits](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-prompt-context.ts#L40-L69). Registration
-   alone cannot detect a later replacement or truncation. If the pinned
-   runtime lacks this check, delivery requires upstream support.
-5. A worker retry or process restart on the same revision uses its frozen
+4. Before reusing a session, invalidate any previous managed section that
+   differs from the current revision's addition. An empty addition requires
+   removal, including after disabling the template or removing the last grant.
+   Reuse the runtime's [prompt invalidation](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/session-prompt-state.ts#L958-L967)
+   and preserve chat history. Refuse a resume if the runtime cannot
+   establish the current instructions.
+5. For new, resumed and channel turns, the Harness must wait for a check of
+   the final instructions after all hooks and [context limits](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-prompt-context.ts#L40-L69).
+   Dispatch only when the managed section contains the complete frozen
+   addition exactly once, or is absent for an empty result. Check the
+   managed section separately from quoted history. On mismatch, error or
+   uncertainty, refuse the turn before sending the request. The asynchronous
+   [`llm_input` hook](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/harness/lifecycle-hook-helpers.ts#L39-L51)
+   only observes the request. Block activation on paths that need this
+   guarantee until the runtime supports it.
+6. A worker retry or process restart on the same revision uses its frozen
    text. [Resuming a stopped Agent](../../docs/reference/agents/deployment.md#stop-and-resume)
    and [restoring earlier settings](../../docs/guides/topics/agent-revisions.md#inspect-an-earlier-version)
    both require a new deployment. Each uses the current template and newly
@@ -260,21 +273,30 @@ interface ComputeDriver {
 }
 ```
 
-For a nonempty addition, OCC requires `supportsSystemPrompt: true`.
-Use [existing Compute admission](../../packages/occ/src/deployment-revision.ts)
-to reject incompatible settings and oversized snapshots before saving
-the revision. During preparation, verify the Gateway can deliver the
-addition before reporting readiness. Kubernetes must cover embedded
-OpenClaw, dedicated OpenClaw and dedicated Codex. Docker and SSH reject
-unsupported nonempty additions. Empty or absent additions require no
-capability. No Sandbox or credential Driver changes.
+In [`freezeAgentRevision`](../../packages/contracts/src/index.ts#L1439-L1469),
+use `immutableCopy` for the nested `systemPrompt` value before passing the
+revision to a Driver. Apply the same rule when restoring a saved revision.
+
+OCC requires `supportsSystemPrompt: true` for a nonempty addition and for
+any path that can reuse an earlier managed section. Support includes
+replacement, removal and the blocking check. An empty result can skip
+the capability only when reuse is impossible. An absent field identifies
+a legacy revision and preserves its original behavior.
+
+Use [Compute admission](../../packages/occ/src/deployment-revision.ts)
+to reject unsupported delivery, incompatible settings and oversized
+snapshots before replacement. Verify runtime support before readiness.
+Kubernetes covers embedded OpenClaw, dedicated OpenClaw and dedicated
+Codex. Docker and SSH reject deployments that require unsupported delivery.
+No Sandbox or credential Driver changes.
 
 ## Simplifications
 
 One Installation template uses Handlebars' built-in conditional and one
 string value. No custom helpers, variable registry or per-Agent overrides
-are needed. Reuse GitHub and Compute admission. Render only at deployment
-to avoid per-turn lookups. Edits require redeployment.
+are needed. Render only at deployment. Reuse the runtime's session
+invalidation mechanism and the existing [upgrade maintenance window](../../docs/guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window).
+OCE needs no separate prompt cache or worker version negotiation.
 
 ## Acceptance Criteria
 
@@ -295,9 +317,11 @@ to avoid per-turn lookups. Edits require redeployment.
 - **AC-3 — Defaults and failures.** On fresh and upgraded Installations,
   deploy without a PUT. Verify automatic discovery, no addition without
   grants and unchanged older revisions. Disable with `""`, then reset with
-  `null`. Check the next deployment after each write. A blocked hook,
-  unsupported Driver or oversized result must fail visibly when a nonempty
-  addition is required.
+  `null`. Check the next deployment after each write. Reject oversized
+  results and unsupported delivery, including a blocked required hook
+  or an empty result when the runtime cannot clear an earlier section.
+  For missing, duplicated, truncated or stale sections and check failures,
+  verify zero model requests.
 - **AC-4 — Recover a lost receipt.** Lose the first successful `deploy-first`
   response and edit the template. With the original caller and request,
   verify GET and repeated POST return the original receipt. Check that
@@ -307,7 +331,10 @@ to avoid per-turn lookups. Edits require redeployment.
   access stops. Remove the withdrawn selection before redeploying. Resume
   a stopped Agent and separately restore earlier configuration settings.
   Each deployment must create a new revision with the current template,
-  only the newly admitted grants and unchanged workspace files.
+  only the newly admitted grants and unchanged workspace files. In both
+  stores, verify a Driver cannot mutate the frozen text or version. Resume
+  the same chat after disabling the template and separately after removing
+  the last grant. Verify the old section is gone and chat history remains.
 - **AC-6 — Render conditions.** Save the example through PUT and verify
   GET returns the original template after restart. Deploy Agents with and
   without grants. Check the model input for the shared instruction in both
@@ -319,6 +346,6 @@ to avoid per-turn lookups. Edits require redeployment.
 ## Delivery and verification
 
 The [implementation plan](../plans/20261221-agent-system-prompts.md)
-maps AC-1 through AC-6 to the required integration checks. Before rollout,
-qualify the pinned runtimes with real model turns and verify every eligible
-worker understands the new field. All six criteria remain unverified.
+groups AC-1 through AC-6 into three scenarios. Qualify each runtime before
+rollout. Keep writers paused until compatible readers, workers and runtime
+images are in place. All six criteria remain unverified.
