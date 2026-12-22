@@ -49,7 +49,7 @@ const container = {
     object({ limits: object({ cpu: Type.String({ pattern: "^[1-9][0-9]{0,3}m?$" }), memory }) }),
   ),
 };
-export const PlatformManifestSchema = object({
+const manifest = {
   version: Type.Literal(1),
   destinations: list(NetworkDestinationRuleSchema, 128),
   volumes: list(
@@ -87,12 +87,27 @@ export const PlatformManifestSchema = object({
     8,
   ),
   initContainers: list(object(container), 8),
-  gateway: Type.Optional(object(consumer)),
+};
+const extension = object({
+  id: name,
+  inline: Type.String({ minLength: 1, pattern: "^[^\\u0000]*$" }),
+});
+const descriptor = object({ id: name, sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }) });
+export const PlatformManifestSourceSchema = object({
+  ...manifest,
+  gateway: Type.Optional(object({ ...consumer, extensions: list(extension) })),
+});
+export const PlatformManifestSchema = object({
+  ...manifest,
+  gateway: Type.Optional(object({ ...consumer, extensions: list(descriptor) })),
 });
 
 export const PlatformRegistrationSchema = object({ id: name, manifestPath: text });
 type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
 export type PlatformRegistration = Readonly<Type.Static<typeof PlatformRegistrationSchema>>;
+export type GatewayExtension = Readonly<Type.Static<typeof extension>>;
+export type GatewayExtensionDescriptor = Readonly<Type.Static<typeof descriptor>>;
+export type PlatformManifestSource = Frozen<Type.Static<typeof PlatformManifestSourceSchema>>;
 export type PlatformManifest = Frozen<Type.Static<typeof PlatformManifestSchema>>;
 export type PlatformConsumer = NonNullable<PlatformManifest["gateway"]>;
 export type PlatformContainer = NonNullable<PlatformManifest["sidecars"]>[number];

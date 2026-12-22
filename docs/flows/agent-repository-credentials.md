@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c"
+updated: "2026-12-21"
+last_updated_session: "authoring-run/e4981697-0a02-4859-aeab-a075fd407d49"
 ---
 
 # Agent repository credential flow
@@ -121,8 +121,10 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
 It reports `githubSelection.issueCreation` from the permissions in the review
-hash. The Console includes `apiLimits.pull_requests: write` when an admin
-selects Write and the App permits it. Unedited grants keep their saved limits.
+hash.
+[`repositoryEditor`](../../apps/controller/src/console/github-app-access.mts)
+preselects Write for eligible new grants. Saving Write includes
+`apiLimits.pull_requests: write` when permitted. Untouched grants retain their limits.
 `repositories.mts:createRepositoryFields` offers one [Git access choice](../reference/console/repository-access.md).
 `sharedWriteLimit` checks Git and PR limits; `keepSharedRead` prevents automatic
 upgrades. `accessIntent` preserves per-repository grants and reviews.
@@ -400,6 +402,8 @@ and Pod generation without printing credentials.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)
 
 - 2026-12-16 00:21: Check the deployed credentials and repository policy for prepared Git. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
 

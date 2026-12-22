@@ -1292,6 +1292,8 @@
           "a workspace-node Gateway keeps owner Codex tool excludes, pins the codex provider, and refuses malformed settings": "drivers/plugin/use-tool",
           "Gateway launch binds the enrolled node without expanding owner writes or changing its snapshot": "drivers/compute/reconnect",
           "a Dedicated Codex Gateway marks a retained projection's catalog for native routing before startup": "drivers/plugin/use-tool",
+          "Gateway extensions require the active staged plugins and the enrolled workspace node": "drivers/platform/customize-gateway",
+          "Gateway extensions preserve an empty allowlist and reject launch conflicts": "drivers/platform/customize-gateway",
           "a running Gateway hot-applies its workspace node under plugins.* and acks only OpenClaw's reload": "drivers/compute/reconnect",
           "a Gateway reports why OpenClaw has not applied its workspace node and clears it on success": "drivers/compute/reconnect",
           "a Gateway that refuses its local probe as unauthorized reports it at once; other refusals keep waiting": "drivers/compute/reconnect",

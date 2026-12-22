@@ -117,15 +117,15 @@ jobs:
       - name: Create the installation and onboard the Agent through the Control UI
         id: setup
         timeout-minutes: 105
-        run: bash scripts/ci/k3d-quickstart/private-step.sh setup
+        run: node scripts/ci/hosted-test.ts k3d-quickstart setup
       - name: Add the Linear plugin and read the configured team
         id: linear
         timeout-minutes: 35
-        run: bash scripts/ci/k3d-quickstart/private-step.sh linear
+        run: node scripts/ci/hosted-test.ts k3d-quickstart linear
       - name: Reopen the original Control UI conversation after redeployment
         id: recall
         timeout-minutes: 12
-        run: bash scripts/ci/k3d-quickstart/private-step.sh browser-recall
+        run: node scripts/ci/hosted-test.ts k3d-quickstart browser-recall
       - name: Record running container image digests
         id: images
         run: |

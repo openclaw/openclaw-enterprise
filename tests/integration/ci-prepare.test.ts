@@ -56,6 +56,7 @@ import {
   getGroup,
   getJob,
   getLane,
+  getSteps,
   loadSuites,
   parseActionSteps,
   parseWorkflow,
@@ -2157,68 +2158,56 @@ process.exit(2);
       callers.join(", "),
     );
     // Preparing the profile needs k3d, which only the full and k3d tool profiles install.
-    const ciWorkflow = await readFile(join(repositoryRoot, ".github/workflows/ci.yml"), "utf8");
-    const laneTable = /^ {10}LANE_TABLE: \|\n((?: {12}.*\n)+)/m.exec(ciWorkflow);
-    assert.ok(laneTable, "ci.yml declares the CI Impact lane table");
-    const fullIntegration = await readFile(
-      join(repositoryRoot, ".github/workflows/qa-matrix-full.yml"),
-      "utf8",
+    const workflow = parseWorkflow(
+      await readFile(join(repositoryRoot, ".github/workflows/ci.yml"), "utf8"),
     );
-    const laneTableJson = laneTable[1];
-    assert.ok(laneTableJson);
-    const rawProfiles: unknown = JSON.parse(laneTableJson);
-    assert.ok(Array.isArray(rawProfiles));
-    const toolProfiles: [string, string, string][] = rawProfiles.map((value: unknown) => {
-      const row = asRecord(value);
-      assert.ok(typeof row?.lane === "string" && typeof row.profile === "string");
-      return ["ci.yml " + row.lane, row.lane, row.profile];
-    });
-    for (const match of fullIntegration.matchAll(
-      /- lane: ([a-z0-9-]+)\n\s+title: .*\n\s+profile: ([a-z]+)/g,
-    )) {
-      const lane = match[1];
-      const profile = match[2];
-      assert.ok(lane && profile);
-      toolProfiles.push(["qa-matrix-full.yml " + lane, lane, profile]);
-    }
-    for (const [where, lane, profile] of toolProfiles) {
-      if (manifest.lanes[lane]?.prepare?.codexSeccomp) {
-        assert.ok(["full", "k3d"].includes(profile), `${where} needs the full or k3d tool profile`);
+    const matrixStep = getSteps(getJob(workflow, "impact")).find((step) => step.id === "matrix");
+    const laneTable = asRecord(matrixStep?.env)?.LANE_TABLE;
+    assert.ok(typeof laneTable === "string", "ci.yml declares the CI Impact lane table");
+    const full = asRecord(getJob(workflow, "image-lanes-same-sha").strategy);
+    const profiles: Record<string, unknown> = {
+      CI: JSON.parse(laneTable),
+      "Full Integration": asRecord(full?.matrix)?.include,
+    };
+    for (const [caller, rows] of Object.entries(profiles)) {
+      assert.ok(Array.isArray(rows), caller);
+      assert.ok(
+        rows.some((row) => asRecord(row)?.lane === "images-runtime-startup"),
+        caller,
+      );
+      for (const value of rows) {
+        const row = asRecord(value);
+        assert.ok(typeof row?.lane === "string" && typeof row.profile === "string");
+        if (manifest.lanes[row.lane]?.prepare?.codexSeccomp) {
+          assert.ok(
+            ["full", "k3d"].includes(row.profile),
+            `${caller} ${row.lane} needs the full or k3d tool profile`,
+          );
+        }
       }
     }
-    assert.ok(
-      toolProfiles.some(([where]) => where === "ci.yml images-runtime-startup"),
-      "the tool profile scan finds runtime startup lane 1",
-    );
   });
 
   test("QA workflows pin the Compose launcher's K3s image to the CI default", async () => {
     // Without the pin, dev-up resolves the +v1.35 channel through update.k3s.io,
     // so a channel-server outage fails every Compose QA run (finding 1056).
-    const workflows = tuples([
-      [".github/workflows/qa-advisory.yml", "qa"],
-      [".github/workflows/qa-matrix-full.yml", "qa-matrix"],
-    ]);
-    for (const [path, jobName] of workflows) {
-      const source = await readFile(join(repositoryRoot, path), "utf8");
-      const document = asRecord(loadYaml(source));
-      assert.ok(document);
-      // Scalar concurrency is valid workflow syntax and must not affect the image pin checks.
-      for (const text of [
-        source,
-        JSON.stringify({ ...document, concurrency: "full-integration" }),
-      ]) {
-        const workflow = parseWorkflow(text);
+    const source = await readFile(join(repositoryRoot, ".github/workflows/ci.yml"), "utf8");
+    const document = asRecord(loadYaml(source));
+    assert.ok(document);
+    // Scalar concurrency is valid workflow syntax and must not affect the image pin checks.
+    for (const text of [source, JSON.stringify({ ...document, concurrency: "full-integration" })]) {
+      const workflow = parseWorkflow(text);
+      for (const jobName of ["qa", "qa-matrix"]) {
         assert.equal(
           asRecord(getJob(workflow, jobName).env)?.OCC_DEVELOPMENT_K3S_IMAGE,
           defaultK3sImage,
-          path,
+          jobName,
         );
-        // Workflow-wide would reach dev-up.test.mjs, which asserts the +v1.35 default.
-        const workflowEnv = workflow.env;
-        assert.ok(workflowEnv === undefined || asRecord(workflowEnv), path);
-        assert.equal(asRecord(workflowEnv)?.OCC_DEVELOPMENT_K3S_IMAGE, undefined, path);
       }
+      // Workflow-wide would reach dev-up.test.mjs, which asserts the +v1.35 default.
+      const workflowEnv = workflow.env;
+      assert.ok(workflowEnv === undefined || asRecord(workflowEnv));
+      assert.equal(asRecord(workflowEnv)?.OCC_DEVELOPMENT_K3S_IMAGE, undefined);
     }
   });
 

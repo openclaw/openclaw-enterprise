@@ -7,15 +7,10 @@ self-hosted-runner:
     - blacksmith-32vcpu-ubuntu-2404
 
 paths:
-  .github/workflows/qa-matrix-full.yml:
+  .github/workflows/ci.yml:
     ignore:
       # TODO: Remove when actionlint supports concurrency.queue (rhysd/actionlint#654).
       # The preflight workflow test checks the job allowlist, queue values and cancellation.
-      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
-  .github/workflows/end2end-full.yml:
-    ignore:
-      # TODO: Remove when actionlint supports concurrency.queue (rhysd/actionlint#654).
-      # The preflight workflow test checks the Skipper queue and cancellation.
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
   .github/workflows/ci-image-cache.yml:
     ignore:
@@ -25,5 +20,5 @@ paths:
   .github/workflows/end2end.yml:
     ignore:
       # TODO: Remove when actionlint supports concurrency.queue (rhysd/actionlint#654).
-      # The End2End workflow test checks the shared Slack queue and cancellation.
+      # The End2End workflow tests check the Skipper and Slack queues and cancellation.
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'

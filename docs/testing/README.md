@@ -82,11 +82,11 @@ pnpm test:integration
 
 Choose the scope you need:
 
-| Scope                     | What it runs                                                                                                                            | Setup and commands                                                                                                 |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Local integration tests   | Component workflows in `tests/integration`; real-service cases skip unless configured.                                                  | `pnpm test:integration`; use the suite guides under [Further reading](#further-reading) for external dependencies. |
-| Full Integration workflow | Twice a day, GitHub checks whether the full suite can run on `main`. Dispatch one lane or `all` on `main`, then complete team approval. | [Lane coverage and hosted dispatch](ci/full-integration.md#run-a-protected-integration-lane).                      |
-| QA matrix                 | Agent journeys across supported installations.                                                                                          | [Scenarios, credentials, and commands](ci/qa-advisory.md).                                                         |
+| Scope                   | What it runs                                                                                                                             | Setup and commands                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Local integration tests | Component workflows in `tests/integration`; real-service cases skip unless configured.                                                   | `pnpm test:integration`; use the suite guides under [Further reading](#further-reading) for external dependencies. |
+| Full Integration        | The Full tier runs every 12 hours on eligible `main` commits. Use QA Matrix Requests on `main` for one lane or `all` with team approval. | [Lane coverage and hosted dispatch](ci/full-integration.md#run-a-protected-integration-lane).                      |
+| QA Matrix Advisory      | Choose `lane=advisory` in QA Matrix Requests for Agent journeys across supported installations.                                          | [Scenarios, credentials, and commands](ci/qa-advisory.md).                                                         |
 
 For real-service cases, prepare the selected suite first. Some create remote
 resources or send messages. Use authorized disposable resources, scope selectors

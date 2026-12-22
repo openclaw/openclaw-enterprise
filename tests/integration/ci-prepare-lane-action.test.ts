@@ -90,30 +90,34 @@ test("focused CI selection fails before tool setup or lane preparation", async (
   const step = steps[resolve];
   assert.ok(typeof step?.run === "string");
   const command = step.run;
-  const event = join(await fixture(t), "event.json");
-  const output = join(await fixture(t), "selected");
+  const root = await fixture(t);
+  const event = join(root, "event.json");
+  const output = join(root, "selected");
   const paths = "credentials/manage-source";
-  await writeFile(event, JSON.stringify({ inputs: { paths } }));
+  await writeFile(event, JSON.stringify({ inputs: { lane: "advisory", paths } }));
+  const matrix = await readWorkflow("ci");
+  const demo = await readWorkflow("observability-demo");
 
-  // Use each workflow's own request. A valid manifest entry from a different
+  // Use each job's own request. A valid manifest entry from a different
   // caller must fail before it can allocate another installation.
   async function checkJob(
-    workflow: string,
+    expected: string,
     job: string,
     selection: NodeJS.ProcessEnv,
     rejected: NodeJS.ProcessEnv[],
   ) {
-    const caller = (await readWorkflow(workflow)).jobs[job]?.steps?.find(
+    const workflow = expected === "observability-demo" ? demo : matrix;
+    const caller = workflow.jobs[job]?.steps?.find(
       (item) => item.uses === "./.github/actions/run-ci-lane",
     );
     const input = optionalField(caller?.with, "qa-request");
     const request =
-      workflow === "qa-matrix-full"
+      expected === "full-integ"
         ? workflowCondition(input, {
             needs: { preflight: { outputs: { qa_request: "full-integ" } } },
           })
         : input;
-    assert.ok(typeof request === "string");
+    assert.equal(request, expected, job);
     const env = {
       GITHUB_JOB: job,
       GITHUB_OUTPUT: output,
@@ -199,12 +203,14 @@ test("focused CI selection fails before tool setup or lane preparation", async (
   ]);
   // Logging shares the full matrix but owns a separate focused job. Neither
   // request may start the other job or take the End2End installation.
-  const dispatch = join(await fixture(t), "dispatch.json");
+  const all = join(root, "all.json");
+  await writeFile(all, JSON.stringify({ inputs: { lane: "all" } }));
+  const dispatch = join(root, "dispatch.json");
   await writeFile(dispatch, JSON.stringify({ inputs: { lane: "logging-collector" } }));
   await checkJob(
-    "qa-matrix-full",
+    "full-integ",
     "pr-safe-same-sha",
-    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: event },
+    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: all },
     [
       { GITHUB_EVENT_PATH: dispatch },
       {
@@ -214,16 +220,30 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     ],
   );
   await checkJob(
-    "qa-matrix-full",
+    "full-integ",
     "logging-collector",
     { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: dispatch },
-    [{ GITHUB_EVENT_PATH: event }, { CI_SELECTED_LANE: "postgres" }],
+    [{ GITHUB_EVENT_PATH: all }, { CI_SELECTED_LANE: "postgres" }],
   );
+
+  // Ordinary CI and Advisory have jobs with the same lane names. Their
+  // unprefixed IDs must never claim Full Integration installations.
+  for (const [job, lane] of [
+    ["openshell", "openshell-policy"],
+    ["runtime-image-fixture", "runtime-image-fixture"],
+  ] as const) {
+    await checkJob(
+      "full-integ",
+      "full-" + job,
+      { CI_SELECTED_LANE: lane, GITHUB_EVENT_PATH: all },
+      [{ GITHUB_JOB: job }],
+    );
+  }
 
   // Both Codex cells cover this scenario. A sibling's position or runtime
   // cannot own the selected Compose cell's resources or results.
   await checkJob(
-    "qa-advisory",
+    "advisory",
     "qa",
     {
       GITHUB_EVENT_NAME: "workflow_dispatch",

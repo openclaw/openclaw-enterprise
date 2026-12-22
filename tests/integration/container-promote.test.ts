@@ -11,6 +11,7 @@ import {
   validateReceipt,
 } from "../../scripts/ci/container-promote.ts";
 import { repository, publishWorkflow } from "../../scripts/ci/container-release.ts";
+import { preparePatchCheckout } from "../helpers/release-patch.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const sourceSha = "a".repeat(40);
@@ -140,10 +141,8 @@ test("Docker Hub promotion requires an exact pre-existing private repository", (
   }
 });
 
-test("promotion validation writes only the artifact ID for the selected publication attempt", async (t) => {
-  const directory = await temporaryDirectory(t, "container-promotion-");
+async function promotionCommand(directory: string, cwd?: string) {
   const preload = join(directory, "github.mjs");
-  const output = join(directory, "output");
   const promoteWorkflow = ".github/workflows/container-promote.yml";
   // Supply GitHub metadata only. The real command must match the attempt and own
   // all CLI streams and Actions output, including when the artifact is refused.
@@ -197,6 +196,22 @@ if (env.FIXTURE_ORIGINAL_SHA) {
   responses.set(prefix + "/actions/runs/456/attempts/1/jobs", { jobs: qualified(original) });
   responses.set(prefix + "/compare/" + env.SOURCE_SHA + "..." + original, {status: "ahead"});
 }
+if (env.FIXTURE_PATCH) {
+  const { base, name, baseHistory, approval } = JSON.parse(env.FIXTURE_PATCH);
+  responses.set(prefix + "/compare/" + env.SOURCE_SHA + "...main", {status: "diverged"});
+  responses.set(prefix + "/compare/" + env.SOURCE_SHA + "..." + env.GITHUB_WORKFLOW_SHA, {status: "diverged"});
+  responses.set(prefix + "/compare/" + base + "..." + env.GITHUB_WORKFLOW_SHA, {status: baseHistory});
+  for (const id of env.FIXTURE_ORIGINAL_SHA ? [123, 456] : [123]) {
+    const { jobs } = responses.get(prefix + "/actions/runs/" + id + "/attempts/1/jobs");
+    const sha = jobs[0].head_sha;
+    const job = {head_sha: sha, status: "completed"};
+    jobs.push({ ...job, name: "Create version branch", conclusion: sha === base ? "success" : "skipped" });
+    jobs.push({ ...job, name, conclusion: "success" });
+    if (id === (env.FIXTURE_ORIGINAL_SHA ? 456 : 123)) {
+      jobs.find(job => job.name === "Verify approval").conclusion = approval;
+    }
+  }
+}
 globalThis.fetch = async (url) => {
   const { origin, pathname } = new URL(url);
   return origin === "https://api.github.com" && responses.has(pathname)
@@ -206,7 +221,7 @@ globalThis.fetch = async (url) => {
 `,
   );
   const command = new URL("../../scripts/ci/container-promote.ts", import.meta.url);
-  const validate = (
+  return (
     artifactAttempt: string,
     outputPath: string,
     fixture: NodeJS.ProcessEnv = {},
@@ -214,6 +229,7 @@ globalThis.fetch = async (url) => {
   ) =>
     spawnSync(process.execPath, ["--import", preload, fileURLToPath(command), ...args], {
       encoding: "utf8",
+      cwd,
       env: {
         ...env,
         GITHUB_REPOSITORY: repository,
@@ -228,6 +244,29 @@ globalThis.fetch = async (url) => {
         ...fixture,
       },
     });
+}
+
+function releaseImages(runId: string, workflowSha: string, source = sourceSha) {
+  return ["controller", "runtime"].map((image) => ({
+    image,
+    sourceSha: source,
+    workflowSha,
+    runId,
+    attempt: "1",
+    digest,
+    nodeBaseImage: env.NODE_BASE_IMAGE,
+    platforms: ["linux/amd64", "linux/arm64"],
+    archiveSha256: "c".repeat(64),
+    destination: `ghcr.io/openclaw/enterprise-${image}`,
+    tag: `sha-${source}`,
+    aliasTag: "latest",
+  }));
+}
+
+test("promotion validation writes only the artifact ID for the selected publication attempt", async (t) => {
+  const directory = await temporaryDirectory(t, "container-promotion-");
+  const validate = await promotionCommand(directory);
+  const output = join(directory, "output");
   const admitted = validate("2", output);
   assert.deepEqual([admitted.status, admitted.stdout, admitted.stderr], [0, "", ""]);
   assert.equal(await readFile(output, "utf8"), "artifact_id=789\n");
@@ -268,20 +307,7 @@ globalThis.fetch = async (url) => {
   const receiptPath = join(directory, "publication.json");
   const originalSha = "e".repeat(40);
   const qualify = async (runId: string, workflowSha: string, suiteResult = "success") => {
-    const images = ["controller", "runtime"].map((image) => ({
-      image,
-      sourceSha,
-      workflowSha,
-      runId,
-      attempt: "1",
-      digest,
-      nodeBaseImage: env.NODE_BASE_IMAGE,
-      platforms: ["linux/amd64", "linux/arm64"],
-      archiveSha256: "c".repeat(64),
-      destination: `ghcr.io/openclaw/enterprise-${image}`,
-      tag: `sha-${sourceSha}`,
-    }));
-    await writeFile(receiptPath, JSON.stringify(images));
+    await writeFile(receiptPath, JSON.stringify(releaseImages(runId, workflowSha)));
     return validate(
       "1",
       recoveredOutput,
@@ -303,4 +329,85 @@ globalThis.fetch = async (url) => {
     (await qualify("456", recovered.FIXTURE_PUBLICATION_SHA)).stderr,
     /Prepared image workflowSha/,
   );
+});
+
+test("full release promotion checks the pinned patch after release branch deletion", async (t) => {
+  const {
+    root,
+    origin,
+    ref,
+    base,
+    source,
+    git,
+    env: release,
+  } = await preparePatchCheckout(t, false);
+  // Keep the published tag on the remote. Fetch only main into a fresh checkout
+  // so the command must retrieve the released commit without the original branch.
+  const tag = "refs/tags/v0.1.10";
+  git(origin, "update-ref", tag, source);
+  git(origin, "update-ref", "-d", ref);
+  const checkout = join(root, "promotion");
+  git(root, "clone", "--quiet", "--no-local", "--no-tags", "--branch", "main", origin, checkout);
+  const head = git(checkout, "rev-parse", "HEAD");
+  const validate = await promotionCommand(root, checkout);
+  const receiptPath = join(root, "publication.json");
+  const output = join(root, "promotion-output");
+  await writeFile(
+    release.GITHUB_EVENT_PATH,
+    JSON.stringify({ inputs: { source_sha: source, publication_run_id: "123" } }),
+  );
+  const promote = async ({
+    receiptSource = source,
+    baseHistory = "ahead",
+    producer = "123",
+    receiptRun = "",
+    mode = "full",
+    alias = "latest",
+    approval = "success",
+  } = {}) => {
+    await writeFile(
+      receiptPath,
+      JSON.stringify(releaseImages(receiptRun || producer, base, receiptSource)),
+    );
+    return validate(
+      "1",
+      output,
+      {
+        ...release,
+        GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/container-promote.yml@refs/heads/main`,
+        GITHUB_RUN_ID: "789",
+        GITHUB_SHA: head,
+        GITHUB_WORKFLOW_SHA: head,
+        SOURCE_SHA: source,
+        PUBLICATION_ATTEMPT: "1",
+        ARTIFACT_ID: "789",
+        FIXTURE_WORKFLOW: ".github/workflows/release-oce.yml",
+        FIXTURE_PUBLICATION_SHA: producer === "123" ? base : head,
+        FIXTURE_ORIGINAL_SHA: producer === "123" ? undefined : base,
+        FIXTURE_ALIAS_RESULT: "success",
+        FIXTURE_PATCH: JSON.stringify({
+          name: `Patch ${base} ${source} ${mode} ${alias} ${producer}`,
+          base,
+          baseHistory,
+          approval,
+        }),
+      },
+      ["promote", receiptPath],
+    );
+  };
+  const destinations = /Use separate Docker Hub repositories/;
+  assert.match((await promote()).stderr, destinations);
+  assert.match((await promote({ producer: "456" })).stderr, destinations);
+  assert.match((await promote({ producer: "456", approval: "skipped" })).stderr, /Verify approval/);
+  assert.match((await promote({ receiptRun: "456" })).stderr, /approved patch run/);
+  assert.match((await promote({ mode: "images" })).stderr, /Image-only releases/);
+  assert.match((await promote({ alias: "stable" })).stderr, /release alias changed/);
+  assert.match((await promote({ receiptSource: head })).stderr, /Prepared image sourceSha/);
+  assert.match(
+    (await promote({ baseHistory: "diverged" })).stderr,
+    /Publication base must precede/,
+  );
+  // A cached copy of the original patch must not hide a moved release tag.
+  git(origin, "update-ref", tag, head);
+  assert.match((await promote()).stderr, /release branch or tag changed/);
 });
