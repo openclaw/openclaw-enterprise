@@ -1,4 +1,4 @@
--- Preserve earlier revisions. Only an admitted GitHub App repository can add its exact metadata GET.
+-- Preserve earlier revisions. Only an admitted GitHub App repository can add the listed metadata GETs.
 CREATE OR REPLACE FUNCTION occ.credential_deployment_is_valid(spec jsonb, owner_namespace text) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
 DECLARE
@@ -189,7 +189,36 @@ BEGIN
                 AND requested->>'binary' = '/**'
                 AND (
                   (COALESCE(value #>> '{apiLimits,default}', 'read') <> 'none'
-                    AND requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository'))
+                    AND EXISTS (SELECT 1 FROM unnest(ARRAY[
+                      '',
+                      '/collaborators',
+                      '/collaborators/:username',
+                      '/collaborators/:username/permission',
+                      '/comments',
+                      '/comments/:comment_id',
+                      '/comments/:comment_id/reactions',
+                      '/commits/:commit_sha/comments',
+                      '/contributors',
+                      '/events',
+                      '/forks',
+                      '/hash-algorithm',
+                      '/issue-types',
+                      '/languages',
+                      '/license',
+                      '/private-vulnerability-reporting',
+                      '/properties/values',
+                      '/rules/branches/:branch',
+                      '/stargazers/count',
+                      '/stargazers/history',
+                      '/stats/code_frequency',
+                      '/stats/commit_activity',
+                      '/stats/contributors',
+                      '/stats/participation',
+                      '/stats/punch_card',
+                      '/tags',
+                      '/topics'
+                    ]) AS metadata(suffix)
+                    WHERE requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository') || metadata.suffix))
                   OR requested #>> '{requestPolicy,path}' IN (
                     '/repos/' || (value->>'repository') || '/issues/**',
                     '/repos/' || (value->>'repository') || '/pulls/**')

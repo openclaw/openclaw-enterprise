@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-21"
-last_updated_session: "authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/15f11569-0fd8-49d0-a879-f254f8b5d970"
 ---
 
 # Agent repository credential flow
@@ -182,10 +182,10 @@ identity and grants. Legacy sessions include the configured deadline.
 
 `apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
 reuses ready Sources for exact repository sets and reachable permissions.
-`admitGitHubRepositoryCredentials` freezes Git and API routes on OpenShell
-and managed stock Box. Only verified App grants within API limits authenticate
-the exact [metadata GET](../reference/repository-credentials/access-levels.md#public-repository-metadata).
-OpenShell restores anonymous access on withdrawal.
+`admitGitHubRepositoryCredentials` freezes Git and API routes. Verified App grants within API limits authenticate
+[27 metadata GETs](../reference/repository-credentials/access-levels.md#public-repository-metadata).
+Migration 0165 checks selectors. OpenShell groups 26 GETs and restores only
+anonymous root access. Box uses Cedar.
 Actions uses `/usr/local/bin/gh` on OpenShell and `/**` on Box.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
@@ -416,6 +416,6 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-22 11:16: Trace authenticated metadata reads for approved repositories. (authoring-run/66728a1d-e2be-411b-bca0-d8afe30a2b2f - 56b6ac8f7983951cd49f33872ed01d34618385f6)
+- 2026-12-22 14:31: Document metadata GETs. (authoring-run/15f11569-0fd8-49d0-a879-f254f8b5d970 - 6f49fe760d87386483569c103f1fd57aaa3b8c53)
 
 [Earlier changes](agent-repository-credentials/history.md)

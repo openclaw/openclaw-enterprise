@@ -1,11 +1,13 @@
 import {
   githubIssueCreationRequest,
+  githubRepositoryMetadataRequests,
   githubRepositoryGitRequests,
   githubRepositoryMetadataRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
   githubRepositoryWriteRequests,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { metadataAllowed, metadataDenied } from "../fixtures/github-metadata.ts";
 import {
   MIXED_WRITE_ADMITTED,
   MIXED_WRITE_REFUSED,
@@ -3797,7 +3799,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
   }
 });
 
-test("Strands Box renders Write as guarded issue and pull request write subtrees", () => {
+test("Strands Box restricts metadata GETs and issue and pull request writes to approved paths", () => {
   const rule = (match: DeploymentRequestMatch): CredentialInjectionRule => ({
     ...match,
     presentation: { header: "authorization" },
@@ -3899,6 +3901,16 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
       assert.equal(evaluate(method, path), false, `refuse ${method} ${path}`);
     }
   };
+  const metadata = makePolicy(
+    [{ repository: "acme/app", access: "read" }],
+    githubRepositoryMetadataRequests(["acme/app"]),
+  );
+  expectCases(metadata, metadataAllowed, [
+    ...metadataDenied,
+    ["GET", "/repos/acme/app/comments/"],
+    ["GET", "/repos/acme/app/comments/%2F"],
+    ["GET", "/repos/acme/app/comments/.."],
+  ]);
   // The escape guard keeps plain and encoded traversal inside each write family.
   expectCases(uniform, UNIFORM_WRITE_ADMITTED, [
     ...UNIFORM_WRITE_REFUSED,

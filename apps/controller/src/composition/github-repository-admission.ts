@@ -35,6 +35,7 @@ import {
   githubIssueCreationRequest,
   githubRepositoryWriteRequests,
   githubRepositoryMetadataRequest,
+  githubRepositoryMetadataRequests,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
@@ -570,8 +571,7 @@ export function admitGitHubRepositoryCredentials(
       return { repository, access, operations };
     });
     const credentialRequests = [
-      // The metadata GET is already first in the network policy. Bind only its verified slug.
-      ...eligibility.metadataRepositories.map(githubRepositoryMetadataRequest),
+      ...githubRepositoryMetadataRequests(eligibility.metadataRepositories),
       ...githubRepositoryGitRequests(input.grants),
       ...eligibility.pullRequestRepositories.flatMap((repository) => [
         githubPullRequestCreationRequest(repository),

@@ -483,7 +483,7 @@ export function compileOpenShellCredentialPolicy(
       if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
         credentialPolicyFailure();
       }
-      // Native GitHub App tokens only support the exact metadata GET among API reads.
+      // Native GitHub App tokens only support the registered metadata GETs among API reads.
       if (
         nativeSourceOwner &&
         binding.consumer.kind === "repository" &&

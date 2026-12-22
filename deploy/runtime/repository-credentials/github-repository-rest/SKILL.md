@@ -24,12 +24,16 @@ fi
 ## Read repository metadata
 
 For an approved GitHub App repository, set `repo` to the lowercase
-`owner/repo` and use the exact REST endpoint.
+`owner/repo` and use the repository REST endpoint.
 
 ```sh
 GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
   "repos/$repo" --jq '{full_name,default_branch}'
 ```
+
+For other metadata, use the same GET command with the relevant path, such as
+`repos/$repo/languages`, `repos/$repo/tags` or `repos/$repo/collaborators/USER/permission`.
+Omit the example's `--jq` filter. Repository access does not grant global search or GraphQL.
 
 OCE checks Git, pull request and other API permissions separately. A denied
 metadata request does not prove that Git access is blocked. Check the approved

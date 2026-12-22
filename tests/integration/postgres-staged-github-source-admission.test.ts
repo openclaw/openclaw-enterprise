@@ -1,3 +1,4 @@
+import { metadataPaths, metadataGlobs } from "../fixtures/github-metadata.ts";
 import { caseDatabasesAvailable, prepareCaseDatabase } from "../helpers/postgres-platform-state.ts";
 import { managedBoxSelection, selection as boxSelection } from "../fixtures/strands-box.ts";
 import assert from "node:assert/strict";
@@ -306,12 +307,13 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       host: "chatgpt.com",
       ports: [{ from: 443, to: 443 }],
     };
-    const metadataRequest = (repository: string) => ({
-      binary: ANY_EXECUTABLE,
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}` },
-    });
+    const metadataRequests = (items: readonly { repository: string }[]) =>
+      metadataPaths(...items.map(({ repository }) => repository)).map((path) => ({
+        binary: ANY_EXECUTABLE,
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path },
+      }));
     const installation = {
       ...buildSandboxInstallation(),
       iam: defaultUsersIAM(),
@@ -1134,9 +1136,8 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         revision,
         "Git read-only, read issues, read pull requests, read checks, read commit statuses",
       );
-      const expectedReads = repositories
+      const expectedFamilies = repositories
         .flatMap(({ repository, repositoryId }) => [
-          `/repos/${repository.toLowerCase()}`,
           ...["issues", "pulls"].flatMap((family) => [
             `/repos/${repository.toLowerCase()}/${family}/**`,
             `/repositories/${repositoryId}/${family}/**`,
@@ -1150,7 +1151,13 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       const apiRequests = binding.injectionPolicy.allowedRequests.filter(
         (r) => r.host === "api.github.com",
       );
-      assert.deepEqual(apiRequests.map((r) => r.requestPolicy?.path).sort(), expectedReads);
+      assert.deepEqual(
+        apiRequests.map((r) => r.requestPolicy?.path).sort(),
+        [
+          ...expectedFamilies,
+          ...repositories.flatMap(({ repository }) => metadataPaths(repository)),
+        ].sort(),
+      );
       assert.ok(
         apiRequests.every(
           (r) =>
@@ -1325,25 +1332,36 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         source.tokenServiceInstanceId,
         provider.name,
       );
-      const metadataPaths = repositories
+      const publicPaths = repositories
         .map(({ repository }) => `/repos/${repository.toLowerCase()}`)
         .sort();
+      const renderedMetadata = publicPaths.flatMap((path) => [path, path + "/**"]).sort();
       const metadataEndpoints = () =>
         effective(target.loadedPolicy).endpoints.filter(
           (endpoint) =>
-            endpoint?.host === "api.github.com" && metadataPaths.includes(String(endpoint.path)),
+            endpoint?.host === "api.github.com" && renderedMetadata.includes(String(endpoint.path)),
         );
-      // Each approved repository gets a single endpoint. No public rule can shadow the Provider.
+      // No public rule can shadow the Provider.
       assert.deepEqual(
         metadataEndpoints()
           .map((endpoint) => endpoint?.path)
           .sort(),
-        metadataPaths,
+        renderedMetadata,
       );
       for (const endpoint of metadataEndpoints()) {
         assert.equal(asRecord(endpoint?.credential_binding)?.provider, provider.name);
-        assert.deepEqual(endpoint?.rules, [{ allow: { method: "GET", path: endpoint?.path } }]);
-        assert.deepEqual(endpoint?.deny_rules, [{ method: "HEAD", path: endpoint?.path }]);
+        const path = String(endpoint?.path);
+        const base = path.replace(/\/\*\*$/u, "");
+        const allowed =
+          base === path ? [base] : metadataGlobs(base.slice("/repos/".length)).slice(1);
+        assert.deepEqual(
+          endpoint?.rules,
+          allowed.map((p) => ({ allow: { method: "GET", path: p } })),
+        );
+        assert.deepEqual(
+          endpoint?.deny_rules,
+          (base === path ? [base] : [base, path]).map((p) => ({ method: "HEAD", path: p })),
+        );
       }
       const publicReads = asRecord(revision.sandboxPolicy?.defaults[PUBLIC_GIT_READ_RULE_NAME]);
       assert.ok(publicReads);
@@ -1480,7 +1498,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         metadataEndpoints()
           .map((endpoint) => endpoint?.path)
           .sort(),
-        metadataPaths,
+        publicPaths,
       );
       assert.ok(
         metadataEndpoints().every((endpoint) => endpoint?.credential_binding === undefined),
@@ -1598,7 +1616,8 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         [
           ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`),
           ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`),
-          ...expectedReads,
+          ...expectedFamilies,
+          ...renderedMetadata,
         ].sort(),
       );
       assert.equal(
@@ -1899,7 +1918,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         .injectionPolicy.allowedRequests.filter((r) => r.host === "api.github.com");
       assert.deepEqual(
         api.map(({ requestPolicy }) => requestPolicy?.path).sort(),
-        repositories.map(({ repository }) => `/repos/${repository.toLowerCase()}`).sort(),
+        repositories.flatMap(({ repository }) => metadataPaths(repository)).sort(),
       );
       assertAccess(active!, "Git read-only");
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
@@ -1943,7 +1962,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
           .sort(),
         repositories
           .flatMap(({ repository }) => [
-            `/repos/${repository.toLowerCase()}`,
+            ...metadataPaths(repository),
             ...["runs", "jobs", "artifacts"].map(
               (resource) => `/repos/${repository.toLowerCase()}/actions/${resource}/**`,
             ),
@@ -2010,7 +2029,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         checksApi.map(({ requestPolicy }) => requestPolicy?.path).sort(),
         repositories
           .flatMap(({ repository, repositoryId }) => [
-            `/repos/${repository.toLowerCase()}`,
+            ...metadataPaths(repository),
             ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
               `/repos/${repository.toLowerCase()}/${resource}/**`,
               `/repositories/${repositoryId}/${resource}/**`,
@@ -2079,6 +2098,11 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       for (const change of [
         { path: `/repos/${ungranted.repository.toLowerCase()}` },
         { path: `${metadataPath}/contents` },
+        { path: `${metadataPath}/comments/**` },
+        { path: `${metadataPath}/comments/:comment_id/other` },
+        { path: `/repos/${ungranted.repository.toLowerCase()}/collaborators/:username` },
+        { path: "/repositories" },
+        { path: "/search/labels" },
         { path: "/graphql" },
         { method: "HEAD" },
         { method: "PATCH" },
@@ -2192,7 +2216,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
           .sort(),
         repositories
           .flatMap(({ repository, repositoryId }) => [
-            `/repos/${repository.toLowerCase()}`,
+            ...metadataPaths(repository),
             `/repos/${repository.toLowerCase()}/commits/**`,
             `/repositories/${repositoryId}/commits/**`,
           ])
@@ -2268,7 +2292,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
           .sort(),
         repositories
           .flatMap(({ repository, repositoryId }) => [
-            `GET /repos/${repository.toLowerCase()}`,
+            ...metadataPaths(repository).map((path) => `GET ${path}`),
             // Without issue and pull request reads, no write subtree rides beside creation.
             `POST /repos/${repository.toLowerCase()}/pulls`,
             ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
@@ -3081,13 +3105,14 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       const repositoryInjection = repositoryBinding.injectionPolicy;
       assert.deepEqual(
         deployedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-        [...grants.map(({ repository }) => metadataRequest(repository)), ...publication],
+        [...metadataRequests(grants), ...publication],
       );
       assert.deepEqual(
         repositoryInjection.allowedRequests.filter(({ host }) => host === "api.github.com"),
-        [...grants.map(({ repository }) => metadataRequest(repository)), ...publication].map(
-          (request) => ({ ...request, presentation: { header: "authorization" } }),
-        ),
+        [...metadataRequests(grants), ...publication].map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
       );
       // Every process in the Sandbox may use the Git routes: one request per path.
       // Each case grants one Read and one Write repository: two paths plus three.
@@ -4668,14 +4693,11 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
     const scopedPublication = [githubPullRequestCreationRequest(secondRepository.repository)];
     assert.deepEqual(
       scopedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [...repositories.map(({ repository }) => metadataRequest(repository)), ...scopedPublication],
+      [...metadataRequests(repositories), ...scopedPublication],
     );
     assert.deepEqual(
       scopedBinding.injectionPolicy.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      [
-        ...repositories.map(({ repository }) => metadataRequest(repository)),
-        ...scopedPublication,
-      ].map((request) => ({
+      [...metadataRequests(repositories), ...scopedPublication].map((request) => ({
         ...request,
         presentation: { header: "authorization" },
       })),
@@ -4763,14 +4785,14 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
       // A configured registry admits metadata without issue or pull request reads.
-      [metadataRequest(secondRepository.repository), ...scopedPublication].map((request) => ({
+      [...metadataRequests([secondRepository]), ...scopedPublication].map((request) => ({
         ...request,
         presentation: { header: "authorization" },
       })),
     );
     assert.deepEqual(
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [metadataRequest(secondRepository.repository), ...scopedPublication],
+      [...metadataRequests([secondRepository]), ...scopedPublication],
     );
     assert.deepEqual(
       new Set(
@@ -4891,14 +4913,14 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
     );
     assert.deepEqual(
       limitedRequests.filter(({ host }) => host === "api.github.com"),
-      fullRepositoryPolicy.grants.map(({ repository }) => ({
-        ...metadataRequest(repository),
+      metadataRequests(fullRepositoryPolicy.grants).map((request) => ({
+        ...request,
         presentation: { header: "authorization" },
       })),
     );
     assert.deepEqual(
       limitedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      fullRepositoryPolicy.grants.map(({ repository }) => metadataRequest(repository)),
+      metadataRequests(fullRepositoryPolicy.grants),
     );
 
     const retiringClient = await registerScopedClient("Retiring GitHub App", namespaceId);
@@ -5733,11 +5755,11 @@ test(
       ports: [{ from: 443, to: 443 }],
       requestPolicy: { type: "http", method: "GET", path },
     });
-    // Both routes cover every process. Only the disjoint direct route receives a credential.
+    // The direct credential is disjoint from the repository metadata routes.
     const directGet = apiGet("/user");
     assert.deepEqual(
       admitted.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [apiGet("/repos/org-b/app"), directGet],
+      [apiGet("/repos/org-b/app"), directGet, ...metadataPaths("org-b/app").slice(1).map(apiGet)],
     );
     const direct = admitted.bindings.find(({ consumer }) => consumer.kind === "credential_source");
     assert.deepEqual(direct?.injectionPolicy.allowedRequests, [
@@ -6692,7 +6714,8 @@ for (const scenario of actionsAdmissionCases) {
           .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests)
           .filter(
             ({ host, requestPolicy }) =>
-              host === "api.github.com" && requestPolicy?.path !== `/repos/${fixtureRepository}`,
+              host === "api.github.com" &&
+              !metadataPaths(fixtureRepository).includes(requestPolicy?.path ?? ""),
           );
         assert.deepEqual(
           requests,

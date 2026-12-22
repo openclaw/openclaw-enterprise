@@ -245,20 +245,32 @@ can continue for other Agents sharing the Source.
 
 ### Repository metadata
 
-Each **Read** or **Read/write** grant on OpenShell or managed stock Box lets
+Each **Read** or **Read/write** grant on OpenShell or managed stock Strands Box lets
 every Sandbox process (`binary: "/**"`) send `GET /repos/{owner}/{repo}` to
-`api.github.com:443`. The rule covers only the selected repository's exact
-path. It excludes `HEAD`, subpaths and other methods.
+`api.github.com:443`. A static Git token or an API limit of `default: none`
+leaves only this anonymous metadata GET.
 
-The managed GitHub App credential can authenticate this request if the
-Source and the Namespace permit metadata reads for the verified repository
-and the Agent and Namespace API limits allow reads. For example, run
+If the GitHub App Source, Namespace and Agent permit metadata reads for the
+verified repository, the managed credential can authenticate 27 GETs. These
+include the root GET and the following paths relative to `/repos/{owner}/{repo}`.
+
+| Data            | Paths                                                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Collaborators   | `/collaborators`, `/collaborators/{username}`, `/collaborators/{username}/permission`                                   |
+| Commit comments | `/comments`, `/comments/{comment_id}`, `/comments/{comment_id}/reactions`, `/commits/{commit_sha}/comments`             |
+| Activity        | `/contributors`, `/events`, `/forks`, `/stargazers/count`, `/stargazers/history`                                        |
+| Statistics      | `/stats/code_frequency`, `/stats/commit_activity`, `/stats/contributors`, `/stats/participation`, `/stats/punch_card`   |
+| Settings        | `/hash-algorithm`, `/issue-types`, `/private-vulnerability-reporting`, `/properties/values`, `/rules/branches/{branch}` |
+| Project         | `/languages`, `/license`, `/tags`, `/topics`                                                                            |
+
+Each variable covers one path segment. Metadata access excludes `HEAD`,
+writes, GraphQL, search and repository listings. GitHub can require additional
+permissions. It returns the full response, including collaborator details or
+comment text where available. The `permissions` field describes the GitHub
+credential. OCE checks the Agent's grants separately.
+
+Redeploy the Agent to apply the new rules. For example, use
 `gh api repos/OWNER/REPO --jq .default_branch` with the managed credential.
-GitHub returns the full repository response. The `permissions` field describes
-the GitHub credential. OCE checks the Agent's grants separately.
-
-A configured static Git token or an API limit of `default: none` leaves the
-metadata request anonymous. Redeploy the Agent to apply a new binding.
 
 The grant needs no `sandboxNetworkPolicyCeiling` entry, even with public Git
 disabled. It authorizes no Agent addition. Remove conflicting rules before

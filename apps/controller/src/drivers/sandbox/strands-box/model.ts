@@ -183,6 +183,7 @@ function isValidRepositoryMetadataMatch(
   match: DeploymentRequestMatch,
   requests: readonly CredentialInjectionRule[],
   grants: readonly RepositoryNetworkGrant[] | undefined,
+  authenticated = false,
 ): boolean {
   // Metadata must name the same repository as an admitted Git discovery route.
   return requests.some(({ host, requestPolicy }) => {
@@ -193,7 +194,9 @@ function isValidRepositoryMetadataMatch(
     return (
       repository !== undefined &&
       (grants === undefined || grants.some((grant) => grant.repository === repository)) &&
-      isDeepStrictEqual(match, githubRepositoryMetadataRequest(repository))
+      (authenticated
+        ? isGitHubRepositoryMetadataRequest(match, repository)
+        : isDeepStrictEqual(match, githubRepositoryMetadataRequest(repository)))
     );
   });
 }
@@ -308,7 +311,7 @@ export function supportsStockPolicy(
           isAgentHttpMatch(m) &&
           isValidRepositoryMatch(m) &&
           (!isGitHubRepositoryMetadataRequest(match) ||
-            isValidRepositoryMetadataMatch(match, repoRequests, apiGrants))
+            isValidRepositoryMetadataMatch(match, repoRequests, apiGrants, true))
         );
       })
     ) {

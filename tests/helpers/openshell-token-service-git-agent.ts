@@ -1,3 +1,4 @@
+import { metadataGlobs } from "../fixtures/github-metadata.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -763,7 +764,9 @@ export async function verifyNativeGitAgent(
         (entry) =>
           asRecord(entry)?.host === "github.com" ||
           (asRecord(entry)?.host === "api.github.com" &&
-            asRecord(entry)?.path === `/repos/${allowedName}`),
+            [`/repos/${allowedName}`, `/repos/${allowedName}/**`].includes(
+              String(asRecord(entry)?.path),
+            )),
       ),
     "Only the GitHub destination may use the Git Provider.",
   );
@@ -917,15 +920,29 @@ export async function verifyNativeGitAgent(
           })
         : [];
     });
-    assert.equal(metadata.length, 1, "The loaded policy must have one GitHub metadata endpoint.");
-    const { binaries, route } = metadata[0]!;
-    assert.deepEqual(binaries, [{ path: ANY_EXECUTABLE }]);
-    assert.deepEqual(route.ports, [443]);
-    assert.equal(route.path, selectedPath);
-    assert.equal(route.protocol, "rest");
-    assert.deepEqual(route.rules, [{ allow: { method: "GET", path: selectedPath } }]);
-    assert.deepEqual(route.deny_rules, [{ method: "HEAD", path: selectedPath }]);
-    assert.equal(asRecord(route.credential_binding)?.provider, gitProvider);
+    assert.deepEqual(metadata.map(({ route }) => route.path).sort(), [
+      selectedPath,
+      selectedPath + "/**",
+    ]);
+    for (const { binaries, route } of metadata) {
+      assert.deepEqual(binaries, [{ path: ANY_EXECUTABLE }]);
+      assert.deepEqual(route.ports, [443]);
+      assert.equal(route.protocol, "rest");
+      assert.deepEqual(
+        route.rules,
+        (route.path === selectedPath ? [selectedPath] : metadataGlobs(allowedName).slice(1)).map(
+          (path) => ({ allow: { method: "GET", path } }),
+        ),
+      );
+      assert.deepEqual(
+        route.deny_rules,
+        (route.path === selectedPath ? [selectedPath] : [selectedPath, route.path]).map((path) => ({
+          method: "HEAD",
+          path,
+        })),
+      );
+      assert.equal(asRecord(route.credential_binding)?.provider, gitProvider);
+    }
 
     // Exercise the managed placeholder and a plain GET. Return only a completion marker.
     // Distinct Supervisor decisions distinguish Sandbox denials from GitHub errors.
