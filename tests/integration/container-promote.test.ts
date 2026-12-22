@@ -11,7 +11,7 @@ import {
   validateReceipt,
 } from "../../scripts/ci/container-promote.ts";
 import { repository, publishWorkflow } from "../../scripts/ci/container-release.ts";
-import { preparePatchCheckout, servePatchProof } from "../helpers/release-patch.ts";
+import { preparePatchCheckout } from "../helpers/release-patch.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const sourceSha = "a".repeat(40);
@@ -197,11 +197,20 @@ if (env.FIXTURE_ORIGINAL_SHA) {
   responses.set(prefix + "/compare/" + env.SOURCE_SHA + "..." + original, {status: "ahead"});
 }
 if (env.FIXTURE_PATCH) {
-  const { observed, digest } = JSON.parse(env.FIXTURE_PATCH);
-  for (const [path, data] of Object.entries(observed)) responses.set(path, data);
-  responses.get(prefix + "/actions/runs/123/artifacts").artifacts.push({
-    ...artifact, id: 790, name: "release-patch-123-1", digest,
-  });
+  const { base, name, baseHistory, approval } = JSON.parse(env.FIXTURE_PATCH);
+  responses.set(prefix + "/compare/" + env.SOURCE_SHA + "...main", {status: "diverged"});
+  responses.set(prefix + "/compare/" + env.SOURCE_SHA + "..." + env.GITHUB_WORKFLOW_SHA, {status: "diverged"});
+  responses.set(prefix + "/compare/" + base + "..." + env.GITHUB_WORKFLOW_SHA, {status: baseHistory});
+  for (const id of env.FIXTURE_ORIGINAL_SHA ? [123, 456] : [123]) {
+    const { jobs } = responses.get(prefix + "/actions/runs/" + id + "/attempts/1/jobs");
+    const sha = jobs[0].head_sha;
+    const job = {head_sha: sha, status: "completed"};
+    jobs.push({ ...job, name: "Create version branch", conclusion: sha === base ? "success" : "skipped" });
+    jobs.push({ ...job, name, conclusion: "success" });
+    if (id === (env.FIXTURE_ORIGINAL_SHA ? 456 : 123)) {
+      jobs.find(job => job.name === "Verify approval").conclusion = approval;
+    }
+  }
 }
 globalThis.fetch = async (url) => {
   const { origin, pathname } = new URL(url);
@@ -331,8 +340,6 @@ test("full release promotion checks the pinned patch after release branch deleti
     source,
     git,
     env: release,
-    proof,
-    api,
   } = await preparePatchCheckout(t, false);
   // Keep the published tag on the remote. Fetch only main into a fresh checkout
   // so the command must retrieve the released commit without the original branch.
@@ -345,45 +352,62 @@ test("full release promotion checks the pinned patch after release branch deleti
   const validate = await promotionCommand(root, checkout);
   const receiptPath = join(root, "publication.json");
   const output = join(root, "promotion-output");
-  const proofDigest = await servePatchProof(root, proof);
   await writeFile(
     release.GITHUB_EVENT_PATH,
     JSON.stringify({ inputs: { source_sha: source, publication_run_id: "123" } }),
   );
-  const promote = async (receiptSource: string, baseHistory = "ahead") => {
-    await writeFile(receiptPath, JSON.stringify(releaseImages("123", base, receiptSource)));
+  const promote = async ({
+    receiptSource = source,
+    baseHistory = "ahead",
+    producer = "123",
+    receiptRun = "",
+    mode = "full",
+    alias = "latest",
+    approval = "success",
+  } = {}) => {
+    await writeFile(
+      receiptPath,
+      JSON.stringify(releaseImages(receiptRun || producer, base, receiptSource)),
+    );
     return validate(
       "1",
       output,
       {
         ...release,
         GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/container-promote.yml@refs/heads/main`,
-        GITHUB_RUN_ID: "456",
+        GITHUB_RUN_ID: "789",
         GITHUB_SHA: head,
         GITHUB_WORKFLOW_SHA: head,
-        PATH: `${root}:${release.PATH}`,
         SOURCE_SHA: source,
         PUBLICATION_ATTEMPT: "1",
         ARTIFACT_ID: "789",
         FIXTURE_WORKFLOW: ".github/workflows/release-oce.yml",
-        FIXTURE_PUBLICATION_SHA: base,
+        FIXTURE_PUBLICATION_SHA: producer === "123" ? base : head,
+        FIXTURE_ORIGINAL_SHA: producer === "123" ? undefined : base,
         FIXTURE_ALIAS_RESULT: "success",
         FIXTURE_PATCH: JSON.stringify({
-          digest: proofDigest,
-          observed: {
-            [api + "/compare/" + source + "...main"]: { status: "diverged" },
-            [api + "/compare/" + source + "..." + head]: { status: "diverged" },
-            [api + "/compare/" + base + "..." + head]: { status: baseHistory },
-          },
+          name: `Patch ${base} ${source} ${mode} ${alias} ${producer}`,
+          base,
+          baseHistory,
+          approval,
         }),
       },
       ["promote", receiptPath],
     );
   };
-  assert.match((await promote(source)).stderr, /Use separate Docker Hub repositories/);
-  assert.match((await promote(head)).stderr, /Prepared image sourceSha/);
-  assert.match((await promote(source, "diverged")).stderr, /Publication base must precede/);
+  const destinations = /Use separate Docker Hub repositories/;
+  assert.match((await promote()).stderr, destinations);
+  assert.match((await promote({ producer: "456" })).stderr, destinations);
+  assert.match((await promote({ producer: "456", approval: "skipped" })).stderr, /Verify approval/);
+  assert.match((await promote({ receiptRun: "456" })).stderr, /approved patch run/);
+  assert.match((await promote({ mode: "images" })).stderr, /Image-only releases/);
+  assert.match((await promote({ alias: "stable" })).stderr, /release alias changed/);
+  assert.match((await promote({ receiptSource: head })).stderr, /Prepared image sourceSha/);
+  assert.match(
+    (await promote({ baseHistory: "diverged" })).stderr,
+    /Publication base must precede/,
+  );
   // A cached copy of the original patch must not hide a moved release tag.
   git(origin, "update-ref", tag, head);
-  assert.match((await promote(source)).stderr, /release branch or tag changed/);
+  assert.match((await promote()).stderr, /release branch or tag changed/);
 });

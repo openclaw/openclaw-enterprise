@@ -27,7 +27,7 @@ release.
    number in root `package.json` and both chart version fields. For example,
    `0.1.9` becomes `0.1.10`.
 3. The workflow creates `release/patch-<version>`, checks its commit and
-   publishes from that SHA. Use `source` in the [patch record](receipts.md#patch-record)
+   publishes from that SHA. Use the [release SHA](receipts.md#patch-release-source)
    to verify the [full release](#publish-and-verify) or [image tags](#publish-images-only).
 4. After publication, the workflow opens a ready-for-review PR from that branch
    to `main`. A user with write access must select **Approve workflows to run**

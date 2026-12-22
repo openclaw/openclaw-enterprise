@@ -1,9 +1,6 @@
 name: Select Full Integration source
 description: Run release tests from the approved commit using its own test helpers.
 inputs:
-  patch-proof:
-    description: Pinned patch source from Release OCE.
-    default: ""
   source-sha:
     description: Source commit admitted by the protected release preflight.
     required: true
@@ -11,7 +8,7 @@ runs:
   using: composite
   steps:
     - name: Set up the patch verifier
-      if: inputs.patch-proof != ''
+      if: env.RELEASE_PATCH_BASE != ''
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
       with:
         node-version: "24.22.1"
@@ -19,7 +16,6 @@ runs:
       id: select-source
       shell: bash
       env:
-        RELEASE_PATCH_PROOF: ${{ inputs.patch-proof }}
         TEST_SOURCE: ${{ inputs.source-sha }}
         DISPATCH_SOURCE: ${{ github.event.inputs.source_sha }}
       run: |
@@ -27,7 +23,7 @@ runs:
         [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF_PROTECTED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
         [[ "$TEST_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
         [[ "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
-        if [[ -n "$RELEASE_PATCH_PROOF" ]]; then
+        if [[ -n "$RELEASE_PATCH_BASE" ]]; then
           SOURCE_SHA="$TEST_SOURCE" node scripts/ci/release-source.ts check
         else
           test "$TEST_SOURCE" = "$DISPATCH_SOURCE"

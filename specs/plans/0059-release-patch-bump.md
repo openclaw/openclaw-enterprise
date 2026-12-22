@@ -54,7 +54,7 @@ versions unchanged.
 2. **Cut the release branch.** Give the branch creation job `contents: write`.
    From A, create one commit R that increments only [package.json](../../package.json)
    `version` and [Chart.yaml](../../deploy/helm/openclaw-enterprise/Chart.yaml)
-   `version` and `appVersion`. Save its SHA and expected tree before review.
+   `version` and `appVersion`. Pass the base and release SHAs to the checks.
    Create one branch per target version. Stop on a competing bump. Never
    rebase, merge in `main`, force-push or write directly to `main`.
 3. **Pin the source.** Use `release/patch-<version>` to reserve the patch
@@ -62,8 +62,9 @@ versions unchanged.
    the expected tree and compare it to R. Check that A is still in main
    history and that the version on main has not changed. Allow changes to
    other fields in both manifests.
-4. **Qualify and publish R.** Record A, R, version, mode, alias, producer and
-   attempt in the [release evidence](../../docs/release/receipts.md).
+4. **Qualify and publish R.** Record A, R, mode, alias and the producer run ID
+   in the source selection job name. Derive the version from A. Use the
+   existing [receipts](../../docs/release/receipts.md) to identify artifacts.
    Verify the exact remote branch before publication. A branch name or
    checkbox alone grants no exception to the source checks.
 
@@ -79,7 +80,7 @@ versions unchanged.
      preparation, qualification, publication and receipts. A full release
      creates its Git tag at R.
    - For recovery and [full release promotion](../../scripts/ci/container-promote.ts),
-     verify the original bump evidence and source again. Preserve the original
+     check the approved run, its first attempt and the Git tree again. Preserve the original
      bytes for partial publication. Keep image-only releases ineligible for promotion.
 
 5. **Record the release on main.** Only after the selected publisher succeeds,
@@ -90,8 +91,8 @@ versions unchanged.
    promotion of a full release can verify R from the retained version tag.
 6. **Document retry behavior.** Update the release guide, flow and receipts.
    If qualification fails, include the original run ID in the
-   retry instructions. Use the existing recovery input to find the verified
-   bump record. Only if publication never started, repeat the selected checks
+   retry instructions. Use the recovery input to find the original
+   source selection job. Only if publication never started, repeat the selected checks
    from R with fresh approval and the bump off. For partial publication,
    select R with the original recovery run ID, mode and alias. Never
    substitute the latest `main` commit.
@@ -122,6 +123,8 @@ version edits and that merging it does not publish again.
 
 ## Changelog
 
+- 2026-12-22 00:48 UTC — Verify the version change with Git and recover the release inputs from the protected run
+  (`01a299dc-cd26-79c2-8971-4e873a38258c`, `7d117ac3f7c2bf2ee6b1ea83d3008fcbfdc8be07`).
 - 2026-12-22 00:44 UTC — Use the built-in Actions token for the version PR after publication
   (`01a299dc-cd26-79c2-8971-4e873a38258c`, `5bc96dee9bf9d966dd6f7c46262542082478fc22`).
 - 2026-12-21 22:21 UTC — Publish from the release branch and open the version PR afterward

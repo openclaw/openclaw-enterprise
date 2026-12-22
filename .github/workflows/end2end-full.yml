@@ -7,8 +7,8 @@ on:
         description: Full Integration selection (all or skipper-prepared-git-installed).
         type: string
         required: true
-      patch_proof:
-        description: Pinned patch source from Release OCE.
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
         type: string
         default: ""
       source_sha:
@@ -17,6 +17,9 @@ on:
         required: true
 
 permissions: {}
+
+env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
 
 jobs:
   skipper-prepared-git-installed:
@@ -38,8 +41,8 @@ jobs:
           github.event_name == 'workflow_dispatch' && github.ref_protected && github.workflow_sha == github.sha &&
           inputs.lane == 'all' && inputs.source_sha != '' && github.event.inputs.images_only != 'true' &&
           ((inputs.source_sha == github.event.inputs.source_sha && !github.event.inputs.recovery_run_id &&
-            github.event.inputs.bump_patch != 'true' && !inputs.patch_proof) ||
-           (github.event.inputs.publish == 'true' && inputs.patch_proof != '' &&
+            github.event.inputs.bump_patch != 'true' && !inputs.patch_base) ||
+           (github.event.inputs.publish == 'true' && inputs.patch_base != '' &&
             (github.event.inputs.bump_patch == 'true' || github.event.inputs.recovery_run_id != '')))))) ||
        (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
         github.event.label.name == 'full-integ' &&
@@ -69,7 +72,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ inputs.source_sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

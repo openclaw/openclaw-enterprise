@@ -144,7 +144,7 @@ async function validate(env: NodeJS.ProcessEnv, publishing = false) {
     "Only the CLI and OCE release workflows on main can prepare or publish the CLI.",
   );
   assert.equal(env.GITHUB_SHA, env.GITHUB_WORKFLOW_SHA);
-  if (!env.RELEASE_PATCH_PROOF) {
+  if (!env.RELEASE_PATCH_BASE) {
     const comparison: unknown = await github(`repos/${repository}/compare/${sourceSha}...main`);
     assertRecord(comparison);
     assert.ok(comparison.status === "ahead" || comparison.status === "identical");
@@ -155,7 +155,7 @@ async function validate(env: NodeJS.ProcessEnv, publishing = false) {
   let ciAttempt = "";
   if (env.GITHUB_WORKFLOW_REF === releaseWorkflow) {
     assert.equal(env.GITHUB_REF_PROTECTED, "true", "Release OCE requires protected main.");
-    if (publishing && env.RELEASE_PATCH_PROOF) {
+    if (publishing && env.RELEASE_PATCH_BASE) {
       verifyPatchSource(env);
     } else {
       verifyReleaseSource(env);
@@ -169,7 +169,7 @@ async function validate(env: NodeJS.ProcessEnv, publishing = false) {
     }
     assert.equal(env.GITHUB_RUN_ATTEMPT, "1");
   } else {
-    assert.ok(!env.RELEASE_PATCH_PROOF);
+    assert.ok(!env.RELEASE_PATCH_BASE);
     assert.equal(sourceSha, env.GITHUB_WORKFLOW_SHA);
     ciAttempt = await verifyCi(env);
   }

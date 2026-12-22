@@ -171,7 +171,9 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
   assert.equal(record(execute.with).lane, "${{ inputs.lane || '' }}");
   assert.equal(execute.secrets, "inherit");
   assert.deepEqual(execution.permissions, dispatcher.permissions);
-  assert.deepEqual(execution.env, dispatcher.env);
+  const { RELEASE_PATCH_BASE, ...sharedEnv } = record(execution.env);
+  assert.deepEqual(sharedEnv, dispatcher.env);
+  assert.equal(workflowCondition(RELEASE_PATCH_BASE, { inputs: { patch_base: "" } }), "");
   const preflightSteps = (workflow: ReturnType<typeof parseWorkflow>) =>
     present(present(workflow.jobs.preflight).steps);
   const selectStep = (workflow: ReturnType<typeof parseWorkflow>) =>
@@ -1418,8 +1420,8 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
   assert.deepEqual(Object.keys(record(end2end.on)), ["workflow_call"]);
   const call = record(record(end2end.on).workflow_call);
   assert.equal(call.secrets, undefined);
-  const { patch_proof, ...required } = record(call.inputs);
-  assert.equal(record(patch_proof).default, "");
+  const { patch_base, ...required } = record(call.inputs);
+  assert.equal(record(patch_base).default, "");
   assert.deepEqual(Object.keys(required).sort(), ["lane", "source_sha"]);
   for (const input of Object.values(required)) {
     assert.equal(record(input).type, "string");
@@ -1490,18 +1492,24 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
     assert.equal(workflowCondition(checkout.if, nested), release);
     if (release) {
       assert.equal(workflowCondition(record(checkout.with)["source-sha"], nested), ancestor);
-      // The workflow receives the original dispatch SHA. A verified patch must
-      // still run the installed journey from the separately pinned PR head.
+      // The workflow receives the original dispatch SHA. Test the version commit
+      // while preserving its approved parent for the checkout verifier.
       const patch = {
         ...context,
-        inputs: { ...context.inputs, source_sha: "c".repeat(40), patch_proof: '{"retry":false}' },
+        inputs: { ...context.inputs, source_sha: "c".repeat(40), patch_base: github.sha },
       };
+      assert.equal(workflowCondition(record(workflow.env).RELEASE_PATCH_BASE, patch), github.sha);
       const patchInputs = {
         ...inputs,
         source_sha: workflowCondition(record(caller.with).source_sha, patch),
-        patch_proof: workflowCondition(record(caller.with).patch_proof, patch),
+        patch_base: workflowCondition(record(caller.with).patch_base, patch),
       };
-      const bump = { ...dispatchInputs, bump_patch: "true", publish: "true" };
+      const bump = {
+        ...dispatchInputs,
+        source_sha: github.sha,
+        bump_patch: "true",
+        publish: "true",
+      };
       const patched = { github: { ...github, event: { inputs: bump } }, inputs: patchInputs };
       assert.equal(workflowCondition(job.if, patched), true);
       assert.equal(
@@ -1509,11 +1517,11 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
         patch.inputs.source_sha,
       );
       assert.equal(
-        workflowCondition(record(checkout.with)["patch-proof"], patched),
-        patch.inputs.patch_proof,
+        workflowCondition(record(end2end.env).RELEASE_PATCH_BASE, patched),
+        patch.inputs.patch_base,
       );
       assert.equal(
-        workflowCondition(job.if, { ...patched, inputs: { ...patchInputs, patch_proof: "" } }),
+        workflowCondition(job.if, { ...patched, inputs: { ...patchInputs, patch_base: "" } }),
         false,
       );
       const retry = {
@@ -1525,7 +1533,7 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
       assert.equal(
         workflowCondition(job.if, {
           github: { ...github, event: { inputs: retry } },
-          inputs: { ...patchInputs, patch_proof: '{"retry":true}' },
+          inputs: patchInputs,
         }),
         true,
       );

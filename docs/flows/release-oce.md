@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 16:43"
-last_updated_session: "authoring-run/84614e2d-7738-42b6-ad1d-8de6098c1cd0"
+updated: "2026-12-21 16:46"
+last_updated_session: "authoring-run/39594197-9867-4caa-a8ff-0a2c1f5b44c5"
 ---
 
 # OpenClaw Enterprise release flow
@@ -70,15 +70,17 @@ After approval, `scripts/ci/release-patch-git.ts:createPatch` creates
 only the root package version and the chart's `version` and `appVersion`.
 An existing branch for that version stops a new bump.
 
-`scripts/ci/release-patch.ts:verifyPatchSource` checks that the base remains
-in `main` history and that no competing version change has landed.
-`scripts/ci/release-source.ts:verifyReleaseSource` checks that the release
-branch still points to the pinned commit. It checks the commit's parent and
-tree against the approved base and version change.
-The [patch record](../release/receipts.md#patch-record) binds the source,
-version, mode and alias to the run. The workflow tests and publishes that
-commit even if unrelated changes land on `main`. The protected workflow
-commit supplies the release tooling.
+The protected workflow passes the approved base and pinned release SHA to
+the release jobs. `scripts/ci/release-source.ts:verifyReleaseSource` checks
+that the live release branch points to that SHA. The approved base must be
+the commit's only parent. The entire Git tree must match the result of
+applying the expected version change to that base. Unrelated merges on
+`main` stay out of the release. A competing version change stops the run.
+
+`.github/workflows/release-oce.yml:jobs.source` records the base, release SHA,
+mode, alias and producer run ID in the [job name](../release/receipts.md#patch-release-source).
+Recovery and promotion use that selection to identify the source. Promotion
+checks the version tag so it can verify the commit after branch deletion.
 
 ### 3. Qualify one set of artifacts
 
@@ -165,9 +167,9 @@ qualification record.
 
 ## Debugging and Verification
 
-- For a patch failure, compare the release branch head and its parent with
-  `source` and `base` in `patch.json`. Check the publication receipts before
-  deciding whether to recover the release or just open the PR.
+- For a patch failure, compare the release branch head and its only parent
+  with the release SHA and base in the source selection job name. Check the
+  publication receipts before deciding whether to recover or just open the PR.
 - For an ordinary admission failure, check whether the selected source belongs to the
   protected workflow commit's history. For a qualification failure, inspect
   that run's environment review and full-suite aggregate for the source SHA.
@@ -191,6 +193,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 16:46: Trace the pinned patch commit and producer through the source selection job. (authoring-run/39594197-9867-4caa-a8ff-0a2c1f5b44c5 - 7d117ac3f7c2bf2ee6b1ea83d3008fcbfdc8be07)
 
 - 2026-12-21 16:43: Use the workflow token for the version PR and explain who starts its checks. (authoring-run/84614e2d-7738-42b6-ad1d-8de6098c1cd0 - e041ac3f0fe0a3f8984b6fc953b5cf7a281371b2)
 

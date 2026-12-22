@@ -9,8 +9,8 @@ import {
   readStandalonePublicationWorkflow,
   releaseWorkflow,
 } from "./container-release/admission.ts";
-import { verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
-import { loadPatchProof, verifyPatchSource } from "./release-patch.ts";
+import { patchSelection, verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
+import { verifyPatchSource } from "./release-patch.ts";
 import {
   github,
   githubPages,
@@ -185,13 +185,15 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
     const { path, definition } = await readStandalonePublicationWorkflow(run, env.SOURCE_SHA);
     validatePublicationRun(run, definition, env, path, headSha);
   }
-  const artifacts = await githubPages(`${runPath}/artifacts`, "artifacts");
   // The release branch can be gone by promotion time. Its pinned commit must be
   // the exact version bump on the base recorded by the successful full release.
-  const patch = unified ? await loadPatchProof(publicationId, artifacts) : undefined;
+  const patch = unified ? patchSelection(jobs, headSha, env.SOURCE_SHA) : undefined;
   if (patch) {
+    assert.equal(patch.imagesOnly, false, "Image-only releases cannot be promoted.");
+    requireSuccessfulJob(jobs, "Approve release", headSha);
+    requireSuccessfulJob(jobs, "Verify approval", headSha);
     validateContext(env, await github(`repos/${repository}`), promoteWorkflow);
-    verifyPatchSource({ ...env, RELEASE_PATCH_PROOF: JSON.stringify(patch) });
+    verifyPatchSource({ ...env, RELEASE_PATCH_BASE: patch.base });
   } else {
     await verifyMainSource(env, promoteWorkflow);
     if (unified && headSha !== env.SOURCE_SHA) {
@@ -211,6 +213,7 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
     "Publication base must precede or match the promotion workflow.",
   );
   await verifyEnvironment();
+  const artifacts = await githubPages(`${runPath}/artifacts`, "artifacts");
   const matches = artifacts.filter(
     (artifact) =>
       property(artifact, "name") ===
@@ -291,9 +294,16 @@ async function verifyImages(receipt: unknown, env: NodeJS.ProcessEnv) {
     if (producer.patch) {
       assert.equal(
         runId,
-        producer.patch.runId,
+        producer.patch.producer,
         "The receipt must identify the approved patch run.",
       );
+      for (const image of receipt) {
+        assert.equal(
+          property(image, "aliasTag"),
+          producer.patch.alias,
+          "The release alias changed.",
+        );
+      }
     }
     let workflowSha = producer.headSha;
     if (runId === env.PUBLICATION_RUN_ID) {
@@ -307,14 +317,10 @@ async function verifyImages(receipt: unknown, env: NodeJS.ProcessEnv) {
       workflowSha = await verifyReleasePreparation({
         ...env,
         RECOVERY_RUN_ID: runId,
-        RELEASE_PATCH_PROOF: JSON.stringify(producer.patch),
+        RELEASE_PATCH_BASE: producer.patch?.base,
+        IMAGE_TAG: producer.patch?.alias,
+        IMAGES_ONLY: "false",
       });
-    }
-    if (producer.patch) {
-      assert.equal(workflowSha, producer.patch.workflowSha);
-      for (const image of receipt) {
-        assert.equal(property(image, "aliasTag"), producer.patch.alias);
-      }
     }
     validateImageReceipt(receipt, { ...env, PUBLICATION_RUN_ID: runId }, workflowSha, true);
     return receipt;

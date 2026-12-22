@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { validateProducer, validateQualification } from "../../scripts/ci/release-oce.ts";
-import { githubReads, preparePatchCheckout, servePatchProof } from "../helpers/release-patch.ts";
+import { githubReads, preparePatchCheckout } from "../helpers/release-patch.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { present, record, text } from "./full-integration-json-fixture.ts";
 import { readWorkflow, workflowCondition } from "./full-integration-workflow-fixture.ts";
@@ -189,7 +189,7 @@ test("recovery consumes the recorded inventory and rejects rehearsal, replaced o
     RECOVERY_RUN_ID: "123",
   };
   // The reviewed commit is already behind protected main at the initial
-  // dispatch. Neither the original proof nor its recovery has a push CI run.
+  // dispatch. Neither the original release nor its recovery has a push CI run.
   for (const context of [{ GITHUB_WORKFLOW_SHA: dispatchSha }, fresh]) {
     const admitted = command("admit", context);
     assert.equal(admitted.status, 0, admitted.stderr);
@@ -416,7 +416,7 @@ test("only approved publish runs can enter the shared lock and move aliases afte
     const job = present(release.jobs[id]);
     const call = record(job.with);
     assert.equal(call.source_sha, "${{ needs.source.outputs.sha }}");
-    assert.equal(call.patch_proof, "${{ needs.source.outputs.proof }}");
+    assert.equal(call.patch_base, "${{ needs.source.outputs.patch_base }}");
     for (const result of ["failure", "cancelled", "skipped"]) {
       assert.equal(
         workflowCondition(job.if, {
@@ -512,27 +512,49 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   assert.notEqual(record(cli.permissions).packages, "write");
 });
 
+function formatJobName(template: string, ...args: string[]) {
+  return template.replace(/\{(\d+)\}/gu, (_, index: string) => present(args[Number(index)]));
+}
+
 test("the version PR follows successful publication of the selected patch in either mode", async () => {
   const workflow = await readWorkflow("release-oce");
-  const outputs = record(present(workflow.jobs.source).outputs);
+  const selection = present(workflow.jobs.source);
+  const outputs = record(selection.outputs);
   // Exercise the actual job outputs, including the fallback after a skipped branch job.
-  const selected = (branchSha: string, branchProof: string, recoveryProof = "") => {
+  const selected = (branchSha: string, patchBase: string, imagesOnly = false) => {
     const context = {
-      inputs: { source_sha: dispatchSha },
+      inputs: {
+        source_sha: dispatchSha,
+        bump_patch: !!branchSha,
+        images_only: imagesOnly,
+        image_tag: imagesOnly ? "candidate" : "",
+      },
+      github: { workflow_sha: dispatchSha, run_id: "123" },
+      format: formatJobName,
       needs: {
-        branch: { outputs: { source: branchSha, proof: branchProof } },
-        validate: { outputs: { proof: recoveryProof } },
+        branch: { outputs: { source: branchSha } },
+        validate: { outputs: { patch_base: patchBase } },
       },
     };
     return {
+      name: workflowCondition(selection.name, context),
       sha: workflowCondition(outputs.sha, context),
-      proof: workflowCondition(outputs.proof, context),
+      patch_base: workflowCondition(outputs.patch_base, context),
     };
   };
-  const patch = selected(sha, "approved");
-  assert.deepEqual(patch, { sha, proof: "approved" });
-  assert.deepEqual(selected("", ""), { sha: dispatchSha, proof: "" });
-  assert.deepEqual(selected("", "", "recovered"), { sha: dispatchSha, proof: "recovered" });
+  const patch = selected(sha, "");
+  assert.deepEqual(patch, {
+    name: `Patch ${dispatchSha} ${sha} full latest 123`,
+    sha,
+    patch_base: dispatchSha,
+  });
+  assert.equal(selected(sha, "", true).name, `Patch ${dispatchSha} ${sha} images candidate 123`);
+  assert.deepEqual(selected("", ""), {
+    name: "Select approved release source",
+    sha: dispatchSha,
+    patch_base: "",
+  });
+  assert.equal(selected("", sha).patch_base, sha);
   const closeout = present(workflow.jobs.closeout);
   assert.deepEqual(
     new Set([closeout.needs].flat()),
@@ -585,7 +607,6 @@ test("the release stays on the approved patch while unrelated changes land on ma
     branch,
     observed,
     git,
-    proof,
     ref,
     command,
     manifest,
@@ -614,7 +635,7 @@ test("the release stays on the approved patch while unrelated changes land on ma
     runner,
   );
   git(runner, "checkout", "--quiet", "--detach", base);
-  const selected = { SOURCE_SHA: source, RELEASE_PATCH_PROOF: proof };
+  const selected = { SOURCE_SHA: source, RELEASE_PATCH_BASE: base };
   const checked = command(runner, "check", selected);
   assert.equal(checked.status, 0, checked.stderr);
   assert.equal(
@@ -624,8 +645,8 @@ test("the release stays on the approved patch while unrelated changes land on ma
   assert.equal(git(runner, "rev-parse", "HEAD"), base);
   for (const change of [
     { SOURCE_SHA: tip },
-    { GITHUB_RUN_ID: "125" },
-    { RELEASE_PATCH_PROOF: "" },
+    { RELEASE_PATCH_BASE: tip },
+    { RELEASE_PATCH_BASE: "" },
   ]) {
     assert.notEqual(command(runner, "check", { ...selected, ...change }).status, 0);
   }
@@ -633,14 +654,19 @@ test("the release stays on the approved patch while unrelated changes land on ma
   // The cached source object must not hide a changed or deleted remote ref.
   git(origin, "update-ref", ref, tip);
   assert.match(command(runner, "check", selected).stderr, /release branch or tag changed/);
-  // Even an exact branch and proof match cannot authorize a non-version edit.
+  // Even a matching branch head cannot authorize a non-version edit.
   assert.notEqual(
     command(runner, "check", {
       SOURCE_SHA: tip,
-      RELEASE_PATCH_PROOF: JSON.stringify({ ...record(JSON.parse(proof)), source: tip }),
+      RELEASE_PATCH_BASE: base,
     }).status,
     0,
   );
+  // The exact version tree must still have only the approved base as its parent.
+  const tree = git(origin, "rev-parse", source + "^{tree}");
+  const merge = git(origin, "commit-tree", tree, "-p", base, "-p", tip, "-m", "Extra parent");
+  git(origin, "update-ref", ref, merge);
+  assert.notEqual(command(runner, "check", { ...selected, SOURCE_SHA: merge }).status, 0);
   git(origin, "update-ref", "-d", ref);
   assert.notEqual(command(runner, "check", selected).status, 0);
   for (const invalid of [{ PUBLISH: "false" }, { RECOVERY_RUN_ID: "123" }, { SOURCE_SHA: tip }]) {
@@ -661,8 +687,7 @@ test("the release stays on the approved patch while unrelated changes land on ma
 
 test("a pinned patch retries checks only before publication starts", async (t) => {
   const patch = await preparePatchCheckout(t, false);
-  const { root, checkout, git, api, env, base, source, proof } = patch;
-  const digest = await servePatchProof(root, proof);
+  const { root, checkout, git, api, env, base, source } = patch;
   const recovery = git(checkout, "rev-parse", "main");
   git(checkout, "checkout", "-q", "--detach", recovery);
   const dispatch = {
@@ -675,7 +700,6 @@ test("a pinned patch retries checks only before publication starts", async (t) =
   };
   await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ inputs: dispatch }));
   const recoveryEnv = {
-    PATH: `${root}:${env.PATH}`,
     SOURCE_SHA: source,
     GITHUB_SHA: recovery,
     GITHUB_WORKFLOW_SHA: recovery,
@@ -685,46 +709,67 @@ test("a pinned patch retries checks only before publication starts", async (t) =
   };
   const actions = api + "/actions";
   const run = actions + "/runs/123";
-  const admitted = (publication: string, qualified: string, selection = "success") => {
+  const selectedJob = `Patch ${base} ${source} full latest 123`;
+  const admitted = (
+    publication: string,
+    qualified: string,
+    { selection = "success", name = selectedJob, branch = "success", workflowSha = base } = {},
+  ) => {
     const originalJobs = [
       ["Approve release", "success"],
       ["Verify approval", "success"],
-      ["Select approved release source", selection],
+      ["Create version branch", branch],
+      [name, selection],
       ["Full Integration / Full Integration Aggregate", qualified],
       ["Record qualified release", qualified],
       ["Publish / Immutable / Publish images", publication],
       ["Publish images only (Full Integration skipped)", "skipped"],
-    ].map(([name, conclusion]) => ({ name, conclusion, status: "completed", head_sha: base }));
+    ].map(([name, conclusion]) => ({
+      name,
+      conclusion,
+      status: "completed",
+      head_sha: workflowSha,
+    }));
     return patch.command(checkout, "admit", recoveryEnv, {
       ...patch.observed,
       ...publishEnvironment(api),
       [actions + "/workflows/release-oce.yml"]: { id: 89, path: producer.path, state: "active" },
-      [run]: { ...producer, head_sha: base },
+      [run]: { ...producer, head_sha: workflowSha },
       [run + "/attempts/1/jobs"]: { jobs: originalJobs },
-      [run + "/artifacts"]: {
-        artifacts: [{ id: 987, name: "release-patch-123-1", digest, expired: false }],
-      },
     });
   };
   // Exercise the shipped workflow's producer selection. Rebuilding after a
   // partial publication must never create a second set of bytes for the tag.
   const workflow = await readWorkflow("release-oce");
-  const recoveryOutput = record(present(workflow.jobs.source).outputs).recovery;
-  const selectedRecovery = async () =>
-    workflowCondition(recoveryOutput, {
-      fromJSON: JSON.parse,
-      inputs: dispatch,
-      needs: { validate: { outputs: { proof: await patch.output("proof") } } },
-    });
-  // The source job can fail its CLI destination check after archiving the
-  // approved proof. Recovery can still recheck that exact version commit.
-  const preflight = admitted("skipped", "skipped", "failure");
+  const sourceJob = present(workflow.jobs.source);
+  const selectedRecovery = async () => {
+    const context = {
+      inputs: { ...dispatch, bump_patch: false, images_only: false },
+      github: { workflow_sha: recovery, run_id: recoveryEnv.GITHUB_RUN_ID },
+      format: formatJobName,
+      needs: {
+        branch: { outputs: { source: "" } },
+        validate: {
+          outputs: {
+            retry: await patch.output("retry"),
+            patch_base: await patch.output("patch_base"),
+          },
+        },
+      },
+    };
+    return {
+      name: workflowCondition(sourceJob.name, context),
+      recovery: workflowCondition(record(sourceJob.outputs).recovery, context),
+    };
+  };
+  const retried = { name: `Patch ${base} ${source} full latest 456`, recovery: "" };
+  // The destination check may have failed after creating the version branch.
+  const preflight = admitted("skipped", "skipped", { selection: "failure" });
   assert.equal(preflight.status, 0, preflight.stderr);
-  assert.equal(await selectedRecovery(), "");
+  assert.deepEqual(await selectedRecovery(), retried);
   const retry = admitted("skipped", "failure");
   assert.equal(retry.status, 0, retry.stderr);
-  assert.equal(await selectedRecovery(), "");
-  assert.equal(record(JSON.parse(await patch.output("proof"))).runId, "456");
+  assert.deepEqual(await selectedRecovery(), retried);
   // A fresh integration runner on newer main has neither the old base nor the patch.
   const runner = join(root, "retry");
   git(
@@ -740,21 +785,37 @@ test("a pinned patch retries checks only before publication starts", async (t) =
   );
   const selected = patch.command(runner, "check", {
     ...recoveryEnv,
-    RELEASE_PATCH_PROOF: await patch.output("proof"),
+    RELEASE_PATCH_BASE: await patch.output("patch_base"),
   });
   assert.equal(selected.status, 0, selected.stderr);
   assert.equal(git(runner, "rev-parse", source + "^"), base);
   const resume = admitted("failure", "success");
   assert.equal(resume.status, 0, resume.stderr);
-  assert.equal(await selectedRecovery(), "123");
-  assert.equal(record(JSON.parse(await patch.output("proof"))).runId, "123");
+  const recovered = { name: selectedJob, recovery: "123" };
+  assert.deepEqual(await selectedRecovery(), recovered);
+  // A requalification on a newer main also owns its published artifacts,
+  // although branch creation was skipped in that producer run.
+  const requalified = admitted("failure", "success", { branch: "skipped", workflowSha: recovery });
+  assert.equal(requalified.status, 0, requalified.stderr);
+  assert.deepEqual(await selectedRecovery(), recovered);
+  for (const name of [
+    selectedJob.replace("full", "images"),
+    selectedJob.replace("latest", "candidate"),
+    selectedJob.replace(/ 123$/u, " 789"),
+    selectedJob.replace(source, recovery),
+  ]) {
+    assert.notEqual(admitted("skipped", "failure", { name }).status, 0, name);
+  }
+  for (const branch of ["failure", "cancelled"]) {
+    assert.notEqual(admitted("skipped", "failure", { branch }).status, 0, branch);
+  }
   assert.match(admitted("failure", "failure").stderr, /Unexpected original job outcome/);
   await bumpMain(patch);
   assert.match(admitted("skipped", "failure").stderr, /Another version bump landed/);
 });
 
 test("closeout requests the published version branch once and leaves a manual route after denial", async (t) => {
-  const { root, checkout, origin, ref, branch, git, api, command, proof, source, base } =
+  const { root, checkout, origin, ref, branch, git, api, command, source, base } =
     await preparePatchCheckout(t);
   const requests = join(root, "requests");
   const summary = join(root, "closeout.md");
@@ -767,7 +828,7 @@ test("closeout requests the published version branch once and leaves a manual ro
         PR_STATUS: String(status),
         GITHUB_STEP_SUMMARY: summary,
         SOURCE_SHA: source,
-        RELEASE_PATCH_PROOF: proof,
+        RELEASE_PATCH_BASE: base,
       },
       {
         [api + "/pulls"]: {

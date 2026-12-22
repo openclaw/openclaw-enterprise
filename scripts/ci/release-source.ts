@@ -10,108 +10,79 @@ import {
   repository,
   shaPattern,
 } from "./container-release/metadata.ts";
-import { patchBranch, planPatch } from "./release-patch-git.ts";
-
-// Only the protected caller produces this input. GitHub dispatch inputs never carry proof.
-export type PatchProof = {
-  base: string;
-  source: string;
-  version: string;
-  runId: string;
-  workflowSha: string;
-  attempt: "1";
-  alias: string;
-  imagesOnly: boolean;
-  retry: boolean;
-};
-
-export function parsePatchProof(json: string): PatchProof {
-  const proof: unknown = JSON.parse(json);
-  for (const key of ["base", "source", "workflowSha"]) {
-    match(field(proof, key), shaPattern);
-  }
-  match(field(proof, "runId"), integerPattern);
-  assert.equal(field(proof, "attempt"), "1");
-  match(field(proof, "version"), /^\d+\.\d+\.\d+$/u);
-  match(field(proof, "alias"), /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/u);
-  assert.equal(typeof field(proof, "imagesOnly"), "boolean");
-  assert.equal(typeof field(proof, "retry"), "boolean");
-  return proof as PatchProof;
-}
+import { planPatch } from "./release-patch-git.ts";
 
 function git(...args: string[]) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
 
-// Release tooling runs at the protected workflow SHA. Only a verified version
-// change may supply a release source outside that commit's history.
+// A protected caller supplies the approved base. Only its exact patch tree
+// can qualify outside the workflow commit's history.
 export function verifyReleaseSource(env: NodeJS.ProcessEnv) {
   const event: unknown = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8"));
   const inputs = field(event, "inputs");
   const source = env.SOURCE_SHA;
-  match(source, shaPattern);
   const workflow = env.GITHUB_WORKFLOW_SHA;
+  const base = env.RELEASE_PATCH_BASE;
+  match(source, shaPattern);
   match(workflow, shaPattern);
   assert.equal(git("rev-parse", "HEAD"), workflow);
   assert.equal(env.GITHUB_SHA, workflow);
-  if (!env.RELEASE_PATCH_PROOF) {
+  if (!base) {
+    assert.notEqual(field(inputs, "bump_patch"), "true");
     assert.equal(field(inputs, "source_sha"), source);
     git("merge-base", "--is-ancestor", source, workflow);
     return;
   }
-  const proof = parsePatchProof(env.RELEASE_PATCH_PROOF);
+
+  match(base, shaPattern);
   assert.equal(env.GITHUB_REPOSITORY, repository);
   assert.equal(env.GITHUB_EVENT_NAME, "workflow_dispatch");
   assert.equal(env.GITHUB_REF, "refs/heads/main");
   assert.equal(env.GITHUB_REF_PROTECTED, "true");
   assert.equal(env.GITHUB_RUN_ATTEMPT, "1");
-  assert.equal(source, proof.source);
   const promotion =
     env.GITHUB_WORKFLOW_REF ===
     `${repository}/.github/workflows/container-promote.yml@refs/heads/main`;
   if (promotion) {
+    match(env.PUBLICATION_RUN_ID, integerPattern);
     assert.equal(field(inputs, "publication_run_id"), env.PUBLICATION_RUN_ID);
-    assert.equal(field(inputs, "source_sha"), source);
-    assert.equal(proof.imagesOnly, false);
   } else {
     assert.equal(env.GITHUB_WORKFLOW_REF, `${repository}/${releaseWorkflow}@refs/heads/main`);
     assert.equal(field(inputs, "publish"), "true");
-    assert.equal(field(inputs, "images_only") === "true", proof.imagesOnly);
-    assert.equal(field(inputs, "image_tag") || "latest", proof.alias);
-    const recovery = field(inputs, "recovery_run_id");
-    if (recovery) {
-      match(recovery, integerPattern);
-      assert.notEqual(field(inputs, "bump_patch"), "true");
-      assert.equal(field(inputs, "source_sha"), source);
-      assert.equal(proof.runId, proof.retry ? env.GITHUB_RUN_ID : recovery);
-      if (proof.retry) {
-        assert.equal(proof.workflowSha, workflow);
-      }
-    } else {
-      assert.equal(field(inputs, "bump_patch"), "true");
-      assert.equal(field(inputs, "source_sha"), proof.base);
-      assert.equal(proof.base, workflow);
-      assert.equal(proof.workflowSha, workflow);
-      assert.equal(proof.runId, env.GITHUB_RUN_ID);
-      assert.equal(proof.retry, false);
-    }
   }
-  // A completed full release retains the version tag after its branch is deleted.
-  // During publication always check the live branch, even when the object is cached.
-  const ref = promotion
-    ? `refs/tags/v${proof.version}`
-    : `refs/heads/${patchBranch(proof.version)}`;
+
+  const recovery = field(inputs, "recovery_run_id");
+  if (promotion || recovery) {
+    if (!promotion) {
+      match(recovery, integerPattern);
+      assert.equal(field(inputs, "bump_patch"), "false");
+    }
+    assert.equal(field(inputs, "source_sha"), source);
+    // A retry can start from a newer, shallow checkout of protected main.
+    if (base !== workflow && git("rev-parse", "--is-shallow-repository") === "true") {
+      git("fetch", "--no-tags", "--unshallow", "origin", workflow);
+    }
+    git("merge-base", "--is-ancestor", base, workflow);
+  } else {
+    assert.equal(field(inputs, "bump_patch"), "true");
+    assert.equal(field(inputs, "source_sha"), base);
+    assert.equal(base, workflow);
+  }
+
+  // A full release retains its tag after branch deletion. During publication
+  // always check the live branch, even when the object is already cached.
+  const patch = planPatch(base);
+  const ref = promotion ? `refs/tags/v${patch.next}` : `refs/heads/${patch.branch}`;
   git("fetch", "--no-tags", "origin", ref);
   assert.equal(
     git("rev-parse", "FETCH_HEAD^{commit}"),
     source,
     "The release branch or tag changed.",
   );
-  const patch = planPatch(proof.base);
-  assert.equal(proof.version, patch.next);
-  assert.equal(git("show", "-s", "--format=%P", source), proof.base);
+  assert.equal(git("show", "-s", "--format=%P", source), base);
   assert.equal(git("rev-parse", `${source}^{tree}`), patch.tree);
-  return { proof, patch, promotion };
+  return { base, source, patch, promotion, imagesOnly: field(inputs, "images_only") === "true" };
 }
 
 if (import.meta.main) {

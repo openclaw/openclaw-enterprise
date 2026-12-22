@@ -712,7 +712,7 @@ test("release qualification runs and aggregates the selected ancestor after main
     exec("/bin/bash", ["--noprofile", "--norc", "-ec", command], exit, extra);
   bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: "" }, 1);
   bash(verify, { SELECTED_LANE: "docker-model", SELECTED_SOURCE: selected }, 1);
-  // A missing patch proof must never silently select the dispatch base.
+  // A bump or retry without its approved parent must not use ordinary release admission.
   bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: selected, BUMP_PATCH: "true" }, 1);
   bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: selected, RECOVERY_RUN_ID: "123" }, 1);
   bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: selected });

@@ -212,7 +212,7 @@ export async function prepareReleaseChart(directory: string, env: NodeJS.Process
   const unified = isReleaseOce(env);
   if (unified) {
     match(env.GITHUB_WORKFLOW_SHA, shaPattern);
-    if (env.RELEASE_PATCH_PROOF) {
+    if (env.RELEASE_PATCH_BASE) {
       verifyReleaseSource(env);
     } else {
       execFileSync("git", ["merge-base", "--is-ancestor", sourceSha, env.GITHUB_WORKFLOW_SHA], {

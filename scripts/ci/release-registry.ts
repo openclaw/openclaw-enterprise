@@ -39,7 +39,7 @@ import {
 
 import { verifyProducer } from "./release-oce.ts";
 import { verifyPatchSource } from "./release-patch.ts";
-import { parsePatchProof, verifyReleaseSource } from "./release-source.ts";
+import { verifyReleaseSource } from "./release-source.ts";
 
 type Target = { image: string; destination: string; digest: string };
 
@@ -259,13 +259,12 @@ async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv
   assert.ok(env.GITHUB_EVENT_PATH);
   const inputs = field(await json(env.GITHUB_EVENT_PATH), "inputs");
   assert.equal(field(inputs, "images_only") === "true", imagesOnly, "Unexpected release mode.");
-  const proof = env.RELEASE_PATCH_PROOF ? parsePatchProof(env.RELEASE_PATCH_PROOF) : undefined;
-  if (!proof) {
+  if (!env.RELEASE_PATCH_BASE) {
     verifyReleaseSource(env);
   }
   assert.equal(field(inputs, "image_tag") ?? "", env.IMAGE_TAG ?? "");
   // A fresh qualification after a failed patch build produces its own archives.
-  const retry = proof?.retry && proof.runId === env.GITHUB_RUN_ID;
+  const retry = env.RELEASE_PATCH_BASE && env.PRODUCER_RUN_ID === env.GITHUB_RUN_ID;
   const recoveryRun = retry ? undefined : field(inputs, "recovery_run_id");
   assert.equal(recoveryRun || env.GITHUB_RUN_ID, env.PRODUCER_RUN_ID);
   if (phase !== "preflight") {
@@ -284,7 +283,7 @@ async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv
       })
     : workflowSha;
   const verify = async () => {
-    if (proof) {
+    if (env.RELEASE_PATCH_BASE) {
       validateContext(env, await github(`repos/${repository}`), releaseWorkflow);
       verifyPatchSource(env);
     } else {

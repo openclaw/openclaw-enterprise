@@ -8,7 +8,6 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 
 | Artifact                             | Contents                                        | Days | Mode                          |
 | ------------------------------------ | ----------------------------------------------- | ---: | ----------------------------- |
-| `release-patch-<run>-1`              | `patch.json` with the approved base and source  |   30 | Patch releases and retries    |
 | `built-runtime-<arch>-<run>-1`       | OCI layout and `build.json` before native smoke |    1 | Both                          |
 | `platform-<image>-<arch>-<run>-1`    | Native-tested OCI layout and `platform.json`    |    1 | Both                          |
 | `container-<image>-<run>-1`          | `image.tar` and `metadata.json`                 |    7 | Both                          |
@@ -23,19 +22,18 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 
 `<image>` is `controller` or `runtime`; `<arch>` is `amd64` or `arm64`. Full Integration also retains [test results](../testing/ci/full-integration.md). They are separate from publication receipts. A rehearsal creates preparation and qualification artifacts but no public outputs. Recovery after partial publication uses the original producer's artifacts; new publication receipts belong to the recovery run, while their image entries retain the original producer identity. Receipt artifact names use the publishing run's attempt.
 
-## Patch record
+## Patch release source
 
-For an [automatic patch bump](README.md#bump-the-patch-version), use
-`patch.json` to identify the release source before publication.
+For an [automatic patch bump](README.md#bump-the-patch-version), open the
+release run in GitHub Actions. The source selection job name lists the
+approved `main` base SHA, release SHA, publication mode, image alias and
+producer run ID.
 
-- `base` is the protected `main` commit selected at dispatch.
-- `source` is the release branch commit with only the version change. Match it
-  to the image tags, release artifacts and any Git release tag. Use this SHA
-  as `source_sha` for a retry.
-
-Check the version, publication mode and alias against the approved inputs.
-Use the publication receipts to confirm what shipped. The workflow opens
-the version PR after publication, so the patch record has no PR or merge SHA.
+Use the release SHA for `source_sha` on retry or promotion. It identifies the
+commit that adds the version change to the approved base. Match that SHA to
+the image tags and any Git release tag. Match the producer run ID to each
+image's `runId` in `publication.json` and, for a full release, to `producer`
+in `release.json`.
 
 ## JSON examples
 

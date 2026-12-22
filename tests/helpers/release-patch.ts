@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -33,15 +32,6 @@ export async function githubReads(directory: string) {
   `,
   );
   return fixture;
-}
-
-// Give the release commands the real ZIP format without fetching a GitHub artifact.
-export async function servePatchProof(root: string, proof: string) {
-  await writeFile(join(root, "gh"), '#!/bin/sh\ncat "$HOME/patch.zip"\n', { mode: 0o700 });
-  await writeFile(join(root, "patch.json"), proof);
-  const archive = execFileSync("zip", ["-q", "-", "patch.json"], { cwd: root });
-  await writeFile(join(root, "patch.zip"), archive);
-  return `sha256:${createHash("sha256").update(archive).digest("hex")}`;
 }
 
 export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = true) {
@@ -157,7 +147,6 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
   const branch = "release/patch-0.1.10";
   const ref = "refs/heads/" + branch;
   assert.equal(git(origin, "rev-parse", ref), source);
-  const proof = await output("proof");
 
   // An unrelated change to the same file on main must never enter the release.
   await writeFile(join(checkout, "package.json"), manifest("later", "0.1.9"));
@@ -178,7 +167,6 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
     observed,
     git,
     env,
-    proof,
     ref,
     command,
     output,

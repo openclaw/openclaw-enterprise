@@ -30,8 +30,8 @@ on:
         description: Successful full-suite result bound to its source SHA, run and attempt.
         value: ${{ jobs.full-aggregate.outputs.full_suite }}
     inputs:
-      patch_proof:
-        description: Pinned patch source from Release OCE.
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
         type: string
         default: ""
       source_sha:
@@ -48,6 +48,7 @@ permissions:
   deployments: read
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   CI: "1"
   NODE_VERSION: "24.22.1"
 
@@ -113,18 +114,13 @@ jobs:
           RECOVERY_RUN_ID: ${{ github.event.inputs.recovery_run_id }}
           SELECTED_LANE: ${{ steps.select.outputs.selected_lane }}
           DISPATCH_SOURCE: ${{ github.event.inputs.source_sha }}
-          RELEASE_PATCH_PROOF: ${{ inputs.patch_proof }}
         run: |
           source="$GITHUB_SHA"
           if [[ "$GITHUB_WORKFLOW_REF" == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF_PROTECTED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
             [[ "$SELECTED_LANE" == all && "$SELECTED_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
             [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
-            if [[ -n "$RELEASE_PATCH_PROOF" ]]; then
-              # Partial publication recovers the original bytes without new tests.
-              if [[ -n "$RECOVERY_RUN_ID" ]]; then
-                jq -e '.retry == true' <<< "$RELEASE_PATCH_PROOF" > /dev/null
-              fi
+            if [[ -n "$RELEASE_PATCH_BASE" ]]; then
               SOURCE_SHA="$SELECTED_SOURCE" node scripts/ci/release-source.ts check
             else
               [[ "$BUMP_PATCH" != true && -z "$RECOVERY_RUN_ID" ]] || exit 1
@@ -133,7 +129,7 @@ jobs:
             fi
             source="$SELECTED_SOURCE"
           else
-            [[ -z "$SELECTED_SOURCE" && -z "$RELEASE_PATCH_PROOF" ]] || exit 1
+            [[ -z "$SELECTED_SOURCE" && -z "$RELEASE_PATCH_BASE" ]] || exit 1
           fi
           echo "sha=$source" >> "$GITHUB_OUTPUT"
       - name: Check automatic tiers before setup
@@ -204,7 +200,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -256,7 +251,7 @@ jobs:
     uses: ./.github/workflows/ci-runtime-artifact.yml
     with:
       source_sha: ${{ inputs.source_sha }}
-      patch_proof: ${{ inputs.patch_proof }}
+      patch_base: ${{ inputs.patch_base }}
 
   image-lanes-same-sha:
     name: Same-SHA ${{ matrix.title }}
@@ -293,7 +288,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -324,7 +318,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - name: Pull Docker Hub images through a mirror
         run: bash scripts/ci/docker-hub-mirror.sh setup
@@ -361,7 +354,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - name: Verify successful runtime producer has an artifact
         if: needs.runtime-artifact.result == 'success'
@@ -405,7 +397,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -439,7 +430,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - name: Verify Gateway runtime selection
         env:
@@ -499,7 +489,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - name: Verify successful runtime producer has an artifact
         env:
@@ -550,7 +539,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -696,7 +684,7 @@ jobs:
     uses: ./.github/workflows/ci-image-cache.yml
     with:
       source_sha: ${{ inputs.source_sha }}
-      patch_proof: ${{ inputs.patch_proof }}
+      patch_base: ${{ inputs.patch_base }}
       require-export: true
       node-base-image: ${{ needs.openshell-build-inputs.outputs.node-base-image }}
 
@@ -734,7 +722,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -768,7 +755,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -794,7 +780,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -821,7 +806,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -847,7 +831,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: ./.github/actions/run-ci-lane
         with:
@@ -879,7 +862,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - name: Pull Docker Hub images through a mirror
         run: bash scripts/ci/docker-hub-mirror.sh setup
@@ -905,7 +887,7 @@ jobs:
     with:
       lane: ${{ needs.preflight.outputs.selected_lane }}
       source_sha: ${{ inputs.source_sha }}
-      patch_proof: ${{ inputs.patch_proof }}
+      patch_base: ${{ inputs.patch_base }}
 
   full-aggregate:
     name: Full Integration Aggregate
@@ -997,14 +979,13 @@ jobs:
         env:
           TEST_SOURCE: ${{ needs.preflight.outputs.tested_sha }}
           DISPATCH_SOURCE: ${{ github.event.inputs.source_sha }}
-          RELEASE_PATCH_PROOF: ${{ inputs.patch_proof }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
           test_root=.
           if [[ "$GITHUB_WORKFLOW_REF" == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' ]]; then
             [[ "$GITHUB_REF_PROTECTED" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
             [[ "$TEST_SOURCE" =~ ^[0-9a-f]{40}$ && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]] || exit 1
-            if [[ -n "$RELEASE_PATCH_PROOF" ]]; then
+            if [[ -n "$RELEASE_PATCH_BASE" ]]; then
               SOURCE_SHA="$TEST_SOURCE" node scripts/ci/release-source.ts check
             else
               test "$TEST_SOURCE" = "$DISPATCH_SOURCE"
@@ -1070,7 +1051,6 @@ jobs:
         if: inputs.source_sha != ''
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ needs.preflight.outputs.tested_sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

@@ -63,8 +63,8 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      patch_proof:
-        description: Pinned patch source from Release OCE.
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
         type: string
         default: ""
       source_sha:
@@ -92,6 +92,7 @@ concurrency:
   queue: max
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   CI: "1"
   NODE_VERSION: "24.22.1"
 
@@ -127,7 +128,6 @@ jobs:
         if: inputs.source_sha != '' || github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main'
         uses: ./.github/actions/select-integration-source
         with:
-          patch-proof: ${{ inputs.patch_proof }}
           source-sha: ${{ inputs.source_sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
