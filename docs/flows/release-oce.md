@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 17:38"
-last_updated_session: "authoring-run/b1a39efc-e2d3-4c49-862a-22351aa51c52"
+updated: "2026-12-22 10:31"
+last_updated_session: "authoring-run/e60678e1-90ef-4253-aa37-ea54c63d7fa4"
 ---
 
 # OpenClaw Enterprise release flow
@@ -136,22 +136,28 @@ version tags, chart, CLI binaries, and GitHub Release belong to the qualified pa
 
 ### 5. Prepare the changelog and open the PR
 
-After publication, `.github/workflows/release-oce.yml:jobs.closeout` reads the
-[source selection job or image receipt](../release/receipts.md#patch-release-source)
-of the previous successful **Release OCE** publication, including image-only runs.
+For full and image-only patches, `.github/workflows/release-oce.yml:jobs.closeout`
+uses the previous successful **Release OCE** publication as the starting point.
+It reads the [source selection job or image receipt](../release/receipts.md#patch-release-source)
+and follows first-parent Git history after that release through the pinned SHA.
 
-`scripts/ci/release-changelog.ts:renderChangelog` follows first-parent Git
-history after that publication through the pinned release SHA. It groups changes by
-title prefix, lists each PR once and links to the commit when the Git message
-has no PR number. It skips automated version and changelog commits.
+`scripts/ci/release-changelog.ts:renderChangelog` groups operator changes by
+area. A PR must match the repository and exact merge SHA to supply its title,
+author and a sentence from **Release Notes** or **User Impact**. If GitHub
+is unavailable, the workflow uses Git titles and authors. It keeps internal
+changes in the record and omits chart-only and CLI-only changes from image notes.
 
-The job creates `release-closeout-<version>` at the published commit and
-adds one commit for `CHANGELOG.md` and `CHANGELOG/<version>.md`. The original
-`release-patch-<version>` stays pinned. [OpenClaw Barnacle](../release/configuration.md#overview)
-opens one ready-for-review PR from the new branch to `main`. Checks start
-automatically. Normal review and merge rules apply.
+`scripts/ci/release-patch-git.ts:createCloseout` adds one commit to
+`release-closeout-<version>` at the release SHA.
 
-On failure, [recover the changelog PR](../release/README.md#recover-a-missing-changelog-pr)
+- `CHANGELOG.md` indexes the releases.
+- `CHANGELOG/<version>.md` highlights changes for operators and groups them by area.
+- `CHANGELOG/records/<version>.md` includes internal changes, counts, contributors
+  and PR or commit links.
+
+[OpenClaw Barnacle](../release/configuration.md#overview) opens one PR to `main`.
+Maintainers can refine the notes in that PR. The release branch stays pinned.
+On failure, [recover the PR](../release/README.md#recover-a-missing-changelog-pr)
 without publishing again.
 
 ### 6. Retry or recover a release
@@ -206,6 +212,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 10:31: Describe operator highlights and the complete change record in the version PR. (authoring-run/e60678e1-90ef-4253-aa37-ea54c63d7fa4 - fa1c14ff8935e546bbe9e6d102fcfb1551fadb75)
 
 - 2026-12-21 17:38: Trace the changelog range and the PR branch after patch publication. (authoring-run/b1a39efc-e2d3-4c49-862a-22351aa51c52 - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 

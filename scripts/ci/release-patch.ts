@@ -10,7 +10,14 @@ import {
   repository,
   shaPattern,
 } from "./container-release/metadata.ts";
-import { createCloseout, createPatch, planPatch, verifyPatchBase } from "./release-patch-git.ts";
+import { renderChangelog } from "./release-changelog.ts";
+import {
+  readChangelogIndex,
+  createCloseout,
+  createPatch,
+  planPatch,
+  verifyPatchBase,
+} from "./release-patch-git.ts";
 import { previousRelease } from "./release-previous.ts";
 import { verifyReleaseSource } from "./release-source.ts";
 
@@ -69,8 +76,15 @@ async function closeout(env: NodeJS.ProcessEnv) {
     `Published ${patch.next} at \`${source}\`. Do not republish. If changelog generation fails, prepare the version PR manually from this SHA.\n`,
   );
   const previous = await previousRelease(env);
+  const notes = await renderChangelog({
+    version: patch.next,
+    source,
+    previous,
+    imagesOnly,
+    index: readChangelogIndex(source),
+  });
   verifyPatchSource(env);
-  const { branch, head } = createCloseout(source, patch.next, previous);
+  const { branch, head } = createCloseout(source, patch.next, notes);
   appendFileSync(
     summary,
     `If the PR is missing, [open it manually](${repoUrl}/compare/main...${branch}?expand=1).\n`,
@@ -84,9 +98,10 @@ async function closeout(env: NodeJS.ProcessEnv) {
       "## What Problem This Solves",
       `[Release OCE](${run}) published ${mode} from \`${source}\`.`,
       "## User Impact",
-      `This updates the package and chart versions on main to ${patch.next} and adds the [changelog](${repoUrl}/blob/${head}/CHANGELOG/${patch.next}.md). Merging does not publish again.`,
+      `This updates the package and chart versions on main to ${patch.next} and adds [release notes](${repoUrl}/blob/${head}/CHANGELOG/${patch.next}.md) and the [contribution record](${repoUrl}/blob/${head}/CHANGELOG/records/${patch.next}.md). Merging does not publish again.`,
       "## Why This Change Was Made",
       "The release branch kept later changes on main out of the published artifacts.",
+      "Review the generated notes for user impact and upgrade instructions. Check the contribution record against the published range.",
       "## Evidence",
       `[Release checks and receipts](${run}) cover the version change on base \`${base}\`.`,
     ].join("\n\n"),

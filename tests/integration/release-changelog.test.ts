@@ -1,59 +1,106 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { renderChangelog } from "../../scripts/ci/release-changelog.ts";
 import { preparePatchCheckout } from "../helpers/release-patch.ts";
 
-test("release notes follow the pinned line after a squashed release and link each change once", async (t) => {
+test("release notes describe shipped changes and retain the complete first-parent record", async (t) => {
   const { git, checkout, base, source: previous } = await preparePatchCheckout(t);
-  const commit = (message: string, ...parents: string[]) =>
-    git(
+  const commit = (message: string, parent: string, file = "app.ts", second?: string) => {
+    mkdirSync(dirname(join(checkout, file)), { recursive: true });
+    writeFileSync(join(checkout, file), message);
+    git(checkout, "add", file);
+    return git(
       checkout,
       "commit-tree",
-      `${base}^{tree}`,
+      git(checkout, "write-tree"),
       "-m",
       message,
-      ...parents.flatMap((p) => ["-p", p]),
+      "-p",
+      parent,
+      ...(second ? ["-p", second] : []),
     );
+  };
 
-  // The published commit and its squash on main share a base, but neither contains the other.
+  // The release and its squash share a base, but neither contains the other.
   const squash = commit("chore(release): record OCE 0.1.10 on main (#20)", base);
   const topic = commit("internal topic detail", squash);
   const merged = commit(
-    "Merge pull request #21 from team/topic\n\nfeat(api): list projects\n\nPR details",
+    "Merge pull request #21 from team/topic\n\nUpdate the search code\n\nPR details",
     squash,
+    "app.ts",
     topic,
   );
-  const fix = commit("Merge pull request #22: fix: remove stale items", merged);
-  const repeated = commit("fix: remove stale items (#22)", fix);
+  const fix = commit("Merge pull request #22: fix(console): remove stale items", merged);
+  const repeated = commit("fix(console): clear cached views (#22)", fix);
   const docs = commit("docs: ![x](https://example.org) <b>@team</b> (#23)", repeated);
-  const direct = commit("Adjust defaults", docs);
+  const tests = commit("fix: stop flaky retries (#24)", docs, "tests/retry.ts");
+  const chart = commit("fix: preserve Helm settings (#25)", tests, "deploy/helm/chart.yaml");
+  const cli = commit("fix: retry CLI connections (#26)", chart, "internal/occcli/retry.go");
+  const direct = commit(
+    "Adjust defaults\n\nCo-authored-by: Contributor <person@example.invalid>",
+    cli,
+  );
   const source = commit("Bump OCE to 0.1.11 for release run 456", direct);
   const later = commit("chore(release): add OCE 0.1.11 changelog", source);
 
   const cwd = process.cwd();
+  const token = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = "fixture";
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const number = Number(url.split("/").at(-1));
+    if (number !== 21 && number !== 22) {
+      return new Response("", { status: 403 });
+    }
+    return Response.json({
+      number,
+      merged: true,
+      base: { repo: { full_name: "openclaw/openclaw-enterprise" } },
+      merge_commit_sha: number === 21 ? merged : fix,
+      title:
+        number === 21 ? "feat(console): let users find Agents" : "fix(console): remove stale items",
+      user: { login: number === 21 ? "contributor" : "second-author" },
+      body:
+        number === 22
+          ? ""
+          : "## User Impact\n\nOld summary.\n\n## Release Notes\n\n<!-- private -->\n\n- **Console** searches now find Agents by name. Second sentence.",
+    });
+  });
   try {
     process.chdir(checkout);
-    const first = renderChangelog({
+    const first = await renderChangelog({
       version: "0.1.10",
       source: previous,
       previous: base,
       index: "",
+      imagesOnly: true,
     });
-    const input = { version: "0.1.11", source, previous, index: first.index };
-    const { page, index } = renderChangelog(input);
+    const input = { version: "0.1.11", source, previous, index: first.index, imagesOnly: true };
+    const { page, index, record } = await renderChangelog(input);
     const repo = "https://github.com/openclaw/openclaw-enterprise";
-    assert.match(page, /## Features\n\n- feat\(api\): list projects/u);
+    assert.match(page, /## Highlights\n\n- Users can find Agents\./u);
+    assert.match(page, /## Console\n\n(?:- .*\n)*- Console searches now find Agents by name\./u);
     assert.ok(page.includes(`[#21](${repo}/pull/21)`));
-    assert.match(page, /## Fixes\n\n- fix: remove stale items/u);
-    assert.equal(page.split("/pull/22)").length, 2);
-    assert.ok(page.includes(`[#23](${repo}/pull/23)`));
-    assert.ok(
-      page.includes(`Adjust defaults ([${direct.slice(0, 12)}](${repo}/commit/${direct}))`),
-    );
+    assert.match(page, /Remove stale items\./u);
+    assert.match(page, /6 pull requests, 2 direct commits, 2 contributors/u);
     assert.doesNotMatch(
       page,
-      /@team|!\[x\]|<b>|https:\/\/example|PR details|internal topic|record OCE|Bump OCE|selected change|Rename package/u,
+      /pull\/(?:23|24|25|26)|CLI|flaky|Helm|feat\(|fix\(|Old summary|Second sentence|private/u,
+    );
+    assert.equal(record.split("/pull/22)").length, 2);
+    for (const number of [21, 22, 23, 24, 25, 26]) {
+      assert.ok(record.includes(`[#${number}](${repo}/pull/${number})`));
+    }
+    assert.ok(record.includes(`[${direct.slice(0, 12)}](${repo}/commit/${direct})`));
+    assert.match(record, /\[@contributor\]\(https:\/\/github.com\/contributor\)/u);
+    assert.match(record, /Release test, Contributor/u);
+    assert.ok(record.includes(`[${repeated.slice(0, 12)}](${repo}/commit/${repeated})`));
+    assert.match(page, /Clear cached views/u);
+    assert.doesNotMatch(
+      page + record,
+      /example.invalid|@team|!\[x\]|<b>|https:\/\/example|PR details|internal topic|record OCE|Bump OCE|selected change|Rename package/u,
     );
     assert.ok(
       index.includes(
@@ -61,14 +108,30 @@ test("release notes follow the pinned line after a squashed release and link eac
       ),
     );
     assert.ok(index.indexOf("0.1.11.md") < index.indexOf("0.1.10.md"));
-    assert.deepEqual(renderChangelog({ ...input, index }), { page, index });
-    assert.throws(
-      () => renderChangelog({ ...input, index, source: later }),
+    assert.match(index, /CHANGELOG\/records\/0\.1\.11\.md/u);
+    assert.deepEqual(await renderChangelog({ ...input, index }), { page, index, record });
+    const full = await renderChangelog({ ...input, imagesOnly: false });
+    assert.match(full.page, /## Deployment\n\n- Preserve Helm settings/u);
+    assert.match(full.page, /Retry CLI connections/u);
+    assert.equal(full.record, record);
+    await assert.rejects(
+      renderChangelog({ ...input, index, source: later }),
       /another release source/u,
     );
-    const empty = renderChangelog({ version: "0.1.12", previous: source, source: later, index });
+    const empty = await renderChangelog({
+      ...input,
+      version: "0.1.12",
+      previous: source,
+      source: later,
+      index,
+    });
     assert.match(empty.page, /No changes since the previous release/u);
   } finally {
     process.chdir(cwd);
+    if (token === undefined) {
+      delete process.env.GH_TOKEN;
+    } else {
+      process.env.GH_TOKEN = token;
+    }
   }
 });

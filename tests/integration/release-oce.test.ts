@@ -572,7 +572,11 @@ test("the version PR follows successful publication of the selected patch in eit
     new Set([closeout.needs].flat()),
     new Set(["source", "publish", "publish-images"]),
   );
-  assert.deepEqual(closeout.permissions, { contents: "write", actions: "read" });
+  assert.deepEqual(closeout.permissions, {
+    contents: "write",
+    actions: "read",
+    "pull-requests": "read",
+  });
   const token = present(closeout.steps?.find((step) => step.id === "barnacle"));
   assert.match(text(token.uses), /^actions\/create-github-app-token@[a-f0-9]{40}$/u);
   assert.deepEqual(token.with, {
@@ -929,6 +933,17 @@ async function closeoutFixture(t: TestContext, imagesOnly: boolean, legacy = fal
       })),
     },
     [actions + "/runs/101/attempts/1/jobs"]: { jobs },
+    [api + "/pulls/12"]: {
+      number: 12,
+      merged: true,
+      merge_commit_sha: base,
+      base: { repo: { full_name: "openclaw/openclaw-enterprise" } },
+      user: { login: "release-editor" },
+      title: "fix: selected change",
+      body: legacy
+        ? "## Release Notes\n\n<script>unsafe()</script> @team"
+        : "## User Impact\n\nOperators can see active deployments.",
+    },
     [api + "/pulls"]: { number: 1234, draft: false, base: { ref: "main" } },
   };
   if (legacy) {
@@ -976,11 +991,16 @@ test("the version PR adds one changelog commit without moving the published patc
     assert.deepEqual(git(origin, "diff", "--name-only", source, closeoutBranch).split("\n"), [
       "CHANGELOG.md",
       "CHANGELOG/0.1.10.md",
+      "CHANGELOG/records/0.1.10.md",
     ]);
     assert.ok(git(origin, "show", closeoutBranch + ":CHANGELOG.md").includes(source));
     const page = git(origin, "show", closeoutBranch + ":CHANGELOG/0.1.10.md");
     assert.ok(page.includes("[#12](https://github.com/openclaw/openclaw-enterprise/pull/12)"));
-    assert.doesNotMatch(page, /older entry|Rename package on main/);
+    assert.match(page, /Operators can see active deployments/);
+    const contributions = git(origin, "show", closeoutBranch + ":CHANGELOG/records/0.1.10.md");
+    assert.match(contributions, /fix: selected change/);
+    assert.match(contributions, /github.com\/release-editor/);
+    assert.doesNotMatch(page + contributions, /older entry|Rename package on main/);
   }
 });
 
@@ -1005,7 +1025,9 @@ test("closeout leaves the changelog branch for manual review when the PR cannot 
     assert.match(fallback, /Do not republish/);
     assert.equal(git(origin, "rev-parse", head + "^"), source);
     // The receipt identifies a release older than the publishing workflow itself.
-    assert.match(git(origin, "show", head + ":CHANGELOG/0.1.10.md"), /selected change/);
+    const fallbackPage = git(origin, "show", head + ":CHANGELOG/0.1.10.md");
+    assert.match(fallbackPage, /Selected change/);
+    assert.doesNotMatch(fallbackPage, /unsafe|team/);
     // Start the next failure scenario with no existing PR branch.
     git(origin, "update-ref", "-d", head);
   }

@@ -22,8 +22,9 @@ limits the token to this repository with `pull-requests: write`.
 
 The branch job uses `GITHUB_TOKEN` with `contents: write` to create the release
 branch. After publication, the `closeout` job uses `GITHUB_TOKEN` with
-`actions: read` to find the previous publication and `contents: write` to
-create the changelog branch. Only Barnacle opens the PR.
+`actions: read` to find the previous publication, `pull-requests: read` to
+check merged PR descriptions and `contents: write` to create the changelog
+branch. Only Barnacle opens the PR.
 
 Create a separate `container-publish` environment with no required reviewers or
 wait timer, administrator bypass disabled, and exactly one deployment rule:

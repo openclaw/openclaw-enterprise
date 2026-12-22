@@ -28,26 +28,24 @@ the version change.
 3. The workflow creates `release-patch-<version>`, checks its commit and
    publishes from that SHA. Use the [release SHA](receipts.md#patch-release-source)
    to verify the [full release](#publish-and-verify) or [image tags](#publish-images-only).
-4. After publication, the workflow creates `release-closeout-<version>` from
-   the release SHA. One more commit updates `CHANGELOG.md` and
-   `CHANGELOG/<version>.md`. OpenClaw Barnacle opens a ready-for-review PR
-   from this branch to `main`. The [PR checks start automatically](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
-5. Review the version and changes since the previous successful **Release OCE**
-   publication, including image-only runs. Merge under normal rules. Keep
-   `release-patch-<version>` unchanged until merge. The next bump requires
-   the version on `main` to advance.
+4. After publication, OpenClaw Barnacle opens one ready-for-review PR from
+   `release-closeout-<version>` to `main` for the version and changelog.
+   [PR checks start automatically](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+5. Check the [release range](../flows/release-oce.md#5-prepare-the-changelog-and-open-the-pr),
+   counts, contributors and links in `CHANGELOG/records/<version>.md`.
+   Keep internal changes in this complete record. Review the highlights and
+   changes by area in `CHANGELOG/<version>.md`. Refine the wording for operators
+   as needed in the same PR. Merge under normal rules. Keep `release-patch-<version>`
+   unchanged until merge. The next bump requires the version on `main` to advance.
 
 ### Recover a missing changelog PR
 
-After publication, **do not republish**. Check for an existing PR first.
+**Do not republish.** Check for an existing PR first.
 
 1. If `release-closeout-<version>` is missing, create it at the [release SHA](receipts.md#patch-release-source).
-   In one commit, add the grouped notes to `CHANGELOG/<version>.md` and
-   link that page from `CHANGELOG.md`.
-2. Verify the [range of changes](../flows/release-oce.md#5-prepare-the-changelog-and-open-the-pr)
-   and confirm that only the changelog commit follows the release SHA.
-3. Open a ready-for-review PR from the changelog branch to `main`. Use the
-   compare link in the run summary if available.
+   Add the notes, complete record and `CHANGELOG.md` index entry in one commit.
+2. Verify the range and confirm that only changelog edits follow the release SHA.
+3. Open a ready-for-review PR to `main`. Use the run summary's compare link if available.
 
 ### Retry a patch release
 
