@@ -40,6 +40,7 @@ import {
   repoRelativePath,
   resolveRepoPath,
   scheduledFullLane,
+  selectFirstAgentSupport,
   selectLane,
   sourceEvidence,
   startOrder,
@@ -492,7 +493,7 @@ async function runFile(
   }
 
   if (nodeResult) {
-    validateExpectedTests(relativePath, file.expectedTests, tests, issues);
+    validateExpectedTests(relativePath, file, tests, issues);
 
     for (const skipped of tests.filter((testCase) =>
       ["skipped", "todo"].includes(testCase.status),
@@ -620,7 +621,10 @@ async function runLane(
       throw new Error("Scheduled Full must use HEAD^1 without a predecessor override.");
     }
   }
-  const lane = scheduledBaseline && definition ? scheduledFullLane(definition) : definition;
+  const lane =
+    scheduledBaseline && definition
+      ? scheduledFullLane(definition)
+      : selectFirstAgentSupport(definition, selectedFile !== undefined);
   issues.push(...source.issues);
   const files: ScheduledFileResult[] = [];
   let preservedNodeExitCode = 0;

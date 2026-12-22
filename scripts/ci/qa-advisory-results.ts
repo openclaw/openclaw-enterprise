@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { requiredAdvisoryChecks } from "./qa-advisory.mjs";
+import { firstAgentSupport, requiredAdvisoryChecks } from "./qa-advisory.mjs";
 import { selectedAdvisoryJob } from "./qa-matrix-jobs.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import { isRecord, optionalRecord } from "./records.ts";
@@ -156,6 +156,10 @@ function checkLane(job: Invocation, sha: string) {
     failures.add("The lane has no successful cleanup result.");
   }
   const checks = "matrix" in job ? [] : requiredAdvisoryChecks(job.lane);
+  const support =
+    job.lane === "openshell" && env.GITHUB_EVENT_NAME === "schedule"
+      ? firstAgentSupport()
+      : undefined;
   for (const { path, expectedTests } of lane.files) {
     const [file, extra] = files.filter((entry) => entry.path === path);
     if (!file || extra) {
@@ -178,7 +182,14 @@ function checkLane(job: Invocation, sha: string) {
       if (item.file !== path) {
         continue;
       }
-      required.add(item.name);
+      // All live cases remain required, even if the planner omits one.
+      if (support?.callers.includes(path) && Object.hasOwn(support.checks, item.name)) {
+        if (tests.some((test) => test.name === item.name)) {
+          failures.add(`Unexpected scheduled case in ${path} — ${item.name}.`);
+        }
+      } else {
+        required.add(item.name);
+      }
     }
     for (const name of required) {
       if (tests.filter((test) => test.name === name).length !== 1) {

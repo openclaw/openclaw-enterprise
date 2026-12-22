@@ -52,6 +52,25 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   const baselineFiles = files(baseline).filter(({ path }) => baselinePaths.includes(path));
   const installers = readSuiteLane(full, "openshell-installers");
   const installerPaths = files(installers).map(({ path }) => path);
+  const compose = present(
+    files(installers).find(({ path }) =>
+      path.endsWith("/local-first-agent-openshell-real.test.mjs"),
+    ),
+  );
+  const support = Object.keys(record(record(compose.raw.ownership).supportingChecks));
+  assert.equal(support.length, 13);
+  const startupFile = present(baselineFiles.find(({ path }) => path === baselinePaths[0]));
+  const owners = record(record(startupFile.raw.ownership).cases);
+  // Reproduce the four parent registrations. Children inherit the parent's scenario.
+  const families: string[][] = [];
+  for (const title of support) {
+    if (Object.hasOwn(owners, title)) {
+      families.push([title]);
+    } else {
+      present(families.at(-1)).push(title);
+    }
+  }
+  assert.equal(families.length, 4);
   assert.deepEqual(installers.requiredEnv, ["OPENAI_API_KEY", "OCC_TEST_OPENAI_MODEL"]);
   for (const { raw: file } of files(installers)) {
     assert.ok(!array(file.requiredEnv ?? []).includes("CODEX_ACCESS_TOKEN"));
@@ -171,6 +190,15 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
         path,
         expectedTests,
         `assert.equal(process.env.OCC_TEST_OPENSHELL_PREDECESSOR_SHA, ${expected});`,
+        path === upgrade
+          ? ""
+          : `if (process.env.OCC_TEST_FIRST_AGENT_SUPPORT === "mandatory") {
+          for (const [parent, ...children] of ${JSON.stringify(families)}) {
+            test(parent, async t => {
+              for (const name of children) await t.test(name, () => {});
+            });
+          }
+        }`,
       );
     }
   };
@@ -339,6 +367,45 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     files(explicitReceipt).map(({ path }) => path),
     baselinePaths,
   );
+  const startupCases = (receipt: Record<string, unknown>) =>
+    array(present(files(receipt).find(({ path }) => path === baselinePaths[0])).raw.tests).map(
+      record,
+    );
+  assert.ok(!startupCases(explicitReceipt).some(({ name }) => support.includes(text(name))));
+  // A successful startup parent cannot mask an omitted or failed diagnostic.
+  // Exercise the runner and then independently check the published evidence.
+  const mandatoryJob = {
+    GITHUB_WORKFLOW: "CI",
+    GITHUB_WORKFLOW_REF: workflowRef("ci"),
+    GITHUB_EVENT_NAME: "push",
+    OCC_CI_SUITE_VIEW: "default",
+    OCC_CI_FULL_INTEGRATION: "false",
+  };
+  await generateBaseline();
+  const mandatory = produce(baselineLane, mandatoryJob);
+  assert.equal(mandatory.status, 0, mandatory.stderr);
+  const mandatoryReceipt = jsonRecord(await readFile(baselinePath, "utf8"));
+  const aggregateCi = () => invoke("aggregate", "ci", ["--results-dir", "results"], mandatoryJob);
+  const complete = aggregateCi();
+  assert.equal(complete.status, 0, complete.stderr);
+  const startup = present(files(mandatoryReceipt).find(({ path }) => path === baselinePaths[0]));
+  const cases = startupCases(mandatoryReceipt);
+  const [missing, repeated, skipped, failed, misplaced] = support.slice(-5);
+  const duplicate = present(cases.find(({ name }) => name === repeated));
+  startup.raw.tests = [...cases.filter(({ name }) => name !== missing), duplicate];
+  present(cases.find(({ name }) => name === skipped)).status = "skipped";
+  present(cases.find(({ name }) => name === failed)).status = "failed";
+  present(cases.find(({ name }) => name === misplaced)).scenario = "agent/chat";
+  await json(baselinePath, mandatoryReceipt);
+  const incomplete = aggregateCi();
+  assert.equal(incomplete.status, 1);
+  const invalid = array(jsonRecord(incomplete.stdout).issues)
+    .map(record)
+    .filter(({ code }) => code === "invalid-first-agent-support");
+  assert.deepEqual(
+    new Set(invalid.map(({ name }) => name)),
+    new Set([missing, repeated, skipped, failed, misplaced]),
+  );
   await json(baselinePath, { ...explicitReceipt, scope: "focused" });
   await verify(1, false, fullRequest);
   await json(baselinePath, explicitReceipt);
@@ -397,6 +464,15 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   await schedule("missing-lane-evidence");
   await json(baselinePath, scheduledReceipt);
   await schedule();
+  // A stale support result must fail scheduled Full even when the live cases pass.
+  const installersPath = join(fixtureRoot, "results/openshell-installers.json");
+  const original = await readFile(installersPath, "utf8");
+  const stale = jsonRecord(original);
+  const wrapper = present(files(stale).find(({ path }) => path === compose.path));
+  array(wrapper.raw.tests).push({ name: support[0], status: "passed" });
+  await json(installersPath, stale);
+  await schedule("invalid-first-agent-support");
+  await writeFile(installersPath, original);
   await schedule("invalid-scheduled-selection", [
     ...selection,
     "--release-selection",
