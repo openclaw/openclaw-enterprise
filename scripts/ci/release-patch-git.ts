@@ -62,7 +62,7 @@ function bumpManifest(manifest: string, next: string) {
 }
 
 export function patchBranch(version: string) {
-  return `release/patch-${version}`;
+  return `release-patch-${version}`;
 }
 
 export function planPatch(base: string) {
