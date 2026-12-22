@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–18 and three follow-ups merged. PR 19 in progress. PR 20 planned.
+- **Delivery status** PRs 1–19 and three follow-ups merged. PR 20 in progress.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -39,7 +39,7 @@ Tags grant no credentials.
 
 ## Contract
 
-After PR 19, only QA Matrix (`ci.yml`) and End2End (`end2end.yml`) execute hosted tests.
+QA Matrix (`ci.yml`) and End2End (`end2end.yml`) run the shared suites.
 Other workflows may validate requests and approvals, then call these executors.
 Keep [publication checks](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/scripts/ci/container-release/admission.ts#L56-L105).
 Update [ci.md](../../docs/testing/ci.md), the [taxonomy](../../docs/testing/scenario-taxonomy.md)
@@ -99,7 +99,7 @@ The matched timing waiver covered PRs 1–6 only.
   Verified [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49661574824).
 - [ ] Verify mandatory cleanup after failure, runner capacity, isolated accounts
   and [merge timings](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
-  The PR 10 and PR 18 waivers apply only to those merges.
+  Waivers apply only to PRs 10, 18 and 19.
 
 ### 5. Deliver End2End and switch release qualification
 
@@ -201,26 +201,29 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
     `main` with existing approval and cooldown checks. Quality runs 21 jobs.
     Full runs 16 lanes and the populated upgrade. Explicit qualification keeps
     37 lanes and requires fresh results for one source, run and attempt.
-  - [ ] The maintainer waived the following checks **for PR 18 only**.
+  - [ ] Complete the outstanding rollout checks.
     Confirm capacity, isolated accounts, cold and seven-push timings.
     Verify protected quickstart, image and staging runs.
     Rehearse an older release without publishing. Check selection and teardown.
   - [ ] Verify two eligible runs per schedule on unchanged `main`.
-- [ ] **PR 19 — Retire standalone Full Integration.**
+- [x] **[PR 19](https://github.com/openclaw/openclaw-enterprise/pull/9014) — Retire standalone Full Integration.**
   - [x] Route both schedules, labels and manual selections through
     [QA Matrix Requests](../../.github/workflows/qa-advisory.yml).
     Keep [QA Matrix](../../.github/workflows/ci.yml) and [End2End](../../.github/workflows/end2end.yml)
     jobs separate. Preserve shared fixtures, approvals, prior runs and cooldowns.
+  - [x] [PR CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50947421406) preserved 13,479 tests and added five schedule checks.
+    All 21 lanes matched setup and teardown. Cleanup passed. Merged as `5479b6e6e`.
   - [ ] Verify [release and recovery](#verification), including older sources,
-    image-only releases and promotion. Keep the protected aggregate name.
-    Complete the outstanding PR 18 checks before merging.
+    image-only releases and promotion. The maintainer waived these checks
+    and the remaining PR 18 checks for PR 19 only.
 - [ ] **PR 20 — Enable [extra tests on request](../rfcs/20261130-integration-test-strategy/merge.md#ad-hoc-requests).**
-  After timing checks, use a separate action and the existing resolver.
-  Validate the protected merge SHA and authorize each expanded Advisory configuration.
-  Without a request, skip extra work. Reject blank, unknown or unauthorized
-  selections. Never default to `all`. Verify simultaneous requests, labels and pushes
-  cannot cancel mandatory runs, add `CI Required` results or affect publication.
-  Measure actual merges again.
+  - [x] [Merge QA](../../docs/testing/ci.md#run-merge-qa) checks the protected merge SHA.
+    Reuse Advisory selection, shared setup and cleanup. Reject empty,
+    unknown and unauthorized pairs. Start nothing extra on push.
+  - [ ] Before merge, complete the remaining rollout checks.
+  - [ ] Once available on `main`, run Merge QA alongside a label request and
+    a push. Verify independent cleanup, one `CI Required` result, unchanged
+    publication checks and merge times under 20 minutes.
 
 ## Verification
 
@@ -290,6 +293,8 @@ Verify manual Azure separately. Recheck changed selections after each refresh.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 17:58 PST — Record PR 19 and define Merge QA. (authoring-run/699d6186-b786-4846-9f48-f86e7573a5e7 - 5479b6e6ea207f233c3b01b3362daa3457b247b3)
 
 - 2026-12-21 16:50 PST — Record the PR 18 waiver and route Full requests in PR 19. (authoring-run/241a2eab-0bec-4a6f-add5-9ca5baa5fab9 - f685b33438913bd95471bef2292daadd0859ed23)
 
