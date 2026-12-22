@@ -196,35 +196,39 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
     jobs separate. Preserve shared fixtures, approvals, prior runs and cooldowns.
   - [x] [PR CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50947421406) preserved 13,479 tests and added five schedule checks.
     All 21 lanes matched setup and teardown. Cleanup passed. Merged as `5479b6e6e`.
+  - [x] Scheduled Quality runs on `189d6b63a` ([06:28](https://github.com/openclaw/openclaw-enterprise/actions/runs/50990586446)
+    and [12:24 UTC](https://github.com/openclaw/openclaw-enterprise/actions/runs/51056754521))
+    matched 21 jobs, 162 passing tests, setup and teardown.
 - [x] **[PR 20](https://github.com/openclaw/openclaw-enterprise/pull/9020) — Enable [Merge QA](../../docs/testing/ci.md#run-merge-qa) on request.**
   - [x] Verify the protected merge SHA. Reject empty, unknown or unauthorized
     [pairs](../rfcs/20261130-integration-test-strategy/merge.md#ad-hoc-requests). Pushes start no extra QA.
   - [x] On [`f5d3466d3`](https://github.com/openclaw/openclaw-enterprise/commit/f5d3466d360a43a49aacfccd52153f7c89035b5e), [Merge QA](https://github.com/openclaw/openclaw-enterprise/actions/runs/50955037215)
     ran `agent/chat` and `observability/trace-audit` on one Compose/Codex installation
-    in 8m 14s. Chat ran once despite the duplicate selector. Cleanup stopped three Agents.
-  - [x] [Push CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50955028721), Merge QA and the
+    in 8m 14s. Chat ran once despite duplicate selection. Cleanup stopped three Agents.
+  - [x] [Push CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50955028721), Merge QA and
     [Keycloak label run](https://github.com/openclaw/openclaw-enterprise/actions/runs/50954746613) on PR merge `121a5dc38`
     overlapped and cleaned up independently. Only push CI reported [CI Required](https://github.com/openclaw/openclaw-enterprise/actions/runs/50955028721/job/157306646786).
-    All 21 lanes kept shared setup and teardown. Push CI finished in 12m 28s.
-    All 13,484 existing tests and two new checks passed. Publication checks stayed unchanged.
+    Its 21 lanes kept shared setup and teardown. All 13,484 tests and two new checks
+    passed in 12m 28s. Publication checks stayed unchanged.
 
 ## Remaining work
 
-The maintainer waived rollout holds only for PRs 10, 18, 19 and 20.
+Rollout waivers covered only PRs 10, 18, 19 and 20.
 
-- [ ] **Capacity.** Confirm runner capacity and account isolation. [Measure](../rfcs/20261130-integration-test-strategy/merge.md#a-proposed-19-minute-budget)
-  a cold start and seven overlapping pushes within 20 minutes. Require under
-  20 minutes per push, including queue time and cleanup.
+- [ ] **Capacity.** Verify runner capacity and account isolation. [Measure](../rfcs/20261130-integration-test-strategy/merge.md#a-proposed-19-minute-budget)
+  a cold start and seven overlapping pushes within 20 minutes.
+  Require under 20 minutes per push including queues and cleanup.
 - [ ] **Cleanup.** Verify cleanup after mandatory lane failures and cancellations,
   and after partial installation on both bootstrap paths.
-- [ ] **Schedules.** Verify two eligible runs per schedule on unchanged `main` (Quality and Full Integration).
+- [ ] **Full Integration.** Verify two eligible scheduled runs on unchanged `main`.
+  [Failure](https://github.com/openclaw/openclaw-enterprise/actions/runs/50961361670) and [success](https://github.com/openclaw/openclaw-enterprise/actions/runs/51092365261) used different commits.
 - [ ] **First Agent.** Confirm the [read-only App and accounts](../../docs/testing/ci.md#run-first-agent)
   on protected `main`. Verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
   on one Agent, including denial, combined reply, recall and cleanup after success
   and partial failure. [Repeat API and Console journeys](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment)
   on prepared Kubernetes. Reject standalone K3s. It lacks OpenShell, browser routing and channel egress.
 - [ ] **Environments.** Verify [protected quickstart](../../docs/testing/ci/k3d-quickstart.md), images and staging.
-  Run the [Azure database check](../../docs/testing/manual-tests.md) separately.
+  [Check Azure databases](../../docs/testing/manual-tests.md) separately.
 - [ ] **Releases.** Resolve the [PR 14](#pr-14-release-rehearsal) manifest and runtime differences.
   [Rehearse an older release](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
   without publishing. Verify selection, teardown, image-only releases, promotion and recovery.
@@ -234,8 +238,8 @@ The maintainer waived rollout holds only for PRs 10, 18, 19 and 20.
 | Required outcome | Required evidence |
 | --- | --- |
 | Ownership | Verify flows through callers. Assign supporting checks to their flow. |
-| Exactly one tier | [Validate](../../scripts/ci/check-test-ownership.ts) each PR against independent discovery at the same SHA. Require each approved combination once. Reject omissions, duplicates, unknown and explicit-only entries. |
-| Execution | Match docs-only, test-only, full, scheduled and requested runs to their plans at the same SHA. Reject omissions, extras, duplicates and skips. |
+| Exactly one tier | [Compare](../../scripts/ci/check-test-ownership.ts) each PR with independent discovery at its SHA. Include each approved combination once. Reject unknown and explicit-only entries. |
+| Execution | Match docs-only, test-only, full, scheduled and requested runs to each commit's plan. Reject omissions, extras, duplicates and skips. |
 | Shared fixtures | Match setup and teardown counts for identical inputs. Verify cleanup after success, partial setup, failure and cancellation. |
 | Merge time | Verify state isolation and the [timing targets](#remaining-work) for every SHA. |
 | Trust and release | Exercise forks, reviewed labels, merge groups, main pushes, releases, image-only runs and recovery. Reject incorrect SHAs, attempts, artifacts, approvals and incomplete results. |
@@ -291,6 +295,8 @@ No multi-platform image qualified.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 10:08 PST — Compare scheduled runs. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - 65e499b74821453b67edd7c2d8c6fb1302a54708)
 
 - 2026-12-21 18:51 PST — Record PR 20 and consolidate remaining checks. (authoring-run/1a1dfc12-c937-4858-8ec5-ae36ce87950a - f5d3466d360a43a49aacfccd52153f7c89035b5e)
 
