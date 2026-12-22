@@ -2613,11 +2613,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       // those credential checks for a managed revision whose replacement never started.
       maintained =
         activeStaged !== undefined &&
-        (activeStaged.platform?.length ||
+        ((activeStaged.platform?.length ?? 0) > 0 ||
           activeStaged.repositoryCredentials !== undefined ||
           compute.maintenanceIntervalMs !== undefined ||
           (sandbox?.id === activeStaged.sandboxDriverId &&
-            sandbox?.maintenanceIntervalMs !== undefined)) === true;
+            sandbox?.maintenanceIntervalMs !== undefined));
     } catch {
       // An unavailable Driver cannot promise exclusive replacement.
     }

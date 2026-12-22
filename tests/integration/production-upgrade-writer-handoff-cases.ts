@@ -2552,6 +2552,54 @@ with open(sys.argv[1]) as marker:
           ["agent", "agent-2"],
         ],
       );
+      // With a Sandbox Driver, the Harness Pod of a dedicated Agent belongs to the Sandbox. It
+      // has the Agent's labels and no revision label. The revision selector then finds only the
+      // gateway Pod, and the readiness wait needs both runtime containers. Without the Agent
+      // selector the upgrade waits until its timeout.
+      const sandboxOwned = await fixture(t, {
+        inventoryNamespaces: [
+          {
+            id: "ns_test",
+            status: "ready",
+            agents: [
+              {
+                id: "agt_test",
+                status: "active",
+                desiredRuntimeState: "running",
+                executionMode: "dedicated",
+                activeRevisionId: "rev_old",
+                deploymentInProgress: false,
+              },
+            ],
+          },
+        ],
+      });
+      await updateDoctorFixtureState(sandboxOwned, {
+        revisionPods: [doctorPod()],
+        sandboxPods: {
+          selector:
+            "openclaw.dev/namespace=ns_test,openclaw.dev/agent=agt_test,!openclaw.dev/revision",
+          items: [doctorPod({ containerName: "agent", name: "sandbox", uid: "sandbox-uid" })],
+        },
+      });
+      // A short wait limit turns a missed Harness Pod into a quick failure.
+      const upgradedSandboxOwned = await sandboxOwned.run("--timeout-seconds", "60");
+      assert.match(upgradedSandboxOwned.stdout, /Upgraded runtime image/);
+      const [sandboxOwnedTarget] = doctorTargets(
+        await readFile(join(sandboxOwned.evidence, "doctor-targets.jsonl"), "utf8"),
+      );
+      assert.ok(sandboxOwnedTarget);
+      assert.deepEqual(
+        list(sandboxOwnedTarget.revisionPods, "Doctor revision Pods").map((value) => {
+          const pod = asRecord(value);
+          assert.ok(pod, "expected a revision Pod record");
+          return [pod.role, pod.name, pod.uid];
+        }),
+        [
+          ["gateway", "gateway", "gateway-uid"],
+          ["agent", "sandbox", "sandbox-uid"],
+        ],
+      );
     },
   );
 

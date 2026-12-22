@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { after, type TestContext } from "node:test";
 import type { V1PodTemplateSpec } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -37,6 +40,10 @@ import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/t
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import type { KubernetesChannelEgress } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  KubernetesManifestPlatformDriver,
+  digest,
+} from "../../apps/controller/src/drivers/platform/manifest.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
@@ -1854,6 +1861,7 @@ async function stagedCredentialScenario(
   extendCompute: (compute: ComputeDriver) => ComputeDriver,
   credential: "static" | "builtin_codex" = "static",
   proxyId?: string,
+  platformDrivers: readonly KubernetesManifestPlatformDriver[] = [],
 ) {
   const grant = {
     id: "model-egress",
@@ -1961,6 +1969,7 @@ async function stagedCredentialScenario(
   }
   controller.registerDriver(apiCompute);
   controller.selectDriver("compute", apiCompute.id);
+  controller.installPlatformDrivers(platformDrivers);
   installSelectedSandboxDrivers(controller, runtime);
   await installTokenServiceDriver(controller, { ...runtime, secretDriver }, fixture.state);
   const namespaceId = fixture.namespace.id;
@@ -2048,11 +2057,13 @@ async function stagedCredentialScenario(
       sandboxRegistration: runtime.sandboxRegistration,
       credentialDeliveryRegistration: registration,
       sandboxDriver: sandbox,
+      platformDrivers,
     }),
   } satisfies NonNullable<Parameters<RevisionFixture["start"]>[1]>;
   await fixture.start(compute, workerOptions);
   return {
     controller,
+    apiCompute,
     owner,
     source,
     namespaceId,
@@ -3039,6 +3050,110 @@ cases.revisionTest(
     );
     assert.equal(retirement.rowCount, 0);
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+  },
+);
+
+cases.revisionTest(
+  "deployment admission keeps the Stop requirement for a running managed-credential revision with a Platform Driver",
+  async (fixture, context) => {
+    const sandboxId = randomUUID();
+    const directory = mkdtempSync(join(tmpdir(), "platform-managed-credentials-"));
+    context.after(() => rmSync(directory, { recursive: true, force: true }));
+    const manifestPath = join(directory, "reports.yaml");
+    writeFileSync(
+      manifestPath,
+      "version: 1\ngateway:\n  env:\n    - {name: REPORT_REGION, value: east}\n",
+      { mode: 0o600 },
+    );
+    const platform = new KubernetesManifestPlatformDriver({ id: "reports", manifestPath });
+    // Snapshot the Platform manifest without a cluster read. The refusal under test depends
+    // only on the saved revision having a Platform contribution.
+    const admitPlatform: NonNullable<ComputeDriver["admitPlatform"]> = async (_id, inputs) =>
+      inputs.map((input) => ({ ...input, digest: digest(input.manifest), configMaps: [] }));
+    const { controller, apiCompute, owner, namespaceId, actorId, currentAgent } =
+      await stagedCredentialScenario(
+        fixture,
+        context,
+        (compute) => ({
+          ...compute,
+          validatePlatform() {},
+          admitPlatform,
+          async prepareRevision(revision, revisionContext) {
+            assert.ok(revisionContext?.configureCredentialDeployment);
+            await revisionContext.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId: revision.namespaceId,
+                  agentId: revision.agentId,
+                  revisionId: revision.id,
+                  sandboxId,
+                },
+                configurationId: revision.configurationId,
+              },
+              context.signal,
+            );
+            return compute.prepareRevision(revision, revisionContext);
+          },
+          async activateRevision() {},
+        }),
+        "builtin_codex",
+        undefined,
+        [platform],
+      );
+    context.mock.method(apiCompute, "validatePlatform", () => {});
+    context.mock.method(apiCompute, "admitPlatform", admitPlatform);
+    // The selected Compute promises exclusive replacement, so only the Platform contribution
+    // of the running revision can keep the refusal.
+    const selectedCompute: ComputeDriver = apiCompute;
+    assert.equal(typeof selectedCompute.requiresStoppedPredecessors, "function");
+    assert.equal(selectedCompute.maintenanceIntervalMs, undefined);
+    const agent = await currentAgent();
+    assert.ok(agent);
+    await controller.updateAgent(
+      actorId,
+      {
+        namespaceId,
+        agentId: owner.id,
+        configurationId: agent.configurationId,
+        platformDrivers: [platform.id],
+      },
+      resolveApprovedHarness,
+    );
+    const revision = await controller.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    assert.equal(revision.platform?.length, 1);
+    assert.ok(revision.credentialDeployment);
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+    assert.equal((await currentAgent())?.desiredRuntimeState, "running");
+
+    // The Worker ends the Platform maintenance of a running revision when a newer revision
+    // exists. So a replacement without a completed Stop must stay refused, and admission must
+    // save no successor revision and no work.
+    await assert.rejects(
+      controller.deployAgent(actorId, { namespaceId, agentId: owner.id }, resolveApprovedHarness),
+      (error: unknown) =>
+        error instanceof ResourceStateConflictError &&
+        /select Stop Agent in Danger zone/.test(error.message),
+    );
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+    const revisions = await fixture.observerPool.query(
+      `SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2`,
+      [namespaceId, owner.id],
+    );
+    assert.deepEqual(revisions.rows, [{ id: revision.id }]);
+    const successorWork = await fixture.observerPool.query(
+      `SELECT idempotency_key FROM occ.controller_work
+       WHERE namespace_id=$1 AND agent_id=$2 AND revision_id<>$3`,
+      [namespaceId, owner.id, revision.id],
+    );
+    assert.deepEqual(successorWork.rows, []);
   },
 );
 
