@@ -11,7 +11,10 @@ import {
   verifyFullIntegrationPrRequest,
   verifyPrRequest,
 } from "../../scripts/ci/end2end/pr-request.ts";
-import { validateFullIntegrationPreflight } from "../../scripts/ci/full-integration-preflight.ts";
+import {
+  fullIntegrationLanes,
+  validateFullIntegrationPreflight,
+} from "../../scripts/ci/full-integration-preflight.ts";
 import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { selectQaMatrix } from "../helpers/qa-selection.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -23,9 +26,12 @@ import {
 } from "./full-integration-approval-fixture.ts";
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
 import {
+  fullRequest,
+  fullSchedule,
   jobStateProgram,
   optionalField,
   parseWorkflow,
+  qualitySchedule,
   readLaneAction,
   readWorkflow,
   selectedJobOutputs,
@@ -34,11 +40,33 @@ import {
 import { fullIntegrationMatrixCase } from "./full-integration-workflow-matrix-cases.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
+const fullInputs = { request: "full-integ", lane: "all", source_sha: "", patch_base: "" };
+const approvalPermissions = { contents: "read", actions: "read", deployments: "read" };
+const callPermissions = { ...approvalPermissions, "pull-requests": "read" };
+
+function fullExecutionJobs(workflow: Workflow) {
+  // Include the independent populated upgrade and all fixture producers.
+  const aggregate = present(workflow.jobs["full-aggregate"]);
+  const names = new Set([
+    ...array(aggregate.needs).map(text),
+    "full-aggregate",
+    "openshell-build-inputs",
+    "openshell-image-cache",
+    "openshell-populated-upgrade",
+  ]);
+  return [...names].map((name) => [name, present(workflow.jobs[name])] as const);
+}
+
+function workflowGroup(workflow: Workflow, github: object, inputs: object) {
+  return text(record(workflow.concurrency).group).replace(/\$\{\{[\s\S]*?\}\}/g, (expression) =>
+    text(workflowCondition(expression, { github, inputs })),
+  );
+}
 
 test("full integration workflow carries QA and installation outcomes into selected aggregation", async (t) => {
   const directory = await temporaryDirectory(t, "qa-aggregate-");
   const workflow = await readFile(
-    new URL("../../.github/workflows/qa-matrix-full.yml", import.meta.url),
+    new URL("../../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
   const source = jobStateProgram(workflow);
@@ -140,16 +168,14 @@ test(
 );
 
 test("split dispatcher leaves skipped ticks outside the execution queue", async () => {
-  const dispatcher = await readWorkflow("full-integration");
-  // A workflow-level lock would let an ineligible tick replace pending full work
-  // before the selector runs. Only the eligible reusable-workflow call may lock.
-  assert.equal(dispatcher.concurrency, undefined);
-  const execution = await readWorkflow("qa-matrix-full");
+  const dispatcher = await readWorkflow("qa-advisory");
+  const execution = await readWorkflow("ci");
   const execute = present(dispatcher.jobs.execute);
-  assert.equal(execution.concurrency, undefined);
   assert.deepEqual(
     new Set(Object.keys(dispatcher.jobs)),
     new Set([
+      "quality",
+      "reject-request",
       "manual-approval",
       "preflight",
       "execute",
@@ -161,17 +187,44 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
   assert.equal(present(dispatcher.jobs.preflight).concurrency, undefined);
   assert.equal(present(dispatcher.jobs["manual-approval"]).concurrency, undefined);
   assert.equal(execute.needs, "preflight");
-  assert.equal(execute.uses, "./.github/workflows/qa-matrix-full.yml");
+  assert.equal(execute.uses, "./.github/workflows/ci.yml");
   const trigger = record(execution.on);
-  assert.deepEqual(Object.keys(trigger), ["workflow_call"]);
-  assert.deepEqual(record(record(trigger.workflow_call).inputs).lane, {
+  assert.deepEqual(Object.keys(trigger).sort(), [
+    "merge_group",
+    "pull_request",
+    "push",
+    "workflow_call",
+    "workflow_dispatch",
+  ]);
+  const callInputs = record(record(trigger.workflow_call).inputs);
+  const request = record(callInputs.request);
+  assert.equal(request.type, "string");
+  assert.equal(request.required, true);
+  assert.deepEqual(callInputs.lane, {
     type: "string",
     default: "",
   });
   assert.equal(record(execute.with).lane, "${{ inputs.lane || '' }}");
+  assert.equal(record(execute.with).request, "full-integ");
   assert.equal(execute.secrets, "inherit");
-  assert.deepEqual(execution.permissions, dispatcher.permissions);
-  assert.deepEqual(execution.env, dispatcher.env);
+  assert.deepEqual(dispatcher.permissions, {});
+  assert.deepEqual(execute.permissions, callPermissions);
+  assert.deepEqual(present(dispatcher.jobs.preflight).permissions, approvalPermissions);
+  assert.deepEqual(
+    present(execution.jobs.preflight).permissions ?? execution.permissions,
+    approvalPermissions,
+  );
+  assert.deepEqual(execution.permissions, { contents: "read" });
+  assert.equal(record(execution.env).NODE_VERSION, record(dispatcher.env).NODE_VERSION);
+  assert.equal(
+    workflowCondition(record(execution.env).CI, { inputs: fullInputs }),
+    record(dispatcher.env).CI,
+  );
+  assert.equal(record(callInputs.patch_base).default, "");
+  assert.equal(
+    workflowCondition(record(execution.env).RELEASE_PATCH_BASE, { inputs: fullInputs }),
+    "",
+  );
   const preflightSteps = (workflow: ReturnType<typeof parseWorkflow>) =>
     present(present(workflow.jobs.preflight).steps);
   const selectStep = (workflow: ReturnType<typeof parseWorkflow>) =>
@@ -201,15 +254,21 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
     ),
   );
 
-  const github = {
-    repository: mainRun.GITHUB_REPOSITORY,
-    ref: mainRun.GITHUB_REF,
-    ref_type: "branch",
-    event_name: "schedule",
-    run_attempt: "1",
+  const github = fullRequest("schedule");
+  // A skipped tick must never replace pending Full work. Both workflow-level
+  // groups must be unique per request. Only the admitted job takes the lock.
+  for (const workflow of [dispatcher, execution]) {
+    const inputs = workflow === dispatcher ? {} : { ...fullInputs, lane: "" };
+    const group = (run_id: string) => workflowGroup(workflow, { ...github, run_id }, inputs);
+    assert.notEqual(group("13"), group("14"));
+    assert.notEqual(group("13"), "full-integration");
+  }
+  const jobs = {
+    dispatcher: Object.entries(dispatcher.jobs),
+    execution: fullExecutionJobs(execution),
   };
-  for (const [file, workflow] of Object.entries({ dispatcher, execution })) {
-    for (const [name, job] of Object.entries(workflow.jobs)) {
+  for (const [file, entries] of Object.entries(jobs)) {
+    for (const [name, job] of entries) {
       assert.ok(job.if, "every Full Integration job has an explicit selection condition");
       assert.equal(
         workflowCondition(job.if, {
@@ -217,11 +276,11 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
           needs: {
             preflight: { result: "success", outputs: { selected_lane: "skip", run_all: "false" } },
             "manual-approval": { result: "skipped" },
-            "runtime-artifact": { result: "skipped" },
+            "full-runtime-artifact": { result: "skipped" },
             "gateway-image-selection": { result: "skipped", outputs: {} },
             slack: { result: "skipped" },
           },
-          inputs: {},
+          inputs: file === "execution" ? { ...fullInputs, lane: "" } : {},
           always: () => true,
         }),
         name === "preflight",
@@ -251,7 +310,7 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
   for (const eventName of ["schedule", "workflow_dispatch"]) {
     for (const selectedLane of ["", "unknown-lane", "docs", "skip", "all", "gateway-routing"]) {
       const context = {
-        github: { ...github, event_name: eventName },
+        github: fullRequest(eventName, "gateway-routing"),
         inputs: { lane: "gateway-routing" },
         needs: { preflight: { result: "success", outputs: { selected_lane: selectedLane } } },
       };
@@ -280,7 +339,7 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /Preflight did not publish a matching supported lane/);
   const manualDocs = {
-    github: { ...github, event_name: "workflow_dispatch" },
+    github: fullRequest("workflow_dispatch", "docs"),
     inputs: { lane: "docs" },
     needs: { preflight: { result: "success", outputs: { selected_lane: "docs" } } },
   };
@@ -289,11 +348,11 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
 });
 
 test("OpenShell waits for its protected-input warm export before source builds", async (t) => {
-  const execution = await readWorkflow("qa-matrix-full");
+  const execution = await readWorkflow("ci");
   const warmer = await readWorkflow("ci-image-cache");
   const inputs = present(execution.jobs["openshell-build-inputs"]);
   const producer = present(execution.jobs["openshell-image-cache"]);
-  const consumer = present(execution.jobs.openshell);
+  const consumer = present(execution.jobs["full-openshell"]);
   assert.deepEqual(inputs.permissions, {});
   const inputStep = present(inputs.steps).find((step) => step.id === "inputs");
   assert.equal(
@@ -319,27 +378,79 @@ test("OpenShell waits for its protected-input warm export before source builds",
   assert.equal(record(warmer.concurrency)["cancel-in-progress"], false);
   const warmInputs = record(record(record(warmer.on).workflow_call).inputs);
   assert.equal(record(warmInputs["require-export"]).default, false);
-  const github = {
-    repository: mainRun.GITHUB_REPOSITORY,
-    ref: mainRun.GITHUB_REF,
-    ref_type: "branch",
-    run_attempt: "1",
-    event_name: "workflow_dispatch",
-    sha: "a".repeat(40),
-  };
+  const github = fullRequest("workflow_dispatch");
   const { github: pr } = prApprovalFixture();
   assert.equal(workflowCondition(inputs.environment, { github }), "integration-main");
   assert.equal(workflowCondition(inputs.environment, { github: pr }), "integration-qa-pr");
   const warm = present(warmer.jobs.warm);
-  const required = { "require-export": true, source_sha: "" };
+  const required = { "require-export": true, source_sha: "", patch_base: "" };
   assert.equal(workflowCondition(warm.if, { github }), true);
+  for (const lane of ["openshell", "all", "advisory", "slack"]) {
+    assert.equal(
+      workflowCondition(warm.if, {
+        github: fullRequest("workflow_dispatch", lane),
+        inputs: required,
+      }),
+      lane === "openshell" || lane === "all",
+    );
+  }
+  for (const schedule of [fullSchedule, qualitySchedule]) {
+    const run = { ...fullRequest("schedule"), event: { schedule } };
+    assert.equal(
+      workflowCondition(warm.if, { github: run, inputs: required }),
+      schedule === fullSchedule,
+    );
+  }
+  const source_sha = "b".repeat(40);
+  const release = {
+    ...github,
+    workflow: "Release OCE",
+    workflow_ref: github.workflow_ref.replace("qa-advisory", "release-oce"),
+  };
+  // The cache and shared runtime must build the patch commit. Each must also
+  // receive its approved parent so checkout can verify the source.
+  const patch = { source_sha, patch_base: github.sha };
+  for (const selected of [producer, present(execution.jobs["full-runtime-artifact"])]) {
+    for (const [input, expected] of Object.entries(patch)) {
+      assert.equal(workflowCondition(record(selected.with)[input], { inputs: patch }), expected);
+    }
+  }
+  for (const change of [
+    { source_sha: github.sha, bump_patch: "true" },
+    { source_sha, recovery_run_id: "9" },
+  ]) {
+    const event = { inputs: { publish: "true", images_only: "false", ...change } };
+    const context = { github: { ...release, event }, inputs: { ...required, ...patch } };
+    assert.equal(workflowCondition(warm.if, context), true);
+    assert.equal(
+      workflowCondition(warm.if, { ...context, inputs: { ...required, source_sha } }),
+      false,
+    );
+  }
+  for (const change of [
+    {},
+    { images_only: "true" },
+    { recovery_run_id: "9" },
+    { source_sha: github.sha },
+  ]) {
+    const event = { inputs: { source_sha, images_only: "false", ...change } };
+    assert.equal(
+      workflowCondition(warm.if, {
+        github: { ...release, event },
+        inputs: { ...required, source_sha },
+      }),
+      Object.keys(change).length === 0,
+    );
+  }
   assert.equal(workflowCondition(warm.if, { github: pr, inputs: required }), true);
   for (const invalid of [
     { github: { ...pr, run_attempt: "2" } },
-    { github: { ...pr, workflow_ref: pr.workflow_ref.replace("full-integration", "ci") } },
+    { github: { ...pr, workflow_ref: pr.workflow_ref.replace("qa-advisory", "ci") } },
+    { github: { ...pr, workflow_ref: pr.workflow_ref.replace("qa-advisory", "full-integration") } },
     { github: { ...pr, ref: github.ref } },
     { github: { ...pr, event: { ...pr.event, label: { name: "full-qa" } } } },
     { inputs: { ...required, source_sha: github.sha } },
+    { inputs: { ...required, patch_base: github.sha } },
     { inputs: { ...required, "require-export": false } },
   ]) {
     assert.equal(workflowCondition(warm.if, { github: pr, inputs: required, ...invalid }), false);
@@ -410,7 +521,7 @@ test("OpenShell waits for its protected-input warm export before source builds",
       },
       "openshell-image-cache": { result: "success", outputs: { "source-sha": run.sha } },
     };
-    const context = { github: run, needs };
+    const context = { github: run, needs, inputs: { ...fullInputs, lane: selection } };
     const selectedBase = needs["openshell-build-inputs"].outputs["node-base-image"];
     assert.equal(
       workflowCondition(record(producer.with)["node-base-image"], { needs }),
@@ -458,46 +569,164 @@ test("OpenShell waits for its protected-input warm export before source builds",
 
 type Workflow = ReturnType<typeof parseWorkflow>;
 
-function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
-  const jobs = [...Object.entries(workflow.jobs), ...Object.entries(execution.jobs)].filter(
-    ([name]) =>
-      ![
-        "manual-approval",
-        "pr-approval",
-        "execute-pr",
-        "preflight",
-        "full-aggregate",
-        "reject-selection",
-      ].includes(name),
+function assertRequestRouting(workflow: Workflow, execution: Workflow) {
+  assert.equal(record(workflow).name, mainRun.GITHUB_WORKFLOW);
+  const quality = present(workflow.jobs.quality);
+  const reject = present(workflow.jobs["reject-request"]);
+  const qualityInputs = { request: "advisory", lane: "", source_sha: "", patch_base: "" };
+  assert.equal(quality.uses, "./.github/workflows/ci.yml");
+  assert.deepEqual(quality.with, { request: "advisory" });
+  assert.deepEqual(Object.keys(record(quality.secrets)).sort(), [
+    "CODEX_ACCESS_TOKEN",
+    "OPENAI_API_KEY",
+  ]);
+  assert.deepEqual(reject.permissions, {});
+  assert.doesNotMatch(JSON.stringify(reject), /secrets\.|actions\/checkout/);
+  assert.equal(
+    spawnSync("/bin/sh", ["-c", text(present(reject.steps)[0]?.run)], { env: {} }).status,
+    1,
   );
+
+  // The two schedules and manual requests share a dispatcher. Exercise both
+  // entry points to detect a second installation or a missing approval.
+  const check = (
+    github: object,
+    inputs: object,
+    lane: string,
+    full: boolean,
+    advisory: boolean,
+  ) => {
+    const context = { github, inputs };
+    const preflight = present(execution.jobs.preflight);
+    const eligibility = present(execution.jobs.eligibility);
+    assert.equal(workflowCondition(quality.if, context), advisory);
+    assert.equal(workflowCondition(eligibility.if, { github, inputs: qualityInputs }), advisory);
+    assert.equal(
+      workflowCondition(eligibility.if, { github, inputs: { ...fullInputs, lane } }),
+      false,
+    );
+    assert.equal(
+      workflowCondition(preflight.if, { github, inputs: { ...fullInputs, lane } }),
+      full,
+    );
+    assert.equal(workflowCondition(preflight.if, { github, inputs: qualityInputs }), false);
+  };
+  for (const schedule of [fullSchedule, qualitySchedule, "0 4 * * *"]) {
+    const github = { ...fullRequest("schedule"), event: { schedule } };
+    check(github, {}, "", schedule === fullSchedule, schedule === qualitySchedule);
+    assert.equal(
+      workflowCondition(present(workflow.jobs.preflight).if, {
+        github,
+        needs: { "manual-approval": { result: "skipped" } },
+      }),
+      schedule === fullSchedule,
+    );
+  }
+  const path = "agent/chat";
+  const file = "tests/integration/dev-up-k3d-real.test.mjs";
+  for (const [lane, paths, test_file, valid] of [
+    ...fullIntegrationLanes.map((lane) => [lane, "", "", true] as const),
+    ["advisory", "", "", true],
+    ["advisory", path, "", true],
+    ["advisory", "", file, true],
+    ["advisory", path, file, false],
+    ["all", path, "", false],
+    ["openshell", "", file, false],
+    ["", "", "", false],
+  ] as const) {
+    const inputs = { lane, paths, test_file };
+    const github = { ...fullRequest("workflow_dispatch"), event: { inputs } };
+    const full = valid && lane !== "advisory";
+    check(github, inputs, lane, full, valid && !full);
+    const context = {
+      github,
+      inputs,
+      needs: {
+        "manual-approval": { result: "success" },
+        preflight: { result: "success", outputs: { selected_lane: lane } },
+      },
+    };
+    assert.equal(workflowCondition(reject.if, context), !valid);
+    for (const id of ["manual-approval", "preflight", "execute"]) {
+      assert.equal(workflowCondition(present(workflow.jobs[id]).if, context), full, id);
+    }
+  }
+  // Both labels can remain on the PR. Only the label added now starts work.
+  const { github: pr } = prApprovalFixture();
+  const labels = [{ name: "full-integ" }, { name: "full-qa" }];
+  for (const label of [...labels, { name: "unrelated" }]) {
+    const event = { ...pr.event, label, pull_request: { ...pr.event.pull_request, labels } };
+    check({ ...pr, event }, {}, "all", label.name === "full-integ", label.name === "full-qa");
+  }
+  const ciGroup = workflowGroup(execution, pr, {});
+  const fullGroup = workflowGroup(execution, pr, fullInputs);
+  assert.notEqual(fullGroup, ciGroup);
+  assert.notEqual(workflowGroup(workflow, pr, {}), fullGroup);
+  for (const root of [execution, workflow]) {
+    assert.equal(
+      workflowCondition(record(root.concurrency)["cancel-in-progress"], {
+        github: pr,
+        inputs: root === execution ? fullInputs : {},
+      }),
+      false,
+    );
+  }
+  // Even stale successful Full outputs cannot start a Full aggregate in Quality or CI.
+  for (const inputs of [qualityInputs, {}]) {
+    assert.equal(
+      workflowCondition(present(execution.jobs["full-aggregate"]).if, {
+        github: fullRequest("workflow_dispatch"),
+        inputs,
+        always: () => true,
+        needs: { preflight: { result: "success", outputs: { selected_lane: "all" } } },
+      }),
+      false,
+    );
+    assert.equal(
+      workflowCondition(record(execution.env).OCC_CI_FULL_INTEGRATION, { inputs }),
+      false,
+    );
+  }
+  assert.equal(
+    workflowCondition(record(execution.env).OCC_CI_FULL_INTEGRATION, { inputs: fullInputs }),
+    true,
+  );
+}
+
+function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
+  const jobs = fullExecutionJobs(execution).filter(
+    ([name]) => name !== "preflight" && name !== "full-aggregate",
+  );
+  jobs.push(["execute", present(workflow.jobs.execute)]);
   const { github: pr } = prApprovalFixture();
   assert.ok(jobs.length > 0);
+  const schedule = selectedJobOutputs("schedule");
+  const all = selectedJobOutputs("all");
+  const coveredElsewhere = new Set([
+    "image-lanes-same-sha",
+    "full-runtime-image-fixture",
+    "dev-up-k3d",
+  ]);
   for (const [name, job] of jobs) {
+    assert.ok(job.needs?.includes("preflight"), `${name}: must wait for admission`);
     for (const event_name of ["schedule", "workflow_dispatch", "pull_request"]) {
       const rehearsal = event_name === "pull_request";
-      const github = rehearsal
-        ? pr
-        : {
-            sha: "a".repeat(40),
-            repository: mainRun.GITHUB_REPOSITORY,
-            ref: mainRun.GITHUB_REF,
-            ref_type: "branch",
-            run_attempt: "1",
-            event_name,
-          };
+      const lane =
+        name === "logging-collector" && event_name === "workflow_dispatch" ? name : "all";
+      const github = rehearsal ? pr : fullRequest(event_name, lane);
       const needs = {
         preflight: {
           result: "success",
           outputs: {
-            selected_lane:
-              name === "logging-collector" && event_name === "workflow_dispatch" ? name : "all",
+            selected_lane: lane,
+            ...(event_name === "schedule" ? schedule : all),
             run_all: "true",
             has_keycloak_oidc_k3d: "true",
             pr_rehearsal: rehearsal ? "true" : "",
           },
         },
         slack: { result: "success" },
-        "runtime-artifact": { result: "success" },
+        "full-runtime-artifact": { result: "success" },
         "openshell-build-inputs": { result: "success" },
         "openshell-image-cache": { result: "success", outputs: { "source-sha": "a".repeat(40) } },
         "gateway-image-selection": {
@@ -508,7 +737,7 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
       const context = {
         github,
         needs,
-        inputs: { lane: needs.preflight.outputs.selected_lane, source_sha: "" },
+        inputs: { ...fullInputs, lane: event_name === "schedule" ? "" : lane },
       };
       if (rehearsal && name === "execute") {
         // A PR approval must never enter the main queue or inherit its secrets.
@@ -521,7 +750,9 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
         workflowCondition(job.if, context),
         name === "openshell-populated-upgrade"
           ? event_name === "schedule"
-          : event_name === "workflow_dispatch" || name !== "logging-collector",
+          : event_name === "workflow_dispatch" ||
+              (name !== "logging-collector" &&
+                !(event_name === "schedule" && coveredElsewhere.has(name))),
         `${name}: first attempt on ${event_name}`,
       );
       if (job.environment) {
@@ -555,7 +786,7 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
       // A partial all-lanes selection must also be refused after failed preflight.
       assert.equal(
         workflowCondition(job.if, {
-          github,
+          ...context,
           needs: { ...needs, preflight: { result: "failure", outputs: { selected_lane: "all" } } },
         }),
         false,
@@ -594,18 +825,11 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
 }
 
 function assertScheduledAdmission(execution: Workflow) {
-  const scheduled = {
-    repository: mainRun.GITHUB_REPOSITORY,
-    ref: mainRun.GITHUB_REF,
-    ref_type: "branch",
-    event_name: "schedule",
-    run_id: "7",
-    run_attempt: "1",
-  };
-  const group = (github: typeof scheduled, lane: string) =>
+  const scheduled = fullRequest("schedule");
+  const group = (github: object, lane: string) =>
     workflowCondition(record(present(execution.jobs.preflight).concurrency).group, {
       github,
-      inputs: { lane },
+      inputs: { ...fullInputs, lane },
       format: (template: string, value: string) => template.replace("{0}", value),
     });
   const approved = { ...scheduled, event_name: "workflow_dispatch", run_id: "9" };
@@ -633,6 +857,7 @@ function assertScheduledAdmission(execution: Workflow) {
   assert.equal(
     workflowCondition(aggregate.if, {
       github: scheduled,
+      inputs: { ...fullInputs, lane: "" },
       needs: { preflight: { result: "success", outputs: { selected_lane: "skip" } } },
       always: () => true,
     }),
@@ -645,13 +870,7 @@ function assertManualAdmission(workflow: Workflow) {
   assert.equal(manual.environment, "integration-main-approval");
   assert.deepEqual(manual.permissions, {});
   assert.doesNotMatch(JSON.stringify(manual), /secrets\.|actions\/checkout/);
-  const github = {
-    repository: mainRun.GITHUB_REPOSITORY,
-    ref: mainRun.GITHUB_REF,
-    ref_type: "branch",
-    run_attempt: "1",
-    event_name: "schedule",
-  };
+  const github = fullRequest("schedule");
   assert.equal(
     workflowCondition(present(workflow.jobs.preflight).if, {
       github,
@@ -662,7 +881,8 @@ function assertManualAdmission(workflow: Workflow) {
   for (const event_name of ["schedule", "workflow_dispatch"]) {
     assert.equal(
       workflowCondition(present(workflow.jobs.preflight).if, {
-        github: { ...github, event_name, run_attempt: "2" },
+        github: { ...fullRequest(event_name), run_attempt: "2" },
+        inputs: { lane: event_name === "schedule" ? "" : "all" },
         needs: { "manual-approval": { result: "skipped" } },
       }),
       true,
@@ -671,7 +891,8 @@ function assertManualAdmission(workflow: Workflow) {
   }
   assert.equal(
     workflowCondition(manual.if, {
-      github: { ...github, event_name: "workflow_dispatch", run_attempt: "2" },
+      github: { ...fullRequest("workflow_dispatch"), run_attempt: "2" },
+      inputs: { lane: "all" },
     }),
     false,
   );
@@ -697,7 +918,8 @@ function assertManualAdmission(workflow: Workflow) {
   for (const result of ["skipped", "failure", "cancelled", "success"]) {
     assert.equal(
       workflowCondition(present(workflow.jobs.preflight).if, {
-        github: { ...github, event_name: "workflow_dispatch" },
+        github: fullRequest("workflow_dispatch"),
+        inputs: { lane: "all" },
         needs: { "manual-approval": { result } },
       }),
       result === "success",
@@ -794,12 +1016,14 @@ async function assertPrAdmission(workflow: Workflow, execution: Workflow) {
   const approval = present(workflow.jobs["pr-approval"]);
   const execute = present(workflow.jobs["execute-pr"]);
   const preflight = present(execution.jobs.preflight);
-  const inputs = { lane: "all", source_sha: "" };
+  const inputs = fullInputs;
   assert.equal(approval.environment, "integration-end2end-pr");
   assert.doesNotMatch(JSON.stringify(approval), /secrets\./);
   assert.equal(execute.needs, "pr-approval");
   assert.equal(execute.uses, present(workflow.jobs.execute).uses);
-  assert.deepEqual(execute.with, { lane: "all" });
+  assert.deepEqual(execute.with, { request: "full-integ", lane: "all" });
+  assert.deepEqual(execute.permissions, callPermissions);
+  assert.deepEqual(approval.permissions, callPermissions);
   // A reusable workflow receives empty environment secrets if the caller omits them.
   // Check both sides of the call and reject broad inheritance on the PR path.
   const allowed = [
@@ -860,24 +1084,36 @@ async function assertPrAdmission(workflow: Workflow, execution: Workflow) {
     assert.equal(workflowCondition(preflight.if, invalid), false, JSON.stringify(change));
   }
   // A PR cannot acquire a targeted lane or substitute a release source.
-  for (const change of [{ lane: "slack" }, { source_sha: pr.base.sha }]) {
+  for (const change of [
+    { request: "advisory" },
+    { lane: "slack" },
+    { source_sha: pr.base.sha },
+    { patch_base: pr.base.sha },
+  ]) {
     assert.equal(
       workflowCondition(preflight.if, { github, inputs: { ...inputs, ...change } }),
       false,
     );
   }
   const other = prApprovalFixture("e2e-first-agent-api");
-  assert.equal(
-    workflowCondition(preflight.if, {
-      github: { ...github, workflow_ref: other.github.workflow_ref },
-      inputs,
-    }),
-    false,
-  );
-  await assert.rejects(
-    verifyFullIntegrationPrRequest(other.runEnv, event, reader()),
-    /Apply the full-integ label/,
-  );
+  // A label from the retired dispatcher or First Agent cannot authorize Full.
+  for (const workflow_ref of [
+    other.github.workflow_ref,
+    github.workflow_ref.replace("qa-advisory", "full-integration"),
+  ]) {
+    assert.equal(
+      workflowCondition(preflight.if, { github: { ...github, workflow_ref }, inputs }),
+      false,
+    );
+    await assert.rejects(
+      verifyFullIntegrationPrRequest(
+        { ...runEnv, GITHUB_WORKFLOW_REF: workflow_ref },
+        event,
+        reader(),
+      ),
+      /Apply the full-integ label/,
+    );
+  }
   await assert.rejects(
     verifyFullIntegrationPrRequest(runEnv, other.github.event, reader()),
     /Apply the full-integ label/,
@@ -898,6 +1134,7 @@ async function assertPrAdmission(workflow: Workflow, execution: Workflow) {
   const outputs = { selected_lane: "all", run_all: "true", pr_rehearsal: "true" };
   const context = {
     github,
+    inputs,
     needs: { preflight: { result: "success", outputs } },
     steps: {
       select: { outputs },
@@ -916,12 +1153,20 @@ async function assertPrAdmission(workflow: Workflow, execution: Workflow) {
 }
 
 test("workflow gates scheduled and approved manual attempts before starting lanes", async (t) => {
-  const workflow = await readWorkflow("full-integration");
+  const workflow = await readWorkflow("qa-advisory");
   const triggers = record(workflow.on);
-  assert.equal(triggers.push, undefined);
-  assert.equal(array(triggers.schedule).length, 1);
-  assert.deepEqual(triggers.pull_request, { types: ["labeled"] });
-  const execution = await readWorkflow("qa-matrix-full");
+  assert.deepEqual(Object.keys(triggers).sort(), ["pull_request", "schedule", "workflow_dispatch"]);
+  assert.deepEqual(
+    array(triggers.schedule)
+      .map((entry) => record(entry).cron)
+      .sort(),
+    [qualitySchedule, fullSchedule].sort(),
+  );
+  assert.deepEqual(triggers.pull_request, {
+    types: ["opened", "reopened", "synchronize", "labeled"],
+  });
+  const execution = await readWorkflow("ci");
+  assertRequestRouting(workflow, execution);
   assertLaneAdmission(workflow, execution);
   assertScheduledAdmission(execution);
   assertManualAdmission(workflow);
@@ -931,13 +1176,7 @@ test("workflow gates scheduled and approved manual attempts before starting lane
   // The populated rehearsal needs its own API and Worker and writes a real
   // Installation. Only an admitted automatic run on main can start it.
   const rehearsal = present(execution.jobs["openshell-populated-upgrade"]);
-  const github = {
-    repository: "openclaw/openclaw-enterprise",
-    ref: "refs/heads/main",
-    ref_type: "branch",
-    run_attempt: "1",
-    event_name: "schedule",
-  };
+  const github = fullRequest("schedule");
   const preflight = { result: "success", outputs: { run_all: "true", selected_lane: "all" } };
   for (const [event, admitted, expected] of [
     [github, preflight, true],
@@ -947,7 +1186,11 @@ test("workflow gates scheduled and approved manual attempts before starting lane
     [github, { ...preflight, outputs: { run_all: "false", selected_lane: "skip" } }, false],
   ] as const) {
     assert.equal(
-      workflowCondition(rehearsal.if, { github: event, needs: { preflight: admitted } }),
+      workflowCondition(rehearsal.if, {
+        github: event,
+        inputs: { ...fullInputs, lane: "" },
+        needs: { preflight: admitted },
+      }),
       expected,
     );
   }
@@ -987,7 +1230,11 @@ test("workflow gates scheduled and approved manual attempts before starting lane
 
 test("End2End accepts only approved bootstrap pairs and requires matching proof and teardown", async (t) => {
   const { on, jobs } = await readWorkflow("end2end");
-  assert.deepEqual(Object.keys(record(on)).sort(), ["pull_request", "workflow_dispatch"]);
+  assert.deepEqual(Object.keys(record(on)).sort(), [
+    "pull_request",
+    "workflow_call",
+    "workflow_dispatch",
+  ]);
   assert.deepEqual(record(on).pull_request, { types: ["labeled"] });
   const selection = text(present(present(jobs.select).steps)[0]?.run);
   const steps = present(present(jobs.bootstrap).steps);
@@ -1165,7 +1412,7 @@ test("End2End limits the live First Agent journey to its approved target and fre
     assert.notEqual(run(selection, change), 0);
   }
   // A concurrent Socket Mode client could consume a mention for another installation.
-  const full = await readWorkflow("qa-matrix-full");
+  const full = await readWorkflow("ci");
   assert.deepEqual(job.needs, ["select", "runtime-artifact"]);
   assert.deepEqual(job.concurrency, present(full.jobs.slack).concurrency);
   assert.deepEqual(job.concurrency, {
@@ -1406,98 +1653,169 @@ const privateGit = "skipper-prepared-git-installed";
 function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
   const caller = present(workflow.jobs[privateGit]);
   const job = present(end2end.jobs[privateGit]);
-  assert.equal(caller.uses, "./.github/workflows/end2end-full.yml");
-  assert.deepEqual(caller.permissions, { contents: "read" });
+  assert.equal(caller.uses, "./.github/workflows/end2end.yml");
+  assert.deepEqual(caller.permissions, callPermissions);
+  assert.equal(record(caller.with).request, "full-integ");
   assert.equal(caller.secrets, undefined);
-  assert.deepEqual(Object.keys(record(end2end.on)), ["workflow_call"]);
+  assert.deepEqual(Object.keys(record(end2end.on)).sort(), [
+    "pull_request",
+    "workflow_call",
+    "workflow_dispatch",
+  ]);
   const call = record(record(end2end.on).workflow_call);
   assert.equal(call.secrets, undefined);
-  assert.deepEqual(Object.keys(record(call.inputs)).sort(), ["lane", "source_sha"]);
-  for (const input of Object.values(record(call.inputs))) {
+  const { patch_base, ...required } = record(call.inputs);
+  assert.equal(record(patch_base).default, "");
+  assert.deepEqual(Object.keys(required).sort(), ["lane", "request", "source_sha"]);
+  for (const input of Object.values(required)) {
     assert.equal(record(input).type, "string");
     assert.equal(record(input).required, true);
   }
-  assert.deepEqual(Object.keys(end2end.jobs), [privateGit]);
+  const select = present(end2end.jobs.select);
+  const preflight = present(workflow.jobs.preflight);
   const checkout = present(present(job.steps)[1]);
   assert.equal(checkout.uses, "./.github/actions/select-integration-source");
 
   // A PR runs the same installed journey against its reviewed merge only.
   const { github: pr } = prApprovalFixture();
-  const rehearsal = { github: pr, inputs: { lane: "all", source_sha: "" } };
+  const rehearsal = { github: pr, inputs: fullInputs };
   assert.equal(workflowCondition(job.if, rehearsal), true);
+  assert.equal(workflowCondition(select.if, rehearsal), false);
   assert.equal(workflowCondition(checkout.if, rehearsal), false);
   for (const change of [
-    { inputs: { lane: privateGit, source_sha: "" } },
-    { inputs: { lane: "all", source_sha: pr.event.pull_request.base.sha } },
+    { inputs: { ...fullInputs, request: "advisory" } },
+    { inputs: { ...fullInputs, lane: privateGit } },
+    { inputs: { ...fullInputs, source_sha: pr.event.pull_request.base.sha } },
+    { inputs: { ...fullInputs, patch_base: pr.event.pull_request.base.sha } },
     { github: { ...pr, run_attempt: "2" } },
-    { github: { ...pr, workflow_ref: pr.workflow_ref.replace("full-integration", "end2end") } },
+    { github: { ...pr, workflow_ref: pr.workflow_ref.replace("qa-advisory", "end2end") } },
+    { github: { ...pr, workflow_ref: pr.workflow_ref.replace("qa-advisory", "full-integration") } },
     { github: { ...pr, event: { ...pr.event, label: { name: "full-qa" } } } },
   ]) {
     assert.equal(workflowCondition(job.if, { ...rehearsal, ...change }), false);
   }
 
   // Reusable workflows see the original event. Only an approved release can
-  // switch from the workflow commit to the reviewed ancestor before setup.
+  // switch from the workflow commit to the verified release source.
   const workflowRef = (name: string) =>
     `${mainRun.GITHUB_REPOSITORY}/.github/workflows/${name}.yml@${mainRun.GITHUB_REF}`;
   const ancestor = "b".repeat(40);
   for (const [name, event_name, lane, selected] of [
-    ["full-integration", "schedule", "all", true],
-    ["full-integration", "workflow_dispatch", privateGit, true],
-    ["full-integration", "workflow_dispatch", "all", true],
-    ["full-integration", "workflow_dispatch", "dev-up-k3d", false],
+    ["qa-advisory", "schedule", "all", true],
+    ["qa-advisory", "workflow_dispatch", privateGit, true],
+    ["qa-advisory", "workflow_dispatch", "all", true],
+    ["qa-advisory", "workflow_dispatch", "dev-up-k3d", false],
     ["release-oce", "workflow_dispatch", "all", true],
   ] as const) {
     const release = name === "release-oce";
     const source_sha = release ? ancestor : "";
     const dispatchInputs = release ? { source_sha, images_only: "false" } : { lane };
     const github = {
-      repository: mainRun.GITHUB_REPOSITORY,
-      ref: mainRun.GITHUB_REF,
-      ref_type: "branch",
-      ref_protected: true,
-      run_attempt: "1",
-      event_name,
-      event: event_name === "schedule" ? {} : { inputs: dispatchInputs },
-      sha: "a".repeat(40),
-      workflow_sha: "a".repeat(40),
+      ...fullRequest(event_name, lane),
+      workflow: release ? "Release OCE" : mainRun.GITHUB_WORKFLOW,
+      event: event_name === "schedule" ? { schedule: fullSchedule } : { inputs: dispatchInputs },
       workflow_ref: workflowRef(name),
     };
     const context = {
       github,
-      inputs: { lane: event_name === "schedule" ? "" : lane, source_sha },
+      inputs: { ...fullInputs, lane: event_name === "schedule" ? "" : lane, source_sha },
       needs: { preflight: { result: "success", outputs: { selected_lane: lane } } },
     };
     assert.equal(workflowCondition(caller.if, context), selected);
+    assert.equal(workflowCondition(preflight.if, context), true);
     const inputs = {
+      request: record(caller.with).request,
       lane: workflowCondition(record(caller.with).lane, context),
       source_sha: workflowCondition(record(caller.with).source_sha, context),
+      patch_base: workflowCondition(record(caller.with).patch_base, context),
     };
-    assert.deepEqual(inputs, { lane, source_sha });
+    assert.deepEqual(inputs, { ...fullInputs, lane, source_sha });
     const nested = { github, inputs };
     assert.equal(workflowCondition(job.if, nested), selected);
+    assert.equal(workflowCondition(select.if, nested), false);
     if (!selected) {
       continue;
     }
     assert.equal(workflowCondition(checkout.if, nested), release);
+    if (event_name === "schedule") {
+      const wrongSchedule = { ...github, event: { schedule: qualitySchedule } };
+      assert.equal(workflowCondition(job.if, { github: wrongSchedule, inputs }), false);
+    }
     if (release) {
       assert.equal(workflowCondition(record(checkout.with)["source-sha"], nested), ancestor);
-      // Image-only publication and recovery must not start a new installation.
+      // The workflow receives the original dispatch SHA. Test the version commit
+      // while preserving its approved parent for the checkout verifier.
+      const patch = {
+        ...context,
+        inputs: { ...context.inputs, source_sha: "c".repeat(40), patch_base: github.sha },
+      };
+      assert.equal(workflowCondition(record(workflow.env).RELEASE_PATCH_BASE, patch), github.sha);
+      const patchInputs = {
+        ...inputs,
+        source_sha: workflowCondition(record(caller.with).source_sha, patch),
+        patch_base: workflowCondition(record(caller.with).patch_base, patch),
+      };
+      const bump = {
+        ...dispatchInputs,
+        source_sha: github.sha,
+        bump_patch: "true",
+        publish: "true",
+      };
+      const patched = { github: { ...github, event: { inputs: bump } }, inputs: patchInputs };
+      assert.equal(workflowCondition(preflight.if, patched), true);
+      assert.equal(workflowCondition(job.if, patched), true);
+      assert.equal(
+        workflowCondition(record(checkout.with)["source-sha"], patched),
+        patch.inputs.source_sha,
+      );
+      assert.equal(
+        workflowCondition(record(job.env).RELEASE_PATCH_BASE, patched),
+        patch.inputs.patch_base,
+      );
+      const missingParent = { ...patched, inputs: { ...patchInputs, patch_base: "" } };
+      assert.equal(workflowCondition(preflight.if, missingParent), false);
+      assert.equal(workflowCondition(job.if, missingParent), false);
+      const retry = {
+        ...dispatchInputs,
+        source_sha: patch.inputs.source_sha,
+        publish: "true",
+        recovery_run_id: "123",
+      };
+      const retryContext = { github: { ...github, event: { inputs: retry } }, inputs: patchInputs };
+      assert.equal(workflowCondition(preflight.if, retryContext), true);
+      assert.equal(workflowCondition(job.if, retryContext), true);
+      // Image-only publication and partial publication recovery skip a fresh installation.
       for (const change of [{ images_only: "true" }, { recovery_run_id: "123" }]) {
         const event = { inputs: { ...dispatchInputs, ...change } };
         assert.equal(workflowCondition(job.if, { github: { ...github, event }, inputs }), false);
+        assert.equal(
+          workflowCondition(preflight.if, { github: { ...github, event }, inputs }),
+          false,
+        );
       }
     }
     // Neither a direct End2End request nor a different source can reuse the approval.
     for (const change of [
       { workflow_ref: workflowRef("end2end") },
+      { workflow_ref: workflowRef("full-integration") },
       { event_name: "pull_request" },
       { run_attempt: "2" },
     ]) {
       assert.equal(workflowCondition(job.if, { inputs, github: { ...github, ...change } }), false);
+      assert.equal(
+        workflowCondition(preflight.if, { ...context, github: { ...github, ...change } }),
+        false,
+      );
     }
     assert.equal(
-      workflowCondition(job.if, { github, inputs: { lane, source_sha: "c".repeat(40) } }),
+      workflowCondition(preflight.if, {
+        ...context,
+        github: { ...github, workflow: "Full Integration" },
+      }),
+      false,
+    );
+    assert.equal(
+      workflowCondition(job.if, { github, inputs: { ...inputs, source_sha: "c".repeat(40) } }),
       false,
     );
   }
@@ -1505,8 +1823,8 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
 
 test("manual dev-up workflow prepares the complete lane and aggregates its exact source", async (t) => {
   const read = (path: string) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
-  const dispatcher = await readWorkflow("full-integration");
-  const workflow = await readWorkflow("qa-matrix-full");
+  const dispatcher = await readWorkflow("qa-advisory");
+  const workflow = await readWorkflow("ci");
   const actionSteps = await readLaneAction();
   const finalCleanup = actionSteps.find((step) => step.id === "cleanup-lane");
   assert.equal(present(finalCleanup).if, "always()");
@@ -1517,14 +1835,15 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   const triggers = record(dispatcher.on);
   const dispatchInputs = record(record(triggers.workflow_dispatch).inputs);
   const laneOptions = array(record(dispatchInputs.lane).options);
+  assert.deepEqual(laneOptions, ["advisory", ...fullIntegrationLanes]);
+  assert.equal(record(dispatchInputs.lane).default, "advisory");
   const groups = taggedGroups(jsonRecord(await read("scripts/ci/test-suites.json")));
   assert.ok(laneOptions.includes("dev-up-k3d"));
-  assert.equal(triggers.push, undefined);
-  assert.equal(array(triggers.schedule).length, 1);
-  assert.deepEqual(triggers.pull_request, { types: ["labeled"] });
-  assert.equal(triggers.pull_request_target, undefined);
   assert.equal(dispatchInputs.source_ref, undefined);
-  for (const selected of [...Object.values(dispatcher.jobs), ...Object.values(workflow.jobs)]) {
+  for (const selected of [
+    ...Object.values(dispatcher.jobs),
+    ...fullExecutionJobs(workflow).map(([, job]) => job),
+  ]) {
     for (const step of selected.steps ?? []) {
       if (typeof step.uses === "string" && step.uses.startsWith("actions/checkout@")) {
         assert.equal(record(step.with).ref, "${{ github.sha }}");
@@ -1547,7 +1866,7 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   assert.notEqual(manualQueue, queue("workflow_dispatch", "103"));
 
   // Both event types acquire the same resource lock only after authorization.
-  const end2end = await readWorkflow("end2end-full");
+  const end2end = await readWorkflow("end2end");
   const gitCall = present(workflow.jobs[privateGit]);
   const gitJob = present(end2end.jobs[privateGit]);
   const queuedLanes = ["slack", "dev-up-k3d", privateGit];
@@ -1558,7 +1877,10 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   const jobsWithQueue = [...Object.entries(workflow.jobs), ...Object.entries(end2end.jobs)]
     .filter(([, job]) => optionalField(job.concurrency, "queue") !== undefined)
     .map(([lane]) => lane);
-  assert.deepEqual(jobsWithQueue.sort(), ["preflight", "qa-matrix", ...queuedLanes].sort());
+  assert.deepEqual(
+    jobsWithQueue.sort(),
+    ["preflight", "qa-matrix", "first-agent", ...queuedLanes].sort(),
+  );
   const resourceQueues = new Set<string>();
   for (const lane of queuedLanes) {
     const caller = present(workflow.jobs[lane]);
@@ -1637,7 +1959,12 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
           run_attempt: "1",
           event_name: "workflow_dispatch",
         },
-        needs: { preflight: { result: "success", outputs: { selected_lane: lane } } },
+        needs: {
+          preflight: {
+            result: "success",
+            outputs: { selected_lane: lane, ...selectedJobOutputs(lane) },
+          },
+        },
       }),
       lane === "dev-up-k3d" || lane === "all",
     );
@@ -1693,7 +2020,7 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   );
   const jobStateDir = await temporaryDirectory(t, "keycloak-k3d-historical-");
   const jobStateSource = jobStateProgram(
-    await readFile(new URL("../../.github/workflows/qa-matrix-full.yml", import.meta.url), "utf8"),
+    await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"),
   );
   for (const [lane, expectedPresent] of [
     ["all", false],
@@ -1711,12 +2038,27 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
             outputs: selectedJobOutputs(lane, lane === "all"),
           },
           "keycloak-oidc-k3d": { result: "skipped" },
+          "full-runtime-artifact": { result: "failure" },
+          "full-runtime-image-fixture": { result: "cancelled" },
+          "full-openshell": { result: "skipped" },
         }),
       },
     });
     assert.equal(result.status, 0, result.stderr);
     const recorded = jsonRecord(await readFile(join(jobStateDir, "needs.json"), "utf8"));
     assert.equal("keycloak-oidc-k3d" in recorded, expectedPresent, `lane=${lane}`);
+    if (lane === "all") {
+      // Historical recovery must retain producer failures and the original two
+      // OpenShell partitions, even after the executor's job IDs changed.
+      assert.deepEqual(recorded["runtime-artifact"], { result: "failure" });
+      assert.deepEqual(recorded["runtime-image-fixture"], { result: "cancelled" });
+      assert.deepEqual(recorded.openshell, {
+        result: "skipped",
+        lanes: ["openshell-policy", "openshell-installers"],
+      });
+    } else {
+      assert.deepEqual(Object.keys(recorded), ["preflight", "keycloak-oidc-k3d"]);
+    }
   }
   assert.ok(laneOptions.includes("keycloak-oidc-k3d"));
   assert.ok(present(workflow.jobs["full-aggregate"]).needs?.includes("keycloak-oidc-k3d"));
@@ -1743,7 +2085,7 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
     );
   }
   for (const lane of laneOptions) {
-    if (lane !== "all") {
+    if (lane !== "all" && lane !== "advisory") {
       assert.ok(array(groups.full).includes(lane), `all must require ${lane} results`);
     }
   }

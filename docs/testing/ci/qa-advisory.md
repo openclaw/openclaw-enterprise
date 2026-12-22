@@ -9,26 +9,25 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-QA checks Console credentials, OpenShell security and lifecycle, local installation,
-OIDC Agent chat and native Agent browsing with real dependencies on disposable
-Compose/Kubernetes installations. Results gate neither merge nor publication.
+Choose **QA Matrix Requests** and keep `lane=advisory` for Console credentials,
+OpenShell, local installation, OIDC Agent chat and native Agent browsing.
+These jobs use disposable installations. Results gate neither merge nor publication.
 
 <a id="when-it-runs"></a>
 
 ## Trigger
 
-| Trigger                                                                 | Jobs selected                                                   |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Schedule on `main`, every 6 hours at minute 17 UTC                      | All jobs, including both native Podman jobs                     |
-| Manual on `main` with blank inputs or `all`                             | All jobs, including both native Podman jobs                     |
-| Manual on `main` with [`paths`](../ci.md#select-qa-advisory-by-feature) | Matching jobs, including applicable Podman jobs                 |
-| Manual on `main` with an exact `test_file`                              | Matching non-Podman jobs                                        |
-| Eligible PR with `full-qa`                                              | All jobs, including both native Podman jobs                     |
-| Eligible PR with only `qa-openshell-compose`                            | Compose OpenShell first-Agent job only                          |
-| Eligible PR with only `qa-openshell-k3d`                                | Kubernetes OpenShell first-Agent job only                       |
-| Eligible PR with `qa-keycloak-installation`                             | Keycloak installation shard only                                |
-| Eligible PR with `qa-openclaw-model-ui`                                 | Kubernetes / OpenClaw / `model-ui` only                         |
-| Push to `main`, when `QA_ADVISORY_ON_PUSH=true`                         | All except local installation. Includes both native Podman jobs |
+| Trigger                                                                 | Jobs selected                                          |
+| ----------------------------------------------------------------------- | ------------------------------------------------------ |
+| Schedule on `main`, every 6 hours at minute 17 UTC                      | All 21 Quality jobs, including both native Podman jobs |
+| Manual on `main` with blank filters, `paths=all` or `test_file=all`     | All jobs, including both native Podman jobs            |
+| Manual on `main` with [`paths`](../ci.md#select-qa-advisory-by-feature) | Matching jobs, including applicable Podman jobs        |
+| Manual on `main` with an exact `test_file`                              | Matching non-Podman jobs                               |
+| Eligible PR with `full-qa`                                              | All jobs, including both native Podman jobs            |
+| Eligible PR with only `qa-openshell-compose`                            | Compose OpenShell first-Agent job only                 |
+| Eligible PR with only `qa-openshell-k3d`                                | Kubernetes OpenShell first-Agent job only              |
+| Eligible PR with `qa-keycloak-installation`                             | Keycloak installation shard only                       |
+| Eligible PR with `qa-openclaw-model-ui`                                 | Kubernetes / OpenClaw / `model-ui` only                |
 
 `dev-up-podman` checks
 rollback, cancellation, cleanup and private Envoy TLS without model credentials.
@@ -43,8 +42,7 @@ are ineligible. Narrow labels combine. `full-qa` selects `console-secrets` on Co
 The OpenShell manifest runs scratch storage and optional Plugin withdrawal by file.
 
 New commits replace opted-in merge-commit runs. Unrelated labels change nothing.
-Remove QA labels before pushing unreviewed code. Active runs and eligible main
-pushes finish independently. Authors triage regressions.
+Remove QA labels before pushing unreviewed code. Authors triage regressions.
 [Verify PR source before labeling](configuration.md#verify-pr-source-before-labeling).
 
 Keycloak has 180 minutes without model credentials. OpenClaw has 120 minutes.
@@ -55,8 +53,8 @@ Hosted OpenClaw needs `OPENAI_API_KEY` and nonblank `OCC_TEST_OPENAI_MODEL` in
 `integration-qa-pr`. The workflow maps the latter to `OCC_TEST_QA_OPENAI_MODEL`.
 Missing inputs fail before the lane. Cells clean up scenario credentials.
 
-Schedules do not require `QA_ADVISORY_ON_PUSH`. Credentialed QA and OpenShell
-use [`integration-qa-pr`](configuration.md#environments).
+Quality repeats on unchanged `main`. Pushes to `main` never start Advisory.
+Credentialed jobs use [`integration-qa-pr`](configuration.md#environments).
 
 ## Scenarios
 
@@ -149,13 +147,13 @@ Advisory excludes separately prepared
 
 ## Execution
 
-Configure [hosted credentials](configuration.md#environments). Choose
-[topics or scenarios](../ci.md#select-qa-advisory-by-feature) or one exact `test_file`.
-Invalid selections stop before setup.
+Configure [credentials](configuration.md#environments). Leave both filters blank
+or choose [`paths`](../ci.md#select-qa-advisory-by-feature) or one exact `test_file`.
+The workflow rejects both filters together or any filter with a Full Integration lane.
 
 ```sh
 gh workflow run qa-advisory.yml --repo openclaw/openclaw-enterprise --ref main \
-  -f test_file=tests/integration/harness-topology-k3d-routing-real.test.mjs
+  -f lane=advisory -f test_file=tests/integration/harness-topology-k3d-routing-real.test.mjs
 ```
 
 For OpenShell only, use [Full Integration](full-integration.md#run-a-protected-integration-lane)
@@ -350,7 +348,7 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 
 ## Results and limits
 
-Check [job timing and cleanup](../ci.md#measure-qa-advisory-time).
+Check [timing and cleanup](../ci.md#measure-qa-advisory-time) under `Quality /`.
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
@@ -405,7 +403,7 @@ complete disposal, then recreate only this run's installation.
 
 ## Files
 
-- [Advisory workflow](../../../.github/workflows/qa-advisory.yml): eligibility, parallel OpenShell runners, artifact names.
+- [QA Matrix Requests](../../../.github/workflows/qa-advisory.yml) selects [CI jobs](../../../.github/workflows/ci.yml).
 - [QA manifest](../../../scripts/ci/test-suites/qa-matrix.json) and [OpenShell manifest](../../../scripts/ci/test-suites/openshell.json): files and requirements.
 - [QA matrix test](../../../tests/integration/qa-matrix-real.test.mjs): Agent scenarios.
 - [Scenario selection](../../../tests/helpers/qa-selection.mjs): presets, selectors, required inputs.

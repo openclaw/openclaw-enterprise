@@ -43,3 +43,18 @@ export function taggedGroups(value: unknown) {
   }
   return { ci, full };
 }
+
+// Request tags include release eligibility. Automatic schedules run only the
+// configurations that the faster tiers do not already cover. Quality owns the
+// four independent k3d installs. Keep the entire upgrade fixture because a
+// push starts at the previous tip and a schedule starts at HEAD^1.
+export function lanesCoveredByCiAndQuality(ci: readonly string[]) {
+  const covered = new Set([...ci, "dev-up-k3d"]);
+  covered.delete("checks-baseline-2");
+  return covered;
+}
+
+export function scheduledFullLanes(full: readonly string[], ci: readonly string[]): string[] {
+  const covered = lanesCoveredByCiAndQuality(ci);
+  return full.filter((lane) => !covered.has(lane));
+}

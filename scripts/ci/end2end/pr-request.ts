@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import {
+  isQaMatrixRequest,
   readIntegrationMetadata,
   validateTeamApproval,
   type GithubReader,
@@ -47,10 +48,7 @@ async function verifyLabeledPr(
   const label = record(event.label).name;
   if (mode === "full-integ") {
     assert.ok(
-      label === "full-integ" &&
-        record(request.base).ref === "main" &&
-        env.GITHUB_WORKFLOW_REF ===
-          `${repository}/.github/workflows/full-integration.yml@${env.GITHUB_REF}`,
+      label === "full-integ" && record(request.base).ref === "main" && isQaMatrixRequest(env),
       "Apply the full-integ label to an OCE pull request that targets main.",
     );
   } else {

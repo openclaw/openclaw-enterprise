@@ -26,7 +26,7 @@ async function warmImageCache({
     process.env.GITHUB_RUN_ATTEMPT === "1" &&
     /^refs\/pull\/[1-9]\d*\/merge$/u.test(GITHUB_REF ?? "") &&
     process.env.GITHUB_WORKFLOW_REF ===
-      `${GITHUB_REPOSITORY}/.github/workflows/full-integration.yml@${GITHUB_REF}` &&
+      `${GITHUB_REPOSITORY}/.github/workflows/qa-advisory.yml@${GITHUB_REF}` &&
     /^[a-f0-9]{40}$/u.test(process.env.GITHUB_SHA ?? "") &&
     process.env.GITHUB_WORKFLOW_SHA === process.env.GITHUB_SHA;
   if (!mainBuild && !prExport) {

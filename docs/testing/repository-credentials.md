@@ -224,8 +224,8 @@ offline checks through the actual aggregate CLI. They do not execute an installe
 ### Run the manual cold-recovery qualification
 
 Use a disposable Linux amd64 host with Docker, k3d, and the pinned tools and
-checkout image setup from the `skipper-prepared-git-installed` job in the
-[full integration workflow](../../.github/workflows/qa-matrix-full.yml).
+checkout image setup from the `skipper-prepared-git-installed` job in
+[End2End](../../.github/workflows/end2end.yml).
 Use the synthetic Git and model peers and the normal Codex sandbox. Use an
 operator account that can run the installer, inspect and exec in the test Pods,
 replace the test Harness Pod, and stop and redeploy the test Agent.
