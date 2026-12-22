@@ -10,6 +10,7 @@ import {
   laneNamesForTarget,
   type loadRunnerManifest,
   scheduledFullLane,
+  selectFirstAgentSupport,
   selectedLaneNames,
   sourceEvidence,
 } from "./runner-inputs.ts";
@@ -151,7 +152,7 @@ function validateLaneEvidence(
         );
       } else {
         const cases: readonly unknown[] = tests;
-        validateExpectedTests(expectedFile.path, expectedFile.expectedTests, cases, issues);
+        validateExpectedTests(expectedFile.path, expectedFile, cases, issues);
       }
       if (
         observed.cleanup != null &&
@@ -356,7 +357,9 @@ export async function aggregateGroup(
     try {
       const summary = evidenceRecord(await readJson(resultPath));
       const definition = manifest.lanes.get(laneName);
-      const lane = scheduled && definition ? scheduledFullLane(definition) : definition;
+      const lane = selectFirstAgentSupport(
+        scheduled && definition ? scheduledFullLane(definition) : definition,
+      );
       if (summary.lane !== laneName) {
         issues.push(
           issue("lane-output-mismatch", `result file for ${laneName} reports ${summary.lane}`, {

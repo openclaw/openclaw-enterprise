@@ -58,6 +58,8 @@ from the tested commit's first parent. The job keeps full Git history, tool
 setup, typecheck, CLI build and cleanup. The schedule does not repeat the
 other 172 files on unchanged commits or run them after CI Impact skips a
 docs-only push. To run the complete lane, [request `all`](#run-a-protected-integration-lane).
+The scheduled OpenShell and k3d model jobs keep their live tests.
+Automatic CI owns their [First Agent support checks](../ci.md#first-agent-support-checks).
 
 [QA Matrix](../../../.github/workflows/ci.yml) runs the selected
 feature tests. It calls [End2End](../../../.github/workflows/end2end.yml)
