@@ -6,6 +6,7 @@ import { OAuthScope } from "./oauth.ts";
 
 import {
   AgentId,
+  DeploymentParams,
   RepositoryNetworkGrantSchema,
   PresetId,
   PresetTemplateSchema,
@@ -1194,10 +1195,109 @@ export const AgentCallerPermissionsResponse = Type.Object(
           description:
             "Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read.",
         }),
+        readTraces: Type.Optional(
+          Type.Literal(true, {
+            description:
+              "Present when the Installation has a trace query backend and the caller holds Agent read_traces. The trace operations also authorize the requested Agent revision.",
+          }),
+        ),
         readLogs: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows reading the Agent's runtime log text now: Agent `read_logs`, or Agent `administer` when no Restriction denies `read_logs`. Advisory only: other required permissions, Compute Driver support, or a later authorization decision can still prevent the read.",
         }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+const TraceId = Type.String({ pattern: "^[a-f0-9]{32}$" });
+const TraceSpanId = Type.String({ pattern: "^[a-f0-9]{16}$" });
+const TraceOutcome = Type.Union([
+  Type.Literal("completed"),
+  Type.Literal("failed"),
+  Type.Literal("unknown"),
+]);
+const TraceSummary = Type.Object(
+  {
+    id: TraceId,
+    startedAt: Type.Integer({ minimum: 0 }),
+    durationMs: Type.Number({ minimum: 0 }),
+    outcome: TraceOutcome,
+  },
+  { additionalProperties: false },
+);
+
+export const AgentTraceListQuery = Type.Object(
+  {
+    minutes: Type.Optional(
+      Type.String({
+        pattern: "^(?:[1-9][0-9]{0,2}|1[0-3][0-9]{2}|14[0-3][0-9]|1440)$",
+        description: "Trace search duration in whole minutes, from 1 to 1440. Defaults to 60.",
+      }),
+    ),
+    before: Type.Optional(
+      Type.String({
+        pattern: "^[1-9][0-9]{0,12}$",
+        description: "End of the search window in Unix milliseconds. Defaults to now.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export const AgentTraceParams = Type.Object(
+  {
+    ...DeploymentParams.properties,
+    traceId: TraceId,
+  },
+  { additionalProperties: false },
+);
+
+export const AgentTraceListResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        traces: Type.Array(TraceSummary, { maxItems: 10 }),
+        limitReached: Type.Boolean({
+          description:
+            "Tempo reached the ten-candidate search limit. Narrow the window to run a separate search.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+export const AgentTraceResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        ...TraceSummary.properties,
+        spans: Type.Array(
+          Type.Object(
+            {
+              id: TraceSpanId,
+              parentId: Type.Optional(TraceSpanId),
+              phase: Type.Union([
+                Type.Literal("turn"),
+                Type.Literal("harness"),
+                Type.Literal("model"),
+                Type.Literal("tool"),
+                Type.Literal("message"),
+              ]),
+              offsetMs: Type.Number({ minimum: 0 }),
+              durationMs: Type.Number({ minimum: 0 }),
+              outcome: TraceOutcome,
+            },
+            { additionalProperties: false },
+          ),
+          { minItems: 1, maxItems: 250 },
+        ),
       },
       { additionalProperties: false },
     ),

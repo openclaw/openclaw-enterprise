@@ -192,9 +192,11 @@
 
 ### Agent deployments
 
+- [`listAgentDeploymentTraces`](../api.md#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidtraces): List recent sampled turn traces for an Agent revision.
 - [`getAgentDeployment`](../api.md#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentid): Get the saved deployment status for an Agent revision.
 - [`getAgentDeploymentRuntime`](../api.md#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidruntime): Read Pod status, restart counts, Events, and log sources for an Agent revision.
 - [`getAgentDeploymentRuntimeLogs`](../api.md#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidruntimelogs): Read one page of redacted container output for an Agent revision.
+- [`getAgentDeploymentTrace`](../api.md#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidtracestraceid): Read the span timeline of a sampled turn for an Agent revision.
 - [`diagnoseAgentDeployment`](../api.md#post-namespacesnamespaceidagentsagentiddeploymentsdeploymentiddiagnostics): Check the current runtime for an Agent revision.
 
 ### Agent revisions

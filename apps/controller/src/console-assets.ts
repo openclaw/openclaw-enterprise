@@ -89,6 +89,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/collection.mts",
       "agents/lifecycle-confirmation.mts",
       "agents/logs.mts",
+      "agents/traces.mts",
       "agents/sandbox-policy.mts",
       "agents/gateway-safety.mts",
       "agents/logs-view.mts",

@@ -31,6 +31,7 @@ import {
   type JSONSchema,
   type ManagedIAMResourceKind,
   type Permission,
+  type PermissionAction,
   type Principal,
   type ResourceKind,
   type Restriction,
@@ -893,14 +894,23 @@ function bindingScopeMatches(binding: AccessBinding, request: AuthorizationReque
   );
 }
 
-function isDirectAgentAuditBinding(identity: Identity, binding: AccessBinding): boolean {
+function bindingCanGrant(
+  identity: Identity,
+  binding: AccessBinding,
+  action: PermissionAction,
+  resourceKind: ResourceKind,
+): boolean {
+  const audit =
+    action === "read_audit" || action === "read_audit_content" || action === "delete_audit";
+  if (!audit && action !== "read_traces") {
+    return true;
+  }
   return (
-    identity.kind === "principal" &&
-    binding.subjectKind === "identity" &&
+    resourceKind === "agent" &&
     binding.namespaceId !== undefined &&
     binding.resourceKind === "agent" &&
-    typeof binding.resourceId === "string" &&
-    binding.resourceId.length > 0
+    isNonEmptyString(binding.resourceId) &&
+    (!audit || (identity.kind === "principal" && binding.subjectKind === "identity"))
   );
 }
 
@@ -965,14 +975,9 @@ function evaluateValidatedAuthorization(
   ];
   for (const binding of subjectBindings) {
     if (
-      (request.action === "read_audit" ||
-        request.action === "read_audit_content" ||
-        request.action === "delete_audit") &&
-      (request.resource.kind !== "agent" || !isDirectAgentAuditBinding(identity, binding))
+      !bindingScopeMatches(binding, request) ||
+      !bindingCanGrant(identity, binding, request.action, request.resource.kind)
     ) {
-      continue;
-    }
-    if (!bindingScopeMatches(binding, request)) {
       continue;
     }
 
@@ -1072,24 +1077,15 @@ function effectiveGrants(identity: Identity, policy: NativeIAMPolicy): Effective
         namespaceId: [...namespaces][0],
         resourceKind: binding.resourceKind,
         resourceId: binding.resourceId,
-        permissions: role.permissions.filter((permission) => {
-          if (
-            permission.action === "read_audit" ||
-            permission.action === "read_audit_content" ||
-            permission.action === "delete_audit"
-          ) {
-            return (
-              permission.resourceKind === "agent" && isDirectAgentAuditBinding(identity, binding)
-            );
-          }
-          return (
-            binding.resourceKind === undefined ||
-            permission.resourceKind === binding.resourceKind ||
-            // An exact Agent binding also grants these permissions on the Agent's own children.
-            (binding.resourceKind === "agent" &&
-              AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === permission.resourceKind))
-          );
-        }),
+        permissions: role.permissions.filter(
+          (permission) =>
+            bindingCanGrant(identity, binding, permission.action, permission.resourceKind) &&
+            (binding.resourceKind === undefined ||
+              permission.resourceKind === binding.resourceKind ||
+              // An exact Agent binding also grants these permissions on the Agent's own children.
+              (binding.resourceKind === "agent" &&
+                AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === permission.resourceKind))),
+        ),
       });
     }
   }

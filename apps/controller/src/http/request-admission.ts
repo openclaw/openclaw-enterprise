@@ -266,8 +266,8 @@ export function operationTarget(
   return { kind: "installation", id: installationId };
 }
 
-export function pluginDiscoveryRequestSignal(reply: FastifyReply): AbortSignal {
-  // The POST can finish parsing and its client disconnect while IAM resolves the caller.
+export function clientDisconnectSignal(reply: FastifyReply): AbortSignal {
+  // The request can disconnect while IAM resolves the caller.
   if (reply.raw.destroyed) {
     return AbortSignal.abort();
   }
@@ -299,7 +299,7 @@ export interface RequestAdmission {
   readonly getContext: (request: FastifyRequest) => RequestContext | undefined;
   readonly selectedIAMDriver: () => IAMDriver;
   readonly requireWorkspaceFileCsrf: (request: FastifyRequest, requireOrigin: boolean) => void;
-  readonly pluginDiscoveryRequestSignal: (reply: FastifyReply) => AbortSignal;
+  readonly clientDisconnectSignal: (reply: FastifyReply) => AbortSignal;
   readonly requireInstallationAdmin: RequireInstallationAdmin;
   readonly installationAdminDecision: (
     selected: IAMDriver,
@@ -489,6 +489,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       operation.operationId !== "listGitHubAppInstallations" &&
       operation.operationId !== "listGitHubAppRepositories" &&
       operation.operationId !== "getAgentDeploymentRuntimeLogs" &&
+      operation.operationId !== "listAgentDeploymentTraces" &&
       operation.operationId !== "deleteServiceAccount" &&
       operation.operationId !== "stopAgent" &&
       operation.operationId !== "listAgentRevisions" &&
@@ -785,7 +786,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     getContext: (request) => contexts.get(request),
     selectedIAMDriver,
     requireWorkspaceFileCsrf,
-    pluginDiscoveryRequestSignal,
+    clientDisconnectSignal,
     requireInstallationAdmin,
     installationAdminDecision,
     callerDecision,

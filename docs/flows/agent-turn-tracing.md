@@ -1,7 +1,7 @@
 ---
 created: 2026-12-16
-updated: 2026-12-18
-last_updated_session: authoring-run/745116fc-8fa8-4222-9c1e-a88b6a597db4
+updated: 2026-12-21
+last_updated_session: authoring-run/a81b1448-b4eb-4571-b651-514cb41be063
 ---
 
 # Agent turn tracing flow
@@ -11,7 +11,8 @@ last_updated_session: authoring-run/745116fc-8fa8-4222-9c1e-a88b6a597db4
 When an Installation operator enables tracing, Kubernetes Compute prepares
 managed Gateways with native OpenTelemetry diagnostics. The approved Collector
 assigns workload identity and forwards selected span metadata to the operator's
-trace backend.
+trace backend. When the Installation configures a Tempo query endpoint, a caller
+with Agent trace access can inspect retained trace metadata in the Console.
 
 ## Entry Points
 
@@ -19,7 +20,7 @@ trace backend.
   managed Agent revision through the normal authorized workflow.
 - `apps/controller/src/composition/installation-config.ts:loadStartupConfigurationSnapshot`
 - `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
-- `deploy/helm/openclaw-observability-demo/files/trace-collector.yaml:1`
+- `apps/controller/src/http/agent-traces.ts:handleAgentTraces`
 
 ## Flow
 
@@ -34,6 +35,12 @@ graph TD
   G --> H{"Collector identifies Gateway Pod?"}
   H -->|"Yes"| I["Filter span metadata and forward to backend"]
   H -->|"No"| J["Discard the spans"]
+  I --> K["Tempo retains spans"]
+  L["Open Traces for an Agent version"] --> M{"OCC admits trace read?"}
+  M -->|"Yes"| N["Query the Installation's Tempo tenant"]
+  N --> K
+  N --> O["Verify span scope, audit, and return timing"]
+  M -->|"No"| P["Return unavailable or denied"]
 ```
 
 ## Execution Trace
@@ -73,7 +80,27 @@ It drops unidentified spans and restricts forwarded span names and attributes.
 Embedded OpenClaw shares the Gateway Pod identity. Separate
 Harness processes have distinct identities and the policy grants egress to the
 Gateway Pod. The Collector queues eligible spans and retries within its delivery
-limits. The backend owns storage, retention, and reader access.
+limits. The backend owns storage, retention, and backend reader access.
+
+### 4. Read permitted traces from the Console
+
+`apps/controller/src/http/agent-traces.ts:handleAgentTraces` uses
+`packages/occ/src/agent-runtime-observations.ts:authorizeAgentTraceRead` to
+check Agent `read`, Agent `read_traces`, and AgentRevision `read`. The IAM
+Driver requires a binding to the selected Agent for `read_traces`. OCC verifies
+that the revision belongs to the Agent. The trace reader is optional and uses the
+Tempo tenant and credential from trusted startup configuration.
+
+`apps/controller/src/backends/agent-traces/tempo.ts:createTempoTraceReader`
+searches by Namespace, Agent, and revision. It requests up to ten candidates
+for the time window. The list sets `limitReached` when the candidate batch is
+full, even if it omits a candidate after scope verification. A trace ID lookup
+verifies that every returned span group belongs to the requested scope. OCC returns approved phase names,
+timing, outcomes, and relationships after checking the grants again and
+writing an attributed access record. When a trace read receives a permission
+refusal, the Console clears the trace list and timeline. If any trace read
+succeeded on that version, the next Agent tab change reloads the page and
+checks access before showing data.
 
 ## Debugging and Verification
 
@@ -92,6 +119,8 @@ and Grafana's Tempo data source.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-21 14:41: Added the optional Tempo read and Console authorization flow. (authoring-run/a81b1448-b4eb-4571-b651-514cb41be063 - e0d1b57fd7)
 
 - 2026-12-18 12:00: Cover trace attribution across Gateway namespaces and compose the channel proxy bypass. (authoring-run/745116fc-8fa8-4222-9c1e-a88b6a597db4 - 0338ab9dec)
 - 2026-12-18 11:26: Use the shared Gateway tracing path for OpenClaw and Codex. (authoring-run/679a65db-469b-4dc7-8ca2-5b0dcf70cde6 - 942f8b54af)

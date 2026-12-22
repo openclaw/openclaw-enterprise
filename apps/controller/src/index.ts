@@ -110,6 +110,7 @@ import {
 } from "./http/route-compilers.ts";
 import type { GatewayRuntimeAuditWriter } from "./http/runtime-audit.ts";
 import { createRuntimeHandlers } from "./http/runtime-handlers.ts";
+import type { AgentTraceReader } from "./backends/agent-traces/tempo.ts";
 import type { AgentRuntimeLogsConfig } from "./http/runtime-logs.ts";
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
 import { serviceAccountHandlers } from "./http/service-accounts.ts";
@@ -162,6 +163,7 @@ export interface ControllerAppOptions {
   readonly nativeAdminWebSocketLeaseIntervalMs?: number;
   /** Absent or disabled: both runtime routes answer 501. */
   readonly agentRuntimeLogs?: AgentRuntimeLogsConfig;
+  readonly agentTraceReader?: AgentTraceReader;
   readonly publicOrigin?: string;
   /** Writes the prepared account with its Principal, bindings and enrolment atomically. */
   readonly provisionAuthAccount?: ProvisionAuthAccount;
@@ -573,6 +575,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     auditContentSecret: auditRoutes.auditContentSecret,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     agentRuntimeLogs: options.agentRuntimeLogs,
+    agentTraceReader: options.agentTraceReader,
     getController: () => controller,
     getAdmission: requestAdmission.getAdmission,
     getContext: requestAdmission.getContext,
@@ -894,6 +897,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     recordRequestError: requestAudit.recordRequestError,
   });
 
+  if (options.agentTraceReader !== undefined) {
+    app.addHook("onClose", async () => options.agentTraceReader?.close());
+  }
   return app;
 }
 

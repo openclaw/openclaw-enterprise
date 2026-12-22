@@ -32,3 +32,18 @@ or go Back inside the preview instead, so the Console keeps the state you are ch
    reads. Scroll up again, focus the log and press **End** to resume. At 320 px, check
    that the full hint is readable. Repeat with a signed-in Console to verify actual
    reads. Storybook responses are simulated.
+
+## Agent turn traces
+
+Open **Pages / Agent detail / Traces** (`agentTraces`) at desktop and 390 px.
+Select **Traces** on the deployed version and wait for the search limit notice.
+Open the completed turn and compare the Model bar with the Harness bar. Choose
+**1 minute** in **Window length**. The limit notice and timeline clear and the
+list shows an empty window. Reset, open **Configuration**, and return to
+**Traces**. Open the completed turn, then select the failed turn. The simulated
+denial clears the list and timeline. Select **Configuration** again. The Console
+checks the Agent read and shows **Access denied**.
+
+Open **Traces Unavailable** and select **Refresh traces**. The outage message
+changes to the empty result. In **Traces Operate Only**, the direct link
+opens Agent detail without the trace tab. These fixtures show Console behavior.

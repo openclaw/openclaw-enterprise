@@ -80,7 +80,9 @@ async function getAgentCallerPermissions({
   agentId,
   callerMay,
   callerDecision,
+  traceViewEnabled,
 }: AgentPermissionAdviceContext & {
+  readonly traceViewEnabled: boolean;
   readonly callerDecision: (
     actorId: string,
     action: PermissionAction,
@@ -110,6 +112,7 @@ async function getAgentCallerPermissions({
       sandboxPolicyRead,
     ],
     readLogsDecision,
+    readTraces,
   ] = await Promise.all([
     Promise.all([
       callerMay(actorId, "update", target),
@@ -124,6 +127,7 @@ async function getAgentCallerPermissions({
       controller.canReadAgentSandboxPolicy(actorId, agent),
     ]),
     callerDecision(actorId, "read_logs", target),
+    traceViewEnabled && callerMay(actorId, "read_traces", target),
   ]);
   // Log text authorizes Agent read_logs or, without a Restriction on read_logs, Agent
   // administer in its place, as the runtime log read decides it. The console skips that
@@ -201,6 +205,7 @@ async function getAgentCallerPermissions({
     deployGrantsSources: controller.deployGrantsAgentSources(),
     sandboxPolicyRead,
     readLogs,
+    ...(readTraces ? { readTraces: true as const } : {}),
   };
 }
 

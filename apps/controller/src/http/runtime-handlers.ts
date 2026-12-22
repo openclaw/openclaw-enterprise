@@ -18,6 +18,9 @@ import {
   runtimeLogQuery,
   type AgentRuntimeLogsConfig,
 } from "./runtime-logs.ts";
+import type { AgentTraceReader } from "../backends/agent-traces/tempo.ts";
+import { handleAgentTraces } from "./agent-traces.ts";
+import { RequestRateLimiter } from "./request-rate-limiter.ts";
 import type { CreateAuditEvent } from "./service-key-routes.ts";
 import type { RequestContext, RequestOperation } from "./types.ts";
 
@@ -28,6 +31,7 @@ export interface RuntimeHandlersDeps {
   readonly auditContentSecret: AuditContentSecret | undefined;
   readonly nativeAdminGatewayApiKey: (() => Promise<string>) | undefined;
   readonly agentRuntimeLogs: AgentRuntimeLogsConfig | undefined;
+  readonly agentTraceReader: AgentTraceReader | undefined;
   readonly getController: () => OpenClawController | undefined;
   readonly getAdmission: (request: FastifyRequest) => AdmittedCaller | undefined;
   readonly getContext: (request: FastifyRequest) => RequestContext | undefined;
@@ -70,6 +74,7 @@ export interface DeploymentRuntimeInput {
 
 export function createRuntimeHandlers(deps: RuntimeHandlersDeps) {
   const runtimeLogLimiter = new RuntimeLogLimiter();
+  const traceReadLimiter = new RequestRateLimiter(10, 1);
   const runtimeLogCursor =
     deps.agentRuntimeLogs?.enabled === true
       ? createRuntimeLogCursorCodec(deps.agentRuntimeLogs.cursorSecret)
@@ -123,7 +128,14 @@ export function createRuntimeHandlers(deps: RuntimeHandlersDeps) {
     );
   }
 
-  async function handleDeploymentRuntime({
+  async function handleDeploymentRuntime(input: DeploymentRuntimeInput): Promise<boolean> {
+    if (await handleAgentTraces(input, deps, traceReadLimiter)) {
+      return true;
+    }
+    return handleLogs(input);
+  }
+
+  async function handleLogs({
     controller,
     operation,
     context,
@@ -237,5 +249,9 @@ export function createRuntimeHandlers(deps: RuntimeHandlersDeps) {
     }
   }
 
-  return { handleChat, handleDeploymentRuntime };
+  return {
+    handleChat,
+    handleDeploymentRuntime,
+    traceViewEnabled: deps.agentTraceReader !== undefined,
+  };
 }

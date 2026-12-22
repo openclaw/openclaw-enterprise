@@ -94,7 +94,7 @@ the paths.
 | [Installation](#installation) | 26 operations |
 | [Namespaces](#namespaces) | 15 operations |
 | [Agents](#agents) | 67 operations |
-| [Agent deployments](#agent-deployments) | 4 operations |
+| [Agent deployments](#agent-deployments) | 6 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
 | [Configurations](#configurations) | 4 operations |
 | [Credential sources](#credential-sources) | 6 operations |
@@ -12655,6 +12655,7 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | `data.modelDelivery.savedModelProviders` | `true` | No | — |
 | `data.operate` | `boolean` | Yes | Whether the selected IAM Driver allows Agent operate (used for Stop) now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.readLogs` | `boolean` | Yes | Whether the selected IAM Driver allows reading the Agent's runtime log text now: Agent `read_logs`, or Agent `administer` when no Restriction denies `read_logs`. Advisory only: other required permissions, Compute Driver support, or a later authorization decision can still prevent the read. |
+| `data.readTraces` | `true` | No | Present when the Installation has a trace query backend and the caller holds Agent read_traces. The trace operations also authorize the requested Agent revision. |
 | `data.sandboxPolicyRead` | `boolean` | Yes | Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read. |
 | `data.update` | `boolean` | Yes | Whether the selected IAM Driver allows Agent update now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `meta` | `object` | Yes | — |
@@ -14785,6 +14786,8 @@ Example response
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}/diagnostics`](#post-namespacesnamespaceidagentsagentiddeploymentsdeploymentiddiagnostics) | Check the current runtime for an Agent revision |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}/runtime`](#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidruntime) | Read Pod status, restart counts, Events, and log sources for an Agent revision |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}/runtime/logs`](#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidruntimelogs) | Read one page of redacted container output for an Agent revision |
+| [`GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}/traces`](#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidtraces) | List recent sampled turn traces for an Agent revision |
+| [`GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}/traces/{traceId}`](#get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidtracestraceid) | Read the span timeline of a sampled turn for an Agent revision |
 
 #### `GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}`
 
@@ -15138,6 +15141,162 @@ Log download (download=true)
 ```text
 2026-10-01T12:00:00.000Z Agent ready
 
+```
+
+#### `GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}/traces`
+
+<span id="get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidtraces"></span>
+
+List recent sampled turn traces for an Agent revision
+
+**Operation ID:** `listAgentDeploymentTraces`
+
+**Permissions:** Requires read_traces permission on the requested Agent. Requires read permission on the requested Agent. Requires read permission on the requested Agent revision.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read_traces` | `agent` | `requested` |
+| `read` | `agent` | `requested` |
+| `read` | `agent_revision` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `minutes` | query | `string` | No | pattern: `^(?:[1-9][0-9]{0,2}\|1[0-3][0-9]{2}\|14[0-3][0-9]\|1440)$` | "60" |
+| `before` | query | `string` | No | pattern: `^[1-9][0-9]{0,12}$` | "1797852600000" |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+| `deploymentId` | path | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "rev_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.limitReached` | `boolean` | Yes | Tempo reached the ten-candidate search limit. Narrow the window to run a separate search. |
+| `data.traces` | `array<object>` | Yes | max items: 10 |
+| `data.traces[].durationMs` | `number` | Yes | minimum: 0 |
+| `data.traces[].id` | `string` | Yes | pattern: `^[a-f0-9]{32}$` |
+| `data.traces[].outcome` | `"completed" or "failed" or "unknown"` | Yes | — |
+| `data.traces[].startedAt` | `integer` | Yes | minimum: 0 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "limitReached": false,
+    "traces": [
+      {
+        "durationMs": 2450,
+        "id": "11223344556677889900aabbccddeeff",
+        "outcome": "completed",
+        "startedAt": 1797852600000
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/agents/{agentId}/deployments/{deploymentId}/traces/{traceId}`
+
+<span id="get-namespacesnamespaceidagentsagentiddeploymentsdeploymentidtracestraceid"></span>
+
+Read the span timeline of a sampled turn for an Agent revision
+
+**Operation ID:** `getAgentDeploymentTrace`
+
+**Permissions:** Requires read_traces permission on the requested Agent. Requires read permission on the requested Agent. Requires read permission on the requested Agent revision.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read_traces` | `agent` | `requested` |
+| `read` | `agent` | `requested` |
+| `read` | `agent_revision` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+| `deploymentId` | path | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "rev_123e4567-e89b-42d3-a456-426614174000" |
+| `traceId` | path | `string` | Yes | pattern: `^[a-f0-9]{32}$` | "11223344556677889900aabbccddeeff" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.durationMs` | `number` | Yes | minimum: 0 |
+| `data.id` | `string` | Yes | pattern: `^[a-f0-9]{32}$` |
+| `data.outcome` | `"completed" or "failed" or "unknown"` | Yes | — |
+| `data.spans` | `array<object>` | Yes | min items: 1; max items: 250 |
+| `data.spans[].durationMs` | `number` | Yes | minimum: 0 |
+| `data.spans[].id` | `string` | Yes | pattern: `^[a-f0-9]{16}$` |
+| `data.spans[].offsetMs` | `number` | Yes | minimum: 0 |
+| `data.spans[].outcome` | `"completed" or "failed" or "unknown"` | Yes | — |
+| `data.spans[].parentId` | `string` | No | pattern: `^[a-f0-9]{16}$` |
+| `data.spans[].phase` | `"turn" or "harness" or "model" or "tool" or "message"` | Yes | — |
+| `data.startedAt` | `integer` | Yes | minimum: 0 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "durationMs": 2450,
+    "id": "11223344556677889900aabbccddeeff",
+    "outcome": "completed",
+    "spans": [
+      {
+        "durationMs": 2450,
+        "id": "1122334455667788",
+        "offsetMs": 0,
+        "outcome": "completed",
+        "phase": "turn"
+      }
+    ],
+    "startedAt": 1797852600000
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
 ```
 
 <span id="agent-revisions"></span>
@@ -16918,7 +17077,7 @@ List Namespace IAM Roles, optionally filtered by ID
 | `data[].name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "read_traces" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `data[].permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -16986,7 +17145,7 @@ Create an immutable Namespace IAM Role
 | --- | --- | --- | --- |
 | `name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "read_traces" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `permissions[].resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "service_account"` | Yes | — |
 
 Example request
@@ -17026,7 +17185,7 @@ Example request
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "read_traces" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -17129,7 +17288,7 @@ Get an exact Namespace IAM Role
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "read_traces" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |

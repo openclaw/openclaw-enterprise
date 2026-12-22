@@ -852,6 +852,20 @@ export class OpenClawController {
     );
   }
 
+  async authorizeAgentTraceRead(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    deploymentId: string,
+  ): Promise<Readonly<AgentRevision>> {
+    return this.composition.runtimeObservations.authorizeAgentTraceRead(
+      principalId,
+      namespaceId,
+      agentId,
+      deploymentId,
+    );
+  }
+
   async readAgentRuntimeLogs(
     principalId: string,
     namespaceId: string,

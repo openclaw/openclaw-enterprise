@@ -236,7 +236,9 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   };
   await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
   const { fixture, namespace, agent } = await createThemeFixture(t, directory);
-  const { page: browserPage } = await newPage(t, fixture, mobile);
+  const { page: browserPage } = await newPage(t, fixture, {
+    context: { ...mobile.context, colorScheme: "light" },
+  });
   await login(
     browserPage,
     fixture,
@@ -251,6 +253,17 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   const styles = await frame.evaluate((node) => {
     const before = globalThis.getComputedStyle(node, "::before");
     const after = globalThis.getComputedStyle(node, "::after");
+    // A color property resolves light-dark(); a custom property preserves its CSS text.
+    const probe = globalThis.document.createElement("span");
+    node.append(probe);
+    function renderedColor(value: string) {
+      probe.style.color = value;
+      return globalThis.getComputedStyle(probe).color;
+    }
+    const surface = renderedColor("var(--color-surface)");
+    const pageColor = renderedColor("var(--color-bg)");
+    const textColor = renderedColor("var(--color-text)");
+    probe.remove();
     return {
       moreBefore: node.hasAttribute("data-more-before"),
       moreAfter: node.hasAttribute("data-more-after"),
@@ -262,26 +275,21 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
       beforeRight: before.right,
       afterLeft: after.left,
       afterRight: after.right,
-      surface: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-surface")
-        .trim(),
-      pageColor: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-bg")
-        .trim(),
-      textColor: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-text")
-        .trim(),
+      surface,
+      pageColor,
+      textColor,
     };
   });
   assert.deepEqual(
     { page: styles.pageColor, surface: styles.surface },
-    { page, surface: page },
+    { page: "rgb(247, 245, 240)", surface: "rgb(247, 245, 240)" },
     "the theme makes the page and tab surface match",
   );
-  assert.notEqual(styles.textColor, page, "the tab text still differs from the matching surfaces");
+  assert.notEqual(
+    styles.textColor,
+    styles.pageColor,
+    "the tab text still differs from the matching surfaces",
+  );
   assert.deepEqual(
     {
       moreBefore: styles.moreBefore,

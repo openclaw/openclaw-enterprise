@@ -82,7 +82,7 @@ import {
   VERSION_READ_DENIED_HEADING,
 } from "../helpers/refusal-text.mjs";
 import { NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
-import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
+import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import {
@@ -1940,6 +1940,71 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
     await page.getByRole("tab", { name: "Configuration", exact: true }).click();
     await page.getByRole("heading", { name: "Access denied", exact: true }).waitFor();
     assert.equal(await page.locator(".agent-tabs").count(), 0);
+    assert.equal(await page.locator(".version-selection-notice").count(), 0);
+  });
+
+  test("a refused trace refresh rechecks Agent access before restoring another tab", async (t) => {
+    // Supply a sample at the Tempo boundary. Fastify, Native IAM and the Console
+    // exercise the actual permission and tab navigation behavior.
+    const fixture = await createConsoleAppFixture(t, {
+      publicOrigin: true,
+      agentTraceReader: {
+        async list() {
+          return {
+            limitReached: false,
+            traces: [
+              {
+                id: "11111111111111111111111111111111",
+                startedAt: Date.now(),
+                durationMs: 250,
+                outcome: "completed" as const,
+              },
+            ],
+          };
+        },
+        async get() {
+          return undefined;
+        },
+        async close() {},
+      },
+    });
+    await fixture.bootstrap();
+    const namespace = await fixture.createNamespace("Revoked trace reads", { ready: true });
+    const agent = await fixture.createAgent(
+      namespace.id,
+      "Revoked trace Agent",
+      nativeValues("rt"),
+    );
+    const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const member = await fixture.createNamespaceMember("revoked-traces", namespace.id, AGENT_READ);
+    grantRole(fixture.policy, member.principal.id, {
+      id: "revoked-traces-exact-reader",
+      namespaceId: namespace.id,
+      resource: { kind: "agent", id: agent.id },
+      permissions: { agent: ["read_traces"] },
+    });
+    const { page } = await newPage(t, fixture);
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, revision.id, "configuration"),
+      member.credentials,
+    );
+    await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
+    await page.locator(".version-selection-notice").waitFor();
+    await page.getByRole("tab", { name: "Traces", exact: true }).click();
+    await page.getByRole("button", { name: /250 ms · Completed/ }).waitFor();
+
+    // The trace grant still holds, but the next trace read observes the lost Agent grant.
+    revokeMemberGrant(fixture, "revoked-traces", ["read", "agent"]);
+    await page.getByRole("button", { name: "Refresh traces" }).click();
+    await page.getByText("You no longer have access to traces for this version.").waitFor();
+
+    // Configuration must call the API again instead of restoring its earlier snapshot.
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+    await page
+      .getByRole("heading", { name: "Access denied", exact: true })
+      .waitFor({ timeout: 5_000 });
     assert.equal(await page.locator(".version-selection-notice").count(), 0);
   });
 

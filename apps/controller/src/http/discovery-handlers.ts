@@ -18,7 +18,7 @@ import type { createPluginMarketplace } from "../plugin-marketplace.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
 import { MAX_JSON_BODY_DEPTH, tooDeepFailure } from "./json-depth.ts";
-import { pluginDiscoveryRequestSignal } from "./request-admission.ts";
+import { clientDisconnectSignal } from "./request-admission.ts";
 import type { CreateAuditEvent } from "./service-key-routes.ts";
 import type { RequestContext } from "./types.ts";
 
@@ -130,7 +130,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
           "Public tool discovery is unavailable for this MCP server.",
         );
       }
-      const tools = await readMcpToolNames(endpoint, null, pluginDiscoveryRequestSignal(reply), {
+      const tools = await readMcpToolNames(endpoint, null, clientDisconnectSignal(reply), {
         beforeRequest: async () => {
           if ((await resolve()) !== endpoint) {
             throw new ResourceStateConflictError("The plugin server changed during discovery.");
@@ -177,7 +177,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       await controller.requirePluginPackageImport(context.actorId, namespaceId);
       const data = await deps.marketplace.list(
         request.body as Parameters<typeof deps.marketplace.list>[0],
-        pluginDiscoveryRequestSignal(reply),
+        clientDisconnectSignal(reply),
       );
       reply.send({ data, meta: { requestId: request.id } });
       return;
@@ -202,7 +202,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       return commit ? { ...preview, commit } : preview;
     };
     if ("selections" in input) {
-      const signal = pluginDiscoveryRequestSignal(reply);
+      const signal = clientDisconnectSignal(reply);
       const resolve = await deps.marketplace.resolveBatch(input, signal);
       const results = [];
       // Keep one package in flight. Each publication has its own grant check, transaction and audit.
@@ -235,7 +235,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       "repositoryUrl" in input
         ? {
             ...input,
-            ...(await deps.marketplace.resolve(input, pluginDiscoveryRequestSignal(reply))),
+            ...(await deps.marketplace.resolve(input, clientDisconnectSignal(reply))),
           }
         : input;
     const data = await importOne(
@@ -278,13 +278,13 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
               context.actorId,
               namespaceId,
               body as DiscoverAgentPluginsBody,
-              pluginDiscoveryRequestSignal(reply),
+              clientDisconnectSignal(reply),
             )
           : await controller.discoverAgentPluginDetails(
               context.actorId,
               namespaceId,
               body as DiscoverAgentPluginDetailsBody,
-              pluginDiscoveryRequestSignal(reply),
+              clientDisconnectSignal(reply),
               readMcpToolNames,
             );
       reply.header("cache-control", "no-store");
@@ -309,7 +309,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         namespaceId,
         params.agentId as string,
         (body ?? {}) as DiscoverSavedAgentPluginsBody,
-        pluginDiscoveryRequestSignal(reply),
+        clientDisconnectSignal(reply),
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: catalog, meta: { requestId: request.id } });
@@ -322,7 +322,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         namespaceId,
         params.agentId as string,
         body as DiscoverSavedAgentPluginDetailsBody,
-        pluginDiscoveryRequestSignal(reply),
+        clientDisconnectSignal(reply),
         readMcpToolNames,
       );
       reply.header("cache-control", "no-store");

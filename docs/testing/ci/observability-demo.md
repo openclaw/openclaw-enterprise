@@ -61,6 +61,13 @@ or the [Codex with OpenShell variant](../../../tests/integration/local-first-age
 After the reply, the test queries Tempo for the Agent revision's completed turn
 and checks the model span's observation unit.
 
+To check the same turn through OCC, configure trace viewing in that disposable
+Installation and set `OCC_TEST_FIRST_AGENT_TRACE_ADMIN_PASSWORD` to its existing
+Local Setup Console administrator password. The OpenClaw first-Agent test signs
+in a separate user, verifies that chat access alone fails, and checks the trace
+list and timeline after the administrator delegates `read_traces`. Removing
+the direct grant must refuse the next read.
+
 The demo integration first uses the chart's namespace-scoped receiver. It then
 applies the production Pod watch and RBAC and verifies that Tempo returns the
 correct Agent identity for fixture traces from two Kubernetes namespaces.
@@ -81,6 +88,30 @@ This proves the demo's fixture ingestion and browser views, not production
 telemetry from a deployed Agent fleet. Inspect the images as well as the job
 conclusion when investigating rendering failures. Clean up run-owned resources
 through the lane procedure after local failures.
+
+### Console trace query verification
+
+The PostgreSQL Platform CI lane starts a disposable Tempo container for the
+scoped read case. Set `OCC_TEST_TRACE_TEMPO_CONTAINER=1` to use the same
+container in a local test with Docker. The container uses the demo chart image and exposes TLS query
+and OTLP HTTP ingest ports on loopback.
+
+To run `tests/integration/postgres-agent-traces.test.ts` outside CI, use a migrated
+[disposable PostgreSQL database](../postgresql.md#postgresql) and the
+`occ_app` role. The default-off case needs no telemetry services. To run the
+read and revocation case, also provide a disposable, empty Tempo instance with
+a loopback TLS query port and a loopback OTLP HTTP ingest port. Use the Tempo
+image pinned by the [demo chart](../../../deploy/helm/openclaw-observability-demo/values.yaml).
+
+Set `OCC_TEST_TRACE_TEMPO_QUERY` to its HTTPS query origin and
+`OCC_TEST_TRACE_TEMPO_INGEST` to its HTTP ingest origin. Set
+`OCC_TEST_TRACE_TEMPO_CA` to its public CA PEM path and
+`OCC_TEST_TRACE_TEMPO_TOKEN_FILE` to a local bearer token file. An
+unauthenticated, isolated Tempo fixture accepts a synthetic token. The test
+deploys Agents through the API, submits synthetic spans to Tempo, and verifies
+OCC permissions, scoped search and its candidate limit, detail projection,
+and access evidence. It
+does not verify Gateway instrumentation or Red Hat tenant authentication.
 
 ## Files
 

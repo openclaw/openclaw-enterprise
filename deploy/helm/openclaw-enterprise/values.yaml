@@ -45,6 +45,10 @@ tracing:
   # Public CA ConfigMap in the release namespace, with a ca.crt key.
   # Enable tracing in the trusted Installation YAML.
   caConfigMap: ""
+  # Optional private Tempo query CA ConfigMap with a ca.crt key. Mounted by the API alone.
+  queryCaConfigMap: ""
+  # Optional Secret with a token key. Omit to use the API Pod's service account token.
+  queryTokenSecret: ""
 
 installation:
   # For the experimental Argo CD workflow only. Omit for occ and Helm releases.

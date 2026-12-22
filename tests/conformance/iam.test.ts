@@ -947,10 +947,56 @@ test("identity access coverage counts only direct human Agent audit grants", asy
   }
 });
 
+test("Agent trace reads and access coverage require an exact Agent binding", async () => {
+  const agent = { kind: "agent", id: "agent-a", namespaceId: "namespace-a" } as const;
+  const exact: BindingScope = {
+    namespaceId: agent.namespaceId,
+    resourceKind: agent.kind,
+    resourceId: agent.id,
+  };
+  const driver = createDriver({
+    roles: [
+      { id: "trace-reader", permissions: [{ action: "read_traces", resourceKind: "agent" }] },
+    ],
+    bindings: [
+      coverageBinding("namespace", "principal-reader-b", "trace-reader", {
+        namespaceId: "namespace-a",
+      }),
+      coverageBinding("installation", "principal-unbound", "trace-reader"),
+      coverageBinding("human", "principal-reader-a", "trace-reader", exact),
+      coverageBinding("group", "group-readers-a", "trace-reader", exact, "group"),
+      coverageBinding("service", "service-principal-reader-a", "trace-reader", exact),
+    ],
+  });
+  const covers = (principalId: string) =>
+    driver.coversIdentityAccess({ principalId, targetIdentityId: "service-principal-reader-a" });
+  for (const principalId of ["principal-reader-b", "principal-unbound"]) {
+    const result = await driver.authorize({ principalId, action: "read_traces", resource: agent });
+    assert.equal(result.allowed, false, principalId);
+    assert.equal(await covers(principalId), false, principalId);
+  }
+  for (const principalId of [
+    "principal-reader-a",
+    "principal-group-reader",
+    "service-principal-reader-a",
+  ]) {
+    const result = await driver.authorize({ principalId, action: "read_traces", resource: agent });
+    assert.equal(result.allowed, true, principalId);
+    assert.equal(await covers(principalId), true, principalId);
+    const sibling = await driver.authorize({
+      principalId,
+      action: "read_traces",
+      resource: { ...agent, id: "agent-b" },
+    });
+    assert.equal(sibling.allowed, false, principalId);
+  }
+});
+
 // The Driver's decisions before it indexed policies: linear scans over a validated state,
 // as on main at 9f620fe48, plus RFC-0026 parent checks: an exact Agent binding also applies to
 // that Agent's revisions and sandbox policy. Agent audit grants require a direct binding on
-// one Agent. The seeded differential below holds the indexed Driver to these rules.
+// one Agent. Trace reads also require an exact Agent binding and can use Group grants.
+// The seeded differential below holds the indexed Driver to these rules.
 const reference = (() => {
   const nonempty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
   const optionalNonempty = (value: unknown) => value === undefined || nonempty(value);
@@ -1057,17 +1103,29 @@ const reference = (() => {
     const bindingIds: string[] = [];
     const roleIds: string[] = [];
     const grantingGroupIds: string[] = [];
-    const candidates =
+    let candidates = state.bindings;
+    if (request.action === "read_traces") {
+      candidates =
+        resource.kind === "agent" && resource.namespaceId !== undefined
+          ? state.bindings.filter(
+              (binding) =>
+                binding.resourceKind === "agent" &&
+                binding.namespaceId === resource.namespaceId &&
+                binding.resourceId === resource.id,
+            )
+          : [];
+    } else if (
       request.action === "read_audit" ||
       request.action === "read_audit_content" ||
       request.action === "delete_audit"
-        ? auditBindings(state, identity).filter(
-            (binding) =>
-              resource.kind === "agent" &&
-              binding.namespaceId === resource.namespaceId &&
-              binding.resourceId === resource.id,
-          )
-        : state.bindings;
+    ) {
+      candidates = auditBindings(state, identity).filter(
+        (binding) =>
+          resource.kind === "agent" &&
+          binding.namespaceId === resource.namespaceId &&
+          binding.resourceId === resource.id,
+      );
+    }
     for (const binding of candidates) {
       const role = state.roles.find((candidate) => candidate.id === binding.roleId);
       if (
@@ -1209,6 +1267,11 @@ const reference = (() => {
                 permission.action !== "read_audit_content" &&
                 permission.action !== "delete_audit") ||
                 (permission.resourceKind === "agent" && directAuditBindings.includes(binding))) &&
+              (permission.action !== "read_traces" ||
+                (permission.resourceKind === "agent" &&
+                  binding.resourceKind === "agent" &&
+                  nonempty(binding.namespaceId) &&
+                  nonempty(binding.resourceId))) &&
               (binding.resourceKind === undefined ||
                 permission.resourceKind === binding.resourceKind ||
                 (binding.resourceKind === "agent" &&

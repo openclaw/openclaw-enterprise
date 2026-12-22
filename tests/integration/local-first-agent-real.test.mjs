@@ -20,6 +20,7 @@ import {
   apiProcess,
   createApi,
   expectPersistedRuntimeAudit,
+  signInConsole,
 } from "../../scripts/ci/first-agent-smoke/setup.ts";
 import { waitFor } from "../../scripts/ci/first-agent-smoke/process.ts";
 import {
@@ -83,7 +84,11 @@ const stackLifecycleTimeout = 25 * 60_000;
 const nativeSetupExpiryTimeout = 11 * 60_000;
 const credentialVariable = "OPENAI_API_KEY";
 const sensitiveValues = new Set(
-  [process.env.OPENAI_API_KEY, process.env.CODEX_ACCESS_TOKEN].filter(Boolean),
+  [
+    process.env.OPENAI_API_KEY,
+    process.env.CODEX_ACCESS_TOKEN,
+    process.env.OCC_TEST_FIRST_AGENT_TRACE_ADMIN_PASSWORD,
+  ].filter(Boolean),
 );
 
 function redact(output) {
@@ -1483,6 +1488,7 @@ test(
       `${selectedHarness === "codex" ? "codex" : "openai"}/${expectedModel}`,
     );
     const traceBackend = process.env.OCC_TEST_FIRST_AGENT_TEMPO_URL;
+    let sampledModelTraceId;
     if (traceBackend !== undefined) {
       assert.equal(recorded.deploymentMode, "k3d");
       const search = new URL("/api/search", traceBackend);
@@ -1502,15 +1508,71 @@ test(
           const response = await fetch(search, { signal: AbortSignal.timeout(5_000) });
           assert.equal(response.status, 200);
           const result = await response.json();
-          return result.traces?.some(
+          sampledModelTraceId = result.traces?.find(
             (trace) => /^[a-f0-9]{32}$/.test(trace.traceID) && trace.durationMs > 0,
-          );
+          )?.traceID;
+          return sampledModelTraceId !== undefined;
         },
         { timeoutMs: 60_000, intervalMs: 1_000 },
       );
     }
     const base = `/namespaces/${first.namespaceId}`;
     const agentPath = `${base}/agents/${first.identity.agentId}`;
+    const traceAdminPassword = process.env.OCC_TEST_FIRST_AGENT_TRACE_ADMIN_PASSWORD;
+    if (traceAdminPassword !== undefined) {
+      assert.ok(
+        sampledModelTraceId,
+        "Select the disposable Tempo endpoint for Console trace proof",
+      );
+      const administrator = await signInConsole(chartStack, {
+        email: "admin@development.openclaw.invalid",
+        password: traceAdminPassword,
+      });
+      const credentials = {
+        email: `trace-viewer-${randomUUID()}@development.openclaw.invalid`,
+        password: randomUUID(),
+      };
+      const { principalId } = await administrator("POST", "/api/auth/accounts", credentials);
+      const viewer = await signInConsole(chartStack, credentials);
+      const grant = async (permissions) => {
+        const role = await administrator("POST", `${base}/iam/roles`, {
+          name: `Trace proof ${randomUUID()}`,
+          permissions,
+        });
+        return administrator("POST", `${base}/iam/access-bindings`, {
+          subjectKind: "identity",
+          subjectId: principalId,
+          roleId: role.id,
+          resourceKind: "agent",
+          resourceId: first.identity.agentId,
+        });
+      };
+      await grant([
+        { action: "read", resourceKind: "agent" },
+        { action: "interact", resourceKind: "agent" },
+        { action: "read", resourceKind: "agent_revision" },
+      ]);
+      const traces = `${agentPath}/deployments/${first.identity.revisionId}/traces`;
+      await assert.rejects(viewer("GET", traces), /HTTP 403$/);
+      // Read a real model turn through OCC using the same human session after a direct grant.
+      const binding = await grant([{ action: "read_traces", resourceKind: "agent" }]);
+      await waitUntil(
+        "first Agent model trace in OCC",
+        async () => {
+          const page = await viewer("GET", traces);
+          return page.traces.some(({ id }) => id === sampledModelTraceId);
+        },
+        { timeoutMs: 60_000, intervalMs: 1000 },
+      );
+      const timeline = await viewer("GET", `${traces}/${sampledModelTraceId}`);
+      assert.ok(
+        timeline.spans.some((span) => span.phase === "harness" && span.outcome === "completed"),
+      );
+      assert.ok(timeline.spans.some((span) => span.phase === "model"));
+      assert.ok(!JSON.stringify(timeline).includes(firstReply));
+      await administrator("DELETE", `${base}/iam/access-bindings/${binding.id}`);
+      await assert.rejects(viewer("GET", traces), /HTTP 403$/);
+    }
     if (selectedSandboxDriver === "openshell") {
       // The successful model turn uses the approved Source. It must not enable
       // editing or leave a broad transport grant on this fresh Agent.

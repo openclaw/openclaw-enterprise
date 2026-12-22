@@ -193,6 +193,9 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
         requirement("read", "agent"),
         requirement("read", "agent_revision"),
       ];
+    case "listAgentDeploymentTraces":
+    case "getAgentDeploymentTrace":
+      return [primary(), requirement("read", "agent"), requirement("read", "agent_revision")];
     case "getAgentDeploymentRuntimeLogs":
       return [
         requirement("read_logs", "agent"),

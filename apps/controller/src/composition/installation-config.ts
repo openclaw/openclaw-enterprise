@@ -143,6 +143,7 @@ import { readWorkspaceFilesApiKey } from "./workspace-files.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { loadRepositoryPolicy } from "./repository-credentials/policy.ts";
 import { composeLiveRepositoryPolicy } from "./live-repository-policy.ts";
+import type { TempoTraceSettings } from "../backends/agent-traces/tempo.ts";
 import type { PreparedRepositoryGitConfiguration } from "../backends/repository-credentials/prepared-git-owner.ts";
 import {
   createOpenShellBackend,
@@ -161,6 +162,7 @@ export { loadOperationalLoggingConfiguration } from "./startup-file.ts";
 interface InstallationObservability {
   readonly url?: string;
   readonly tracing?: GatewayTraceSettings & { readonly caConfigMap?: string };
+  readonly traceView?: TempoTraceSettings;
 }
 
 export interface StartupConfigurationSnapshot {
@@ -745,12 +747,46 @@ function observabilityConfiguration(value: unknown): InstallationObservability |
     return undefined;
   }
   const configuration = object(value, "observability");
-  closed(configuration, ["url", "tracing"], "observability");
+  closed(configuration, ["url", "tracing", "traceView"], "observability");
+  const traceView = traceViewConfiguration(configuration.traceView);
   const tracing = traceConfiguration(configuration.tracing);
   return Object.freeze({
     ...(configuration.url === undefined ? {} : { url: observabilityUrl(configuration.url) }),
     ...(tracing === undefined ? {} : { tracing }),
+    ...(traceView === undefined ? {} : { traceView }),
   });
+}
+
+function traceViewConfiguration(value: unknown): TempoTraceSettings | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const path = "observability.traceView";
+  const configuration = object(value, path);
+  closed(configuration, ["endpoint", "tenant", "tokenFile", "caFile"], path);
+  const raw = nonempty(configuration.endpoint, path + ".endpoint");
+  const endpoint = new URL(observabilityUrl(raw));
+  if (endpoint.protocol !== "https:" || /[?#]/u.test(raw)) {
+    throw new Error(path + ".endpoint must use HTTPS without a query or fragment.");
+  }
+  const tenant = nonempty(configuration.tenant, path + ".tenant");
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(tenant)) {
+    throw new Error(path + ".tenant must be a single Tempo tenant name.");
+  }
+  const tokenFile = nonempty(configuration.tokenFile, path + ".tokenFile");
+  const caFile =
+    configuration.caFile === undefined
+      ? undefined
+      : nonempty(configuration.caFile, path + ".caFile");
+  if (!tokenFile.startsWith("/") || (caFile !== undefined && !caFile.startsWith("/"))) {
+    throw new Error(path + " file settings must be absolute paths.");
+  }
+  return {
+    endpoint: endpoint.href,
+    tenant,
+    tokenFile,
+    ...(caFile === undefined ? {} : { caFile }),
+  };
 }
 
 function observabilityUrl(value: unknown): string {

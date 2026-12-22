@@ -444,6 +444,9 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     ...(startupConfiguration.observability?.url === undefined
       ? {}
       : { observabilityUrl: startupConfiguration.observability.url }),
+    ...(startupConfiguration.observability?.traceView === undefined
+      ? {}
+      : { observabilityTraceView: startupConfiguration.observability.traceView }),
   };
   const drivers = await loadInstallationConfiguration({
     mode: settings.mode,
