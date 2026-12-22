@@ -1385,6 +1385,28 @@ test(
           assert.deepEqual(await readGroup(editors.id), moved);
         });
 
+        await scenario.test(
+          "a separately approved spelling cannot inherit a renamed Group's binding",
+          async () => {
+            const outsider = await createUser("lowercase-editors");
+            const login = () => signIn("lowercase-editors-external", outsider);
+            const held = await login();
+            const push = (name: string) => request("/Groups", "POST", groupInput(name, [outsider]));
+
+            await restart(["Editors", renamed]);
+            assert.equal((await push("editors")).status, 403);
+            await restart(["editors", "senior editors"]);
+            assert.equal((await push("senior editors")).status, 409);
+            const separate = group(await push("editors"), 201);
+
+            await restart(["editors", renamed]);
+            assert.equal(await readNamespace(), 200);
+            assert.equal(await readNamespace(held), 403);
+            assert.equal(await readNamespace(await login()), 403);
+            assert.equal((await request("/Groups/" + separate.id, "DELETE")).status, 204);
+          },
+        );
+
         const clear = patch([{ op: "replace", path: "members", value: [] }]);
         await restart([{ ...renamed, externalId: "another-directory-group" }]);
         assert.equal(await readNamespace(), 200);

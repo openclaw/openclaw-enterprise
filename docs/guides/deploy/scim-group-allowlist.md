@@ -49,8 +49,9 @@ auth:
 `Reviewers` needs only a name match. `Editors` is pinned to
 `directory-editors`. Names and `displayName` filters match exactly
 after trimming. The first push of a new Group creates an Installation
-Group. Reserved names and collisions, including case or whitespace
-variants, return `409`.
+Group. A push returns `409` if the name is reserved or collides with
+an existing Installation Group. OCE ignores case and surrounding
+whitespace when checking for a collision with a current display name.
 
 For a pinned Group, send the source ID with each write.
 
@@ -144,6 +145,11 @@ and OIDC rules that refer to the deleted Group. Remove its bindings and
 its ID from those rules. Keep other Group IDs in the same rules. Verify
 access before reopening ingress.
 
+If SCIM previously adopted a local Group, DELETE returns it to local
+management. Its local bindings remain, and an OIDC rule can grant
+membership again at sign-in. To withdraw that access too,
+[retire the mapping](./oidc-operations.md#retire-a-group-mapping).
+
 ## Rename or remove an approved Group
 
 To rename Editors, leave its entry in place and approve the new name
@@ -156,8 +162,9 @@ with the same source ID.
 
 Supply that ID on rename. Verify the target ID and members before
 unlisting the old name. Keep `Editors` in the binding. The original
-name stays reserved. Without an original source ID, create a new
-Group and review access separately.
+spelling stays reserved. A Group separately approved as `editors` does
+not inherit the `Editors` binding. Without an original source ID,
+create a new Group and review its access separately.
 
 To withdraw a Group's grants, remove the members or bindings and
 verify loss of those permissions **before** unlisting the Group.
