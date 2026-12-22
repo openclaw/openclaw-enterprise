@@ -608,26 +608,7 @@ test("a stored Installation or configured default Preset name follows the API Na
 });
 
 test("direct controller creates and renames apply the API Name rule", async () => {
-  // Provisioning authorizes its Namespace-level grants, Installation administration included,
-  // before it reads the plan, so the administrator needs that grant to reach the Name rule.
-  const { controller } = await createController(
-    createIAMDriver({
-      roles: [
-        {
-          id: "role-installation-admin",
-          permissions: [{ action: "administer", resourceKind: "installation" }],
-        },
-      ],
-      bindings: [
-        {
-          id: "binding-installation-admin",
-          subjectKind: "identity",
-          subjectId: "principal-admin",
-          roleId: "role-installation-admin",
-        },
-      ],
-    }),
-  );
+  const { controller } = await createController(createIAMDriver());
   const namespaceId = "ns_00000000-0000-4000-8000-000000000999";
   for (const name of namesOutsideTheNameRule) {
     const label = JSON.stringify(name);
@@ -1114,7 +1095,6 @@ async function createDedicatedAgentForSandboxAdmission(
 }
 
 test("Strands admission binds Dedicated Codex to the revision listener", async () => {
-  const { controller } = await createController();
   const sandbox = new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -1122,15 +1102,26 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
       },
-      policy: { network: { endpoints: [] } },
+      policy: { networkPolicies: [] },
     },
     {
       id: "strands",
+      excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
       authentication: { mode: "inCluster" },
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
       routing: gatewayRouting,
     },
   );
+  const { controller } = await createController(undefined, {
+    driverConfigurations: [
+      {
+        capability: sandbox.capability,
+        driverId: sandbox.id,
+        implementation: sandbox.implementation,
+        definition: StrandsBoxSandboxDriver,
+      },
+    ],
+  });
   controller.registerDriver(sandbox);
   controller.selectDriver("sandbox", sandbox.id);
 

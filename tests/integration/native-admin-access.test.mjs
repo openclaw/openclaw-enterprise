@@ -471,7 +471,7 @@ async function assertSiblingStatusDenied(context, session, deniedText) {
   );
   assertApiError(response, 403, "FORBIDDEN");
   assert.equal(errorRecord(response.body).message, deniedText(`Agent ${sibling.id}`));
-  assert.deepEqual(denials, [{ action: "operate", kind: "agent", id: sibling.id }]);
+  assert.deepEqual(denials, [{ action: "interact", kind: "agent", id: sibling.id }]);
 }
 
 /** @param {import("node:test").TestContext} t @param {string} cert */

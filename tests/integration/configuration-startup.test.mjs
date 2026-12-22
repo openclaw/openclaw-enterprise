@@ -9,8 +9,8 @@ import {
   registerChatGPTStartupRefusals,
   registerStartupDriverResolutionCases,
   registerStartupProcessResolutionCases,
-  startupDiagnostic,
 } from "./configuration-startup-resolution-cases.ts";
+import { startupDiagnostic } from "../helpers/startup-diagnostic.ts";
 import {
   registerStartupDiagnosticsCases,
   registerStartupPresetCases,
@@ -301,6 +301,47 @@ test("startup pairs the native Credential Proxy and refuses legacy proxy configu
 
 test("Installation startup validates the optional external observability URL", async (t) => {
   await checkExternalObservabilityUrl(t, startupInputs);
+});
+
+test("Installation startup enables traces only with an approved private receiver", async (t) => {
+  const configuration = installation();
+  const path = await fixture(t, configuration);
+  const environment = { OCC_CONFIG_PATH: path };
+  const load = async (tracing) => {
+    await writeFile(path, JSON.stringify({ ...configuration, observability: { tracing } }));
+    return loadInstallationConfiguration({ mode: "production", environment });
+  };
+  const receiver = {
+    service: "otlp-ingest",
+    namespace: "telemetry",
+    port: 8443,
+    podLabels: { "app.kubernetes.io/component": "otlp" },
+  };
+  const settings = { enabled: true, sampleRate: 0.5, receiver };
+  assert.deepEqual((await load(settings)).installation.observability.tracing, {
+    sampleRate: 0.5,
+    receiver,
+  });
+  assert.equal(
+    (await load({ ...settings, enabled: false })).installation.observability.tracing,
+    undefined,
+  );
+  await assert.rejects(
+    load({ ...settings, sampleRate: 1.1 }),
+    /observability\.tracing\.sampleRate/,
+  );
+  await assert.rejects(
+    load({ ...settings, receiver: { ...receiver, podLabels: {} } }),
+    /receiver\.podLabels/,
+  );
+  await assert.rejects(
+    load({ ...settings, receiver: { ...receiver, service: "outside.test" } }),
+    /Service and Namespace names/,
+  );
+  await assert.rejects(
+    load({ ...settings, receiver: { ...receiver, caConfigMap: "private-ca" } }),
+    /mounted tracing\.caConfigMap/,
+  );
 });
 
 registerStartupDiagnosticsCases({ boot, fixture, readFile, settled });
@@ -675,7 +716,6 @@ test("production embedded replacements preserve their active Service across fail
     configurationKind: "agent",
     configurationGeneration: 1,
     gatewayManagedMode: true,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configuration: admitLoggingConfiguration(
       createHarnessConfiguration(harness.id, "gpt-4.1"),
       "info",
@@ -683,9 +723,14 @@ test("production embedded replacements preserve their active Service across fail
     harnessAuth: {
       method: "credential_source",
       sourceId: "cs_00000000-0000-4000-8000-000000000001",
-      sourceType: "static",
-      tokenServiceInstanceId: "00000000-0000-4000-8000-000000000002",
     },
+    credentialSources: [
+      {
+        sourceId: "cs_00000000-0000-4000-8000-000000000001",
+        sourceType: "static",
+        tokenServiceInstanceId: "00000000-0000-4000-8000-000000000002",
+      },
+    ],
     harness,
     compute: { id: computeDriver.id, implementation: computeDriver.implementation },
     servicePrincipalId,
@@ -867,7 +912,7 @@ test("production embedded replacements preserve their active Service across fail
       workspaceSetup: computeDriver.options.images.gateway,
     },
     serviceAccountName: `agent-${shortHash(agentId, 12)}`,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: computeDriver.gatewayConfiguration(candidate),

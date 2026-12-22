@@ -20,6 +20,7 @@ import type {
 import type { RepositoryExecutionIdentity } from "../repo/index.ts";
 import type { SandboxLogChunk, SandboxLogContext, SandboxLogRequest } from "../../runtime-logs.ts";
 import type {
+  PublicOnlyAddition,
   SandboxNetworkGrant,
   SandboxPolicyObservation,
   SandboxPolicyRecommendations,
@@ -241,6 +242,8 @@ export type HarnessExecutionModeSupport =
   | { readonly supported: false; readonly reason?: string };
 
 export interface SandboxNetworkPolicyScope {
+  /** Preserve and enforce these limits on exact DNS additions or refuse the policy. */
+  readonly publicOnlyAdditions?: readonly PublicOnlyAddition[];
   /** Verified integration grants; never ordinary Agent additions. Unsupported Drivers must refuse. */
   readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly repositoryCredentials?: boolean;
@@ -270,6 +273,7 @@ export interface SandboxDriver extends Driver {
 
   /** Explicit support; a networking facet alone never grants editable policy. */
   readonly networkPolicy?: {
+    readonly distinguishesExecutable: boolean;
     readonly wildcards: boolean;
     readonly portRanges: boolean;
     readonly live: boolean;

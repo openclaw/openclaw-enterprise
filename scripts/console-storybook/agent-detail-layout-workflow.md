@@ -2,15 +2,18 @@
 
 Simulations cannot verify persistence or runtime behavior.
 
+In **Agent detail**, select **Deploy new version** in **Stop required before
+deploying a new version** and **Stop already requested**. Follow the error’s recovery steps.
+
 In **Pages / Agent detail / Startup credential uses Installation destination**,
 deploy with **Development mode** off. After refusal, select it and deploy again.
 Verify **Development mode on**. Reopen the draft and check that the box is clear.
 Repeat at 390 px. Check the same choice in **Create Agent / Initial deployment
 opens its Agent**.
 
-On desktop and phone, open **Limited Agent Operator**. Follow Policy denials to
-**Workspace files**. Check for one **Operator access** badge. Switch from
-**IDENTITY.md** to **AGENTS.md**. **Open chat** opens a new tab.
+On desktop and mobile, open **Chat without operations or version access**.
+Verify **Chat access**, **Open chat**, read-only **Workspace files** and no Stop.
+In **Share an Agent**, only **Native administration** requires confirmation.
 
 Check **Current Configuration Reader** for **View access**, the snapshot and
 workspace Reload. Check **Runtime Status Only** for Pod status. Compare draft,
@@ -182,7 +185,8 @@ visible until **Credentials** opens. Repeat signed in.
    In **Browser chat off**, the panel says browser chat is off and offers
    **Open draft** and **Browser chat settings**. In **Browser chat off,
    read-only caller**, it asks you to ask someone who can edit the
-   Configuration and offers no settings link.
+   Configuration and offers no settings link. Both explain when an operator
+   must stop the Agent and wait for shutdown before deploying the draft.
 5. In **Components / Workspace / Workspace Navigation** (Keep unsaved files),
    clear User context. Switch files and check role descriptions, **Unsaved**
    badges and selection across Agent tabs. Select Instructions, visit Namespaces

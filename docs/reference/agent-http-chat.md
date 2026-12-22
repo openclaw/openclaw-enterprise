@@ -2,9 +2,10 @@
 
 `POST /agents/:agentId/chat` submits a turn to the Agent's OpenClaw HTTP Chat
 Completions endpoint. The turn can execute tools through the selected Harness.
-Human sessions and service API keys need exact-Agent `operate`; session requests
-also require the normal CSRF checks. Namespace ownership comes from stored Agent
-state. The operation does not require browser chat or a browser launch.
+Human sessions and non-Agent service API keys need `agent:interact` on the exact
+Agent. Neither `agent:operate` nor `agent:administer` grants HTTP chat. OCC
+checks session requests for CSRF and checks a scoped key against the Agent's
+stored Namespace. Browser access can stay disabled.
 
 ## Request and response
 
@@ -32,14 +33,16 @@ Agent cannot use the label to select that conversation.
 The label separates conversations; it is not an access boundary. Each HTTP chat
 conversation is a session of the Agent's Gateway, like its browser chat
 sessions. Every user with browser access to the Agent, including chat-only
-users with `operate`, can see it in the Agent UI's session list and read its
+users with `interact`, can see it in the Agent UI's session list and read its
 prompts and replies. When a transcript must not be shared with those users, use
 a dedicated Agent whose browser access is limited to the people allowed to read
 it.
 
 The Gateway owns history. This operation adds no transcript store, cross-revision
 history transfer, ordering guarantee, turn queue or idempotency key. Shared Agent
-workspace and tool permissions still apply. A retry can execute tools again.
+workspace and tool permissions still apply. Tools can write files or schedule
+jobs with the Agent's authority even if the caller cannot do so directly.
+A retry can execute tools again.
 OCC never repeats a chat request automatically.
 
 The Gateway can also send background utility-model requests after HTTP chat
@@ -70,7 +73,7 @@ configurations. It rejects unsupported authority or topology before checking
 opt-out, then checks route availability. Resolution is not a readiness probe:
 connection failure returns `502`; an OCC deadline returns `504`. Authentication
 fails with `401`. Hidden or missing Agents return `404`; a visible Agent without
-`operate` returns `403`. Native application errors retain their native status
+`interact` returns `403`. Native application errors retain their native status
 and body.
 
 Requests are limited to 20 MiB and 60 seconds to receive the body (`413` and
@@ -90,11 +93,9 @@ balancer in front of OCC whose idle timeout is shorter than such a silent
 interval closes the connection first: the caller gets a connection reset,
 not `504`.
 
-OCC rechecks credential validity, principal status, permission and the selected
-revision every 25 seconds and before ending the response. Each check has a
-5-second deadline. A JSON caller can receive the entire body before the final
-check. For HTTP 200 streams, OCC [holds the completion suffix](../flows/agent-http-chat.md)
-until the check passes. Revocation, dependency
+OCC rechecks credentials, principal status, `agent:interact` and the selected
+revision every 25 seconds and [before ending the response](../flows/agent-http-chat.md).
+Each check has a 5-second deadline. Revocation, dependency
 failure, stop, deletion, replacement or client disconnect aborts the upstream
 connection. Aborting does not prove execution stopped or undo tool effects. A
 request that waits behind a turn when its Gateway ends is not kept. Silence or

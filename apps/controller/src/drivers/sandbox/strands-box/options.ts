@@ -1,10 +1,10 @@
-import type { ErrorDetail } from "@openclaw-enterprise/contracts";
 import {
-  defaultStrandsBoxNetworkEgressMode,
-  type StrandsBoxNetworkEgressMode,
-  validStockConfiguration,
-  validStrandsBoxNetworkMode,
-} from "./model.ts";
+  SandboxNetworkPoliciesSchema,
+  type SandboxNetworkPolicyRule,
+  type ErrorDetail,
+} from "@openclaw-enterprise/contracts";
+import { validStockConfiguration } from "./model.ts";
+import { ordinaryDefaults, strandsBoxDefaults } from "./network.ts";
 
 export interface StrandsBoxOptions {
   readonly kubernetes: {
@@ -20,11 +20,7 @@ export interface StrandsBoxOptions {
   };
   readonly policy: {
     readonly deploymentNetworkGrants?: boolean;
-    readonly network: {
-      readonly endpoints: readonly { readonly host: string; readonly ports: readonly number[] }[];
-      readonly egressMode?: "pinned-endpoints" | "public-https-443";
-      readonly excludedCidrs?: readonly string[];
-    };
+    readonly networkPolicies: readonly SandboxNetworkPolicyRule[];
   };
 }
 
@@ -69,52 +65,11 @@ export const configurationSchema = Object.freeze({
     },
     policy: {
       type: "object",
-      required: ["network"],
+      required: ["networkPolicies"],
       additionalProperties: false,
       properties: {
         deploymentNetworkGrants: { type: "boolean" },
-        network: {
-          type: "object",
-          required: ["endpoints"],
-          additionalProperties: false,
-          properties: {
-            endpoints: {
-              type: "array",
-              maxItems: 32,
-              items: {
-                type: "object",
-                required: ["host", "ports"],
-                additionalProperties: false,
-                properties: {
-                  host: {
-                    type: "string",
-                    minLength: 1,
-                    maxLength: 253,
-                    pattern: "^[a-z0-9]+(?:[.-][a-z0-9]+)*$",
-                  },
-                  ports: {
-                    type: "array",
-                    minItems: 1,
-                    maxItems: 16,
-                    uniqueItems: true,
-                    items: { type: "integer", minimum: 1, maximum: 65535 },
-                  },
-                },
-              },
-            },
-            egressMode: {
-              type: "string",
-              enum: ["pinned-endpoints", "public-https-443"],
-            },
-            excludedCidrs: {
-              type: "array",
-              minItems: 1,
-              maxItems: 64,
-              uniqueItems: true,
-              items: { type: "string", minLength: 3, maxLength: 43 },
-            },
-          },
-        },
+        networkPolicies: SandboxNetworkPoliciesSchema,
       },
     },
   },
@@ -122,23 +77,21 @@ export const configurationSchema = Object.freeze({
 
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
-  if (
-    input.policy?.network &&
-    !validStrandsBoxNetworkMode(input.policy.network, defaultStrandsBoxNetworkEgressMode(input))
-  ) {
+  try {
+    ordinaryDefaults(strandsBoxDefaults(input.policy.networkPolicies));
+  } catch {
     errors.push({
-      path: "/policy/network",
+      path: "/policy/networkPolicies",
       code: "INVALID_VALUE",
       message:
-        "Use egressMode public-https-443 (stock launcher default; port 443 endpoints only, optional non-empty unique canonical excludedCidrs for non-RFC1918 cluster ranges) or pinned-endpoints (receiver default and stock opt-out; without excludedCidrs).",
+        "Use unique names and whole-Agent HTTP and HTTPS destinations. Box requires /** and does not support TLS passthrough or protocol presets.",
     });
   }
   if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
     errors.push({
       path: "/kubernetes/stockLauncher",
       code: "INVALID_VALUE",
-      message:
-        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json, and approved HTTPS endpoints.",
+      message: "Stock Box requires a tenant namespace and oce-strands-box-v0.3.1.json.",
     });
   }
   const profile = input.kubernetes?.seccompProfile;
@@ -163,41 +116,4 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
     });
   }
   return errors;
-}
-
-export function runtimeHashOptions(
-  options: StrandsBoxOptions,
-  networkEgressMode: StrandsBoxNetworkEgressMode,
-) {
-  // Preserve the exact pre-change hash when effective egressMode is pinned-endpoints
-  // (the receiver default and stock opt-out), so interrupted deployments and retained
-  // resources prepared before egressMode existed adopt cleanly across upgrades.
-  // Under public-https-443, include egressMode explicitly so stock defaults and
-  // explicit public-https-443 configs share one canonical hash distinct from pinned-endpoints.
-  let normalizedNetwork = options.policy.network;
-  if (networkEgressMode === "pinned-endpoints") {
-    if (Object.hasOwn(normalizedNetwork, "egressMode")) {
-      const { egressMode: _pinned, ...restNetwork } = normalizedNetwork;
-      normalizedNetwork = restNetwork;
-    }
-  } else if (normalizedNetwork.egressMode !== "public-https-443") {
-    normalizedNetwork = { ...normalizedNetwork, egressMode: "public-https-443" };
-  }
-
-  // The admission switch affects new revisions only. Saved policy owns existing grants.
-  return { kubernetes: options.kubernetes, policy: { network: normalizedNetwork } };
-}
-
-export function legacyStockHashOptions(options: StrandsBoxOptions) {
-  if (
-    options.kubernetes.stockLauncher === undefined ||
-    options.policy.network.egressMode !== undefined ||
-    options.policy.network.excludedCidrs !== undefined
-  ) {
-    return undefined;
-  }
-  return {
-    kubernetes: options.kubernetes,
-    policy: { network: options.policy.network },
-  };
 }

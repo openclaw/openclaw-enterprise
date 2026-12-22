@@ -350,7 +350,6 @@ async function verifyServiceAccountLifecycle(
         namespaceId,
         name: `Issued account Source ${id}`,
         type: "static",
-        ownerCapability: "token_service",
         tokenServiceInstanceId,
         config: { provider_preset: "codex-pat" },
         state: "ready",

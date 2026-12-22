@@ -166,7 +166,6 @@ export async function composeProduction(
       validateOpenShellAuditPool(pool);
     }
     const state = new PostgresPlatformState(pool, {
-      auditReceiptAuthorizations: auditEnabled,
       auditPool,
       auditDelivery: {
         report: (health) => config.logger?.warn({ event: "audit.delivery_health", ...health }),
@@ -268,6 +267,7 @@ export async function composeProduction(
       controller.registerDriver(secretDriver);
       controller.selectDriver("secret", secretDriver.id);
     }
+    controller.installPlatformDrivers(config.drivers.platformDrivers ?? []);
     controller.installChannelDrivers(
       config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );

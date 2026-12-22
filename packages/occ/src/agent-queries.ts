@@ -149,16 +149,20 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       throw error;
     };
     try {
-      const authorization = await authorize(principalId, "operate", resource);
+      const authorization = await authorize(principalId, "interact", resource);
       if (outsideCredentialScope) {
         throw new AuthorizationDeniedError(
           "The Agent is outside the service credential's Namespace.",
           authorization.decision.evidence,
-          { action: "operate", resource },
+          { action: "interact", resource },
           principalId,
         );
       }
     } catch (error) {
+      // A failed IAM lookup is not a denial. An out-of-scope key must still see 404.
+      if (error instanceof DependencyUnavailableError && !outsideCredentialScope) {
+        rethrowPermissionError(error);
+      }
       if (
         error instanceof AuthorizationDeniedError &&
         (outsideCredentialScope ||
@@ -238,7 +242,7 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       if ((await authorizationDecision(principalId, "administer", resource)).decision.allowed) {
         return "administer";
       }
-      action = "operate";
+      action = "interact";
     }
     await authorize(principalId, action, resource);
     return action;
@@ -381,9 +385,12 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     revisionId: string,
   ): Promise<Readonly<AgentRevision>> {
     await authorizeRevisionRead(principalId, namespaceId, agentId, revisionId);
-    return read(
-      async (state) => (await exactRevision(state, namespaceId, agentId, revisionId)).revision,
-    );
+    return read(async (state) => {
+      const { namespace, agent } = await exactAgent(state, namespaceId, agentId);
+      return requireRevision(
+        await state.revisions.findRevision(namespace.id, agent.id, revisionId),
+      );
+    });
   }
 
   async function authorizeRevisionRead(
@@ -407,20 +414,13 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     });
   }
 
-  async function exactRevision(
-    state: PlatformReadView,
-    namespaceId: string,
-    agentId: string,
-    revisionId: string,
-  ) {
-    const { namespace, agent } = await exactAgent(state, namespaceId, agentId);
-    const revision = await state.revisions.findRevision(namespace.id, agent.id, revisionId);
+  function requireRevision<T extends AgentRevisionRead>(revision: T | undefined): T {
     if (!revision) {
       throw new ScopeViolationError(
         "The AgentRevision does not belong to the exact Agent and Namespace.",
       );
     }
-    return { revision, agent };
+    return revision;
   }
 
   async function getRevisionForBrowsing(
@@ -438,17 +438,9 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
           "The Agent does not belong to the exact Installation and Namespace.",
         );
       }
-      const revision = await state.revisions.findRevisionForBrowsing(
-        namespace.id,
-        agent.id,
-        revisionId,
+      return requireRevision(
+        await state.revisions.findRevisionForBrowsing(namespace.id, agent.id, revisionId),
       );
-      if (!revision) {
-        throw new ScopeViolationError(
-          "The AgentRevision does not belong to the exact Agent and Namespace.",
-        );
-      }
-      return revision;
     });
   }
 
@@ -460,7 +452,11 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
   ): Promise<DeploymentStatusResult> {
     await authorizeRevisionRead(principalId, namespaceId, agentId, deploymentId);
     return read(async (state) => {
-      const { revision, agent } = await exactRevision(state, namespaceId, agentId, deploymentId);
+      const { namespace, agent } = await exactAgent(state, namespaceId, agentId);
+      // Deployment evidence belongs to the work record even when its settings are unavailable.
+      const revision = requireRevision(
+        await state.revisions.findRevisionForBrowsing(namespace.id, agent.id, deploymentId),
+      );
       const idempotencyKey = `agent_revision:${revision.id}:reconcile`;
       const work = await state.operations.findWork(idempotencyKey);
       if (work === undefined || !workMatchesRevision(work, revision)) {
@@ -498,7 +494,7 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
 
   async function deploymentCleanupStatus(
     state: PlatformReadView,
-    revision: Readonly<AgentRevision>,
+    revision: Pick<AgentRevision, "id" | "namespaceId" | "agentId">,
     includeSessionDisposal: boolean,
   ): Promise<DeploymentStatusResult["cleanup"]> {
     const retirementKey = repositoryRetirementWorkKey(revision.id);
@@ -569,9 +565,10 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
   ) {
     const action = await authorizeAgentAccess(principalId, namespaceId, agentId, access);
     const browserAccess = access === "browser";
+    const needsRunningAgent = action === "operate" || action === "interact";
     return read(async (state) => {
       const { namespace, agent } = await exactAgent(state, namespaceId, agentId);
-      if (action === "operate" && agent.status !== "active") {
+      if (needsRunningAgent && agent.status !== "active") {
         throw new AgentDeletingError();
       }
       if (!isNonEmptyString(agent.activeRevisionId)) {
@@ -582,9 +579,11 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
         // a running one is still activating its version (finding D768).
         throw new NoActiveAgentRevisionError(agent.desiredRuntimeState !== "running");
       }
-      if (action === "operate" && agent.desiredRuntimeState !== "running") {
+      if (needsRunningAgent && agent.desiredRuntimeState !== "running") {
         throw new ResourceStateConflictError(
-          "The Agent workspace is not writable while it is stopping.",
+          action === "interact"
+            ? "Chat is unavailable while the Agent is stopping."
+            : "The Agent workspace is not writable while it is stopping.",
         );
       }
       const revision = await state.revisions.findRevision(
@@ -601,7 +600,9 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       // Native admin status must know whether a newer deployment is replacing this revision.
       // Only the newest later revision is decoded strictly, so an unreadable older snapshot
       // cannot make a healthy Agent's native admin unavailable, and no other is decoded at all.
-      const newest = (await state.revisions.listRevisionMetadata(namespace.id, agent.id))
+      const newest = (
+        await state.revisions.listRevisionMetadata(namespace.id, agent.id, { runtimeOnly: true })
+      )
         .filter((candidate) => candidate.revision > revision.revision)
         .sort((left, right) => right.revision - left.revision)[0];
       const successor =

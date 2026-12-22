@@ -1,4 +1,5 @@
 import { chmod, writeFile } from "node:fs/promises";
+import { advisoryOwner } from "./resource-names.ts";
 import {
   nativeIAMBarrierFile,
   normalizeFile,
@@ -88,7 +89,7 @@ export async function runPreparationCli(
         lane: args.lane,
         statePath: args.state,
         file: args["selected-file"],
-        cleanupOwner: args["cleanup-owner"],
+        cleanupOwner: advisoryOwner(args.lane, args.state) ?? args["cleanup-owner"],
       });
   const env = { ...result.defaults, ...result.env };
   await appendGithubEnv(args["github-env"] ?? process.env.GITHUB_ENV, env);

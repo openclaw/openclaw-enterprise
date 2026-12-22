@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import test from "node:test";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   managedMcpInstalls,
+  bundledReleases,
   type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import type {
@@ -22,10 +22,8 @@ import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
-type PolicyRevision = Omit<AgentRevision, "plugins" | "sandboxPolicy" | "credentialSources"> & {
-  -readonly [Key in "plugins" | "sandboxPolicy" | "credentialSources"]?: NonNullable<
-    AgentRevision[Key]
-  >;
+type PolicyRevision = Omit<AgentRevision, "plugins" | "sandboxPolicy"> & {
+  -readonly [Key in "plugins" | "sandboxPolicy"]?: NonNullable<AgentRevision[Key]>;
 };
 
 function observedRecord(value: unknown, field: string) {
@@ -110,7 +108,15 @@ export function registerManagedPluginPolicyCases(): void {
     } = runtimeSandboxFixture(enabled, {
       harnessId: "openclaw",
     });
-    const legacy = completeSandboxRevision(fixture);
+    const { sandboxPolicy: _omitted, ...legacy } = completeSandboxRevision(fixture);
+    // Native OpenShell requires one address allowlist per connection. An
+    // overlapping wildcard and exact hostname disagree on private answers.
+    const wildcard = { id: "parent", host: "*.openai.com", binary: "/**" };
+    assert.throws(
+      () => enabled.admitNetworkPolicy([{ ...wildcard, ports: [{ from: 443, to: 443 }] }], 1),
+      { name: "ConfigurationValidationError" },
+    );
+    enabled.admitNetworkPolicy([{ ...wildcard, ports: [{ from: 8443, to: 8443 }] }], 1);
     const snapshot = enabled.admitNetworkPolicy([], 1);
     const revision = { ...legacy, sandboxPolicy: snapshot };
     const name = "oce-public-git-reads";
@@ -127,10 +133,38 @@ export function registerManagedPluginPolicyCases(): void {
     const workerExecution = () =>
       observedRecord([...client.sandboxes.values()][0]?.spec?.environment, "launch environment")
         .OPENCLAW_NODE_WORKER_EXECUTION;
-    await enabled.provisionHarness({ ...context, revision: legacy, requirements });
-    assert.equal(launched()[name], undefined);
-    assert.equal(workerExecution(), undefined);
-    client.sandboxes.clear();
+    await assert.rejects(
+      enabled.provisionHarness({ ...context, revision: legacy, requirements }),
+      /requires a frozen Sandbox policy/,
+    );
+    assert.equal(client.sandboxes.size, 0);
+
+    // Only configuration input can omit a selector. Replay must reject malformed
+    // snapshots before the Gateway creates a Sandbox or changes the running policy.
+    const validRule = observedRecord(snapshot.defaults["model-egress"], "model default");
+    const { binaries: _removed, ...missing } = validRule;
+    const malformed = [
+      null,
+      ...[
+        missing,
+        { ...missing, binaries: null },
+        { ...missing, binaries: [] },
+        { ...missing, binaries: [{ path: null }] },
+        { ...validRule, subject: "agent" },
+        { ...missing, binaries: [{ path: "/**", subject: "agent" }] },
+      ].map((rule) => ({ "model-egress": rule })),
+    ].map((defaults) => ({ ...snapshot, defaults }) as typeof snapshot);
+    for (const sandboxPolicy of malformed) {
+      await assert.rejects(
+        disabled.provisionHarness({
+          ...context,
+          revision: { ...revision, sandboxPolicy },
+          requirements,
+        }),
+        /Invalid stored OpenShell network policy defaults|staged native credential policy is unsupported/,
+      );
+      assert.equal(client.sandboxes.size, 0);
+    }
 
     const provision = () => disabled.provisionHarness({ ...context, revision, requirements });
     await provision();
@@ -143,11 +177,22 @@ export function registerManagedPluginPolicyCases(): void {
     client.updatePolicy = async ({ policy }) => {
       writes.push(policy);
     };
+    await assert.rejects(
+      disabled.applyNetworkPolicy({ ...context, revision: legacy }, update),
+      /requires a frozen Sandbox policy/,
+    );
+    for (const changed of malformed) {
+      await assert.rejects(
+        disabled.applyNetworkPolicy({ ...context, revision }, { ...update, snapshot: changed }),
+        /Invalid stored OpenShell network policy defaults/,
+      );
+      assert.equal(writes.length, 0);
+    }
     await disabled.applyNetworkPolicy({ ...context, revision }, update);
     assert.deepEqual(networkPolicies(writes[0]!)[name], snapshot.defaults[name]);
   });
 
-  test("OpenShell refuses legacy CLI account delivery and policy changes on a retained Sandbox", async () => {
+  test("OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox", async () => {
     const client = workspaceGatewayClient();
     const driver = openShellDriver(client);
     const {
@@ -157,6 +202,8 @@ export function registerManagedPluginPolicyCases(): void {
     } = runtimeSandboxFixture(driver, {
       harnessId: "openclaw",
     });
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
     const sourceId = "cs_00000000-0000-4000-8000-000000000005";
     const ref = openShellProviderName(sourceId);
     const revision: AgentRevision = {
@@ -164,12 +211,10 @@ export function registerManagedPluginPolicyCases(): void {
       plugins: {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
         plugins: {
-          [managedGoogleInstall.id]: {
+          [graph.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: managedGoogleInstall.digest,
-              credentials: { account: sourceId },
-            },
+            releaseSha256: graph.digest,
+            driverPolicy: { credentials: { account: sourceId } },
           },
         },
       },
@@ -249,10 +294,10 @@ export function registerManagedPluginPolicyCases(): void {
     };
     const selection = {
       enabled: true,
+      releaseSha256: managedSlackInstall.digest,
       driverPolicy: {
-        releaseSha256: managedSlackInstall.digest,
         servers: {
-          account: { sourceId, toolNames: ["slack_search_public", "slack_search_emojis"] },
+          account: { sourceId, tools: { slack_search_public: {}, slack_search_emojis: {} } },
         },
       },
     };
@@ -321,9 +366,6 @@ export function registerManagedPluginPolicyCases(): void {
     assert.ok(observedProviders(unbound).includes(ref));
     created = undefined;
     revision.plugins = plugins;
-    revision.credentialSources = [
-      { sourceId, credentialGatewayId: "openshell-credentials", sourceType: "bearer-token" },
-    ];
     requestScope.port = 8443;
     await assert.rejects(
       provision,
@@ -378,8 +420,10 @@ export function registerManagedPluginPolicyCases(): void {
     await assert.rejects(provision, /overlaps the credentialed managed MCP endpoint/);
     broadenEffective = false;
 
-    // A detach does not authorize rewriting a running Sandbox's launch policy.
+    // A fresh launch with neither a binding nor an attachment still cannot
+    // rewrite the policy of the existing Sandbox.
     requirements.credentialAttachments = [];
+    delete revision.plugins;
     const standing = getCreated();
     created = {
       ...standing,

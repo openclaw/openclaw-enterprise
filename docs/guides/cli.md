@@ -177,7 +177,10 @@ export OCC_NAMESPACE='<namespace-id>'
 People sign in to the console; the CLI authenticates to the OCC API with a service key.
 An Installation administrator gives someone CLI access to one Namespace by
 issuing a key for a Namespace service principal that holds only the grants
-you bind. With an administrator key file and `OCC_NAMESPACE` set:
+you bind. Create the principal and its AccessBindings with the commands below.
+Then issue the key from [Console Settings](../reference/authentication/service-api-keys.md#manage-keys-in-the-console)
+or run the `occ service-key create` command. Set `OCC_NAMESPACE` and use an
+administrator key file:
 
 ```bash
 occ iam service-principal create -o json    # note its id: <service-principal-id>

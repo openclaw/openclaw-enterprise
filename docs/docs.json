@@ -215,6 +215,10 @@
                     "label": "Manage Credentials"
                   },
                   {
+                    "page": "guides/console/google-workload-identity",
+                    "label": "Vertex AI Workload Identity"
+                  },
+                  {
                     "page": "guides/console/agent-sharing",
                     "label": "Share Agents"
                   },
@@ -321,6 +325,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/jwt-bearer",
+                    "label": "JWT Bearer Grants"
+                  },
+                  {
                     "page": "reference/credential-sources/openshell",
                     "label": "OpenShell Custody"
                   },
@@ -409,6 +417,7 @@
               "reference/credential-sources/protected-repository-metadata",
               "reference/security/credential-proxy",
               "reference/configuration/secrets",
+              "reference/configuration/runtime-schema",
               "reference/security/runtime-isolation",
               "reference/agents",
               "reference/agents/workspace-files",
@@ -562,6 +571,10 @@
                       {
                         "page": "reference/drivers/slack-channel",
                         "label": "Slack Directory"
+                      },
+                      {
+                        "page": "reference/drivers/teams-channel",
+                        "label": "Teams Directory"
                       }
                     ]
                   },
@@ -601,6 +614,10 @@
                       {
                         "page": "guides/repository-credentials",
                         "label": "Setup"
+                      },
+                      {
+                        "page": "guides/repository-credentials/repository-token",
+                        "label": "GitHub Repository Tokens"
                       },
                       {
                         "page": "guides/repository-credentials/installation",
@@ -649,6 +666,10 @@
                   {
                     "page": "guides/integrations/slack",
                     "label": "Slack"
+                  },
+                  {
+                    "page": "guides/integrations/teams",
+                    "label": "Microsoft Teams"
                   }
                 ]
               }
@@ -823,6 +844,10 @@
                   {
                     "page": "guides/observability/metrics",
                     "label": "Metrics Scraping"
+                  },
+                  {
+                    "page": "guides/observability/agent-tracing",
+                    "label": "Agent Tracing"
                   },
                   {
                     "page": "guides/observability/demo",
@@ -1040,6 +1065,10 @@
                     "label": "Manual Tests"
                   },
                   {
+                    "page": "testing/scenario-taxonomy",
+                    "label": "Scenario Taxonomy"
+                  },
+                  {
                     "page": "testing/fixtures-and-scenarios",
                     "label": "Fixtures and Scenarios"
                   }
@@ -1098,10 +1127,12 @@
               "testing/docker",
               "testing/ssh",
               "testing/kubernetes",
+              "testing/openshift-restricted-v2",
               "testing/harness-restart-recovery",
               "testing/native-agent-browser",
               "testing/populated-controller-return",
               "testing/slack",
+              "testing/teams",
               "testing/plugins",
               "testing/openshell",
               "testing/openshell-git-replacement",
@@ -1114,7 +1145,8 @@
               "testing/static-egress",
               "testing/static-egress-upgrade",
               "testing/protected-repository-custody",
-              "testing/sandbox-github-actions"
+              "testing/sandbox-github-actions",
+              "testing/sandbox-network-policy"
             ]
           },
           {
@@ -1207,6 +1239,7 @@
                         "page": "reference/drivers/plugin",
                         "label": "Plugin"
                       },
+                      { "page": "reference/drivers/platform", "label": "Platform" },
                       {
                         "page": "reference/drivers/sandbox",
                         "label": "Sandbox"
@@ -1386,6 +1419,7 @@
               "flows/docker-compose-development/agent-execution",
               "flows/local-k3d-launcher",
               "flows/common-logging",
+              "flows/agent-turn-tracing",
               "flows/audit-ledger",
               "flows/audit-otlp-export",
               "flows/controller-worker",
@@ -1402,6 +1436,7 @@
               "flows/platform-console/observability-link",
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
+              "flows/agent-configuration-schema",
               "flows/local-password-authentication",
               "flows/scim-provisioning",
               "flows/namespace-iam-policy",
@@ -1422,6 +1457,7 @@
               "flows/agent-plugins",
               "flows/agent-channel-directory",
               "flows/channel-egress",
+              "flows/agent-channel-ingress",
               "flows/agent-plugin-approvals",
               "flows/agent-provisioning",
               "flows/agent-native-admin",

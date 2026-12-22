@@ -1,17 +1,11 @@
 # Database entities cheat sheet
 
-Look up the SQL table and column names stored by OpenClaw Control Plane (OCC).
-The tables below are in the `occ` PostgreSQL schema; use `occ."user"` when
-querying the `user` table.
-
-The [database schema](../../../packages/occ/src/state/postgres-schema.ts) and SQL migrations define
-columns and constraints. The
-[repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
-adds the repository binding and session-attempt storage below. The
-[Drizzle migration-history table](../../../drizzle.config.ts),
-`drizzle.__drizzle_migrations`, is excluded. See [migration history](../settings/operations.md#migration-history)
-for supported database states and [platform repositories](../platform-repositories.md)
-for how OCC reads and writes its data.
+Tables use the `occ` schema. See the
+[database schema](../../../packages/occ/src/state/postgres-schema.ts),
+[repository credentials](../../../migrations/0025_repository_credentials.sql)
+and [platform repositories](../platform-repositories.md).
+For `drizzle.__drizzle_migrations`, see
+[migration history](../settings/operations.md#migration-history).
 
 ## Platform resources
 
@@ -20,6 +14,7 @@ for how OCC reads and writes its data.
 Stores the single OCC Installation record.
 
 - `github_policy_version` guards concurrent GitHub approval changes.
+- `agent_interact_pending` requires [startup verification](../authorization/default-users.md#how-occ-applies-the-configuration) after migration.
 - `id`
 - `name`
 - `created_at`
@@ -55,8 +50,10 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `namespace_id`
 - `name`
 - `configuration_id`
+- `model_provider_id` (optional Installation provider for the next deployment)
 - `backend_id`
 - `execution_mode`
+- `platform_drivers` (draft IDs), `platform_state` (last published detach, audited stop and withdrawals)
 - `gateway_managed_mode`
 - `network_proxy_url`
 - `network_proxy_credential_source_id`
@@ -96,13 +93,14 @@ Retains an immutable [imported plugin release](../agent-plugins.md#current-suppo
 
 ### `agent_revisions`
 
-Stores numbered, immutable snapshots of Agent settings accepted for deployment.
-`admitted_spec` includes the explicit v2
-[execution admission decision](../credential-sources/protected-inference.md#execution-admission-cutoff).
+Stores numbered, immutable Agent revisions. [Retired protected revisions](../agents.md#unreadable-saved-settings) retain metadata only.
+For new revisions, `admitted_spec` records the selected Sources and any
+[staged credential deployment](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `id`
 - `namespace_id`
 - `agent_id`
+- `platform` (private frozen registration inputs)
 - `revision_number`
 - `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
 - `backend_id`
@@ -114,7 +112,7 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
   binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
   Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
   metadata, separate from `admitted_spec` and public revision responses.
-- `admitted_spec` (includes requested `harness.overrides` and resolved `harness.configuration`)
+- `admitted_spec` (current revisions include optional `harness.modelProviderId`, requested `harness.overrides` and resolved `harness.configuration`)
 - `admitted_at`
 
 ### `workspace_setups`
@@ -168,24 +166,39 @@ Stores the scope, authentication method, and current version of each Connection 
 - `id`
 - `namespace_id`
 - `display_name`
-- `current_version`, `static_key`
+- `current_version`, `mode`
+- `installation_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
 
+### `model_providers`
+
+Stores each Model Provider's inference endpoint, API format and model catalog.
+
+- `id`, `display_name`, `base_url`, `protocol`
+- `discovery`, `models`, `default_model_id`
+
+### `model_provider_templates`
+
+Lists the Installation Connection Templates that each Model Provider accepts.
+
+- `model_provider_id`, `connection_template_id`
+
 ### `static_key_template_versions`
 
-Stores each immutable Static Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
+Stores each immutable Static or Google workload identity Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
 - `template_id`, `version`, `destinations`, `created_at`
 
 ### `oauth_connection_template_versions`
 
-Pins the saved OAuth configuration and the HTTPS destinations that can receive the credential. A discovered version also retains the MCP metadata observed when the administrator saved it.
+Stores the OAuth grant settings, approved HTTPS destinations and any MCP metadata observed at save time.
 
-- `template_id`, `version`, `mode`
+- `template_id`, `version`, `mode`, `grant_type`
+- `audience`, `subject_mode`, `scope_placement`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
 - `scopes`, `authorization_parameters`, `observed_metadata`
-- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured version)
+- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured or JWT Bearer version)
 - `destinations` (exact host, port, and path for each allowed HTTPS destination)
 - `created_at`
 
@@ -221,7 +234,7 @@ Client and GitHub installation.
 
 ### `connection_token_custody`
 
-Tracks the Token Service secret reference, the published access token version and the next refresh time.
+Stores the TokenService Secret reference, published access token version and next refresh.
 
 - `namespace_id`
 - `credential_source_id`
@@ -237,15 +250,13 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth and GitHub App installation Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores static, OAuth, Google workload identity and GitHub App installation Sources with their TokenService instance. Google workload identity `config` pins the service account email. OAuth fields record consent and revocation.
 
 - `id`
 - `namespace_id`
 - `name`
 - `type`
 - `config`
-- `egress`, `driver_id` (unused, always null)
-- `owner_capability` (`token_service`)
 - `token_service_instance_id` (selected TokenService owner)
 - `backend_ref` (optional private, nonsecret TokenService locator)
 - `connection_template_id` (optional immutable association)
@@ -257,12 +268,19 @@ Stores static, OAuth and GitHub App installation Sources. Each Source identifies
 - `state`
 - `created_at`
 
+### `repository_source_copies`
+
+Stores [per-revision token delivery and retirement](../../guides/repository-credentials/repository-token.md).
+
+- `revision_id`, `namespace_id`, `agent_id`, `credential_source_id`, `token_service_instance_id`
+- `recorded_at`, `provider_name`, `source_version`, `installed_at`
+- `confirmed_source_version`, `confirmed_at`, `unknown_write_version`, `unknown_write_at`
+- `retirement_blocked`, `retirement_attempted_at`, `retired_at`
+
 ### `egress_installations`
 
-Binds authenticated supervisor/Sandbox identity and an immutable loaded-enforcement
-instance/configuration fingerprint to the exact admitted revision plan. Retains retired
-receipts while allowing one current enrollment per sender and Sandbox.
-See [protected inference](../credential-sources/protected-inference.md).
+Retains the authenticated sender, Sandbox and enforcement fingerprint for a
+[historical egress plan](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `sender_id`, `sandbox_id`
 - `namespace_id`, `agent_id`, `revision_id`
@@ -270,8 +288,7 @@ See [protected inference](../credential-sources/protected-inference.md).
 
 ### `credential_deliveries`
 
-Tracks delivery custody for the exact Namespace, Agent and revision. See the
-[repository flow](../../flows/agent-repository-credentials.md).
+Tracks [credential delivery](../../flows/agent-repository-credentials.md) by Namespace, Agent and revision.
 
 - `revision_id`, `live_revision_id`, `binding_id`, `namespace_id`, `agent_id`, `target`
 - `fence`, `operation_fence`, `settlement`, `worker_instance`, `adopted_at`, `updated_at`
@@ -323,8 +340,7 @@ Retains the single draft-creation allowance for a grant, independently of later 
 
 ### `protected_repository_git_recipients`
 
-Records where the selected Driver observed the protected Git recipient and which token version it installed.
-If the installation result is unknown, `state` stays `installing`. The sender must still get permission for each Git request.
+Retains recipient and token installation records for the retired protected Git sender.
 
 - `revision_id`, `installation` (the exact installation OCC recorded for this Agent revision)
 - `fence` (advances before each attempt to install a token), `state` (`observed`, `installing`, or `installed`)
@@ -404,7 +420,7 @@ Retains repository-session identity and cleanup context after AgentRevision dele
 - `admission_id`
 - `duration_seconds`
 - `deadline_wall_ms`
-- `broker_protocol` (0/1: historical native; 2: protected; 3: prepared native)
+- `broker_protocol` (0/1: historical native; 2: historical protected; 3: prepared native)
 - `phase`
 - `session_id`
 - `created_at`
@@ -804,6 +820,14 @@ account version. Disabled accounts cannot issue or use profile-bound sessions.
 - `version`
 - `disabled`
 - `changed_at`
+
+### `oidc_group_mapping_times`
+
+Records the latest token issuance time applied to [mapped Groups](../authentication/team-enrollment.md#map-claim-values-to-groups) for each account and provider.
+
+- `user_id`
+- `provider_id`
+- `issued_at`
 
 ### `human_authentication_sessions`
 

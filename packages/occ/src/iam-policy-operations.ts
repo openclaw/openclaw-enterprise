@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   CONFIGURED_IAM_ID_PREFIXES,
   isName,
@@ -29,6 +30,7 @@ import {
   ResourceConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
@@ -284,13 +286,22 @@ export function createIAMPolicyOperations({
   async function listIAMRoles(
     principalId: string,
     namespaceId: string,
+    roleIds?: readonly string[],
   ): Promise<readonly Readonly<Role>[]> {
     const namespace = await admitIAMPolicyOperation(principalId, namespaceId);
     const driver = iamPolicyDriver("listNamespaceRoles");
+    const ids = roleIds && new Set(roleIds);
+    // Scope the store read, then enforce the same selection for Drivers that supply their own rows.
     return transactions.read((state) =>
-      iamPolicyOperation(() =>
-        driver.listNamespaceRoles!({ policy: state.iamPolicy }, namespace.id),
-      ),
+      iamPolicyOperation(async () => {
+        const policy = ids
+          ? { ...state.iamPolicy, listRoles: (id: string) => state.iamPolicy.listRoles(id, ids) }
+          : state.iamPolicy;
+        const rows = await driver.listNamespaceRoles!({ policy }, namespace.id);
+        return ids
+          ? rows.filter((role) => role.namespaceId === namespace.id && ids.has(role.id))
+          : rows;
+      }),
     );
   }
 
@@ -378,13 +389,28 @@ export function createIAMPolicyOperations({
   async function listIAMAccessBindings(
     principalId: string,
     namespaceId: string,
+    target?: BindingTarget,
   ): Promise<readonly Readonly<AccessBinding>[]> {
     const namespace = await admitIAMPolicyOperation(principalId, namespaceId);
     const driver = iamPolicyDriver("listNamespaceAccessBindings");
     return transactions.read((state) =>
-      iamPolicyOperation(() =>
-        driver.listNamespaceAccessBindings!({ policy: state.iamPolicy }, namespace.id),
-      ),
+      iamPolicyOperation(async () => {
+        const policy = target
+          ? {
+              ...state.iamPolicy,
+              listAccessBindings: (id: string) => state.iamPolicy.listAccessBindings(id, target),
+            }
+          : state.iamPolicy;
+        const rows = await driver.listNamespaceAccessBindings!({ policy }, namespace.id);
+        return target
+          ? rows.filter(
+              (binding) =>
+                binding.namespaceId === namespace.id &&
+                binding.resourceKind === target.resourceKind &&
+                binding.resourceId === target.resourceId,
+            )
+          : rows;
+      }),
     );
   }
 
@@ -394,6 +420,23 @@ export function createIAMPolicyOperations({
       return Object.freeze([]);
     }
     return Object.freeze(groups.map(configuredGroupId));
+  }
+
+  /**
+   * Whether an Agent deploy writes the Agent's operate grant on each source the deployer may
+   * operate (RFC-0040). It does not when decisions come from the `authorize` option, or when the
+   * IAM Driver cannot write Namespace access bindings in this controller's State.
+   */
+  function deployGrantsAgentSources(): boolean {
+    try {
+      return occBindingDriver("createNamespaceAccessBinding") !== undefined;
+    } catch (error) {
+      // A Driver without transactional policy support makes the deploy itself unavailable.
+      if (error instanceof DependencyUnavailableError) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async function createIAMAccessBinding(
@@ -615,7 +658,8 @@ export function createIAMPolicyOperations({
       // the rest of its policy.
       const listed = new Set(configuredPolicy(namespaces).bindings.map(({ id }) => id));
       const availableIds = new Set(available.map((namespace) => namespace.id));
-      const kept = (await state.iamPolicy.listConfiguredPolicy()).bindings.filter(
+      const current = await state.iamPolicy.listConfiguredPolicy();
+      const kept = current.bindings.filter(
         (binding) =>
           binding.namespaceId !== undefined &&
           !availableIds.has(binding.namespaceId) &&
@@ -625,6 +669,22 @@ export function createIAMPolicyOperations({
         ...desired,
         bindings: [...desired.bindings, ...kept],
       };
+      // The first startup must preserve the migration's grants. A failed check rolls
+      // back the marker too. Later configuration changes may revoke chat independently.
+      if (await state.installations.consumeAgentInteractCheck()) {
+        for (const field of ["roles", "groups", "bindings"] as const) {
+          const stored = new Map(current[field].map((row) => [row.id, row] as const));
+          if (
+            policy[field].length !== stored.size ||
+            policy[field].some((row) => !isDeepStrictEqual(row, stored.get(row.id)))
+          ) {
+            throw new IAMPolicyValidationError(
+              "/iam",
+              `The startup IAM ${field} differ from the migrated policy. Apply the reviewed agent:interact configuration before startup.`,
+            );
+          }
+        }
+      }
       const changes = await iamPolicyOperation(() =>
         driver.applyConfiguredPolicy!({ policy: state.iamPolicy }, { policy }),
       );
@@ -998,7 +1058,8 @@ export function createIAMPolicyOperations({
         const agents = await state.agents.listAgents(namespaceId);
         for (const agent of agents) {
           if (
-            (await state.revisions.findRevision(namespaceId, agent.id, resourceId)) !== undefined
+            (await state.revisions.findRevisionForBrowsing(namespaceId, agent.id, resourceId)) !==
+            undefined
           ) {
             return;
           }
@@ -1058,6 +1119,7 @@ export function createIAMPolicyOperations({
     deleteIAMRole,
     listIAMAccessBindings,
     defaultUserGroupIds,
+    deployGrantsAgentSources,
     createIAMAccessBinding,
     getIAMAccessBinding,
     deleteIAMAccessBinding,

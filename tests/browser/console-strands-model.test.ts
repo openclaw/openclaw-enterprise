@@ -20,11 +20,13 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createStrandsCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { modelAccount } from "../helpers/model-account.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createRuntimeComputeDriver } from "../integration/postgres-agent-provisioning-transport-fixture.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   apiRequests,
+  detailUrl,
   isRecord,
   login,
   MEMBER_WRITE,
@@ -43,12 +45,34 @@ import {
 
 type Checkpoint = Parameters<PlatformUnitOfWork["provisioning"]["create"]>[0];
 
-async function boxFixture(t: TestContext) {
+async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
   const namespaceId = `ns_${randomUUID()}`;
   const config = createStrandsCredentialProxyInstallationConfiguration();
   config.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace =
     kubernetesNamespaceName(namespaceId);
-  const runtime = await loadInstallationFile(t, config);
+  const runtime = await loadInstallationFile(t, {
+    ...config,
+    sandboxNetworkPolicyCeiling: [
+      {
+        id: "delegated-git",
+        binary: "/**",
+        host: "github.com",
+        ports: [{ from: 443, to: 443 }],
+      },
+      {
+        id: "catalog",
+        binary: "/**",
+        host: "catalog.example.org",
+        ports: [{ from: 8080, to: 8080 }],
+      },
+      {
+        id: "model",
+        binary: "/**",
+        host: "api.openai.com",
+        ports: [{ from: 443, to: 443 }],
+      },
+    ],
+  });
   assert.ok(
     runtime?.secretDriver && runtime.sandboxDriver && runtime.credentialDeliveryRegistration,
   );
@@ -61,16 +85,21 @@ async function boxFixture(t: TestContext) {
     sandboxDriver,
     credentialDeliveryRegistration,
   });
-  computeDriver.discoverHarnessModels = async () => [];
+  if (!guidedProvisioning) {
+    Object.assign(computeDriver, { agentProvisioning: undefined });
+  }
   // Even an unexpected Kubernetes read cannot initialize an in-cluster client.
   assert.ok(Reflect.set(computeDriver, "apiClients", Promise.resolve({})));
   const configurationDriver = createTestConfigurationDriver({ exact: true });
   const secretDriver = createTestSecretDriver({ id: runtime.secretDriver.id });
   const checkpoints: Checkpoint[] = [];
+  const account = await modelAccount(t);
   let state: PlatformStateStore | undefined;
   let namespaces = 0;
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Box models", {
     ...installationControllerOptions(runtime),
+    publicOrigin: true,
+    oauthIssuer: account.issuer.operations,
     backends: runtime.installation.backend,
     configurationDriver,
     computeDriver,
@@ -129,11 +158,32 @@ async function boxFixture(t: TestContext) {
     fixture.controller.selectedDriver("credential_proxy"),
     runtime.nativeCredentialDelivery.proxy,
   );
+  // A valid Responses provider can be browsed on Box, but cannot be used by this launcher.
+  const host = "models.example.com";
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      ...account.template,
+      destinations: [{ host, port: 443, path: "/responses", methods: ["POST"] }],
+    },
+  });
+  assert.equal(template.status, 201, JSON.stringify(template.body));
+  const provider = await fixture.request("POST", "/model-providers", {
+    body: {
+      displayName: "Research OAuth",
+      baseUrl: "https://" + host,
+      protocol: "openai-responses",
+      connectionTemplateIds: [template.data.id],
+      models: [{ id: "research" }],
+    },
+  });
+  assert.equal(provider.status, 201, JSON.stringify(provider.body));
+  const catalog = await fixture.request("GET", `/namespaces/${namespaceId}/model-providers`);
+  assert.deepEqual(catalog.data, [provider.data]);
   return { fixture, namespaceId, checkpoints, state, configurationDriver };
 }
 
-async function setup(t: TestContext, role: "admin" | "member") {
-  const box = await boxFixture(t);
+async function setup(t: TestContext, role: "admin" | "member", guidedProvisioning = true) {
+  const box = await boxFixture(t, guidedProvisioning);
   const { fixture, namespaceId } = box;
   const actor =
     role === "admin"
@@ -160,6 +210,7 @@ async function setup(t: TestContext, role: "admin" | "member") {
   assert.equal(response.status(), 200);
   const { data }: InstallationResponse | NamespaceAgentCapabilitiesResponse = await response.json();
   assert.equal(data.capabilities?.dedicatedModelDelivery, "proxy");
+  assert.equal(data.capabilities.savedModelProviders, undefined);
   await waitForCreateFormReads(page);
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   const method = page.getByLabel("Authentication method", { exact: true });
@@ -173,6 +224,11 @@ async function setup(t: TestContext, role: "admin" | "member") {
   const material = `synthetic-box-${randomUUID()}`;
   const sourceId = await enterModelCredential(page, material);
   const enrolled = await enrollment;
+  assert.equal(await page.getByRole("button", { name: "Add model provider" }).count(), 0);
+  assert.equal(
+    await page.locator("#model-provider option").filter({ hasText: "Research OAuth" }).count(),
+    0,
+  );
   const source = fixture.fixtureResponse(
     { status: enrolled.status(), body: await enrolled.json() },
     201,
@@ -270,7 +326,7 @@ test("Managed Box submits the admin's Codex model to guided provisioning", async
 });
 
 test("Managed Box saves a Namespace member's draft at 390px without deploying", async (t) => {
-  const box = await setup(t, "member");
+  const box = await setup(t, "member", false);
   const { fixture, page, namespaceId, name, root, checkpoints, state, auth, checkCustody } = box;
   const created = await createAgentThroughForm(page, fixture, namespaceId);
   await page.waitForURL(
@@ -300,4 +356,75 @@ test("Managed Box saves a Namespace member's draft at 390px without deploying", 
     root + "/configurations",
     root + "/agents",
   ]);
+});
+
+test("Managed Box refuses public Git conflicts and saves whole-Agent rules for deployment", async (t) => {
+  const { fixture, page: creator, namespaceId, root, state } = await setup(t, "member", false);
+  const created = await createAgentThroughForm(creator, fixture, namespaceId);
+  // The member creates a draft. Only the administrator may turn on policy editing.
+  const { page } = await newPage(t, fixture);
+  const base = `${root}/agents/${created.id}/sandbox-policy/networking`;
+  await login(page, fixture, detailUrl(fixture, namespaceId, created.id, "draft", "policy"));
+  const editing = responseTo(page, "PATCH", fixture.origin + base + "/editing");
+  await page.getByRole("switch", { name: "Policy editing" }).click();
+  assert.equal((await editing).status(), 200);
+  await page.getByRole("button", { name: "Manage rules" }).click();
+  const dialog = page.getByRole("dialog");
+  const action = (name: string) => dialog.getByRole("button", { name, exact: true });
+  await action("Add rule").press("Enter");
+  await dialog.getByText("Whole Agent", { exact: true }).filter({ visible: true }).waitFor();
+  assert.equal(await dialog.getByRole("combobox", { name: "Applies to" }).count(), 0);
+  assert.equal(await dialog.getByRole("textbox", { name: "Executable path" }).count(), 0);
+  const host = dialog.getByRole("textbox", { name: "Destination hostname" });
+  assert.equal(await host.evaluate((node) => document.activeElement === node), true);
+  // Public Git reserves this destination even if the Installation ceiling delegates it.
+  // Show the specific grant conflict in the editor, without committing the draft.
+  await host.fill("github.com");
+  await action("Add Port ranges").click();
+  await dialog.getByLabel("Start port", { exact: true }).fill("443");
+  await dialog.getByLabel("End port", { exact: true }).fill("443");
+  const preview = responseTo(page, "POST", fixture.origin + base + "/validate");
+  await action("Review changes").click();
+  const conflict = await preview;
+  assert.equal(conflict.status(), 200);
+  assert.partialDeepStrictEqual((await conflict.json()).data, {
+    success: false,
+    error: { details: [{ path: "/additions/0", code: "INVALID_VALUE" }] },
+  });
+  await dialog
+    .getByText(/conflicts with protected GitHub access/)
+    .filter({ visible: true })
+    .first()
+    .waitFor();
+  await host.fill("catalog.example.org");
+  await dialog.getByLabel("Start port", { exact: true }).fill("8080");
+  await dialog.getByLabel("End port", { exact: true }).fill("8080");
+  await action("Back to rules").click();
+  // The model binding restricts only its own port and keeps Box's HTTPS requirement.
+  await action("Add rule").click();
+  await host.fill("api.openai.com");
+  await action("Add Port ranges").click();
+  await dialog.getByLabel("Start port", { exact: true }).fill("443");
+  await dialog.getByLabel("End port", { exact: true }).fill("443");
+  await action("Review changes").click();
+  await dialog.getByText("api.openai.com:443 · POST /v1/responses", { exact: true }).waitFor();
+  await dialog.getByText(/Strands Box adds credentials only to matching HTTPS requests/).waitFor();
+  await dialog
+    .getByText("catalog.example.org:8080", { exact: true })
+    .filter({ visible: true })
+    .waitFor();
+  assert.equal(await action("Save and apply to current revision").count(), 0);
+  const save = responseTo(page, "PUT", fixture.origin + base);
+  await action("Save for later").click();
+  assert.equal((await save).status(), 200);
+  await page.getByText(/Deploy a new version to use the saved rules/).waitFor();
+  const saved = await state.read((view) => view.sandboxPolicies.find(namespaceId, created.id));
+  assert.partialDeepStrictEqual(saved, {
+    version: 2,
+    additions: [
+      { binary: "/**", host: "catalog.example.org", ports: [{ from: 8080, to: 8080 }] },
+      { binary: "/**", host: "api.openai.com", ports: [{ from: 443, to: 443 }] },
+    ],
+  });
+  assert.equal(saved?.application, undefined);
 });
