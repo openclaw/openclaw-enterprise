@@ -133,6 +133,7 @@ export type RepositoryDraftReview = Readonly<{
 export interface RepositoryPicker {
   readonly options: readonly (RepositoryOption & {
     readonly githubSelection?: LiveRepositorySelection;
+    readonly githubTokenSelection?: import("@openclaw-enterprise/contracts").RepositoryOptionListResponse["data"][number]["githubTokenSelection"];
   })[];
   readonly notConfigured?: true;
   readonly githubInstallations?: readonly (GitHubAssignment & {

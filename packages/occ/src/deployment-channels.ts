@@ -61,6 +61,7 @@ interface DeploymentChannelUse {
 interface DeploymentChannelDependencies {
   readonly credentialPolicy: CredentialDeliveryPolicy;
   readonly sandboxDriver: () => SandboxDriver | undefined;
+  readonly hasRegistryRepositorySource: (agent: Readonly<Agent>) => boolean;
   readonly transactions: Pick<ControllerTransactions, "read" | "hasContext" | "transact">;
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly drivers: Pick<
@@ -371,6 +372,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       dependencies.sandboxDriver(),
       agent,
       development,
+      dependencies.hasRegistryRepositorySource(agent),
     );
     const configurationDriver = dependencies.configurationDriver();
     const configuration = exactConfiguration(

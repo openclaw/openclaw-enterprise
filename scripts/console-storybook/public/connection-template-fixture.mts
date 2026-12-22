@@ -690,6 +690,11 @@ export function createConnectionTemplateFixture(
               (query?.get("slotId") === "account" &&
                 accountPlugins.get(String(template.id)) === pluginId)),
         ),
+        200,
+        undefined,
+        !pluginId && mode === "repository-token-enrollment"
+          ? { repositoryTokenEnrollment: true }
+          : undefined,
       );
     }
     if (path === `/namespaces/${namespaceId}/connections/oauth-clients` && method === "GET") {

@@ -254,6 +254,7 @@ export interface DeploymentAdmissionDependencies {
     | "reviewRepositoryAccess"
     | "lockLiveReview"
     | "prepareRepositorySource"
+    | "hasRegistryRepositorySource"
   >;
   readonly prepareGitHubAppSource: ManagedCredentialSources["prepareDeploymentGitHubAppSource"];
   readonly sandboxPolicy: Pick<
@@ -1560,8 +1561,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         dependencies.sandboxDriver(),
         candidate,
         input.development,
-        candidate.repositoryAccess.githubAppClientId === undefined &&
-          dependencies.repositoryPolicy.prepareRepositorySource(candidate) !== undefined,
+        dependencies.repositoryPolicy.hasRegistryRepositorySource(candidate),
       );
       dependencies.ownedTokenServiceDriver(model.tokenServiceInstanceId);
       return candidate;

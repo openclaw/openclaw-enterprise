@@ -29909,6 +29909,47 @@
                             "required": ["repository", "access", "review"],
                             "type": "object"
                           },
+                          "githubTokenSelection": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "permissionGroup": {
+                                "description": "Opaque group for the configured registry permissions. Select repositories with the same Source and permission group. Their effective Git access ceilings can differ.",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "readOnly": true,
+                                "type": "string"
+                              },
+                              "repository": {
+                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                "type": "string"
+                              },
+                              "sourceId": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "sourceName": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "repository",
+                              "access",
+                              "sourceId",
+                              "sourceName",
+                              "permissionGroup"
+                            ],
+                            "type": "object"
+                          },
                           "repositoryRef": {
                             "maxLength": 128,
                             "minLength": 1,
@@ -45412,6 +45453,47 @@
                             "required": ["repository", "access", "review"],
                             "type": "object"
                           },
+                          "githubTokenSelection": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "permissionGroup": {
+                                "description": "Opaque group for the configured registry permissions. Select repositories with the same Source and permission group. Their effective Git access ceilings can differ.",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "readOnly": true,
+                                "type": "string"
+                              },
+                              "repository": {
+                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                "type": "string"
+                              },
+                              "sourceId": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "sourceName": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "repository",
+                              "access",
+                              "sourceId",
+                              "sourceName",
+                              "permissionGroup"
+                            ],
+                            "type": "object"
+                          },
                           "repositoryRef": {
                             "maxLength": 128,
                             "minLength": 1,
@@ -52678,6 +52760,7 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
+                        "repositoryTokenEnrollment": { "const": true, "type": "boolean" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"

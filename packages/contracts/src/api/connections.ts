@@ -6,7 +6,16 @@ import { OAuthScope } from "./oauth.ts";
 
 /** The Namespace catalog includes Installation-wide and local Templates, even those awaiting setup. */
 export const UsableConnectionTemplatesResponse = Type.Object(
-  { data: Type.Array(ConnectionTemplateResponse.properties.data), meta: Meta },
+  {
+    data: Type.Array(ConnectionTemplateResponse.properties.data),
+    meta: Type.Object(
+      {
+        ...Meta.properties,
+        repositoryTokenEnrollment: Type.Optional(Type.Literal(true)),
+      },
+      { additionalProperties: false },
+    ),
+  },
   { additionalProperties: false },
 );
 

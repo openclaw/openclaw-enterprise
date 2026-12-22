@@ -21,6 +21,7 @@ import {
   type ControllerOptions,
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
+import { sha256Hex } from "@openclaw-enterprise/utils";
 import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
@@ -133,17 +134,17 @@ type StagedRepositorySourceInput = Parameters<
   NonNullable<ControllerOptions["stagedRepositoryCeiling"]>
 >[0];
 
-function repositoryTokenCeiling(
+function repositoryTokenPolicy(
   registry: GitHubRepositoryRegistry,
   { namespaceId, source, bindings, ceiling }: StagedRepositorySourceInput,
-): RepositoryNetworkPolicyCeiling {
+) {
   if (
     source.type !== "static" ||
     source.namespaceId !== namespaceId ||
     source.state !== "ready" ||
     !isRepositoryTokenSource(source)
   ) {
-    return [];
+    return undefined;
   }
   const selected = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
   const configured = source.config[SOURCE_REPOSITORIES_CONFIG_KEY];
@@ -154,10 +155,10 @@ function repositoryTokenCeiling(
     !configured ||
     (contents !== "read" && contents !== "write")
   ) {
-    return [];
+    return undefined;
   }
   const available = readSourceRepositoryCeiling(configured);
-  return selected.repositories.flatMap(({ repository }) => {
+  const grants = selected.repositories.flatMap(({ repository }) => {
     const sourceGrant = available.find((entry) => entry.repository === repository);
     const limit = repositoryNetworkLimitForSelection(ceiling, repository, false);
     if (!sourceGrant || !limit) {
@@ -173,6 +174,24 @@ function repositoryTokenCeiling(
       },
     ];
   });
+  return { grants, permissions: selected.permissions };
+}
+
+export function githubRepositoryTokenChoice(
+  registry: GitHubRepositoryRegistry,
+  input: StagedRepositorySourceInput,
+) {
+  try {
+    const policy = repositoryTokenPolicy(registry, input);
+    if (policy?.grants.length !== 1) {
+      return undefined;
+    }
+    // The registry compares the configured map before applying per-repository ceilings.
+    const permissionGroup = sha256Hex(JSON.stringify(Object.entries(policy.permissions).sort()));
+    return { ...policy.grants[0]!, permissionGroup };
+  } catch {
+    return undefined;
+  }
 }
 
 export function githubRepositorySourceCeiling(
@@ -182,7 +201,7 @@ export function githubRepositorySourceCeiling(
   try {
     const { source } = input;
     return source.type === "static"
-      ? repositoryTokenCeiling(registry, input)
+      ? (repositoryTokenPolicy(registry, input)?.grants ?? [])
       : applyInstallationCeiling(
           selectedSourceRepositories(registry, { ...input, source }),
           input.ceiling,
@@ -230,12 +249,13 @@ export function prepareGitHubRepositorySource(
       return {
         sourceId,
         resolveGrants(source: StagedRepositorySourceInput["source"]) {
-          const allowed = repositoryTokenCeiling(registry, {
-            namespaceId,
-            source,
-            bindings,
-            ceiling,
-          });
+          const allowed =
+            repositoryTokenPolicy(registry, {
+              namespaceId,
+              source,
+              bindings,
+              ceiling,
+            })?.grants ?? [];
           const grants = requested
             .map(({ repository, access }) => ({
               repository: repository.repository,
@@ -499,7 +519,7 @@ export function admitGitHubRepositoryCredentials(
       if (!registry || !(sandbox instanceof OpenShellSandboxDriver)) {
         return undefined;
       }
-      const allowed = repositoryTokenCeiling(registry, input);
+      const allowed = repositoryTokenPolicy(registry, input)?.grants ?? [];
       if (
         !input.grants.length ||
         input.grants.length !== input.bindings.length ||

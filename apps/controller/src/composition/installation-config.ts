@@ -1,6 +1,7 @@
 import {
   admitGitHubRepositoryCredentials,
   githubRepositorySourceCeiling,
+  githubRepositoryTokenChoice,
   prepareGitHubRepositorySource,
   resolveGitHubRepositorySourceBinding,
 } from "./github-repository-admission.ts";
@@ -269,12 +270,14 @@ export function installationControllerOptions(
   | "iamConfiguration"
   | "nativeWorkerSupport"
   | "modelCredentialSourcePresets"
+  | "repositoryTokenEnrollment"
   | "supportsSavedModelProviders"
   | "agentModelGrant"
   | "modelCredentialPreset"
   | "repositoryCredentialAdmission"
   | "registeredRepositorySource"
   | "stagedRepositoryCeiling"
+  | "repositoryTokenChoice"
   | "prepareStagedRepositorySource"
   | "resolveStagedRepositoryBinding"
   | "supportsStagedRepositoryRecipient"
@@ -291,6 +294,10 @@ export function installationControllerOptions(
   return {
     dedicatedModelDelivery,
     modelCredentialSourcePresets,
+    repositoryTokenEnrollment:
+      pair?.kind === "openshell" &&
+      tokenService === OCCTokenServiceDriver.implementation &&
+      repositoryRegistry !== undefined,
     // Proxy delivery alone does not imply support for a Template-defined model route.
     supportsSavedModelProviders: pair?.kind === "openshell",
     modelCredentialPreset: resolveModelCredentialPreset,
@@ -308,6 +315,7 @@ export function installationControllerOptions(
           ),
         ),
       stagedRepositoryCeiling: (input) => githubRepositorySourceCeiling(repositoryRegistry, input),
+      repositoryTokenChoice: (input) => githubRepositoryTokenChoice(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
         prepareGitHubRepositorySource(repositoryRegistry, input),
       resolveStagedRepositoryBinding: (input) =>

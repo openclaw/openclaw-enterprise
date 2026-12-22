@@ -27,7 +27,16 @@ export function namespaceConnectionHandlers(publicOrigin: string | undefined): R
           pluginId && slotId ? { pluginId, slotId } : undefined,
         )
       ).map((template) => withConnectionCallback(template, publicOrigin));
-      reply.send({ data, meta: { requestId: request.id } });
+      reply.send({
+        data,
+        meta: {
+          requestId: request.id,
+          ...(pluginId === undefined &&
+            controller.repositoryTokenEnrollmentAvailable() && {
+              repositoryTokenEnrollment: true,
+            }),
+        },
+      });
     },
     async listEligibleOAuthClients({ controller, context, request, reply, namespaceId }) {
       const { connectionTemplateId } = request.query as { connectionTemplateId: string };

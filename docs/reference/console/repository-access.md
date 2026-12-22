@@ -118,6 +118,15 @@ choose **Start a new draft**. The Configuration remains saved. If reload fails,
 creation stays disabled and the Console shows the Configuration ID.
 An expired session returns you to sign-in.
 
+## Use a configured GitHub repository token
+
+In a saved Agent draft, select **GitHub repository token** under **Repository
+access mode**. The picker lists repositories whose configured Source you can
+read. The editor and Agent service principal need Source `operate` to save.
+Select repositories with the same Source and registry permissions. Each repository
+keeps its own Read or Write ceiling. To switch to GitHub App access, remove
+the PAT repositories before saving. See [the setup procedure](../../guides/repository-credentials/repository-token.md).
+
 ## Use repositories and Slack on the same Agent
 
 Select **Codex**, **Dedicated**, the approved repositories and an explicit access level.

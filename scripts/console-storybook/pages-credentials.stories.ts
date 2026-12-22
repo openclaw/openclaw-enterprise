@@ -28,6 +28,7 @@ export const CredentialSourcesDenied = {
 };
 export const CreateCredentialSource = story("credentialsSourceCreate");
 export const CreateStaticCredential = story("credentialsSourceStatic");
+export const EnrollGitHubRepositoryToken = story("credentialsRepositoryToken");
 export const CreateCodexOAuthSource = story("credentialsSourceCodexOAuth");
 export const CreateOAuthTemplateSource = story("credentialsSourceOAuthTemplate");
 export const GoogleWorkspaceScopes = story("credentialsGoogleWorkspaceScopes");

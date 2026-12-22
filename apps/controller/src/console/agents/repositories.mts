@@ -303,7 +303,10 @@ export function createRepositoryFields(
     element("option", { value: "scoped" }, "Per-repository access"),
     element("option", { value: "profiles" }, "Access profiles"),
   );
-  const scoped = () => mode.value === "scoped";
+  const tokenMode = element("option", { value: "token", hidden: true }, "GitHub repository token");
+  mode.append(tokenMode);
+  const usesRepositoryToken = () => mode.value === "token";
+  const scoped = () => mode.value === "scoped" || usesRepositoryToken();
   const hasSelection = () => state.selected.size > 0 || keepPair.checked;
   const hasPolicy = () => scoped() && hasSelection();
   const missingRequiredSelection = () => requiresRepositories() && state.selected.size === 0;
@@ -311,7 +314,13 @@ export function createRepositoryFields(
   // a restored selection or a creator's explicit choice on catalog refresh.
   let chooseDefault = !initial.agentId && !intent && !state.selected.size && !initial.scopedGrants;
   const grants = new Map(initial.scopedGrants);
-  mode.value = intent?.githubAppClientId || initial.scopedGrants ? "scoped" : "profiles";
+  const savedTokenAccess =
+    !intent?.githubAppClientId && intent?.repositories.some(({ access }) => access !== undefined);
+  mode.value = savedTokenAccess
+    ? "token"
+    : intent?.githubAppClientId || initial.scopedGrants
+      ? "scoped"
+      : "profiles";
   let selectedClientId = intent?.githubAppClientId ?? "";
   let selectedInstallationId = intent?.githubInstallationId ?? "";
   let installations: GitHubInstallation[] | undefined = selectedInstallationId ? [] : undefined;
@@ -471,7 +480,7 @@ export function createRepositoryFields(
       pair.disabled = state.disabled || context.installationAdmin !== true;
       return;
     }
-    clientField.hidden = !hasPolicy();
+    clientField.hidden = !hasPolicy() || usesRepositoryToken();
     if (clientField.hidden) {
       return;
     }
@@ -522,6 +531,9 @@ export function createRepositoryFields(
     }
   }
   function validClient() {
+    if (usesRepositoryToken()) {
+      return true;
+    }
     if (installations) {
       return installations.some(assigned);
     }
@@ -603,6 +615,12 @@ export function createRepositoryFields(
     if (!entry?.allowedProfiles.includes("github-repository")) {
       return undefined;
     }
+    if (usesRepositoryToken()) {
+      return entry.githubTokenSelection;
+    }
+    if (entry.githubTokenSelection) {
+      return undefined;
+    }
     if (installations) {
       const selection = entry.githubSelection;
       return selection?.repository &&
@@ -624,7 +642,7 @@ export function createRepositoryFields(
     }
     const limit = githubLimit(option(ref));
     if (limit) {
-      grants.set(ref, limit);
+      grants.set(ref, usesRepositoryToken() ? { ...limit, access: "read" } : limit);
     }
   }
   const effective = (ref: string) =>
@@ -641,7 +659,8 @@ export function createRepositoryFields(
         githubName(ref) !== grants.get(ref)?.repository ||
         githubLimit(option(ref))?.review !== grants.get(ref)?.review ||
         (grants.get(ref)?.access === "write" && githubLimit(option(ref))?.access !== "write")
-      : !option(ref)?.allowedProfiles.includes(effective(ref));
+      : Boolean(option(ref)?.githubTokenSelection) ||
+        !option(ref)?.allowedProfiles.includes(effective(ref));
   const profileLabel = (profile: string) =>
     repositoryProfile(profile)?.label ?? "Unknown access level";
   const isSettled = () => state.discovery !== "loading" && state.discovery !== "held";
@@ -911,16 +930,21 @@ export function createRepositoryFields(
     return [group, details];
   }
   function renderAccess() {
+    const tokenAvailable = state.options.some(({ githubTokenSelection }) => githubTokenSelection);
+    tokenMode.hidden = !usesRepositoryToken() && !tokenAvailable;
     modeField.hidden =
       Boolean(installations) ||
       (!scoped() &&
+        !tokenAvailable &&
         (Boolean(initial.agentId) ||
           context.installationAdmin === false ||
           !state.options.some(githubLimit)));
     mode.disabled = state.disabled;
-    scopeHint.textContent = scoped()
-      ? "Read-only Git allows cloning and fetching. Read/write Git also allows pushing. Opening pull requests requires Read/write Git, pull request write permission from the GitHub App and Credential Source, and repository policy approval. The Agent must be able to read every repository in the Source. Both Git access levels let every process in the Agent’s Sandbox read public metadata for selected repositories without credentials."
-      : "Access profiles set default permissions for the repositories you select. You can customize each selection.";
+    scopeHint.textContent = usesRepositoryToken()
+      ? "Read-only Git allows cloning and fetching. Read/write Git also allows pushing. Select repositories that use one GitHub repository token."
+      : scoped()
+        ? "Read-only Git allows cloning and fetching. Read/write Git also allows pushing. Opening pull requests requires Read/write Git, pull request write permission from the GitHub App and Credential Source, and repository policy approval. The Agent must be able to read every repository in the Source. Both Git access levels let every process in the Agent’s Sandbox read public metadata for selected repositories without credentials."
+        : "Access profiles set default permissions for the repositories you select. You can customize each selection.";
     const help = section.querySelector<HTMLElement>(".repository-access-details");
     if (help) {
       help.hidden = scoped();
@@ -1094,13 +1118,16 @@ export function createRepositoryFields(
   }
   function renderResults() {
     results.hidden = searchState.dismissed;
+    const available = state.options.filter(
+      ({ githubTokenSelection }) => Boolean(githubTokenSelection) === usesRepositoryToken(),
+    );
     const { small, query, matches, count, page, visible } = repositoryResults(
-      state.options,
+      available,
       recent,
       searchState,
     );
     results.replaceChildren();
-    if (state.discovery !== "ready" || !state.options.length) {
+    if (state.discovery !== "ready" || !available.length) {
       describeSearchAction();
       return;
     }
@@ -1120,8 +1147,8 @@ export function createRepositoryFields(
             : !small &&
                 !searchState.browsing &&
                 matches.some((entry) => recent.includes(entry.repositoryRef))
-              ? `Recently used · ${state.options.length} total`
-              : `${state.options.length} total`,
+              ? `Recently used · ${available.length} total`
+              : `${available.length} total`,
         ),
       ),
     );
@@ -1137,6 +1164,7 @@ export function createRepositoryFields(
         reference !== displayName && reference !== displayName.split("/").at(-1);
       const readOnly =
         entry.githubSelection?.access === "read" ||
+        entry.githubTokenSelection?.access === "read" ||
         entry.allowedProfiles.every((profile) => profile === "git-read");
       const canWrite = scopedName && entry.githubSelection?.access === "write";
       const checkbox = element("input", {
@@ -1170,7 +1198,7 @@ export function createRepositoryFields(
           scoped() && !scopedName
             ? element("span", { className: "hint" }, "Requires profile access")
             : null,
-          repositoryDescription(entry.description),
+          repositoryDescription(entry.githubTokenSelection?.sourceName ?? entry.description),
           showReference || readOnly || canWrite
             ? element(
                 "span",
@@ -1391,9 +1419,11 @@ export function createRepositoryFields(
               ? element(
                   "p",
                   { className: "hint" },
-                  entry
-                    ? "GitHub policy is unavailable or the repository changed. Remove this selection and choose a current GitHub repository."
-                    : unlistedSelectionText(),
+                  entry?.githubTokenSelection && !usesRepositoryToken()
+                    ? "This repository requires GitHub repository token mode. Remove it to use a GitHub App."
+                    : entry
+                      ? "GitHub policy is unavailable or the repository changed. Remove this selection and choose a current GitHub repository."
+                      : unlistedSelectionText(),
                 )
               : installations
                 ? null
@@ -1702,8 +1732,9 @@ export function createRepositoryFields(
     if (hasPolicy()) {
       return {
         defaultProfile: "github-repository",
-        ...(selectedClientId ? { githubAppClientId: selectedClientId } : {}),
-        ...(selectedInstallationId ? { githubInstallationId: selectedInstallationId } : {}),
+        ...(!usesRepositoryToken() && selectedClientId && { githubAppClientId: selectedClientId }),
+        ...(!usesRepositoryToken() &&
+          selectedInstallationId && { githubInstallationId: selectedInstallationId }),
         repositories: [...state.selected.keys()].map((repositoryRef) => {
           const grant = grants.get(repositoryRef);
           const saved = intent?.repositories.find((entry) => entry.repositoryRef === repositoryRef);
@@ -1813,7 +1844,7 @@ export function createRepositoryFields(
         const allowedProfiles = option.allowedProfiles.filter((id) => id !== "github-installation");
         return allowedProfiles.length ? [{ ...option, allowedProfiles }] : [];
       });
-      if (!installations && intent?.githubAppClientId) {
+      if (!installations && intent && (intent.githubAppClientId || usesRepositoryToken())) {
         for (const entry of intent.repositories) {
           const limit = githubLimit(option(entry.repositoryRef));
           if (limit && entry.access && !grants.has(entry.repositoryRef)) {
@@ -1914,6 +1945,18 @@ export function createRepositoryFields(
   }
 
   function permissionConflict() {
+    if (usesRepositoryToken()) {
+      const selections = [...state.selected.keys()].flatMap((ref) => {
+        const selection = option(ref)?.githubTokenSelection;
+        return selection ? [selection] : [];
+      });
+      if (new Set(selections.map(({ sourceId }) => sourceId)).size > 1) {
+        return "Choose repositories that use the same GitHub repository token.";
+      }
+      if (new Set(selections.map(({ permissionGroup }) => permissionGroup)).size > 1) {
+        return "Choose repositories with matching permissions in the registry.";
+      }
+    }
     if (!installations || withdrawing()) {
       return;
     }
@@ -1951,11 +1994,25 @@ export function createRepositoryFields(
   }
 
   function showReadyStatus() {
-    if (installations) {
-      status.textContent = accountStatus(installations);
+    if (installations || usesRepositoryToken()) {
       const conflict = permissionConflict();
       validation.textContent = conflict ?? "";
       validation.hidden = !conflict;
+    }
+    if (installations) {
+      status.textContent = accountStatus(installations);
+    } else if (
+      usesRepositoryToken() &&
+      !state.options.some(({ githubTokenSelection }) => githubTokenSelection)
+    ) {
+      status.textContent =
+        "No repositories with a readable GitHub repository token are approved for this Agent.";
+    } else if (
+      !usesRepositoryToken() &&
+      state.options.length &&
+      state.options.every(({ githubTokenSelection }) => githubTokenSelection)
+    ) {
+      status.textContent = "Choose GitHub repository token to see approved repositories.";
     } else if (!state.options.length) {
       const next = requiresRepositories() ? "" : " You can continue without repository grants.";
       status.textContent = `No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories.${next}`;

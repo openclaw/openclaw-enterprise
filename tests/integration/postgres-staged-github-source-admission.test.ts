@@ -18,6 +18,7 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { composeProduction } from "../helpers/password-hasher.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import {
   narrowOpenShellRepositoryRoutes,
@@ -326,8 +327,9 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       ],
       // The deployed selections exercise a qualified owner limit and a short-name limit.
       repositoryNetworkPolicyCeiling: registryRepositories.map(({ repository }, index) => ({
-        repository: index === 1 ? repository.split("/")[1]!.toUpperCase() : repository,
-        access: index === 2 ? ("read" as const) : ("write" as const),
+        repository:
+          mode !== "token" && index === 1 ? repository.split("/")[1]!.toUpperCase() : repository,
+        access: mode !== "token" && index === 2 ? ("read" as const) : ("write" as const),
       })),
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -2304,12 +2306,17 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
     ) => inject(method, url, body, app);
     if (mode === "token") {
       // Enroll before writing the operator's registry. Its Source ID comes from PostgreSQL custody.
-      const repository = repositories[0]!;
+      const first = repositories[0]!;
+      const second = repositories[1]!;
+      const third = ungranted;
       const enrolled = await request("POST", `${base}/credential-sources`, {
         type: "static",
         name: "Repository token",
         secret: ["github", "pat", randomUUID()].join("_"),
-        config: { provider_preset: "github", repositories: `${repository.repository}:read` },
+        config: {
+          provider_preset: "github",
+          repositories: `${first.repository}:read,${second.repository}:read,${third.repository}:write`,
+        },
       });
       assert.equal(enrolled.statusCode, 201, enrolled.body);
       const sourceId: string = enrolled.json().data.id;
@@ -2321,20 +2328,21 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
           backendId: backend.id,
           providerInstanceId: "repository-admission-provider",
           maximumDurationSeconds: 600,
-          repositories: [
-            {
-              ...repository,
-              namespaces: [
-                {
-                  namespaceId,
-                  profiles: ["github-repository"],
-                  nativeGit: "v1",
-                  permissions: { metadata: "read", contents: "write" },
-                  credentialSource: sourceId,
+          repositories: registryRepositories.map((entry) => ({
+            ...entry,
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                nativeGit: "v1",
+                permissions: {
+                  metadata: "read",
+                  contents: entry.repositoryRef === second.repositoryRef ? "read" : "write",
                 },
-              ],
-            },
-          ],
+                credentialSource: sourceId,
+              },
+            ],
+          })),
         }),
         { mode: 0o644 },
       );
@@ -2361,6 +2369,10 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       tokenController.registerDriver(selected.computeDriver);
       tokenController.selectDriver("compute", selected.computeDriver.id);
       installSelectedSandboxDrivers(tokenController, selected);
+      // An installed Channel Driver triggers credential preflight even when this Agent has no channels.
+      tokenController.installChannelDrivers([
+        { provider: "slack", driver: new SlackChannelDriver() },
+      ]);
       const tokenApp = createApp(tokenController);
       const config = await inject(
         "POST",
@@ -2373,9 +2385,12 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       );
       assert.equal(config.statusCode, 201, config.body);
 
-      const repositoryAccess = (access: "read" | "write") => ({
+      const repositoryAccess = (access: "read" | "write", ...refs: string[]) => ({
         defaultProfile: "github-repository",
-        repositories: [{ repositoryRef: repository.repositoryRef, access }],
+        repositories: [first.repositoryRef, ...refs].map((repositoryRef) => ({
+          repositoryRef,
+          access,
+        })),
       });
       const created = await inject(
         "POST",
@@ -2392,6 +2407,56 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       assert.equal(created.statusCode, 201, created.body);
       const agent = created.json().data;
       const agentPath = `${base}/agents/${agent.id}`;
+      // The Console discovers the PAT preset and the effective Read ceiling before
+      // saving through the normal Agent API. The registry alone would allow Write.
+      const enrollment = await inject("GET", `${base}/connection-templates`, undefined, tokenApp);
+      assert.equal(enrollment.statusCode, 200, enrollment.body);
+      assert.equal(enrollment.json().meta.repositoryTokenEnrollment, true);
+      const catalog = await inject("GET", `${agentPath}/repository-options`, undefined, tokenApp);
+      assert.equal(catalog.statusCode, 200, catalog.body);
+      const options = (catalog.json() as RepositoryOptionListResponse).data;
+      const firstChoice = options.find(
+        ({ repositoryRef }) => repositoryRef === first.repositoryRef,
+      );
+      const secondChoice = options.find(
+        ({ repositoryRef }) => repositoryRef === second.repositoryRef,
+      );
+      const thirdChoice = options.find(
+        ({ repositoryRef }) => repositoryRef === third.repositoryRef,
+      );
+      assert.ok(firstChoice?.githubTokenSelection);
+      assert.ok(secondChoice?.githubTokenSelection);
+      assert.ok(thirdChoice?.githubTokenSelection);
+      const { permissionGroup, ...firstSelection } = firstChoice.githubTokenSelection;
+      assert.deepEqual(firstSelection, {
+        repository: first.repository,
+        access: "read",
+        sourceId,
+        sourceName: "Repository token",
+      });
+      // A shared PAT can cover matching registry permissions with different effective ceilings.
+      assert.equal(secondChoice.githubTokenSelection.access, "read");
+      assert.equal(thirdChoice.githubTokenSelection.access, "write");
+      assert.notEqual(permissionGroup, secondChoice.githubTokenSelection.permissionGroup);
+      assert.equal(permissionGroup, thirdChoice.githubTokenSelection.permissionGroup);
+      assert.ok(options.every(({ githubAccess }) => githubAccess === undefined));
+      // Agent editors without exact Source read cannot discover the PAT or its ceiling.
+      const editor = await namespaceMember(
+        { app: tokenApp, pool, inject, namespaceId },
+        "PAT editor",
+        [
+          { action: "read", resourceKind: "namespace" },
+          { action: "read", resourceKind: "agent" },
+          { action: "update", resourceKind: "agent" },
+        ],
+      );
+      const hiddenCatalog = await tokenApp.inject({
+        method: "GET",
+        url: `${agentPath}/repository-options`,
+        headers: editor.headers,
+      });
+      assert.equal(hiddenCatalog.statusCode, 200, hiddenCatalog.body);
+      assert.deepEqual(hiddenCatalog.json().data, []);
       const denied = await inject(
         "PATCH",
         agentPath,
@@ -2429,10 +2494,25 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         tokenApp,
       );
       assert.equal(grant.statusCode, 201, grant.body);
+      // The same pairing presented as incompatible in the catalog must still fail on a direct save.
+      const incompatible = await inject(
+        "PATCH",
+        agentPath,
+        {
+          repositoryAccess: repositoryAccess("read", second.repositoryRef),
+          configurationId: agent.configurationId,
+        },
+        tokenApp,
+      );
+      assert.equal(incompatible.statusCode, 400, incompatible.body);
+      assert.match(incompatible.json().error.message, /same configured permissions/);
       const saved = await inject(
         "PATCH",
         agentPath,
-        { repositoryAccess: repositoryAccess("read"), configurationId: agent.configurationId },
+        {
+          repositoryAccess: repositoryAccess("read", third.repositoryRef),
+          configurationId: agent.configurationId,
+        },
         tokenApp,
       );
       assert.equal(saved.statusCode, 200, saved.body);
@@ -2442,9 +2522,12 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       const revision = await state.read(({ revisions }) =>
         revisions.findRevision(namespaceId, agent.id, revisionId),
       );
-      assert.deepEqual(revision?.sandboxPolicy?.repositoryNetworkPolicy?.grants, [
-        { repository: repository.repository, access: "read" },
-      ]);
+      assert.deepEqual(
+        revision?.sandboxPolicy?.repositoryNetworkPolicy?.grants,
+        [first.repository, third.repository]
+          .sort()
+          .map((repository) => ({ repository, access: "read" })),
+      );
       const binding = revision?.credentialDeployment?.bindings.find(
         ({ consumer }) => consumer.kind === "repository",
       );

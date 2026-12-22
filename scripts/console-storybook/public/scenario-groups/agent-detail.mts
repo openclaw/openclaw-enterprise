@@ -9,7 +9,7 @@ import type {
   PluginApprovers,
   PluginDesiredState,
   RepositoryAccess,
-  RepositoryOption,
+  RepositoryOptionListResponse,
   RuntimeFailureCause,
 } from "@openclaw-enterprise/contracts";
 import type { PluginFieldsOptions } from "../../../../apps/controller/src/console/agents/plugin-fields.mts";
@@ -18,6 +18,7 @@ import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { installFixture } from "../fixtures.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
+
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
@@ -161,6 +162,8 @@ type AgentDetailScenario = {
 // The Settings button of the Configuration tab's Settings | JSON switch. The account menu has a
 // Settings button too, so the label alone does not find it.
 const settingsView: StoryAction = { selector: ".configuration-view-switch button", click: true };
+
+type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
 export function createAgentDetailScenarios({
   draft,
@@ -5315,7 +5318,49 @@ export function createAgentDetailRepositoryScenarios(
     ],
     gap: "Simulated API state. The Controller-backed browser test checks the conflict, winning saved selection, and version sent on retry.",
   } satisfies AgentDetailScenario;
+  const repositoryTokenEditor = {
+    ...repositoryEditor,
+    name: "Use a GitHub repository token",
+    oauthCatalog: "ready",
+    repositoryAccess: { defaultProfile: "git-full", repositories: [] },
+    repositoryOptions: [
+      ...(
+        [
+          { name: "handbook", access: "read", permissionGroup: "a".repeat(64) },
+          { name: "runbooks", access: "read", permissionGroup: "b".repeat(64) },
+          { name: "examples", access: "write", permissionGroup: "a".repeat(64) },
+        ] as const
+      ).map(({ name, access, permissionGroup }) => ({
+        repositoryRef: name,
+        displayName: `example/${name}`,
+        allowedProfiles: ["github-repository" as const],
+        githubTokenSelection: {
+          repository: `example/${name}`,
+          access,
+          sourceId: "cs_00000000-0000-4000-8000-000000000018",
+          sourceName: "Engineering token",
+          permissionGroup,
+        },
+      })),
+      {
+        repositoryRef: "website",
+        displayName: "example/website",
+        allowedProfiles: ["github-repository"],
+        githubAccess: { repository: "example/website", access: "read" },
+      },
+    ],
+    description:
+      "Choose repositories that use the same PAT Source and registry permissions. Changing to GitHub App access keeps the PAT selections visible for removal.",
+    steps: [
+      "Select GitHub repository token under Repository access mode.",
+      "Select example/handbook and example/runbooks. Check that Save is disabled and the editor explains the registry permissions conflict.",
+      "Remove example/runbooks and select example/examples. Check that Save is available even though the repositories have different access ceilings.",
+      "Switch to Per-repository access and select Repository automation. Check that the PAT selections remain visible and block Save. Remove them and select example/website to save with the App.",
+    ],
+    gap: "Simulated API state. This preview does not exercise runtime Git.",
+  } satisfies AgentDetailScenario;
   return {
+    repositoryTokenEditor,
     repositoryCollaborator,
     repositoryCollaboratorSaved,
     repositoryCollaboratorReadOnly,

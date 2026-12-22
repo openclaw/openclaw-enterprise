@@ -128,8 +128,7 @@ preselects Write for eligible new grants. Saving Write includes
 `repositories.mts:createRepositoryFields` offers one [Git access choice](../reference/console/repository-access.md).
 `sharedWriteLimit` checks Git and PR limits; `keepSharedRead` prevents automatic
 upgrades. `accessIntent` preserves per-repository grants and reviews.
-If preflight finds a changed assignment, the Console offers **Reload draft**.
-Otherwise Save and Clear send the saved version. Unassigned Agents have none.
+Save and Clear send the saved assignment version when present.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
 server's assignment version before discovery.
 At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
@@ -145,39 +144,42 @@ On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHub
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
 
-For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or
-exact Agent `update` before reading a supported Compute catalog. Installation admins see limits.
-`meta.notConfigured` signals no selection. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
+`listRepositoryOptions` requires Agent `create` or exact `update`.
+[PAT choices](../guides/repository-credentials/repository-token.md) require exact
+Source `read`. They carry a registry permission group and an effective ceiling.
+The picker blocks incompatible selections. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
-The editor allows 16 selections. `repositorySettings` resolves explicit and inherited grants.
-PostgreSQL checks bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save,
-reread the Agent and Configuration.
+The editor allows 16 selections. `repositorySettings` resolves grants. PostgreSQL
+checks bindings. OCC rejects `github-installation` and accepts empty drafts during
+outages. After an uncertain save, reread the Agent and Configuration.
 
-Requests carry refs and optional profiles. TokenService Git saves the Client and
-per-repository access. Legacy GitHub defaults to `git-write`.
+TokenService Git saves the Client and repository access. Legacy GitHub defaults
+to `git-write`.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:resolveGitHubRepositoryBinding`
-requires an exact Namespace/ref/profile. Each binding’s grant fingerprint covers provider, App, installation, repository, duration, full
-Namespace profile policy, exact permissions and optional normalized push-ref
-allowlist. Omitted selections persist. `[]` clears them.
+requires an exact Namespace, ref and profile. The grant fingerprint covers
+provider, App, installation, repository, duration, Namespace profile policy,
+permissions and normalized push refs. Omitted selections persist. `[]` clears them.
 
 <a id="2-freeze-a-deployable-revision" class="anchor-alias"></a>
 
 ### 2. Freeze a deployable version
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
-matches GitHub Backend and registry IDs and freezes the policy owner.
-`packages/occ/src/repository-policy.ts:bindInstallation` binds that owner.
-Configure `repository` with `built-in` policy or register Drivers programmatically.
+matches Backend and registry IDs. `packages/occ/src/repository-policy.ts:bindInstallation`
+binds the policy owner. Use `built-in` repository policy or register Drivers programmatically.
 
-With no selections, `prepareGitHubRepository` skips GitHub.
-[Box](../../apps/controller/src/composition/strands-box-credential-admission.ts)
+`prepareGitHubRepository` skips empty selections. For PATs, omit
+`githubAppClientId`. [Box](../../apps/controller/src/composition/strands-box-credential-admission.ts)
 checks the model grant and accepts a versioned Console assignment.
-With a configured registry, omit `githubAppClientId`.
 
-`packages/occ/src/repository-policy.ts:admitRepositoryCredentials` saves the Driver
-identity and grants. Legacy sessions include the configured deadline.
-`validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
+`packages/occ/src/deployment-channels.ts:prepareDeploymentChannels` resolves PAT
+delivery before channel credential validation. Deployment rechecks the Source
+and grants under the Agent lock.
+
+`packages/occ/src/repository-policy.ts:admitRepositoryCredentials` saves Driver
+identity and grants, with a deadline for legacy sessions.
+`validateRepositoryBrokerNetworkProxy` rejects Codex settings that block broker access.
 
 `apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
 reuses ready Sources for exact repository sets and reachable permissions.
@@ -404,6 +406,10 @@ and Pod generation without printing credentials.
 ## Changelog
 
 - 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)
+
+- 2026-12-21 16:35: Trace picker checks for configured PAT selections. (authoring-run/5b18ffd9-f21d-4a0e-bf5a-91cbc3bdf968 - 4c78cc4f00)
+
+- 2026-12-21 15:30: Trace PAT delivery in channel preflight. (authoring-run/9835ec89-e189-4053-a609-1703f8f78f86 - 2d0ee0282949761e53f88a7f065c030c8f5c07fa)
 
 - 2026-12-16 00:21: Check the deployed credentials and repository policy for prepared Git. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
 
