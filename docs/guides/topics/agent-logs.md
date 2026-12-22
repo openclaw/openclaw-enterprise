@@ -100,15 +100,21 @@ version selection, flags, output formats, retries and exit codes.
 | Log text                                                                   | Agent `read_logs` or `administer`, and Agent `read`          | Before each view’s first read as `openclaw.agents.runtime_logs.view` |
 | Log download                                                               | Same as log text                                             | Before reading logs as `openclaw.agents.runtime_logs.download`       |
 
-OCC attempts to record these reads. An authorized read can succeed even if audit delivery fails.
+OCC attempts each audit. Authorized reads can succeed if delivery fails.
 
-Installation administrators hold Agent `administer`, which also reaches Gateway
-log text in the [native admin UI](../../reference/agent-native-admin.md). To
-delegate log reading, bind a Namespace Role with Agent `read_logs` and `read` to
-the exact Agent (every version). Opening the Agent in the console needs Namespace `read` (otherwise it shows "Namespace unavailable"). Runtime
-status needs `read` bound to each Agent revision by ID; without it, the console
-does not read status. A `read_logs` Restriction blocks log text, even for
-administrators. Without `operate`, the Logs tab has no runtime strip or Pod
+Agent `administer` lets the bootstrap administrator read Gateway logs
+in the [native admin UI](../../reference/agent-native-admin.md). For logs across
+versions, bind a Namespace Role with Agent `read_logs` and `read` to the exact
+Agent. Without Namespace `read`, the console shows "Namespace unavailable".
+
+Runtime status requires Agent `read` and `operate`. Bind a separate Role with
+`agent_revision:read` to one revision ID. With Native IAM, grant
+`agent_revision:read` instead in
+the [Role bound to the Agent](iam.md#let-a-person-run-an-existing-agent)
+for existing and future revisions.
+
+A `read_logs` Restriction blocks log text even for administrators.
+Without `operate`, the Logs tab has no runtime strip or Pod
 picker; it reads each source's current Pod and says when one is missing. A status
 refusal names only the grant the console knows is missing. Service principals use
 the same grants. Every request and poll is authorized again, so revoking a grant
