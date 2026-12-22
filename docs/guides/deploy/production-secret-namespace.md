@@ -97,10 +97,22 @@ types with `kubectl api-resources --verbs=list --namespaced -o name`, using the
 same kubeconfig and context. List each type in this Namespace; `kubectl get all`
 is insufficient. Stop on unexpected objects or incomplete inspection.
 
+Before using the [private custody store](../../reference/drivers/kubernetes-secret.md#tokenservice-private-custody),
+review all effective Secret `get`, `list` and `watch` permissions, including
+cluster-scoped bindings for add-on controllers. An empty Namespace does not
+restrict those grants. Resolve unintended access before storing credentials;
+do not infer isolation from the Namespace's own Roles and RoleBindings.
+
 Return to [Provision system Secrets and install](production-installation.md#provision-system-secrets-and-install).
 Run its **full, unchanged** manifest through `apply --dry-run=server`. All
-resources must pass before creating the system Secrets or bootstrap credentials.
-Do not omit the private Namespace or its RBAC documents from that dry run.
+resources must pass before its system Secret creates and before the installer
+generates bootstrap credentials. Do not omit the private Namespace or its RBAC
+documents from that dry run.
+
+A bootstrap Secret deliberately supplied during [workspace preparation](production-installation-preparation.md#prepare-workspace-access)
+can already exist. Preserve it and select `--bootstrap-credentials=existing` for
+the CLI install; direct Helm also uses the supplied Secret. Do not recreate it
+or move the system Secret creates ahead of the full dry run.
 
 After Helm installation, compare the live Namespace UID with the saved
 `.metadata.uid`. Require the same UID, `Active` status and unchanged Helm ownership

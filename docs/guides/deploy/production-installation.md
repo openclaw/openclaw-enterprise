@@ -107,6 +107,12 @@ First [prepare the private Secret Namespace](production-secret-namespace.md)
 if it appears in the reviewed render. This creates only the empty retained
 Namespace so its RBAC documents can pass the full server dry run below.
 
+Use the installation's private, approved kubeconfig. Its reviewed context must
+default to `openclaw-system`. Resources without `metadata.namespace` use that
+default. Configure this only in that private file; never
+change a shared or default kubeconfig. Do not add blanket `-n`: the render
+includes resources with other explicit namespaces.
+
 Run this whole block only if you have not attempted any of the Secret creates
 below. If you have already attempted a create, follow the recovery instructions
 after the block. Use the Bash shell where validation succeeded and the Secret
@@ -119,6 +125,15 @@ including the CA file when configured. Keep the existing auth secret. The server
 (
   if [ -z "${OCC_RENDERED_MANIFEST:-}" ]; then
     printf 'Run validation successfully in this Bash shell before provisioning.\n' >&2
+    exit 1
+  fi
+  if ! OCC_DRY_RUN_NAMESPACE="$(kubectl \
+    --kubeconfig "${KUBECONFIG_FILE:?Use the private installation kubeconfig}" \
+    --context "${CONTEXT:?Set the reviewed context}" \
+    config view --minify -o jsonpath='{.contexts[0].context.namespace}')" ||
+    [ "$OCC_DRY_RUN_NAMESPACE" != openclaw-system ]
+  then
+    printf 'The reviewed context must default to openclaw-system before dry run.\n' >&2
     exit 1
   fi
   if ! kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
@@ -153,8 +168,8 @@ reuse the previous CA selection. Recheck the protected inputs, including the CA 
 its settings change. Keep the existing auth secret. Before repeating dry runs or
 any remaining creates, verify that previously created Secrets match the intended
 inputs and resolve any mismatch within the authorized change scope. When resuming
-after a create attempt, run the server dry run separately from the create
-commands. Only after it succeeds, run the create commands confirmed to
+after a create attempt, repeat the context-namespace check and server dry run
+separately from the create commands. Only after it succeeds, run the create commands confirmed to
 be outstanding. Continue only after all required Secrets match the intended inputs.
 
 These operator-owned Secrets are not synchronized automatically. The optional CA
