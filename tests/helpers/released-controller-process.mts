@@ -70,7 +70,14 @@ const pool = new Pool({ connectionString: databaseUrl });
 const state = new PostgresPlatformState(pool);
 const installation = await state.loadInstallation();
 assert.ok(installation, "The selected image must load the bootstrapped Installation.");
-const configuredIAM = process.env.OCC_TEST_CONTROLLER_IAM === "1";
+const configuredIAM = process.env.OCC_TEST_CONTROLLER_IAM;
+const policy = defaultUsersIAM();
+if (configuredIAM === "legacy") {
+  // This fixture is mounted from the candidate checkout even in the old image.
+  for (const role of policy.roles) {
+    role.permissions = role.permissions.filter((permission) => permission !== "agent:interact");
+  }
+}
 const writesConnection = process.env.OCC_TEST_CONTROLLER_ROLE === "candidate" && !configuredIAM;
 const baseURL = process.env.OCC_AUTH_BASE_URL;
 const agentDomain = process.env.OCC_AGENT_NATIVE_ADMIN_DOMAIN;
@@ -130,7 +137,7 @@ const controller = new OpenClawController(installation, {
   ...(configuredIAM
     ? {
         iamConfiguration: controllerIAMConfiguration({
-          ...defaultUsersIAM(),
+          ...policy,
           roleBindings: [
             {
               group: "default-user",
@@ -143,6 +150,9 @@ const controller = new OpenClawController(installation, {
     : {}),
   ...(writesConnection ? { oauthIssuer: await fixtureIssuer() } : {}),
 });
+// As in production API startup, initialize the ceiling before starting a worker.
+// Older images predate the Installation network policy.
+await controller.initializeSandboxNetworkPolicyCeiling?.();
 const iamDriver = new NativeIAMDriver(state, { id: "compatibility-iam" });
 controller.registerDriver(iamDriver);
 controller.selectDriver("iam", iamDriver.id);
@@ -178,10 +188,13 @@ if (writesConnection) {
   const secretDriver = createTestSecretDriver();
   controller.registerDriver(secretDriver);
   controller.selectDriver("secret", secretDriver.id);
-  const {
-    OAuthAccountTokens,
-  }: typeof import("../../apps/controller/src/backends/token-service/oauth-connection.ts") =
+  // This helper also runs against candidate images built before the token manager rename.
+  type TokenManager =
+    typeof import("../../apps/controller/src/backends/token-service/oauth-connection.ts").RenewableAccessTokens;
+  const backend: { RenewableAccessTokens?: TokenManager; OAuthAccountTokens?: TokenManager } =
     await import(`${controllerPath}/backends/token-service/oauth-connection.ts`);
+  const RenewableAccessTokens = backend.RenewableAccessTokens ?? backend.OAuthAccountTokens;
+  assert.ok(RenewableAccessTokens);
   // The selected candidate image can predate the move into the occ directory.
   const driver = `${controllerPath}/drivers/token-service/occ/driver.ts`;
   const {
@@ -189,18 +202,20 @@ if (writesConnection) {
   }: typeof import("../../apps/controller/src/drivers/token-service/occ/driver.ts") = await import(
     existsSync(driver) ? driver : `${controllerPath}/drivers/token-service/occ.ts`
   );
-  const store = secretDriver.privateSecrets;
-  assert.ok(store);
   const id = "compatibility-token-service";
   const instanceId = await controller.activateTokenServiceInstance(id, randomUUID());
   const owner = new OCCTokenServiceDriver(
     id,
     installation.id,
-    store,
+    secretDriver,
     instanceId,
     state,
     undefined,
-    new OAuthAccountTokens(state, store, controller.resolveConnectionClient.bind(controller)),
+    new RenewableAccessTokens(
+      state,
+      secretDriver,
+      controller.resolveConnectionClient.bind(controller),
+    ),
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", id);
@@ -314,6 +329,24 @@ try {
         }),
       );
     } else if (input.op === "connection") {
+      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
+        await import(`${contractsPackage}/src/api/routes.ts`);
+      // Use the selected image's contract, including releases before OAuth metadata was nested.
+      const createTemplate = occApiRoutes.find((r) => r.operationId === "createConnectionTemplate");
+      assert.ok(createTemplate);
+      const manual = createTemplate.schema.body.anyOf.find(
+        (c) =>
+          "oauthMetadata" in c.properties &&
+          "authorizationUrl" in c.properties.oauthMetadata.properties,
+      );
+      const nested =
+        manual && "oauthMetadata" in manual.properties && manual.properties.oauthMetadata;
+      const fields = {
+        issuer,
+        authorizationUrl: issuer + "/authorize",
+        tokenUrl,
+        scopes: ["read"],
+      };
       const template = await app.inject({
         method: "POST",
         url: "/connection-templates",
@@ -321,20 +354,23 @@ try {
         payload: {
           namespaceId: input.namespaceId,
           displayName: "Compatibility",
-          mode: "manual",
-          issuer,
-          authorizationUrl: issuer + "/authorize",
-          tokenUrl,
+          ...(nested
+            ? {
+                mode: "oauth",
+                oauthMetadata: {
+                  setup: "manual",
+                  ...fields,
+                  ...("grantType" in nested.properties && { grantType: "authorization_code" }),
+                },
+              }
+            : { mode: "manual", ...fields }),
           destinations: [{ host: "api.example.test", port: 443, path: "/" }],
-          scopes: ["read"],
         },
       });
       assert.equal(template.statusCode, 201, "Create connection template");
       const data = template.json<{ data: ConnectionTemplate }>().data;
       // Read the candidate's client schema before registering. Some releases verify
       // the endpoint through issuer metadata and reject the newer URL list.
-      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
-        await import(`${contractsPackage}/src/api/routes.ts`);
       const route = occApiRoutes.find((r) => r.operationId === "createCredentialClient");
       assert.ok(route);
       const client = route.schema.body.anyOf.find((c) => c.properties.kind.const === "oauth2");

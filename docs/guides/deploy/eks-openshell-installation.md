@@ -5,8 +5,38 @@ protected Bash session**, from the same OCE checkout, with the staged `$RUN_DIR`
 private `$KUBECONFIG`, selected `$CONTEXT`, image/chart references and network
 inventory. Do not restart the session setup or replace its protected files.
 
-This continues the development and evaluation workflow; [OpenShell production
-qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
+Use this workflow for evaluation. [OpenShell production qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
+
+## Check network policy coverage
+
+Set `CHANNEL_EXCLUDED_CIDRS` to a JSON array of [protected cluster ranges](../../reference/drivers/kubernetes-compute/configuration.md#network),
+including Pod and Service CIDRs and all node IP addresses. OpenShell needs
+these exclusions even with channels disabled.
+
+List each Kubernetes API address in `cluster.cidrs` and each database address
+in `database.cidrs`. Use one IPv4 `/32` entry per address and keep both lists
+current. The chart uses them for initialization Pod egress. The bundled Collector also uses `cluster.cidrs`. The chart allows
+**all outbound traffic from the OCC API and Worker Pods**. Kubernetes combines
+the allowances of every NetworkPolicy selecting a Pod. If you need narrower
+access, adding another allowlist leaves that broad rule in effect.
+
+[AWS requires matching Service and container ports for VPC CNI network policies](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html).
+Named ports must also share a name. Check these mappings when planning the
+installation.
+
+- With default [private Gateway routing](workspace-routing.md), OCE expects
+  Envoy Gateway to forward Service port 443 to Pod port 10443.
+- The optional [repository credential broker](../repository-credentials/installation.md)
+  maps Service port `https` (443) to Worker port `repository-tls` (8443).
+
+Both mappings fall outside that documented requirement. Confirm support for
+your cluster and policy engine before relying on either path. Changing just
+the Service can break routing or credential admission. Inspect the generated
+Services, Pod ports and policies together. Before sending credentials, verify
+that the intended client can connect and that a client you intend to exclude
+cannot reach the same healthy endpoint.
+
+## Prepare database access
 
 <a id="configure-the-protected-copies-and-install"></a>
 

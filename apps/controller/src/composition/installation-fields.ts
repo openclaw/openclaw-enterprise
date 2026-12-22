@@ -1,7 +1,6 @@
 // Shared Installation value validation. File loading, environment access and
 // Driver binding remain in their owning composition modules.
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
-import type { KubernetesGatewayRoutingOptions } from "../drivers/compute/kubernetes/index.ts";
 
 export type ConfigurationRecord = Readonly<Record<string, unknown>>;
 
@@ -67,12 +66,7 @@ export class InstallationFieldError extends Error {
   }
 }
 
-/**
- * The Installation's private Gateway routing differs from the chart's resource or listener.
- * Startup and the chart's upgrade check report it as `CHART_LISTENER_MISMATCH`.
- * The message names the Installation and Helm settings and values, which hold no secret;
- * `path` is the refused Installation setting as a JSON Pointer (finding 2213).
- */
+/** Startup and upgrade checks report conflicts between Helm listeners and the Installation. */
 export class ChartListenerMismatchError extends Error {
   override readonly name = "ChartListenerMismatchError";
   readonly code = "CHART_LISTENER_MISMATCH";
@@ -80,55 +74,5 @@ export class ChartListenerMismatchError extends Error {
   constructor(message: string, setting: string) {
     super(message);
     this.path = settingPointer(setting);
-  }
-}
-
-/** Compare selected Kubernetes routing with the private Gateway this chart renders. */
-export function requireChartGatewayRouting(
-  routing: KubernetesGatewayRoutingOptions | undefined,
-  environment: Readonly<Record<string, string | undefined>>,
-): void {
-  const encoded = environment.OCC_CHART_GATEWAY_ROUTING;
-  // Direct routing and Gateways managed outside this chart have no chart-owned expectation.
-  if (encoded === undefined || routing === undefined) {
-    return;
-  }
-  const path = "drivers.compute.configuration.gatewayRouting";
-  let declared: ConfigurationRecord | undefined;
-  try {
-    declared = asRecord(JSON.parse(encoded));
-  } catch {
-    // Report only the chart-owned setting, never the submitted JSON.
-  }
-  if (
-    declared === undefined ||
-    ["gatewayName", "gatewayNamespace", "envoyNamespace", "hostname", "defaultHostname"].some(
-      (field) => !isNonEmptyString(declared?.[field]),
-    )
-  ) {
-    throw new ChartListenerMismatchError(
-      "OCC_CHART_GATEWAY_ROUTING must contain the private Gateway expectation rendered by the Helm chart.",
-      path,
-    );
-  }
-  for (const [field, chart] of [
-    ["gatewayName", "Helm gatewayRouting.gatewayName"],
-    ["gatewayNamespace", "the Helm release namespace"],
-    ["envoyNamespace", "Helm gatewayRouting.envoyNamespace"],
-  ] as const) {
-    if (routing[field] !== declared[field]) {
-      throw new ChartListenerMismatchError(
-        `${path}.${field} must match ${chart}.`,
-        `${path}.${field}`,
-      );
-    }
-  }
-  // Matching resource identities give Compute the same automatic Service DNS as the chart.
-  // Keep the chart's existing derivation as the source for both its listener and this check.
-  if ((routing.hostname || declared.defaultHostname) !== declared.hostname) {
-    throw new ChartListenerMismatchError(
-      `${path}.hostname must match Helm gatewayRouting.hostname. Set both to the same DNS name, or omit both for automatic Service DNS.`,
-      `${path}.hostname`,
-    );
   }
 }

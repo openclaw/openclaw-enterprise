@@ -5,10 +5,11 @@ description: Select proportional Enterprise validation and diagnose exact CI run
 
 # Enterprise Testing
 
-Prove the changed contract with the smallest meaningful check, complete required
-checks, then stop. Broaden or repeat for new changes, failures, or unresolved
-risks. Use [test-audit](../test-audit/SKILL.md) when authoring or reviewing tests;
-do not create tests that merely mirror a reversible documentation or style edit.
+Identify the changed contract and the outcomes that distinguish it from a
+partial fix. Choose the least costly checks that show those outcomes through
+the real caller, including consequential failures. Complete required checks.
+Broaden or repeat for new changes, failures or unresolved risks. Use
+[test-audit](../test-audit/SKILL.md) when authoring or reviewing tests.
 
 Read the touched scope's `AGENTS.md` and the selected
 [testing guide](../../../docs/testing/README.md). Run commands from the repository

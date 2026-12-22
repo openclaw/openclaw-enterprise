@@ -9,7 +9,7 @@ import { protectedText, redactQaError } from "./qa-secrets.ts";
 import { waitFor } from "./qa-wait.ts";
 import { loadYaml } from "./kubernetes-yaml.ts";
 
-const nativeReadScript = String.raw`
+export const nativeReadScript = String.raw`
 (async () => {
 if (process.env.OPENCLAW_CODEX_PLUGINS_PREPARED !== "true") {
   throw new Error("OpenShell must prepare the selected plugins.");
@@ -86,7 +86,14 @@ async function sendLinearRead({ namespaceId, agentId, sessionKey, prompt }) {
   let timer;
   try {
     const startup = loadYaml(await readFile(process.env.OCC_CONFIG_PATH, "utf8"));
-    const routing = startup.drivers.compute.configuration.gatewayRouting;
+    const { effectiveComputeSelection } = await import(
+      pathToFileURL(require.resolve("./src/composition/gateway-routing.ts"))
+    );
+    const { gatewayRouting: routing } = effectiveComputeSelection(
+      startup.drivers.compute,
+      true,
+      process.env.OCC_CHART_GATEWAY_ROUTING,
+    ).configuration;
     const { gatewayRoutingHostname } = await import(
       pathToFileURL(require.resolve("./src/drivers/compute/kubernetes/gateway-routing-hostname.ts"))
     );

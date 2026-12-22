@@ -2,22 +2,21 @@ import {
   inferenceKeyDestination,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
-  type StaticKeyTemplateValues,
+  type HttpRequestDestination,
+  type ConnectionTemplateSettings,
 } from "@openclaw-enterprise/contracts";
 import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
-import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell/codex-artifacts.ts";
-
 const authorization = { header: "authorization" } as const;
-function modelRequest(destination: StaticKeyTemplateValues["destinations"][number]) {
+function modelRequest(destination: HttpRequestDestination) {
   return { ...destination, presentation: authorization };
 }
 
 const openAiStaticTemplate = {
   mode: "static",
-  destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
-} as const satisfies StaticKeyTemplateValues;
+  destinations: [{ methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" }],
+} as const satisfies ConnectionTemplateSettings;
 
 // TODO: Remove this accepted transport limitation when OpenShell can require HTTPS during
 // credential substitution. A matching plaintext request to port 443 can otherwise receive it.
@@ -25,9 +24,9 @@ const codexAccountDestinations = [
   { method: "POST", host: "chatgpt.com", port: 443, path: "/backend-api/codex/responses" },
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/accounts/check" },
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
-] as const satisfies StaticKeyTemplateValues["destinations"];
+] as const satisfies readonly HttpRequestDestination[];
 
-/** The source preset or Static Template chooses credential authority; the saved model selection chooses its consumer. */
+/** The source preset or Connection Template chooses credential authority; the saved model selection chooses its consumer. */
 export const resolveModelCredentialPreset: NonNullable<
   ControllerOptions["modelCredentialPreset"]
 > = ({ presetId, template, configuration, harness }): ModelCredentialPreset | undefined => {
@@ -73,7 +72,6 @@ export const resolveModelCredentialPreset: NonNullable<
         : codexAccountDestinations
       ).map(modelRequest),
       hostedAccountPresentation: authorization,
-      binaries: OPEN_SHELL_CODEX_BINARIES,
       projection: { environment: "CODEX_ACCESS_TOKEN" },
     };
   }
@@ -81,7 +79,7 @@ export const resolveModelCredentialPreset: NonNullable<
     return undefined;
   }
   const approvedTemplate = presetId === "openai" ? openAiStaticTemplate : template;
-  if (approvedTemplate?.mode !== "static") {
+  if (!approvedTemplate) {
     return undefined;
   }
   if (
@@ -127,11 +125,6 @@ export const resolveModelCredentialPreset: NonNullable<
       providerId: selected.provider,
       provider,
       destinations: destinations.map(modelRequest),
-      ...(harness.id === "codex" && { binaries: OPEN_SHELL_CODEX_BINARIES }),
-      ...(harness.id === "openclaw" &&
-        harness.mode === "dedicated" && {
-          defaultBinary: "/usr/local/bin/node",
-        }),
       projection: { environment: "OPENAI_API_KEY" },
     };
   } catch {

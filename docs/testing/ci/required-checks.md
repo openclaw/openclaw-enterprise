@@ -17,8 +17,13 @@ covers the lanes selected for that change, not every registered integration.
 
 ## Trigger
 
-The workflow runs on pull requests, pushes to `main`, merge groups, and manual
-dispatch. CI skips all test lanes only for allowlisted docs-only pull requests
+Ordinary CI runs on pull requests, pushes to `main`, merge groups and direct
+manual dispatch of `ci.yml`. Only these runs produce `CI Required`.
+[QA Matrix Requests](../ci.md#when-do-separate-integration-workflows-run) and
+Release OCE call the same file without starting ordinary CI.
+In these runs, GitHub can show a skipped `Direct CI only` job.
+
+CI skips all test lanes only for allowlisted docs-only pull requests
 and verified forward docs-only pushes to `main`. Static checks still run.
 For pushes to `main`, CI compares the complete `before` to `after` range using
 the policy from `before`. CI runs all ordinary lanes if history is missing,
@@ -28,7 +33,11 @@ Under the [CI selection rules](../../../scripts/ci/impact.ts), a pull request
 limited to eligible tests can include allowlisted docs and matching edits to
 existing lane manifests. CI selects the lanes that own those tests and adds
 `Checks and Conformance 2` for TypeScript tests.
-For other changes, CI Impact selects `full` mode and runs all ordinary lanes.
+For other changes, `CI Impact` selects `full` mode. It reads
+[`require-on-every-merge`](../scenario-taxonomy.md#read-the-selection-tags)
+from the tested commit. These lanes form the `ci` group. They must match
+the runner table and the separate runtime image fixture. A missing tag or a
+mismatch fails CI. Static checks run separately.
 A failed CI run for a push to `main` blocks standalone container and CLI publication for that commit.
 
 For a main push that modifies one registered test, the `CI main test advisory v2`
@@ -48,7 +57,7 @@ succeeds. `pr-safe` runs the other selected matrix jobs. `runtime-image-fixture`
 runs separately.
 If selection cannot be verified, CI runs every ordinary lane.
 
-| Tests                                                                           | What is verified                                                                                                                                                                      | GitHub jobs and manifests                                                                                                                                                                                                                                                                                                                               |
+| Setup and action                                                                | Expected outcome                                                                                                                                                                      | Test source                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Domain, API, CLI, and tooling](../local.md)                                    | Driver contracts, authorization, API behavior, CLI commands, and test tooling.                                                                                                        | [Checks and Conformance 1](../../../scripts/ci/test-suites/checks-baseline-1.json), [Checks and Conformance 2](../../../scripts/ci/test-suites/checks-baseline-2.json)                                                                                                                                                                                  |
 | [Console browser behavior](../local.md#console-browser-checks)                  | Forms, Agent configuration, user actions, and permissions.                                                                                                                            | [Console Browser](../../../scripts/ci/test-suites/checks-browser.json), [Console Browser 2](../../../scripts/ci/test-suites/checks-browser-2.json)                                                                                                                                                                                                      |
@@ -57,7 +66,7 @@ If selection cannot be verified, CI runs every ordinary lane.
 | [Runtime image metadata](../../../tests/integration/runtime-images.test.ts)     | The image attached to a container is reported even after its tag changes; containers from another Agent revision are rejected; Enterprise and OpenClaw commit metadata are validated. | [Runtime Image Fixture](../../../scripts/ci/test-suites/runtime-image-fixture.json)                                                                                                                                                                                                                                                                     |
 | [Kubernetes deployment and isolation](../kubernetes.md#kubernetes-http-fixture) | Agent workloads, identities, configuration, persistent state, network isolation, and plugin status.                                                                                   | [k3d Fixture and Configuration](../../../scripts/ci/test-suites/k3d-fixture-configuration.json), [k3d State and Lifecycle](../../../scripts/ci/test-suites/k3d-fixture-state.json), [k3d Network Isolation](../../../scripts/ci/test-suites/k3d-fixture-network.json), [k3d Plugin Status](../../../scripts/ci/test-suites/k3d-fixture-plugins.json)    |
 | [Metrics and log collection](../local.md#metrics-and-observability-tests)       | Metrics and logs reach their configured stores; forwarded records retain workload identity; collection recovers after an exporter outage.                                             | [Production Observability](../../../scripts/ci/test-suites/k3d-observability.json), [Logging Collector](../../../scripts/ci/test-suites/logging-collector.json)                                                                                                                                                                                         |
-| [Repository credential isolation](../repository-credentials.md)                 | Git and GitHub CLI access, credential isolation, expiry, and recovery.                                                                                                                | [Repository Credentials](../../../scripts/ci/test-suites/repository-credentials-container.json)                                                                                                                                                                                                                                                         |
+| [Use Git through the prepared broker](../repository-credentials.md)             | Git uses the admitted session. The client cannot read the broker credential. Closing the session ends access.                                                                         | [Repository Credentials](../../../scripts/ci/test-suites/repository-credentials-container.json)                                                                                                                                                                                                                                                         |
 | [Keycloak sign-in](../kubernetes.md#keycloak-oidc-tests)                        | Sign-in, signing-key rotation, access denial, and sign-out through OpenID Connect.                                                                                                    | [Keycloak OIDC](../../../scripts/ci/test-suites/keycloak-oidc.json)                                                                                                                                                                                                                                                                                     |
 
 The first column describes the tests. The last column preserves the job names
@@ -65,8 +74,14 @@ shown in GitHub Actions and links to their test manifests. Runtime image metadat
 tests use real Docker containers with lightweight fixture images; they do not
 run a complete Agent or call a model provider.
 
-CI Impact selects coverage. Suite Audit and Static Checks is one job that runs
-in every mode: it lints workflows, audits suite ownership, and runs workspace,
+Checks and Conformance 2 also runs the [OpenShell upgrade check](../../../tests/integration/openshell-predecessor-upgrade.test.ts) with a bundled OpenShell Installation generated from the baseline commit. On a PR, the baseline is the first parent of the tested merge. For merge groups and pushes, CI uses the start of the event's commit range. Manual runs and Full Integration use the selected commit's first parent. The check runs the upgrade plan and the image helper's startup preflight for the API and Worker with local Kubernetes and PostgreSQL fixtures.
+
+To replay a pair locally, install the candidate's workspace dependencies and run the test from its checkout. Set `OCC_TEST_OPENSHELL_PREDECESSOR_SHA` to the incumbent's full commit SHA. When testing an older candidate, pass the absolute path to the test in the checkout that contains it.
+
+CI Impact selects coverage and checks test scenarios and shared setup before
+the test matrix starts. An ownership failure prevents those test jobs from starting.
+Suite Audit and Static Checks runs in parallel in every mode: it lints workflows,
+audits the suite manifest, and runs workspace,
 lint, format, OpenAPI, documentation checks, and the documentation build.
 Affected Packages reports impact; `CI Required` aggregates required results. Manual Native Container Verification calls the
 [native image workflow](../../../.github/workflows/container-check.yml). The [CI flow](../../flows/github-actions-testing.md)
@@ -179,6 +194,6 @@ The [CI flow](../../flows/github-actions-testing.md) describes result accounting
 ## Files
 
 - [CI workflow](../../../.github/workflows/ci.yml): selection, jobs, and merge gate.
-- [Suite index](../../../scripts/ci/test-suites.json): lane groups; individual manifests are linked above.
+- The [suite index](../../../scripts/ci/test-suites.json) lists lane manifests and run tags.
 - [Lane action](../../../.github/actions/run-ci-lane/action.yml): preparation, execution, artifacts, and cleanup.
 - [Test runner](../../../scripts/ci/run-tests.ts): inventory checks, execution, and aggregation.

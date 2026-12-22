@@ -1,4 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
+
 import {
+  isLabelGlob,
+  usesSharedTokenLifecycle,
+  injectionRequestMatch,
   isCanonicalRepositoryGrantList,
   bindingUsesHeader,
   type CredentialSourceSnapshot,
@@ -6,7 +11,16 @@ import {
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
-import type { StrandsBoxOptions } from "./driver.ts";
+import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
+import {
+  githubGitOperations,
+  isGitHubApiReadRequest,
+  isGitHubRepositoryWriteRequest,
+} from "../../repo/github/access/registry.ts";
+import { PUBLIC_ANSWER, blockedAddressRules, type Destination } from "./network.ts";
+
+// Box's Shell names a path under the operator home (/home/node) as ~/...
+const SHELL_SKILLS = BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "~");
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
 // credentials as Authorization: Bearer <key> unless configured otherwise.
@@ -20,6 +34,17 @@ export const OPENAI_RESPONSES = {
 } as const;
 
 export const GITHUB_GIT_ENV = "OCE_GITHUB_GIT_AUTH";
+
+// Box removes dot segments before policy, so `..` and `/./` never reach these
+// predicates. It keeps `//`, which GitHub collapses, and escapes such as `%2f`.
+const PUBLIC_GIT_READ_ESCAPE_GUARD =
+  '!(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*")';
+
+/** Public GitHub smart-HTTP clone/fetch only. Exact two-segment paths; never permits git-receive-pack. */
+export const PUBLIC_GIT_READ_CEDAR_PREDICATES = Object.freeze([
+  `context.input.method == "GET" && context.input.path like "/*/*/info/refs" && !(context.input.path like "/*/*/*/info/refs") && ${PUBLIC_GIT_READ_ESCAPE_GUARD}`,
+  `context.input.method == "POST" && context.input.path like "/*/*/git-upload-pack" && !(context.input.path like "/*/*/*/git-upload-pack") && ${PUBLIC_GIT_READ_ESCAPE_GUARD}`,
+] as const);
 
 export interface StockStagedSourceDescriptor {
   readonly sourceId: string;
@@ -42,18 +67,55 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
   "HEAD",
 ]);
 
+type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryFamily?: boolean };
+
+/** Cedar's * crosses dots. The negative match fixes the number of DNS labels. */
+function hostPredicate(host: string, connect = false): string {
+  if (!isLabelGlob(host)) {
+    throw new Error("Strands Box grants require supported DNS-label globs.");
+  }
+  if (!host.includes("*")) {
+    return `context.input.host == ${JSON.stringify(host)}`;
+  }
+  const extraLabel = Array.from({ length: host.split(".").length + 1 }, () => "*").join(".");
+  const dns = `context.input.host like ${JSON.stringify(host)} && !(context.input.host like ${JSON.stringify(extraLabel)}) && !(context.input.host like "*:*")`;
+  return connect ? `(${dns} && ${PUBLIC_ANSWER})` : `(${dns})`;
+}
+
 function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
-  const endpoint = `context.input.host == ${JSON.stringify(host)} && context.input.port == ${port}`;
+  const endpoint = `${hostPredicate(host)} && context.input.port == ${port}`;
   return `// Installation-approved destination, including its HTTP authorization.
 @id("connect_${index}_${port}")
 permit (principal, action == Box::Action::"net:connect", resource)
-when { ${endpoint} };
+when { ${hostPredicate(host, true)} && context.input.port == ${port} };
 @id("request_${index}_${port}")
 permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
-function cedarPathPredicate(path: string): string {
+function multiHostEndpointPermit(
+  index: number,
+  hosts: readonly string[],
+  port: number,
+  requestScope: string,
+): string {
+  const destinations = hosts.some((host) => host.includes("*"))
+    ? `(${hosts.map((host) => hostPredicate(host)).join(" || ")})`
+    : `${JSON.stringify(hosts)}.contains(context.input.host)`;
+  const endpoint = `${destinations} && context.input.port == ${port}`;
+  const connections = hosts.some((host) => host.includes("*"))
+    ? `(${hosts.map((host) => hostPredicate(host, true)).join(" || ")})`
+    : destinations;
+  return `// Installation-approved destinations, including their HTTP authorization.
+@id("connect_${index}_${port}")
+permit (principal, action == Box::Action::"net:connect", resource)
+when { ${connections} && context.input.port == ${port} };
+@id("request_${index}_${port}")
+permit (principal, action == Box::Action::"http:request", resource)
+when { ${endpoint}${requestScope} };`;
+}
+
+function cedarPathPredicate(path: string, guardRepositoryFamily = false): string {
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -61,7 +123,14 @@ function cedarPathPredicate(path: string): string {
   if (base === "") {
     return 'context.input.path like "/*"';
   }
-  return `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
+  const family = `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
+  if (!guardRepositoryFamily) {
+    return family;
+  }
+  // Box forwards the canonical URI path. Exclude escapes and segments an origin
+  // could normalize again across the repository boundary. Keep .diff and .patch.
+  // These forms match the read and write families, so this guard is the only rule that refuses them.
+  return `${family} && !(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like ${JSON.stringify(`${base}/*..*`)}) && !(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`;
 }
 
 export function boxDestinationPattern(host: string, port: number, path: string): string {
@@ -72,17 +141,24 @@ export function boxDestinationPattern(host: string, port: number, path: string):
   return base === "" ? `${host}:${port}` : `${host}:${port}${base}`;
 }
 
-/** Keep request predicates and Box's prefix destinations derived from the same operations.
- * The caller must first authorize the entire subject and credential. This only renders transport. */
-export function interceptedEndpoint(
-  index: number,
-  host: string,
-  port: number,
+// Dogwood limits expression nesting to 32. Keep large multi-repository policies shallow.
+function cedarAlternatives(predicates: readonly string[], balance: boolean): string {
+  if (predicates.length === 1) {
+    return predicates[0]!;
+  }
+  if (!balance || predicates.length <= 12) {
+    return `(${predicates.map((match) => `(${match})`).join(" || ")})`;
+  }
+  const mid = Math.floor(predicates.length / 2);
+  return `(${cedarAlternatives(predicates.slice(0, mid), true)} || ${cedarAlternatives(predicates.slice(mid), true)})`;
+}
+
+function requestScopePredicate(
   requests: readonly [
     { method: StockHttpMethod; path: string },
     ...{ method: StockHttpMethod; path: string }[],
   ],
-) {
+): string {
   const predicates = requests.map(
     ({ method, path }) =>
       `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path)}`,
@@ -91,6 +167,27 @@ export function interceptedEndpoint(
     predicates.length === 1
       ? predicates[0]
       : `(${predicates.map((match) => `(${match})`).join(" || ")})`;
+  return ` && context.input.intercepted && ${alternatives}`;
+}
+
+/** Keep request predicates and Box's prefix destinations derived from the same operations.
+ * The caller must first authorize whole-Agent access and the credential. This only renders transport. */
+export function interceptedEndpoint(
+  index: number,
+  host: string,
+  port: number,
+  requests: readonly [StockHttpRequest, ...StockHttpRequest[]],
+  balance = false,
+  extraPredicates: readonly string[] = [],
+) {
+  const predicates = [
+    ...requests.map(
+      ({ method, path, guardRepositoryFamily }) =>
+        `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryFamily)}`,
+    ),
+    ...extraPredicates,
+  ];
+  const alternatives = cedarAlternatives(predicates, balance);
   const requestScope = ` && context.input.intercepted && ${alternatives}`;
   const destinations = [
     ...new Set(requests.map(({ path }) => boxDestinationPattern(host, port, path))),
@@ -238,6 +335,8 @@ export function httpDestinations(matches: readonly DeploymentRequestMatch[]): st
 export function compileStockRoutes(
   policy: DeploymentPolicy,
   credentialSources?: readonly CredentialSourceSnapshot[],
+  publicGitReads = false,
+  ordinary: readonly Destination[] = [],
 ): {
   readonly routes: readonly {
     readonly policy: string;
@@ -247,12 +346,22 @@ export function compileStockRoutes(
   readonly descriptors: readonly StockStagedSourceDescriptor[];
   readonly expectedPhantomEnvs: readonly string[];
 } {
+  const repository = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
+  // Credentialed GitHub API families get the escape guard so no path leaves its family.
+  const guardedRequests = repository?.injectionPolicy.allowedRequests
+    .map(injectionRequestMatch)
+    .filter(
+      (request) => isGitHubApiReadRequest(request) || isGitHubRepositoryWriteRequest(request),
+    );
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
-    { host: string; port: number; requests: { method: StockHttpMethod; path: string }[] }
+    { host: string; port: number; requests: StockHttpRequest[] }
   >();
   for (const match of policy.networkAccessPolicy.allowed) {
+    if (match.requestPolicy === undefined) {
+      continue;
+    }
     const port = match.ports[0]?.from;
     const req = match.requestPolicy;
     if (port === undefined || req?.type !== "http" || !STOCK_HTTP_METHODS.has(req.method)) {
@@ -266,24 +375,115 @@ export function compileStockRoutes(
     }
     const method = req.method as StockHttpMethod;
     if (!group.requests.some((r) => r.method === method && r.path === req.path)) {
-      group.requests.push({ method, path: req.path });
+      group.requests.push({
+        method,
+        path: req.path,
+        guardRepositoryFamily:
+          guardedRequests?.some((guarded) => isDeepStrictEqual(guarded, match)) ?? false,
+      });
     }
   }
-  const policies: string[] = [];
+  const credentialedEndpoints = new Set(
+    policy.bindings.flatMap(({ injectionPolicy }) =>
+      injectionPolicy.allowedRequests.flatMap((match) => {
+        const port = match.ports[0]?.from;
+        return port === undefined ? [] : [`${match.host}:${port}`];
+      }),
+    ),
+  );
+  const policies = ordinaryPermits(ordinary);
   let endpointIndex = 0;
-  for (const group of endpointGroups.values()) {
+  const uncredentialedGroups = new Map<
+    string,
+    {
+      readonly port: number;
+      readonly requests: readonly [
+        { method: StockHttpMethod; path: string },
+        ...{ method: StockHttpMethod; path: string }[],
+      ];
+      readonly hosts: string[];
+    }
+  >();
+  const orderedSlots: (
+    | {
+        readonly kind: "single";
+        readonly host: string;
+        readonly port: number;
+        readonly requests: readonly [
+          { method: StockHttpMethod; path: string },
+          ...{ method: StockHttpMethod; path: string }[],
+        ];
+      }
+    | { readonly kind: "multi"; readonly groupKey: string }
+  )[] = [];
+  for (const [key, group] of endpointGroups.entries()) {
     const [first, ...rest] = group.requests;
     if (!first) {
       continue;
     }
+    const requests = [first, ...rest] as [
+      { method: StockHttpMethod; path: string },
+      ...{ method: StockHttpMethod; path: string }[],
+    ];
+    if (credentialedEndpoints.has(key)) {
+      orderedSlots.push({ kind: "single", host: group.host, port: group.port, requests });
+      continue;
+    }
+    const groupKey = JSON.stringify([group.port, requests]);
+    let shared = uncredentialedGroups.get(groupKey);
+    if (!shared) {
+      shared = { port: group.port, requests, hosts: [] };
+      uncredentialedGroups.set(groupKey, shared);
+      orderedSlots.push({ kind: "multi", groupKey });
+    }
+    shared.hosts.push(group.host);
+  }
+  let hasGitHubGitSlot = false;
+  for (const slot of orderedSlots) {
+    if (slot.kind === "single") {
+      const appendPublicGit = publicGitReads && slot.host === "github.com" && slot.port === 443;
+      if (appendPublicGit) {
+        hasGitHubGitSlot = true;
+      }
+      policies.push(
+        interceptedEndpoint(
+          endpointIndex++,
+          slot.host,
+          slot.port,
+          slot.requests,
+          Boolean(guardedRequests?.length || appendPublicGit),
+          appendPublicGit ? PUBLIC_GIT_READ_CEDAR_PREDICATES : [],
+        ).policy,
+      );
+      continue;
+    }
+    const shared = uncredentialedGroups.get(slot.groupKey)!;
+    if (shared.hosts.length === 1) {
+      policies.push(
+        interceptedEndpoint(endpointIndex++, shared.hosts[0]!, shared.port, shared.requests).policy,
+      );
+    } else {
+      policies.push(
+        multiHostEndpointPermit(
+          endpointIndex++,
+          shared.hosts,
+          shared.port,
+          requestScopePredicate(shared.requests),
+        ),
+      );
+    }
+  }
+  if (publicGitReads && !hasGitHubGitSlot) {
     policies.push(
-      interceptedEndpoint(endpointIndex++, group.host, group.port, [first, ...rest]).policy,
+      endpointPermit(
+        endpointIndex,
+        "github.com",
+        443,
+        ` && context.input.intercepted && ${cedarAlternatives(PUBLIC_GIT_READ_CEDAR_PREDICATES, false)}`,
+      ),
     );
   }
 
-  const injections = new Map(
-    policy.injectionPolicies.map((entry) => [entry.bindingRef, entry.allowedRequests]),
-  );
   const egressBlocks: string[] = [];
   const descriptors: StockStagedSourceDescriptor[] = [];
   const expectedPhantomEnvs: string[] = [];
@@ -294,10 +494,10 @@ export function compileStockRoutes(
   let directApiIndex = 0;
 
   for (const binding of policy.bindings) {
-    if (!bindingUsesHeader(policy, binding.bindingRef, "authorization")) {
+    if (!bindingUsesHeader(binding, "authorization")) {
       throw new Error("Stock Strands Box requires Authorization for each credential request.");
     }
-    const allowed = injections.get(binding.bindingRef) ?? [];
+    const allowed = binding.injectionPolicy.allowedRequests;
     if (binding.consumer.kind === "model") {
       const destinations = httpDestinations(allowed);
       egressBlocks.push(renderEnvEgress("model", destinations, binding.projection.environment));
@@ -350,10 +550,10 @@ export function compileStockRoutes(
       });
     } else if (binding.consumer.kind === "credential_source") {
       const snapshot = snapshotsBySourceId.get(binding.sourceRef.id);
-      if (snapshot?.sourceType !== "static" && snapshot?.sourceType !== "oauth2-refresh-token") {
+      const rotating = usesSharedTokenLifecycle(snapshot?.sourceType);
+      if (snapshot?.sourceType !== "static" && !rotating) {
         throw new Error("Unsupported Strands Box direct credential source type.");
       }
-      const rotating = snapshot.sourceType === "oauth2-refresh-token";
       const section = `api_${directApiIndex++}`;
       // Box 0.3.3 requires env:// secret.env to match the outer env name, whereas credsd://
       // supports arbitrary admitted secret.env names with zero direct keys in launcher env.
@@ -392,11 +592,18 @@ export function compileStockRoutes(
       `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
     );
     policies.push(
-      '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
+      `@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == ${JSON.stringify(SHELL_SKILLS)} || context.input.path like ${JSON.stringify(`${SHELL_SKILLS}/*`)} };`,
     );
-  } else if (hasDirectApi) {
+  } else if (publicGitReads || hasDirectApi || ordinary.length > 0) {
+    const programs = [
+      ...(publicGitReads ? ["/usr/bin/git"] : []),
+      ...(hasDirectApi || ordinary.length > 0 ? ["/usr/bin/curl"] : []),
+    ];
+    const spawnMatch = programs
+      .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
+      .join(" || ");
     policies.push(
-      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { context.input.program_path == ${JSON.stringify("/usr/bin/curl")} };`,
+      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
     );
   }
 
@@ -413,32 +620,21 @@ export function compileStockPolicy(
   policy: DeploymentPolicy,
   workspace = "/home/node/workspace",
   credentialSources?: readonly CredentialSourceSnapshot[],
+  publicGitReads = false,
+  ordinary: readonly Destination[] = [],
+  excludedCidrs: readonly string[] = [],
 ): string {
-  const { routes } = compileStockRoutes(policy, credentialSources);
+  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads, ordinary);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,
+    excludedCidrs,
   );
 }
 
 type GitOperation = { method: "GET" | "POST"; path: string };
 
 /** Both callers validate the grant before rendering its Git smart-HTTP operations. */
-export function gitOperationsForGrant(
-  repository: string,
-  access: RepositoryNetworkGrant["access"],
-) {
-  const root = `/${repository}.git`;
-  const operations: GitOperation[] = [
-    { method: "GET", path: `${root}/info/refs` },
-    { method: "POST", path: `${root}/git-upload-pack` },
-  ];
-  if (access === "write") {
-    operations.push({ method: "POST", path: `${root}/git-receive-pack` });
-  }
-  return operations;
-}
-
 /** Render smart HTTP only after admitting a whole-Agent repository grant.
  * Both discovery services share a path. Only a write grant permits the push POST. */
 export function gitRoute(grants: readonly RepositoryNetworkGrant[], index = 0) {
@@ -453,7 +649,7 @@ export function gitRoute(grants: readonly RepositoryNetworkGrant[], index = 0) {
     ) {
       throw new Error("Git transport does not support API grants");
     }
-    operations.push(...gitOperationsForGrant(repository, access));
+    operations.push(...githubGitOperations(repository, access));
   }
   const [first, ...rest] = operations;
   if (!first) {
@@ -476,10 +672,27 @@ secret.inject = "phantom"
   };
 }
 
-export function receiverEndpointPermits(network: StrandsBoxOptions["policy"]["network"]): string[] {
-  return network.endpoints.flatMap(({ host, ports }, index) =>
-    ports.map((port) => endpointPermit(index, host, port, "")),
-  );
+/** HTTP and intercepted HTTPS share the approved ports, independent of scheme. */
+export function ordinaryPermits(grants: readonly Destination[]): string[] {
+  return grants.map(({ host, ports, publicOnly }, index) => {
+    const connect = hostPredicate(host, true);
+    const destination =
+      publicOnly && !host.includes("*") ? `(${connect} && ${PUBLIC_ANSWER})` : connect;
+    const portCheck = cedarAlternatives(
+      ports.map(({ from, to }) =>
+        from === to
+          ? `context.input.port == ${from}`
+          : `context.input.port >= ${from} && context.input.port <= ${to}`,
+      ),
+      true,
+    );
+    return `@id("ordinary_connect_${index}")
+permit (principal, action == Box::Action::"net:connect", resource)
+when { ${destination} && ${portCheck} };
+@id("ordinary_request_${index}")
+permit (principal, action == Box::Action::"http:request", resource)
+when { ${hostPredicate(host)} && ${portCheck} };`;
+  });
 }
 
 function grantRoots(paths: readonly string[]): string[] {
@@ -498,9 +711,14 @@ function assertUniquePolicyIds(policy: string): void {
   }
 }
 
-export function workspacePolicy(permits: readonly string[], workspace: string): string {
+export function workspacePolicy(
+  permits: readonly string[],
+  workspace: string,
+  excludedCidrs: readonly string[] = [],
+): string {
   const shellWorkspace = workspace.replace(/^\/home\/node(?=\/)/u, "~");
   const policy = [
+    ...blockedAddressRules(excludedCidrs),
     ...permits,
     '@id("workspace_shell")\npermit (principal, action == Box::Action::"shell:exec", resource);',
     `@id("workspace_files")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write", Box::Action::"fs:delete"], resource)\nwhen { context.input.path == ${JSON.stringify(shellWorkspace)} || context.input.path like ${JSON.stringify(`${shellWorkspace}/*`)} };`,
@@ -522,6 +740,7 @@ export function boxConfigFiles({
   exec,
   agentEnv,
   network,
+  excludedCidrs,
 }: {
   name: string;
   state: string;
@@ -532,6 +751,7 @@ export function boxConfigFiles({
   write: readonly string[];
   exec: readonly string[];
   agentEnv?: Readonly<Record<string, string>>;
+  excludedCidrs?: readonly string[];
   network:
     | {
         routes: readonly {
@@ -564,7 +784,7 @@ export function boxConfigFiles({
       : "";
   const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n${envTable}`;
   return {
-    "policy.dw": workspacePolicy(permits, workspace),
+    "policy.dw": workspacePolicy(permits, workspace, excludedCidrs),
     "box.toml": toml + (stock ? network.routes.map((route) => route.egress).join("") : ""),
   };
 }

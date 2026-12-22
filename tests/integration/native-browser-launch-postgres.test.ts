@@ -15,7 +15,9 @@ import {
 } from "../../packages/utils/src/index.ts";
 import {
   adminEmail,
+  assertNativeGitCoauthorClaim,
   assertSocketClosesAfterMutation,
+  createAgentPermissionSession,
   createApi,
   createNativeAgent,
   ensureBootstrap,
@@ -28,7 +30,7 @@ import {
   trustLocalUpstreamCertificate,
 } from "../helpers/native-admin-postgres.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { waitUntil, within } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
 type NativeApi = Awaited<ReturnType<typeof createApi>>;
 type NativeSession = Awaited<ReturnType<typeof signIn>>;
@@ -47,6 +49,7 @@ async function createLaunchTarget(
   api: NativeApi,
   session: NativeSession,
   upstream: Awaited<ReturnType<typeof startNativeHttpsUpstream>>,
+  options?: Parameters<typeof createNativeAgent>[3],
 ) {
   const {
     agent,
@@ -54,7 +57,7 @@ async function createLaunchTarget(
     native: access,
     principal,
     revision,
-  }: RawLaunchTarget = await createNativeAgent(api, session, upstream);
+  }: RawLaunchTarget = await createNativeAgent(api, session, upstream, options);
   const native = asRecord(access);
   assert.ok(Check(AgentSchema, agent), "the fixture must create an Agent");
   assert.ok(Check(NamespaceSchema, namespace), "the fixture must create a Namespace");
@@ -220,13 +223,14 @@ test(
       assert.ok(Check(AgentResponse, createdBody), "creation must return an Agent response");
       const intentId = asRecord(asRecord(launched.json<unknown>())?.data)?.intentId;
       assert.ok(isNonEmptyString(intentId), "launch must return an intent ID");
-      const retained = await observer.query<{
-        agents: unknown;
-        intents: unknown;
-        audits: unknown;
-        audit_actor: unknown;
-      }>(
-        `SELECT
+      const retained = await waitFor("native launch evidence", async () => {
+        const result = await observer.query<{
+          agents: unknown;
+          intents: unknown;
+          audits: unknown;
+          audit_actor: unknown;
+        }>(
+          `SELECT
         (SELECT count(*)::int FROM occ.agents WHERE namespace_id = $1 AND id = $2) AS agents,
         (SELECT count(*)::int FROM occ.native_browser_intents
           WHERE id = $3 AND agent_id = $4 AND parent_session_id = $5) AS intents,
@@ -234,8 +238,10 @@ test(
         min(actor_id) AS audit_actor
        FROM occ.audit_events
        WHERE resource_id = $4 AND action = 'authentication.native.launch' AND outcome = 'success'`,
-        [namespace.id, createdBody.data.id, intentId, agent.id, parentId],
-      );
+          [namespace.id, createdBody.data.id, intentId, agent.id, parentId],
+        );
+        return result.rows[0]?.audits ? result : undefined;
+      });
       assert.deepEqual(retained.rows[0], {
         agents: 1,
         intents: 1,
@@ -452,7 +458,10 @@ test(
     const api = await createApi(t, "relaunch", upstream.port, { exchange: true });
     t.after(() => api.app.close());
     const parent = await signIn(api.app);
-    const target = await createLaunchTarget(api, parent, upstream);
+    const target = await createLaunchTarget(api, parent, upstream, {
+      gitCoauthor: true,
+      gatewayManagedMode: true,
+    });
     const other = await createLaunchTarget(api, parent, upstream);
     const port = await listen(api.app);
     const cookie = await launchNativeBrowserSession(api, parent, target);
@@ -492,7 +501,7 @@ test(
       );
       const revision = await api.controller.deployAgent(
         target.principal.id,
-        { namespaceId: target.namespace.id, agentId: target.agent.id },
+        { development: true, namespaceId: target.namespace.id, agentId: target.agent.id },
         resolveApprovedHarness,
       );
       await api.state.transact((unit) =>
@@ -580,6 +589,33 @@ test(
       assert.equal(signedOut.statusCode, 200, signedOut.body);
     });
     assert.equal((await nativeGet(api, target.native, newCookie)).statusCode, 403);
+
+    // Use a distinct parent account and carry only its redeemed Agent handle
+    // on each upgrade. The second connection reads the parent's current email status.
+    const contributor = await createAgentPermissionSession(
+      api,
+      target.namespace.id,
+      target.agent.id,
+      "host-only-credit",
+      ["interact"],
+    );
+    const { email, name } = contributor.credentials;
+    const hostOnlyCookie = await launchNativeBrowserSession(api, contributor.session, target);
+    for (const verified of [true, false]) {
+      const updated = await api.pool.query(
+        'UPDATE occ."user" SET email_verified = $1 WHERE email = $2',
+        [verified, email],
+      );
+      assert.equal(updated.rowCount, 1);
+      const upgradesBefore = upstream.upgrades.length;
+      const contributorSocket = await openNativeWebSocket(port, target.native, hostOnlyCookie);
+      contributorSocket.destroy();
+      assert.equal(upstream.upgrades.length, upgradesBefore + 1);
+      const headers = upstream.upgrades[upgradesBefore]?.headers;
+      assert.ok(headers);
+      assert.equal(headers["x-openclaw-scopes"], "operator.sessions.write");
+      assertNativeGitCoauthorClaim(headers, verified ? { name, email } : undefined);
+    }
     assert.ok(upstream.upgrades.every((upgrade) => upgrade.headers.cookie === undefined));
   },
 );

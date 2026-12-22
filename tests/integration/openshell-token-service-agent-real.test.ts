@@ -289,7 +289,7 @@ test(
       }
     });
 
-    // Device login uses the built-in Codex routes admitted by the Installation ceiling.
+    // Device login uses the approved Codex preset. Only the saved addition below needs a ceiling entry.
     if (harness === "openclaw") {
       const networking = `${agentPath}/sandbox-policy/networking`;
       await (
@@ -306,7 +306,7 @@ test(
       ).body?.cancel();
     }
     const revision = await data<{ id: string }>("POST", `${agentPath}/deploy`, 202);
-    const sandboxName = `os-${createHash("sha256").update(revision.id).digest("hex").slice(0, 16)}`;
+    const sandboxName = `oc-${createHash("sha256").update(agent.id).digest("hex").slice(0, 16)}`;
     deploymentTarget.sandboxName = sandboxName;
     const deploymentPath = `${agentPath}/deployments/${revision.id}`;
     await waitUntil(

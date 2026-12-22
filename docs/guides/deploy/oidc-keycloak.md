@@ -47,13 +47,13 @@ Verify access to a password recovery administrator before making changes. Config
 the API otherwise sees a shared proxy address, so sign-in admission limits use the
 intended client address.
 
-The following route assumes a Keycloak HTTPS endpoint with a publicly trusted
-certificate. OCE requires:
+The production example uses one Keycloak host with a publicly trusted certificate.
 
-- **One HTTPS host on port 443:** the issuer, authorization, token and JWKS URLs
-  use the same DNS host. Write the issuer without a port; the authorization, token
-  and JWKS URLs may explicitly include `:443`. Browsers reach and trust the
-  authorization endpoint; the API must reach and trust the token and JWKS endpoints.
+- **HTTPS on port 443.** The issuer, authorization, token and JWKS URLs can use
+  different DNS hosts. Write the issuer without a port. The other three URLs can
+  include `:443`. Browsers must reach and trust the authorization endpoint.
+  The API must reach and trust the token and JWKS endpoints. These can use private
+  DNS names for the same realm. See [OIDC controller settings](../../reference/settings/oidc.md).
 - **A stable issuer:** configure Keycloak's fixed hostname, for example
   `https://sso.example.com` or `https://sso.example.com/auth` for a context path.
   The discovery document's issuer, such as
@@ -141,8 +141,9 @@ helm template oce deploy/helm/openclaw-enterprise --namespace openclaw-system \
 ```
 
 Copy the JSON to a protected operator input file and replace every site value.
-Copy the issuer and endpoints from Keycloak's discovery document; OCE does not
-fetch it. The JSON stores Secret names and keys, never credentials. Keep the rendered
+Copy the issuer and endpoints from Keycloak's discovery document. If you use
+private token or JWKS endpoints, enter those URLs instead. OCE does not fetch the
+discovery document. The JSON stores Secret names and keys, never credentials. Keep the rendered
 `values.yaml`, `installation.yaml`, and checksum together. Review the
 preflight prerequisites, including the
 actual ingress proxy CIDRs, database CA, storage class, DNS, and routing.

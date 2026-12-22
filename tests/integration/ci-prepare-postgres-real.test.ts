@@ -184,7 +184,7 @@ test(
         docker(
           ["compose", "-f", server.composeFile, "-p", server.name, "config", "--format", "json"],
           {
-            OCC_POSTGRES_PORT: "0",
+            OPENCLAW_CI_POSTGRES_PORT: "0",
             OPENCLAW_CI_POSTGRES_INIT_SQL: join(server.directory, "init-local.sql"),
           },
         ),

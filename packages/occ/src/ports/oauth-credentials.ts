@@ -1,6 +1,10 @@
-import type { OAuthCredentialSource, PrivateSecretRef } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialSource,
+  OAuthCredentialSource,
+  PrivateSecretRef,
+} from "@openclaw-enterprise/contracts";
 
-/** Private OAuth custody and refresh scheduling, keyed only by the canonical Source. */
+/** Private access token custody and renewal scheduling, keyed only by the canonical Source. */
 export interface OAuthTokenCustody {
   readonly namespaceId: string;
   readonly sourceId: string;
@@ -14,11 +18,11 @@ export interface OAuthCredentialReadRepository {
     namespaceId: string,
     sourceId: string,
   ): Promise<Readonly<OAuthTokenCustody & { due: boolean }> | undefined>;
-  listDueOAuthSources(
+  listDueAccessTokenSources(
     tokenServiceInstanceId: string,
     limit: number,
     afterSourceId?: string,
-  ): Promise<readonly Readonly<Pick<OAuthCredentialSource, "namespaceId" | "id">>[]>;
+  ): Promise<readonly Readonly<Pick<CredentialSource, "namespaceId" | "id">>[]>;
   listRevokingOAuthSources(
     installationId: string,
     limit: number,
@@ -26,13 +30,12 @@ export interface OAuthCredentialReadRepository {
   ): Promise<readonly Readonly<Pick<OAuthCredentialSource, "namespaceId" | "id">>[]>;
 }
 
-type ScheduledOAuthRefresh = {
+type ScheduledTokenRefresh = {
   readonly scheduledVersion: string;
   readonly nextRefreshAt: string;
-  readonly grantedScopes: readonly string[];
 };
 
-type OAuthRefreshSchedule = "due" | "stopped" | ScheduledOAuthRefresh;
+type TokenRefreshSchedule = "due" | "stopped" | ScheduledTokenRefresh;
 
 export interface OAuthCredentialRepository extends OAuthCredentialReadRepository {
   createTokenCustody(custody: OAuthTokenCustody): Promise<void>;
@@ -43,9 +46,15 @@ export interface OAuthCredentialRepository extends OAuthCredentialReadRepository
     observedVersion: string,
     nextRefreshAt: string,
   ): Promise<void>;
+  /** Reduce the Source grant without acknowledging delivery of the new token. */
+  recordGrantedScopes(
+    namespaceId: string,
+    sourceId: string,
+    scopes: readonly string[],
+  ): Promise<void>;
   recordTokenSchedule(
     namespaceId: string,
     sourceId: string,
-    schedule: OAuthRefreshSchedule,
+    schedule: TokenRefreshSchedule,
   ): Promise<void>;
 }

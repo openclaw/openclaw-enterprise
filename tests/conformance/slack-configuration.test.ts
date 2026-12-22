@@ -62,10 +62,6 @@ function sourceBound(...keys: string[]) {
   };
 }
 
-function secretBound(key: string): SecretBinding {
-  return { source: { kind: "secret", namespaceId: "ns_1", id: `sec_${key}` } };
-}
-
 test("new Slack configuration defaults to threaded replies without changing existing reply policy", () => {
   const created = slackConfig(slack.updatedValues({}, body));
   assert.equal(created.replyToMode, undefined);
@@ -157,6 +153,8 @@ test("the deploy gate requires a named Slack account's own keys, not the default
     channels: {
       slack: {
         enabled: true,
+        allowFrom: ["U123"],
+        channels: { C123: { allow: true, users: ["U123"] } },
         accounts: {
           work: { appToken: env("SLACK_WORK_APP_TOKEN"), botToken: env("SLACK_WORK_BOT_TOKEN") },
         },
@@ -173,36 +171,9 @@ test("the deploy gate requires a named Slack account's own keys, not the default
   assert.deepEqual(missingChannelCredentialGroups(named, sourceBound("SLACK_WORK_APP_TOKEN")), [
     "Slack credential bindings (SLACK_WORK_BOT_TOKEN)",
   ]);
-  const legacy = sourceBound("SLACK_WORK_APP_TOKEN", "SLACK_WORK_BOT_TOKEN");
-  legacy.secretBindings.SLACK_WORK_BOT_TOKEN = secretBound("former_bot");
-  assert.deepEqual(missingChannelCredentialGroups(named, legacy), [
-    "Slack credential bindings (SLACK_WORK_BOT_TOKEN)",
-  ]);
-  const withPolicy = {
-    channels: {
-      slack: {
-        ...named.channels.slack,
-        replyToMode: "${WORK_REPLY_MODE}",
-        extra: env("WORK_EXTRA"),
-        accounts: {
-          ...named.channels.slack.accounts,
-          off: { enabled: false, botToken: env("OFF_BOT") },
-        },
-      },
-    },
-  };
-  const withPolicyBindings = sourceBound("SLACK_WORK_APP_TOKEN", "SLACK_WORK_BOT_TOKEN");
-  for (const key of ["WORK_REPLY_MODE", "WORK_EXTRA", "OFF_BOT"]) {
-    withPolicyBindings.secretBindings[key] = secretBound(key);
-  }
-  assert.deepEqual(missingChannelCredentialGroups(withPolicy, withPolicyBindings), []);
-  assert.deepEqual(slackCredentialBindingKeys(withPolicy, withPolicyBindings.secretBindings), [
+  assert.deepEqual(slackCredentialBindingKeys(named), [
     "SLACK_WORK_APP_TOKEN",
     "SLACK_WORK_BOT_TOKEN",
-  ]);
-  delete withPolicyBindings.secretBindings.WORK_REPLY_MODE;
-  assert.deepEqual(missingChannelCredentialGroups(withPolicy, withPolicyBindings), [
-    "Slack credential bindings (WORK_REPLY_MODE)",
   ]);
   // The default account keeps its fixed keys.
   const standard = { channels: { slack: { enabled: true } } };
@@ -253,11 +224,6 @@ test("the deploy gate requires the keys the default Slack account's tokens name"
     missingChannelCredentialGroups(http, sourceBound("SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET")),
     [],
   );
-  const formerSigningSecret = sourceBound("SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET");
-  formerSigningSecret.secretBindings.SLACK_SIGNING_SECRET = secretBound("former_signing");
-  assert.deepEqual(missingChannelCredentialGroups(http, formerSigningSecret), [
-    "Slack credential bindings (SLACK_SIGNING_SECRET)",
-  ]);
   assert.deepEqual(missingChannelCredentialGroups(http, sourceBound("SLACK_SIGNING_SECRET")), [
     "Slack credential bindings (SLACK_BOT_TOKEN)",
   ]);

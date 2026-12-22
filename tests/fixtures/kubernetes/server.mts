@@ -1,5 +1,14 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { hostname } from "node:os";
+
+// A failed deployment is retired before the test can exec into it. Only its Pods
+// should fail readiness and leave evidence on the shared workspace for recovery.
+const marker = "/home/node/workspace/.fixture-unready";
+const ready = !existsSync(marker) || !hostname().startsWith(`${readFileSync(marker, "utf8")}-`);
+if (!ready) {
+  writeFileSync("/home/node/workspace/failed-candidate.txt", "preserved");
+}
 
 const server = createServer((request, response) => {
   if (request.url !== "/readyz") {
@@ -8,9 +17,6 @@ const server = createServer((request, response) => {
     return;
   }
 
-  // A durable fixture marker lets integration exercise an actual unready
-  // replacement without replacing the Driver or Kubernetes readiness checks.
-  const ready = !existsSync("/home/node/workspace/.fixture-unready");
   response.writeHead(ready ? 200 : 503, { "content-type": "application/json" });
   response.end(JSON.stringify({ ready }));
 });

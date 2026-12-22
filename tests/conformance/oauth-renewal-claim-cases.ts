@@ -12,19 +12,15 @@ async function assertUnsentRetry(
   fixture: Awaited<ReturnType<typeof rotatingGrant>>,
   retry: OAuthConnectionStatus,
 ) {
-  const { custody, schedule, service, client, grant, received } = fixture;
+  const { custody, schedule, service, grant, received } = fixture;
   assert.equal(retry.failureCode, "client_unavailable");
   assert.equal(retry.recoveryAction, "retry");
   assert.ok(retry.schedule);
   assert.ok(Date.parse(retry.schedule.nextRefreshAt) > Date.now());
   assert.notEqual(retry.schedule.version, schedule.version);
-  const resolveClient = async () => client;
-  assert.deepEqual(await service.renew(custody, t.signal, resolveClient, schedule.version), retry);
+  assert.deepEqual(await service.renew(custody, t.signal, schedule.version), retry);
   assert.deepEqual(received(), []);
-  assert.equal(
-    (await service.renew(custody, t.signal, resolveClient, retry.schedule.version)).state,
-    "ready",
-  );
+  assert.equal((await service.renew(custody, t.signal, retry.schedule.version)).state, "ready");
   assert.deepEqual(received(), [grant.refreshToken]);
 }
 
@@ -42,12 +38,12 @@ export function registerOAuthRenewalClaimCases(): void {
         bothConnected.resolve();
         releaseOwner.resolve();
       });
-      const { custody, schedule, driver, service, worker, client, grant, received } =
+      const { custody, schedule, driver, service, worker, grant, received } =
         await rotatingGrant(t);
-      const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+      const swap = driver.compareAndSwap.bind(driver);
       let claims = 0;
       t.mock.method(
-        driver.privateSecrets,
+        driver,
         "compareAndSwap",
         async (...args: Parameters<typeof swap>) => {
           if (++claims === 2) {
@@ -64,7 +60,7 @@ export function registerOAuthRenewalClaimCases(): void {
         { times: 2 },
       );
       const attempts = [service, worker].map((owner) =>
-        owner.renew(custody, t.signal, async () => client, schedule.version),
+        owner.renew(custody, t.signal, schedule.version),
       );
       try {
         const lost = await Promise.race(attempts);
@@ -83,10 +79,10 @@ export function registerOAuthRenewalClaimCases(): void {
   test("a custody claim that exceeds its deadline leaves the unsent grant recoverable", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
     const fixture = await rotatingGrant(t);
-    const { custody, schedule, driver, worker, client } = fixture;
-    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+    const { custody, schedule, driver, worker } = fixture;
+    const swap = driver.compareAndSwap.bind(driver);
     t.mock.method(
-      driver.privateSecrets,
+      driver,
       "compareAndSwap",
       async (...args: Parameters<typeof swap>) => {
         const claimed = await swap(...args);
@@ -95,38 +91,34 @@ export function registerOAuthRenewalClaimCases(): void {
       },
       { times: 1 },
     );
-    const retry = await worker.renew(custody, t.signal, async () => client, schedule.version);
+    const retry = await worker.renew(custody, t.signal, schedule.version);
     await assertUnsentRetry(t, fixture, retry);
   });
 
   for (const timing of ["before timeout", "during recovery"]) {
     test(`a lost custody reply leaves the grant retryable when the write commits ${timing}`, async (t) => {
       const fixture = await rotatingGrant(t);
-      const { custody, schedule, driver, worker, client } = fixture;
-      const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+      const { custody, schedule, driver, worker } = fixture;
+      const swap = driver.compareAndSwap.bind(driver);
       let claim: { original: string; commit(): Promise<boolean> } | undefined;
       let committed = false;
-      t.mock.method(
-        driver.privateSecrets,
-        "compareAndSwap",
-        async (...args: Parameters<typeof swap>) => {
-          const [, expected] = args;
-          if (!claim) {
-            claim = { original: expected, commit: () => swap(...args) };
-            if (timing === "before timeout") {
-              committed = await claim.commit();
-            }
-            throw new Error("The private store request timed out.");
-          }
-          // Race recovery's write to the original grant. Checking for a committed claim
-          // before this point would miss a delayed write.
-          if (timing === "during recovery" && !committed && expected === claim.original) {
+      t.mock.method(driver, "compareAndSwap", async (...args: Parameters<typeof swap>) => {
+        const [, expected] = args;
+        if (!claim) {
+          claim = { original: expected, commit: () => swap(...args) };
+          if (timing === "before timeout") {
             committed = await claim.commit();
           }
-          return swap(...args);
-        },
-      );
-      const retry = await worker.renew(custody, t.signal, async () => client, schedule.version);
+          throw new Error("The private store request timed out.");
+        }
+        // Race recovery's write to the original grant. Checking for a committed claim
+        // before this point would miss a delayed write.
+        if (timing === "during recovery" && !committed && expected === claim.original) {
+          committed = await claim.commit();
+        }
+        return swap(...args);
+      });
+      const retry = await worker.renew(custody, t.signal, schedule.version);
       assert.ok(committed);
       await assertUnsentRetry(t, fixture, retry);
     });
@@ -141,11 +133,11 @@ export function registerOAuthRenewalClaimCases(): void {
       t.after(() => disconnected.resolve());
       const fixture = await rotatingGrant(t);
       const { custody, schedule, driver, worker, client } = fixture;
-      const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+      const swap = driver.compareAndSwap.bind(driver);
       // The transport times out after the store commits the claim but before it acknowledges it.
       // Leave the renewal owner alive so it can recover the unsent grant and set a retry.
       t.mock.method(
-        driver.privateSecrets,
+        driver,
         "compareAndSwap",
         async (...args: Parameters<typeof swap>) => {
           const claimed = await swap(...args);
@@ -169,9 +161,8 @@ export function registerOAuthRenewalClaimCases(): void {
         },
       };
       const retry = await worker.renew(
-        custody,
+        { ...custody, resolveClient: async () => interruptedClient },
         t.signal,
-        async () => interruptedClient,
         schedule.version,
       );
       // Even a delayed transport callback can no longer spend the grant we just recovered.
@@ -182,8 +173,7 @@ export function registerOAuthRenewalClaimCases(): void {
   );
 
   test("a malformed success requires new consent even if the issuer returns a refresh token", async (t) => {
-    const { custody, schedule, service, worker, client, grant, issuer, received } =
-      await rotatingGrant(t);
+    const { custody, schedule, service, worker, grant, issuer, received } = await rotatingGrant(t);
     // The issuer may already have rotated the grant. Without a lifetime the access token is unusable.
     issuer.setTokenHandler(() =>
       Response.json({
@@ -192,17 +182,13 @@ export function registerOAuthRenewalClaimCases(): void {
         token_type: "Bearer",
       }),
     );
-    const resolveClient = async () => client;
-    const failed = await service.renew(custody, t.signal, resolveClient, schedule.version);
+    const failed = await service.renew(custody, t.signal, schedule.version);
     assert.deepEqual(failed, {
       state: "failed",
       failureCode: "invalid_access_token",
       recoveryAction: "reauthorize",
     });
-    assert.deepEqual(
-      await worker.renew(custody, t.signal, resolveClient, schedule.version),
-      failed,
-    );
+    assert.deepEqual(await worker.renew(custody, t.signal, schedule.version), failed);
     assert.deepEqual(received(), [grant.refreshToken]);
   });
 }

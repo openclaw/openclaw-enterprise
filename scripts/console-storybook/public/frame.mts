@@ -112,6 +112,7 @@ if (scenario.clipboard === "unavailable") {
 // Focus the isolated preview before the console registers its focus-refresh handler.
 // Otherwise the first interaction can reset a preselected Preset before it becomes a form.
 window.focus();
+await import("/console/appearance.mjs");
 if (scenario.component === "plugins") {
   // Isolated previews pass fixture catalogs and capabilities to the real component.
   const { createPluginFields } = await import("/console/agents/plugin-fields.mjs");
@@ -181,30 +182,6 @@ try {
     if (action.value !== undefined) {
       if (!hasValue(node)) {
         throw new Error(`Story action target has no editable value: ${JSON.stringify(action)}`);
-      }
-      if (node.getAttribute("role") === "combobox" && !node.closest(".slack-directory-field")) {
-        node.focus();
-        node.value = action.value === "__openclaw_create_secret__" ? "" : action.value;
-        node.dispatchEvent(new Event("input", { bubbles: true }));
-        let option: Element | undefined;
-        while (Date.now() < deadline) {
-          const controls = node.getAttribute("aria-controls");
-          const menu = controls === null ? null : document.getElementById(controls);
-          option = Array.from(menu?.querySelectorAll('[role="option"]') ?? []).find((item) =>
-            action.value === "__openclaw_create_secret__"
-              ? item.classList.contains("secret-typeahead-create")
-              : !item.classList.contains("secret-typeahead-create"),
-          );
-          if (option) {
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 30));
-        }
-        if (!(option instanceof HTMLElement)) {
-          throw new Error(`Story Secret option unavailable: ${JSON.stringify(action)}`);
-        }
-        option.click();
-        continue;
       }
       if (node instanceof HTMLSelectElement) {
         while (

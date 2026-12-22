@@ -58,9 +58,11 @@
     "gatewayClassName": "eg",
     "gatewayName": "oce-agent-gateways",
     "envoyNamespace": "envoy-gateway-system",
-    "hostname": $hostname,
     "serviceType": "ClusterIP",
-    "apiKeySecretName": "occ-private-gateway-key"
+    "private": {
+      "hostname": $hostname,
+      "apiKeySecretName": "occ-private-gateway-key"
+    }
   },
   "repositoryCredentials": {
     "enabled": false

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import type { RuntimeRepositoryBinding, RuntimeRepositoryManifest } from "./manifest.ts";
 
 function isRepositoryName(value: string): boolean {
@@ -63,25 +62,6 @@ export function selectGitCredential(
     throw new Error("repository-not-admitted");
   }
   return selected;
-}
-
-export function selectGhRepository(
-  manifest: RuntimeRepositoryManifest,
-  value: string,
-  pinned?: RuntimeRepositoryBinding,
-): RuntimeRepositoryBinding {
-  const repository = value.replace(/^github\.com\//, "");
-  if (!isRepositoryName(repository)) {
-    throw new Error("unsupported-repository-target");
-  }
-  return selectBinding(
-    manifest.bindings.filter(
-      ({ client }) =>
-        client.canonicalApiHost === "github.com" &&
-        client.repository.toLowerCase() === repository.toLowerCase(),
-    ),
-    pinned,
-  );
 }
 
 /** Select the actual pre-push destination; unrelated transports keep native behavior. */
@@ -159,51 +139,6 @@ export function selectGitPushDestination(
   const username = new URL(destination).username;
   if (username && username !== selected.client.gitUsername) {
     throw new Error("repository-not-admitted");
-  }
-  return selected;
-}
-
-/** Ask native Git for effective remotes only when gh has no explicit target. */
-export function selectImplicitGhRepository(
-  manifest: RuntimeRepositoryManifest,
-  env: NodeJS.ProcessEnv,
-): RuntimeRepositoryBinding {
-  const output = (args: string[]): string[] => {
-    const result = spawnSync("/usr/bin/git", args, {
-      env,
-      encoding: "utf8",
-      timeout: 5000,
-      maxBuffer: 1024 * 1024,
-    });
-    if (result.status !== 0 || result.error || /[\r\0]/.test(result.stdout)) {
-      throw new Error("repository-target-inspection-failed");
-    }
-    return result.stdout.trimEnd().split("\n").filter(Boolean);
-  };
-  const remotes = output(["remote"]);
-  if (remotes.length === 0 || remotes.length > 64) {
-    throw new Error("name-one-repository-target");
-  }
-  let selected: RuntimeRepositoryBinding | undefined;
-  for (const remote of remotes) {
-    const urls = output(["remote", "get-url", "--all", "--", remote]);
-    if (
-      urls.length !== 1 ||
-      !urls[0]!.startsWith("https://") ||
-      /[\s\\%?#@]/.test(urls[0]!) ||
-      urls[0]!.includes("..")
-    ) {
-      throw new Error("name-one-repository-target");
-    }
-    const url = new URL(urls[0]!);
-    const binding = selectBinding(matchGitRepositoryUrl(manifest, url));
-    if (selected && selected !== binding) {
-      throw new Error("name-one-repository-target");
-    }
-    selected = binding;
-  }
-  if (!selected) {
-    throw new Error("name-one-repository-target");
   }
   return selected;
 }

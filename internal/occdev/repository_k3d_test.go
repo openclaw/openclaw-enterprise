@@ -354,7 +354,7 @@ const broker = await prepareProjectedInputs({
   backendId: 'repository-backend',
   authority: 'prepared-git',
 }, createSystemClock());
-assert.equal(broker.authority, 'github-prepared-git-registry');
+assert.deepEqual(broker.trustedUpstreamOrigins, new Set([origin || 'https://github.com']));
 assert.equal(broker.upstreamCa !== undefined, origin !== '');
 broker.close();
 `

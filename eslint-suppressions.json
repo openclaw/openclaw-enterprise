@@ -11,7 +11,7 @@
   },
   "packages/occ/src/state/platform-state.ts": {
     "no-control-regex": {
-      "count": 3
+      "count": 1
     }
   },
   "tests/integration/postgres-migration-compatibility.test.mjs": {

@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
@@ -5,6 +6,7 @@ import {
   type AuditEvent,
   type CredentialClient,
   type GitHubAppInstallation,
+  type JwtBearerClient,
   type OAuthClient,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -52,6 +54,34 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
 export type RotateCredentialClientInput =
   | { readonly kind: "oauth2"; readonly clientSecret: string }
   | { readonly kind: "github-app"; readonly privateKey: string };
+
+type ScopedClient =
+  | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
+  | { readonly kind: "github-app"; readonly namespaceId?: string | undefined }
+  | Pick<JwtBearerClient, "kind" | "namespaceId">;
+
+export function parseJwtBearerSigningKey(pem: string) {
+  try {
+    const key = createPrivateKey(pem);
+    return key.asymmetricKeyType === "rsa" && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048
+      ? key
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function clientScope(namespaceId?: string) {
+  return namespaceId === undefined ? "installation" : "namespace";
+}
+
+export function supportsClientRegistration(driver: TokenServiceDriver, client: ScopedClient) {
+  const purpose =
+    client.kind === "oauth2" && client.tokenEndpointAuthMethod === "none"
+      ? "oauth2-public"
+      : client.kind;
+  return driver.clientScopes[purpose]?.includes(clientScope(client.namespaceId)) === true;
+}
 
 export function clientMetadata(client: StoredCredentialClient & OAuthClient): OAuthClient;
 export function clientMetadata(client: StoredCredentialClient): CredentialClient;
@@ -109,12 +139,12 @@ export function createCredentialClientAdministration({
     return Object.freeze(clients.map(clientMetadata));
   }
 
-  function selectedClientOwner(kind: CredentialClient["kind"], namespaceId?: string) {
+  function selectedClientOwner(client: ScopedClient) {
     const driver = tokenServiceDriver();
-    const scope = namespaceId === undefined ? "installation" : "namespace";
-    if (!driver.clientScopes[kind]?.includes(scope)) {
+    if (!supportsClientRegistration(driver, client)) {
+      const scope = clientScope(client.namespaceId);
       throw new DependencyUnavailableError(
-        `The selected TokenService does not support ${kind} clients at ${scope} scope.`,
+        `The selected TokenService does not support this ${client.kind} registration at ${scope} scope.`,
       );
     }
     return driver;
@@ -153,7 +183,7 @@ export function createCredentialClientAdministration({
     hold?: (unit: PlatformUnitOfWork) => Promise<void>,
   ) {
     await authorizeDiscovery(actor);
-    selectedClientOwner("github-app", input.namespaceId);
+    selectedClientOwner({ kind: "github-app", namespaceId: input.namespaceId });
     const check = () =>
       transact(async (state) => {
         await authorizeDiscovery(actor, state, hold);
@@ -194,7 +224,7 @@ export function createCredentialClientAdministration({
       createdAt: timestamp(),
       ...(input.namespaceId !== undefined && { namespaceId: input.namespaceId }),
     };
-    const selected = selectedClientOwner(input.kind, input.namespaceId);
+    const selected = selectedClientOwner(input);
     let client: CredentialClient;
     let githubSettings: Pick<StoredCredentialClient, "githubOrigin" | "fixedTokenUrls"> | undefined;
     let material: string | undefined;

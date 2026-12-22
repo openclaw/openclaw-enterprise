@@ -43,7 +43,6 @@ test(
         name: "Retained issued PAT",
         type: "static",
         config: { provider_preset: "codex-pat" },
-        ownerCapability: "token_service",
         tokenServiceInstanceId: tokenService.id,
         state: "ready",
         createdAt: new Date().toISOString(),
@@ -52,7 +51,7 @@ test(
         id: `sa_${randomUUID()}`,
         namespaceId: namespace.id,
         name: "Issued account with retired Backend",
-        credential: { kind: "access_token", sourceId: source.id },
+        credentialSourceId: source.id,
       });
       return { account, source };
     });

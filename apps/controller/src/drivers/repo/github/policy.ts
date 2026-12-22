@@ -91,6 +91,7 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
       readonly sessionDurationSeconds: number;
       readonly allowNameOnlyNativeRepositories?: boolean;
       readonly live?: boolean;
+      readonly repositoryReads?: boolean;
     },
   ) {
     const { driverId: id, backendId } = owner;
@@ -208,6 +209,7 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
         ...(selected &&
           selectedGrants && {
             requiresNetworkPolicy: selected.requiresNetworkPolicy,
+            ...(selected.credentialSource && { credentialSourceId: selected.credentialSource }),
             selectedRepositoryNetworkGrants: selectedGrants,
             ...(selected.nativeGit && {
               nativeGit: selected.nativeGit,

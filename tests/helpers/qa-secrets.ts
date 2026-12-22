@@ -2,11 +2,8 @@ import assert from "node:assert/strict";
 import { constants, type PathLike } from "node:fs";
 import { open } from "node:fs/promises";
 import { inspect, types } from "node:util";
-import type {
-  Agent,
-  CreateIAMAccessBindingBody,
-  CreateIAMRoleBody,
-} from "@openclaw-enterprise/contracts";
+import type { CreateIAMAccessBindingBody, CreateIAMRoleBody } from "@openclaw-enterprise/contracts";
+import { isGuid } from "../../packages/utils/src/index.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -298,6 +295,30 @@ export function redactQaError(error: unknown): unknown {
   }
 }
 
+// Only the Podman Compose launcher reports a single stage. Tools share its
+// stdout, so this is a hint about startup, never proof of a hang.
+export function qaStartupMarker(stdout: unknown, env: NodeJS.ProcessEnv): string | undefined {
+  if (
+    env.OCC_DEVELOPMENT_CONTAINER_ENGINE !== "podman" ||
+    env.OCC_DEVELOPMENT_CONTROL_PLANE !== "compose"
+  ) {
+    return undefined;
+  }
+  const output = String(stdout ?? "");
+  // Never fall back to a stale marker after a clear or a truncated replacement.
+  const tail = output.slice(output.lastIndexOf("\n") + 1);
+  if (tail && "[occ-dev-progress]".startsWith(tail)) {
+    return undefined;
+  }
+  const start = output.lastIndexOf("[occ-dev-progress");
+  if (start < 0 || (start > 0 && output[start - 1] !== "\n")) {
+    return undefined;
+  }
+  return /^\[occ-dev-progress\] stage=(engine-selection|setup|database|cluster-create|node-dns|kubeconfig|kubernetes-version|secrets-namespace|runtime-selected|runtime-source|runtime-inspect|runtime-build|runtime-import|openshell-assets|openshell-gateway|rollback)\n/.exec(
+    output.slice(start),
+  )?.[1];
+}
+
 // Command arguments and stdout can contain API payloads. Publish only a bounded
 // stderr tail, using the CI redactor plus dynamically generated fixture secrets.
 export function qaCommandFailureDetail(stderr: unknown, env?: NodeJS.ProcessEnv): string {
@@ -352,7 +373,7 @@ export async function protectedModelApiKey(env: NodeJS.ProcessEnv = process.env)
 export async function protectedText(
   path: PathLike | undefined,
   label: string,
-  { trim = true } = {},
+  { trim = true, exactMode }: { trim?: boolean; exactMode?: number } = {},
 ): Promise<string> {
   assert.ok(path, `${label} path is required`);
   // Check and read the same opened file; never follow a substituted symlink.
@@ -363,6 +384,12 @@ export async function protectedText(
       info.isFile() && (info.mode & 0o077) === 0,
       `${label} must be a private regular file`,
     );
+    if (exactMode !== undefined) {
+      assert.ok(
+        info.uid === process.getuid?.() && (info.mode & 0o7777) === exactMode,
+        `${label} must be owned by the runner with mode 0${exactMode.toString(8)}`,
+      );
+    }
     const text = await file.readFile("utf8");
     const value = trim ? text.trim() : text;
     assert.ok(value.length > 0, `${label} must not be empty`);
@@ -371,6 +398,32 @@ export async function protectedText(
   } finally {
     await file.close();
   }
+}
+
+// An explicit Teams run must also fail when the entire credential set is missing.
+export async function readHelmTeamsCredentials(env: NodeJS.ProcessEnv) {
+  const {
+    OCC_TEST_TEAMS_LIVE: selected,
+    OCC_TEST_TEAMS_APP_ID: appId,
+    OCC_TEST_TEAMS_TENANT_ID: tenantId,
+    OCC_TEST_TEAMS_APP_PASSWORD_FILE: passwordFile,
+  } = env;
+  if (
+    selected === undefined &&
+    appId === undefined &&
+    tenantId === undefined &&
+    passwordFile === undefined
+  ) {
+    return undefined;
+  }
+  assert.ok(selected === undefined || selected === "1", "OCC_TEST_TEAMS_LIVE must be 1 if set");
+  assert.ok(isGuid(appId), "OCC_TEST_TEAMS_APP_ID must be a GUID");
+  assert.ok(isGuid(tenantId), "OCC_TEST_TEAMS_TENANT_ID must be a GUID");
+  // A file error can include the password if the operator supplied it instead of a path.
+  const password = await protectedText(passwordFile, "Teams bot password").catch(() => {
+    throw new Error("OCC_TEST_TEAMS_APP_PASSWORD_FILE must name a private, nonempty regular file.");
+  });
+  return { appId, tenantId, password };
 }
 
 type QaIamTransport = {
@@ -386,16 +439,17 @@ type QaIamTransport = {
   ): Promise<unknown>;
 };
 
-export async function grantQaCredential(
+export async function grantQaSource(
   f: QaIamTransport,
-  agent: Pick<Agent, "namespaceId" | "servicePrincipalId">,
-  credential: { kind: "secret" | "credential_source"; id: string },
+  namespaceId: string,
+  principalId: string,
+  sourceId: string,
   name: string,
-): Promise<void> {
-  const base: `/namespaces/${string}` = `/namespaces/${agent.namespaceId}`;
+): Promise<string> {
+  const base: `/namespaces/${string}` = `/namespaces/${namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
-    permissions: [{ action: "operate", resourceKind: credential.kind }],
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
   };
   const role = await f.api("POST", `${base}/iam/roles`, roleBody);
   const roleId = typeof role === "object" && role !== null && "id" in role ? role.id : undefined;
@@ -405,10 +459,17 @@ export async function grantQaCredential(
   );
   const bindingBody: CreateIAMAccessBindingBody = {
     subjectKind: "identity",
-    subjectId: agent.servicePrincipalId,
+    subjectId: principalId,
     roleId,
-    resourceKind: credential.kind,
-    resourceId: credential.id,
+    resourceKind: "credential_source",
+    resourceId: sourceId,
   };
-  await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
+  const binding = await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
+  const bindingId =
+    typeof binding === "object" && binding !== null && "id" in binding ? binding.id : undefined;
+  assert.ok(
+    typeof bindingId === "string" && bindingId.length > 0,
+    "QA IAM access binding response must include a binding ID",
+  );
+  return bindingId;
 }

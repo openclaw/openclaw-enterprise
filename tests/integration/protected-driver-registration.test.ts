@@ -10,6 +10,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { InstalledDriver, OpenClawController } from "../../packages/occ/src/index.ts";
 import {
+  credentialSourceDeliveryBinding,
   installationControllerOptions,
   loadInstallationConfiguration,
 } from "../../apps/controller/src/composition/installation-config.ts";
@@ -32,6 +33,7 @@ test("incomplete credential delivery Driver registration is refused before selec
       return { credentialProjections: [] };
     },
     async removeDeployment() {},
+    async retireSource() {},
   } as unknown as CredentialProxyDriver;
   assert.throws(
     () =>
@@ -92,7 +94,7 @@ test("an external raw Sandbox can define its own capabilities field", async (t) 
     });
   }
   await assert.rejects(load(true, true), {
-    message: /legacy drivers.credential_proxy startup setting is retired/,
+    message: /drivers\.credential_proxy\.implementation/,
   });
 });
 
@@ -109,6 +111,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   const load = async (
     options: {
       tokenService?: boolean;
+      selectProxy?: boolean;
       legacyProxy?: boolean;
       contract?: "complete" | "missing-method" | "foreign-identity" | "raw-no-cleanup";
     } = {},
@@ -124,7 +127,11 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           ...((options.tokenService ?? true) && {
             token_service: { id: "occ", configuration: {} },
           }),
-          ...(options.legacyProxy && { credential_proxy: { id, configuration: {} } }),
+          ...(options.selectProxy !== false && {
+            credential_proxy: options.legacyProxy
+              ? { id, configuration: {} }
+              : { id, implementation: `${id}@1.0.0` },
+          }),
         },
       }),
     );
@@ -143,10 +150,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
     name: "installation",
     createdAt: "2026-10-01T00:00:00Z",
   };
-  const controller = new OpenClawController(
-    installation,
-    installationControllerOptions(api.installation),
-  );
+  const controller = new OpenClawController(installation, installationControllerOptions(api));
   installSelectedSandboxDrivers(controller, api);
   const compute = createReadyComputeDriver("namespace-contract-compute");
   controller.registerDriver(compute);
@@ -164,14 +168,34 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   assert.deepEqual(observations.namespaces, [namespace.id]);
 
   const workerDrivers = await load();
+  // A package can retire its copies only through its own registration, in Compute's placement.
+  const retire = credentialSourceDeliveryBinding(api)!;
+  const placement = { ...namespace, existingNamespace: "staged-tenant" };
+  const source = { kind: "credential_source", namespaceId: namespace.id, id: "cs_model" } as const;
+  await assert.rejects(
+    retire(
+      workerDrivers.credentialDeliveryRegistration!.require("credential_proxy"),
+      placement,
+      source,
+      t.signal,
+    ),
+    /cannot retire this Source/,
+  );
+  await retire(owner.require("credential_proxy"), placement, source, t.signal);
+  assert.deepEqual(observations.retired, [{ namespace: "staged-tenant", sourceId: source.id }]);
+
   const endpoint = {
     binary: "/app/bin/model-client",
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
   };
-  // A stored standalone plan carries the API's durable owner, not its process-local object.
+  // A saved credential deployment carries the API's durable owner, not its process-local object.
   const revision = {
-    executionAdmission: { version: 8, mode: "standalone" },
+    harness: { id: "codex", mode: "dedicated", version: "1", overrides: {}, configuration: {} },
+    harnessAuth: { method: "credential_source", sourceId: "cs_model" },
+    credentialSources: [
+      { sourceId: "cs_model", sourceType: "static", tokenServiceInstanceId: "instance" },
+    ],
     credentialDeployment: {
       driver: owner.ref,
       proxyDriverId: id,
@@ -182,22 +206,22 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: "cs_model" },
           consumer: { kind: "model", providerId: "openai" },
           projection: { environment: "OPENAI_API_KEY" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [
-            {
-              presentation: { header: "authorization" },
-              ...endpoint,
-              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-            },
-          ],
+          injectionPolicy: {
+            allowedRequests: [
+              {
+                presentation: { header: "authorization" },
+                ...endpoint,
+                requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+              },
+            ],
+          },
         },
       ],
     },
-  } satisfies Pick<AgentRevision, "executionAdmission" | "credentialDeployment">;
+  } satisfies Pick<
+    AgentRevision,
+    "harness" | "harnessAuth" | "credentialSources" | "credentialDeployment"
+  >;
   workerDrivers.computeDriver.validateExecutionAdmission!(revision, "stored");
   assert.throws(
     () => workerDrivers.computeDriver.validateExecutionAdmission!(revision, owner),
@@ -220,21 +244,29 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   await worker.stop();
   assert.equal(observations.closed, 1, "Worker shutdown closes its selected delivery package");
 
-  await assert.rejects(load({ tokenService: false }), /requires drivers.token_service/);
-  // A requested legacy capability cannot be silently replaced by delivery.
   await assert.rejects(
-    load({ legacyProxy: true }),
-    /legacy drivers.credential_proxy startup setting is retired/,
+    load({ tokenService: false }),
+    /drivers\.credential_proxy requires drivers\.sandbox and drivers\.token_service/,
   );
+  // A requested legacy capability cannot be silently replaced by delivery.
+  await assert.rejects(load({ legacyProxy: true }), /drivers\.credential_proxy\.implementation/);
   await assert.rejects(load({ contract: "missing-method" }), /exact selected capability contracts/);
   await assert.rejects(
     load({ contract: "foreign-identity" }),
     /exact selected capability contracts/,
   );
-  assert.equal(observations.closed, 4, "each refused package registration closes");
+  assert.equal(observations.closed, 3, "each rejected package result closes");
   // Valid nested capabilities cannot rescue a malformed raw Sandbox. Its close also throws.
   await assert.rejects(load({ contract: "raw-no-cleanup" }), {
     message: "drivers.sandbox factory returned an invalid Driver contract.",
   });
-  assert.equal(observations.closed, 5);
+  assert.equal(observations.closed, 4);
+
+  // An installed package may return both views, but only the selected Sandbox is installed.
+  const withoutProxy = await load({ selectProxy: false });
+  assert.equal(withoutProxy.sandboxDriver?.id, id);
+  const sandboxOwner = withoutProxy.sandboxRegistration;
+  assert.ok(sandboxOwner);
+  t.after(() => sandboxOwner.close());
+  assert.equal(withoutProxy.credentialDeliveryRegistration, undefined);
 });

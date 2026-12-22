@@ -1,7 +1,9 @@
 import {
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   ClientRegistrationRefusedError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   PostgresCommitOutcomeUnknownError,
   ResourceConflictError,
   ResourceStateConflictError,
@@ -11,7 +13,8 @@ import {
 
 // Fixed static-update refusals that name only the step to take; any other state conflict text is redacted.
 const SOURCE_STATE_REFUSALS = new Set([
-  "Stop the approved Agent before replacing this static credential.",
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
+  "Stop all Agents using this static credential before replacing it.",
   "Retire the target before replacing its credential.",
 ]);
 
@@ -31,6 +34,9 @@ export async function driverOperation<T>(
       if (error instanceof ClientRegistrationRefusedError) {
         throw new ClientRegistrationRefusedError();
       }
+      if (error instanceof CredentialIssuanceFailedError) {
+        throw new CredentialIssuanceFailedError();
+      }
       if (error instanceof CredentialDeliveryFailedError) {
         throw new CredentialDeliveryFailedError();
       }
@@ -38,7 +44,10 @@ export async function driverOperation<T>(
         const reason =
           error.reason === "line_break_not_allowed" ||
           error.reason === "client_secret_invalid" ||
-          error.reason === "client_endpoints_invalid"
+          error.reason === "client_endpoints_invalid" ||
+          error.reason === "repository_token_invalid" ||
+          error.reason === "repository_source_unsupported" ||
+          error.reason === "jwt_bearer_unsupported"
             ? error.reason
             : undefined;
         throw new TokenServiceSourceInputError(

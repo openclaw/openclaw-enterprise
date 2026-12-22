@@ -3,7 +3,7 @@ import type { TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import type { PlatformStateStore, OpenClawController } from "../../packages/occ/src/index.ts";
 import type { SecretDriver } from "../../packages/contracts/src/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 
@@ -81,20 +81,19 @@ export async function installDeviceTokenService(
   state: PlatformStateStore,
   secrets: SecretDriver,
   driverId = "device-token-service",
-  notifyRenewed?: ConstructorParameters<typeof OAuthAccountTokens>[4],
+  notifyRenewed?: ConstructorParameters<typeof RenewableAccessTokens>[4],
 ) {
-  assert.ok(secrets.privateSecrets);
   const instanceId = await controller.activateTokenServiceInstance(driverId, randomUUID());
   const owner = new OCCTokenServiceDriver(
     driverId,
     controller.installation.id,
-    secrets.privateSecrets,
+    secrets,
     instanceId,
     state,
     undefined,
-    new OAuthAccountTokens(
+    new RenewableAccessTokens(
       state,
-      secrets.privateSecrets,
+      secrets,
       controller.resolveConnectionClient.bind(controller),
       refreshCodexOAuthGrant,
       notifyRenewed,

@@ -9,9 +9,10 @@ import { credentialSourceDeliveryBinding } from "../../apps/controller/src/compo
 import {
   gatewayStartupSourceDelivery,
   installTokenServiceDriver,
-  oauthIssuerForTokenService,
 } from "../../apps/controller/src/composition/token-service.ts";
+import { oauthIssuerOperations } from "../../apps/controller/src/connections/oauth-issuer.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import { OpenClawController, type ControllerOptions } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "./default-users-iam.ts";
 import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
@@ -28,6 +29,8 @@ import {
 
 interface Options {
   publicOrigin?: string;
+  oauthIssuer?: ControllerOptions["oauthIssuer"];
+  mcp?: Pick<ControllerAppOptions, "discoverMcpAuthorization" | "managedMcpDiscoveryTransport">;
   now?: ControllerOptions["now"];
   operatorTls?: true;
   repeatableRead?: true;
@@ -45,8 +48,10 @@ async function prepareController(t: TestContext, options: Options) {
     "Use an isolated loopback PostgreSQL database with the limited application role.",
   );
   const installation = createCredentialProxyInstallationConfiguration();
-  const { configuration, iam, compute, secret, sandbox } = installation.drivers;
-  const openShell = openShellSourceBackend(sandbox.id, options.operatorTls === true);
+  const openShell = openShellSourceBackend(
+    installation.drivers.sandbox.id,
+    options.operatorTls === true,
+  );
   const startup = {
     occ: installation.occ,
     ...(options.liveGitHub && {
@@ -54,11 +59,7 @@ async function prepareController(t: TestContext, options: Options) {
     }),
     presets: { includeDefaults: false },
     drivers: {
-      configuration,
-      iam,
-      compute,
-      secret,
-      sandbox,
+      ...installation.drivers,
       token_service: { id: "openshell", configuration: {} },
     },
     backend: [
@@ -87,13 +88,14 @@ async function prepareController(t: TestContext, options: Options) {
       controllerOptions: {
         ...(options.liveGitHub && { backends: drivers.installation.backend }),
         iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-        oauthIssuer: oauthIssuerForTokenService(drivers),
+        oauthIssuer: options.oauthIssuer ?? oauthIssuerOperations,
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         authenticationStateEncryptionSecret: authSecret,
         ...(options.now && { now: options.now }),
       },
       appOptions: {
+        ...options.mcp,
         ...(options.publicOrigin && { publicOrigin: options.publicOrigin }),
         provisionAuthAccount: (
           ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>

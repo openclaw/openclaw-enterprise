@@ -22,12 +22,13 @@ test(
   },
   async (t) => {
     const { context } = boundedTeardown(t, { label: "Agent Network proxy topology cleanup" });
-    // A controlled endpoint lets the scenario prove that a no-channel Agent never contacts it.
+    // Count TCP connections even when the peer closes before sending a CONNECT request.
     const proxy = await createControlledChannelProxy(context, { forward: false });
     const { url, address, port } = proxy;
     // This focused no-channel case uses supported embedded execution; dedicated Slack/Codex proof is a separate lane.
     const topology = await arrangeProductionTopology(context, "embedded", undefined, {
       workspaceGateway: true,
+      includeApprovedClient: false,
       channelEgressCapacity: 1,
       channelEgress: { upstreamProxies: [{ url, addresses: [`${address}/32`] }] },
     });
@@ -131,16 +132,25 @@ test(
     await restoreFleet();
     const password = randomBytes(18).toString("hex");
     const authorization = proxy.authorization;
-    const created = await topology.adminRequest("POST", `/namespaces/${namespaceId}/secrets`, {
-      name: "Gateway channel proxy credential",
-      value: authorization,
-    });
+    const created = await topology.adminRequest(
+      "POST",
+      `/namespaces/${namespaceId}/credential-sources`,
+      {
+        name: "Gateway channel proxy credential",
+        type: "static",
+        secret: authorization,
+      },
+    );
     assert.equal(created.status, 201);
-    const secretId = created.data.id;
+    const sourceId = created.data.id;
+    const oldResourceId = await topology.adminRequest("PATCH", agentPath, {
+      networkProxy: { url, credentialSourceId: `sec_${sourceId.slice(3)}` },
+    });
+    assert.equal(oldResourceId.status, 400);
 
-    // Agent update is not authority to select an otherwise inaccessible Secret.
+    // Agent update is not authority to select an otherwise inaccessible Credential Source.
     const denied = await topology.request("PATCH", agentPath, {
-      networkProxy: { url, credentialSecretId: secretId },
+      networkProxy: { url, credentialSourceId: sourceId },
     });
     assert.equal(denied.status, 403);
     assert.equal(JSON.stringify(denied).includes(authorization), false);
@@ -160,10 +170,9 @@ test(
       false,
       "URL validation must not echo credentials.",
     );
-
     const role = await topology.adminRequest("POST", `/namespaces/${namespaceId}/iam/roles`, {
       name: "Proxy credential operator",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
     assert.equal(role.status, 201);
     const grant = await topology.adminRequest(
@@ -173,16 +182,16 @@ test(
         subjectKind: "identity",
         subjectId: topology.secretApi.assignmentPrincipalId,
         roleId: role.data.id,
-        resourceKind: "secret",
-        resourceId: secretId,
+        resourceKind: "credential_source",
+        resourceId: sourceId,
       },
     );
     assert.equal(grant.status, 201);
     const saved = await topology.request("PATCH", agentPath, {
-      networkProxy: { url, credentialSecretId: secretId },
+      networkProxy: { url, credentialSourceId: sourceId },
     });
     assert.equal(saved.status, 200);
-    assert.deepEqual(saved.data.networkProxy, { url, credentialSecretId: secretId });
+    assert.deepEqual(saved.data.networkProxy, { url, credentialSourceId: sourceId });
     assert.equal(JSON.stringify(saved).includes(authorization), false);
 
     // Unsupported proxy protocols and PAC documents must not replace an admitted selection.
@@ -203,7 +212,7 @@ test(
       );
       const unchanged = await topology.request("GET", agentPath);
       assert.equal(unchanged.status, 200);
-      assert.deepEqual(unchanged.data.networkProxy, { url, credentialSecretId: secretId });
+      assert.deepEqual(unchanged.data.networkProxy, { url, credentialSourceId: sourceId });
     }
 
     const previous = await topology.request("GET", `${agentPath}/revisions/${previousRevisionId}`);
@@ -214,14 +223,14 @@ test(
       "Editing the draft cannot change a serving revision.",
     );
 
-    const deploy = await topology.request("POST", `${agentPath}/deploy`);
+    const deploy = await topology.request("POST", `${agentPath}/deploy`, { development: true });
     assert.equal(deploy.status, 202);
     await waitFor("Agent proxy selection deployment", async () => {
       const current = await topology.request("GET", agentPath);
       return current.data?.activeRevisionId === deploy.data.id;
     });
     const revision = await topology.request("GET", `${agentPath}/revisions/${deploy.data.id}`);
-    assert.deepEqual(revision.data.networkProxy, { url, credentialSecretId: secretId });
+    assert.deepEqual(revision.data.networkProxy, { url, credentialSourceId: sourceId });
     assert.equal(JSON.stringify(revision).includes(authorization), false);
     // Model-turn diagnostics must inspect the active revision, not the retired predecessor.
     topology.gatewayPod = await waitFor("active revision Gateway readiness", async () => {
@@ -247,7 +256,7 @@ test(
     topology.revision = revision.data;
     await assertActualModelTurn(topology);
 
-    // No enabled Channel Driver means no binding, no private proxy grant, and no proxy connection.
+    // No enabled Channel Driver means no binding or private proxy grant.
     const policies = JSON.parse(
       await kubectl("get", "envoypatchpolicy", "-n", topology.platformNamespace, "-o", "json"),
     );
@@ -274,12 +283,14 @@ test(
       ),
       false,
     );
-    assert.equal(proxy.observations.length, 0);
 
     const cleared = await topology.request("PATCH", agentPath, { networkProxy: null });
     assert.equal(cleared.status, 200);
     assert.equal(cleared.data.networkProxy, undefined);
     const retained = await topology.request("GET", `${agentPath}/revisions/${deploy.data.id}`);
-    assert.deepEqual(retained.data.networkProxy, { url, credentialSecretId: secretId });
+    assert.deepEqual(retained.data.networkProxy, { url, credentialSourceId: sourceId });
+
+    await proxy.stop();
+    assert.equal(proxy.acceptedConnections(), 0, "The no-channel proxy accepted a TCP connection.");
   },
 );

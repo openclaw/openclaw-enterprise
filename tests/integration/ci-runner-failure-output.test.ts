@@ -127,40 +127,44 @@ function failureDiagnostics(value: unknown) {
   };
 }
 
-test("only the failed upgrade case retains a known native profile stage", async () => {
-  const file = join(process.cwd(), "tests/integration/native-profile-upgrade-k3d-real.test.ts");
-  const name =
-    "pre-feature OCE installation upgrades the same retained Agent from shared to delegated native profiles";
-  const known = { kind: "native-profile-upgrade-failure", stage: "agent-reactivation" };
-  const observe = async (
-    diagnostic: object,
-    data: object = {},
-    failureType = "testCodeFailure",
-    type = "test:fail",
-  ) => {
-    const error = { failureType, cause: { openclawCiDiagnostic: diagnostic } };
-    const event = {
-      type,
-      data: { file, name, nesting: 0, details: { type: "test", error }, ...data },
-    };
-    for await (const chunk of reporter([event])) {
-      const row: unknown = JSON.parse(chunk);
-      if (isRecord(row) && row.type === type && isRecord(row.data)) {
-        return isRecord(row.data.error) ? row.data.error.diagnostic : undefined;
+test("only bounded Gateway observations survive passing and failing reports", async () => {
+  const kind = "gateway-after-refusal";
+  const allowed = [
+    { kind, target: "same-pod", read: "matched" },
+    { kind, target: "different-pod", read: "different" },
+    { kind, target: "none", read: "http-503" },
+    { kind, target: "unconfirmed", read: "http-404" },
+    { kind, target: "none", read: "unconfirmed" },
+  ];
+  const privateValue = "private-workspace-detail";
+  const messages = [
+    ...allowed.map((value) => JSON.stringify(value)),
+    JSON.stringify({ ...allowed[0], extra: privateValue }),
+    JSON.stringify({ ...allowed[0], target: privateValue }),
+    JSON.stringify({ ...allowed[0], read: privateValue }),
+    JSON.stringify({ kind, read: "matched" }),
+    `{"kind":"gateway-after-refusal","read":"${privateValue}"`,
+  ];
+  const diagnostics = messages.map((message) => ({
+    type: "test:diagnostic",
+    data: { file: "channel.test.ts", message: `openclaw-ci-measurement ${message}` },
+  }));
+  for (const type of ["test:pass", "test:fail"]) {
+    const measurements: unknown[] = [];
+    const types: string[] = [];
+    for await (const chunk of reporter([...diagnostics, { type, data: { name: "channel" } }])) {
+      assert.equal(chunk.includes(privateValue), false);
+      const event: unknown = JSON.parse(chunk);
+      assert.ok(isRecord(event) && typeof event.type === "string" && isRecord(event.data));
+      types.push(event.type);
+      if (event.data.kind === "measurement") {
+        measurements.push(event.data.measurement);
       }
     }
-    assert.fail("missing reporter event");
-  };
-  assert.deepEqual(await observe(known), known);
-  assert.equal(await observe({ ...known, stage: "unknown" }), undefined);
-  assert.equal(await observe({ ...known, extra: "private detail" }), undefined);
-  assert.equal(await observe(known, { file: join(process.cwd(), "other.test.ts") }), undefined);
-  assert.equal(await observe(known, { name: "another case" }), undefined);
-  assert.equal(await observe(known, { nesting: 1 }), undefined);
-  assert.equal(await observe(known, { todo: true }), undefined);
-  assert.equal(await observe(known, {}, "hookFailed"), undefined);
-  assert.equal(await observe(known, {}, "testTimeoutFailure"), undefined);
-  assert.equal(await observe(known, {}, "testCodeFailure", "test:pass"), undefined);
+    assert.deepEqual(measurements, allowed);
+    assert.ok(types.includes(type));
+    assert.equal(types.includes("test:output"), type === "test:fail");
+  }
 });
 
 test("the reporter forwards a failed file's output tail and whole stack only", async () => {
