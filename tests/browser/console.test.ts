@@ -116,15 +116,14 @@ test("mounted theme brands sign-in, Agent navigation and mobile without losing s
   assert.equal(await page.title(), "Example Agents");
   assert.equal(await page.locator(".brand-name").textContent(), "Example Agents");
   assert.equal(await page.locator(".brand img").getAttribute("src"), "/console/theme/logo.png");
-  assert.equal(
-    await page.evaluate(() =>
-      globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-accent")
-        .trim(),
-    ),
-    "#2457C5",
-  );
+  const signInButton = page.getByRole("button", { name: "Sign in", exact: true });
+  const buttonFill = () =>
+    signInButton.evaluate((node) => globalThis.getComputedStyle(node).backgroundColor);
+  await page.emulateMedia({ colorScheme: "light" });
+  assert.equal(await buttonFill(), "rgb(36, 87, 197)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.equal(await buttonFill(), "rgb(155, 201, 255)");
+  await page.emulateMedia({ colorScheme: "light" });
   assert.deepEqual(
     await page
       .locator(".brand img")
@@ -180,9 +179,9 @@ const mobile = {
 };
 
 // Match the accent to the surface so an accent-colored label or underline disappears.
-for (const { name, accent, text, canvas } of [
-  { name: "pale", accent: "#F7F5F0", text: "#17212B", canvas: "rgb(247, 245, 240)" },
-  { name: "dark", accent: "#101820", text: "#F1F5F9", canvas: "rgb(16, 24, 32)" },
+for (const { name, accent, text, renderedAccent } of [
+  { name: "pale", accent: "#F7F5F0", text: "#17212B", renderedAccent: "rgb(247, 245, 240)" },
+  { name: "dark", accent: "#101820", text: "#F1F5F9", renderedAccent: "rgb(16, 24, 32)" },
 ]) {
   test(`mounted ${name} accent keeps keyboard selection readable at phone width`, async (t) => {
     const directory = await temporaryDirectory(t, "occ-browser-theme-");
@@ -198,7 +197,9 @@ for (const { name, accent, text, canvas } of [
     };
     await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
     const { fixture, namespace, agent } = await createThemeFixture(t, directory);
-    const { page } = await newPage(t, fixture, mobile);
+    const { page } = await newPage(t, fixture, {
+      context: { ...mobile.context, colorScheme: "light" },
+    });
     await login(
       page,
       fixture,
@@ -206,13 +207,14 @@ for (const { name, accent, text, canvas } of [
     );
     assert.deepEqual(
       await page.locator("html").evaluate((node) => {
-        const style = globalThis.getComputedStyle(node);
-        return {
-          accent: style.getPropertyValue("--color-accent").trim(),
-          canvas: style.backgroundColor,
-        };
+        const probe = globalThis.document.createElement("span");
+        probe.style.color = "var(--color-accent)";
+        globalThis.document.body.append(probe);
+        const accent = globalThis.getComputedStyle(probe).color;
+        probe.remove();
+        return { accent, canvas: globalThis.getComputedStyle(node).backgroundColor };
       }),
-      { accent, canvas },
+      { accent: renderedAccent, canvas: renderedAccent },
     );
     await checkSelectedNavigation(page, "phone");
   });

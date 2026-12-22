@@ -31,6 +31,7 @@ test("mounted console themes serve public branding without changing API failures
       accentSubtle: "#2457C514",
       overlay: "#24386066",
     },
+    darkColors: { bg: "#172331CC", accent: "#9BC9FF", overlay: "#08121ACC" },
   });
   const image = await readFile(
     new URL("../../apps/controller/src/console/favicon-32.png", import.meta.url),
@@ -54,12 +55,16 @@ test("mounted console themes serve public branding without changing API failures
   assert.doesNotMatch(policy, /unsafe-inline/);
   const css = await fixture.rawRequest("GET", "/console/theme/colors.css");
   assert.equal(css.response.status, 200);
-  assert.match(css.text, /--color-bg: #DDEEFF66/);
-  assert.match(css.text, /--color-canvas: color-mix\(in srgb, #DDEEFF 40%, Canvas\)/);
-  assert.match(css.text, /--color-accent: #2457C5/);
-  assert.match(css.text, /--color-surface-2: #EEEEEE/);
-  assert.match(css.text, /--color-accent-subtle: #2457C514/);
-  assert.match(css.text, /--color-overlay-mix: #243860 40%/);
+  assert.match(css.text, /--color-light-bg: #DDEEFF66/);
+  assert.match(css.text, /--color-light-canvas: color-mix\(in srgb, #DDEEFF 40%, Canvas\)/);
+  assert.match(css.text, /--color-light-accent: #2457C5/);
+  assert.match(css.text, /--color-light-surface-2: #EEEEEE/);
+  assert.match(css.text, /--color-light-accent-subtle: #2457C514/);
+  assert.match(css.text, /--color-light-overlay-mix: #243860 40%/);
+  assert.match(css.text, /--color-dark-bg: #172331CC/);
+  assert.match(css.text, /--color-dark-canvas: color-mix\(in srgb, #172331 80%, Canvas\)/);
+  assert.match(css.text, /--color-dark-accent: #9BC9FF/);
+  assert.match(css.text, /--color-dark-overlay-mix: #08121A 80%/);
   const logo = await fixture.fetch(new Request(`${fixture.origin}/console/theme/logo.png`));
   assert.equal(logo.headers.get("content-type"), "image/png");
   assert.deepEqual(Buffer.from(await logo.arrayBuffer()), image);
@@ -132,6 +137,8 @@ test("invalid theme manifests fail configuration rather than falling back", asyn
     { schemaVersion: 1, displayName: "x".repeat(81) },
     { schemaVersion: 1, displayName: "name\n" },
     { schemaVersion: 1, colors: null },
+    { schemaVersion: 1, darkColors: null },
+    { schemaVersion: 1, darkColors: { accent: "url(https://example.com)" } },
     { schemaVersion: 1, colors: { madeUp: "#112233" } },
     { schemaVersion: 1, colors: { accent: "red; background: url(https://example.com)" } },
     ...[

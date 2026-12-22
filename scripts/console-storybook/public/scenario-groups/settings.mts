@@ -10,6 +10,7 @@ export type SettingsScenario = ScimFixtureScenario &
     actions?: StoryAction[];
     group: "Pages/Settings";
     name: string;
+    theme?: string;
     path: "/console/settings";
     description: string;
     serviceKeys?: "populated" | "empty" | "paginated";
@@ -122,7 +123,7 @@ export const settingsScenarios = {
     name: "Account",
     path: "/console/settings",
     description:
-      "An account card with initials, name and email, and a Session card with Sign out. Administrators can manage simulated SCIM enablement and token issuance, and inspect accepted startup fields or the same values as JSON. Browser preferences includes Debug mode, which saves locally.",
+      "An account card with initials, name and email, and a Session card with Sign out. Administrators can manage simulated SCIM enablement and token issuance, and inspect accepted startup fields or the same values as JSON. Browser preferences includes Appearance and Debug mode, which save locally.",
     steps: [
       "Check that the page has no Namespace selector and that the account card shows initials, name and email.",
       "Turn Debug mode on and off. The sidebar diagnostics follow the switch without adding a URL parameter.",
@@ -131,6 +132,29 @@ export const settingsScenarios = {
       "Check that Sandbox and Credential Proxy appear in separate rows with different Driver IDs. Expand both rows. Sandbox shows its accepted fields and hides sensitive values. The Proxy has no startup fields. Switch to JSON and confirm both rows stay open.",
       "Choose Sign out in the Session card: “Signing out…” appears, then the sign-in page.",
       "Scroll the long page from top to bottom. The account control must stay at the viewport bottom; open it and select Settings without scrolling back. Repeat with Debug mode enabled. At phone width, values fit and the navigation drawer still opens.",
+    ],
+  },
+  settingsAppearance: {
+    group: "Pages/Settings",
+    name: "Appearance",
+    path: "/console/settings",
+    theme: "custom",
+    description: "Switch between System, Light, and Dark with a custom light and dark palette.",
+    steps: [
+      "Open Browser preferences and choose Light. Inspect the browser controls, text, and keyboard focus.",
+      "Choose Dark and inspect the same controls. Open a dialog and check its backdrop and focus.",
+      "Use Reset story and check that Dark is selected. Choose System to follow the device again.",
+    ],
+  },
+  settingsAppearanceStorageUnavailable: {
+    group: "Pages/Settings",
+    name: "Appearance when storage is blocked",
+    path: "/console/settings",
+    storageUnavailable: true,
+    description: "Apply an appearance when browser storage is unavailable.",
+    steps: [
+      "Choose Dark or Light. The page changes and explains why the browser could not save it.",
+      "Use Reset story. The selector returns to System when there is no stored override.",
     ],
   },
   scimEnabled: {
