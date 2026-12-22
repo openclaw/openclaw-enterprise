@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -16,13 +17,17 @@ export async function githubReads(directory: string) {
   await writeFile(
     fixture,
     `
+    import { execFileSync } from "node:child_process";
     import { appendFileSync } from "node:fs";
     globalThis.fetch = async (url, options) => {
       const {origin, pathname} = new URL(url);
       const metadata = JSON.parse(process.env.RELEASE_API);
       if (process.env.PR_REQUEST_FILE && options?.method === "POST") {
-        appendFileSync(process.env.PR_REQUEST_FILE, JSON.stringify({ url, ...JSON.parse(options.body) }) + "\\n");
-        return Response.json(metadata[pathname], { status: Number(process.env.PR_STATUS) });
+        const body = JSON.parse(options.body);
+        appendFileSync(process.env.PR_REQUEST_FILE, JSON.stringify({ url, ...body }) + "\\n");
+        if (options.headers.Authorization !== "Bearer " + process.env.PR_TOKEN) throw new Error("Wrong PR token");
+        const sha = execFileSync("git", ["ls-remote", "origin", "refs/heads/" + body.head], { encoding:"utf8" }).split("\\t")[0];
+        return Response.json({ ...metadata[pathname], head: {sha} }, { status: Number(process.env.PR_STATUS) });
       }
       if (origin !== "https://api.github.com" || options?.method && options.method !== "GET" || !Object.hasOwn(metadata, pathname)) {
         throw new Error("Unexpected request " + url);
@@ -80,7 +85,11 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
   await writeFile(join(checkout, "package.json"), manifest("original", "0.1.9"));
   await writeFile(join(checkout, chart), 'version: 0.1.9\nappVersion: "0.1.9"\n');
   git(checkout, "add", ".");
-  git(checkout, "commit", "-qm", "Release base");
+  git(checkout, "commit", "-qm", "feat: older entry (#11)");
+  const previous = git(checkout, "rev-parse", "HEAD");
+  await writeFile(join(checkout, "settings.ts"), "export const selected = true;\n");
+  git(checkout, "add", "settings.ts");
+  git(checkout, "commit", "-qm", "fix: selected change (#12)");
   git(checkout, "push", "-q", "origin", "main");
   const base = git(checkout, "rev-parse", "HEAD");
   await writeFile(
@@ -153,7 +162,7 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
 
   // An unrelated change to the same file on main must never enter the release.
   await writeFile(join(checkout, "package.json"), manifest("later", "0.1.9"));
-  git(checkout, "commit", "-qam", "Rename package on main");
+  git(checkout, "commit", "-qam", "fix: Rename package on main (#13)");
   git(checkout, "push", "-q", "origin", "main");
   git(checkout, "checkout", "--quiet", "--detach", base);
   const observed = {
@@ -165,6 +174,7 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
     origin,
     checkout,
     base,
+    previous,
     source,
     branch,
     observed,
@@ -176,5 +186,31 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
     api,
     manifest,
     chart,
+  };
+}
+
+// A publication before patch releases has no branch selection job. Give the
+// workflow its real receipt archive without making any GitHub requests.
+export async function previousReceipt(
+  root: string,
+  sourceSha: string,
+  run: { id: number; head_sha: string },
+) {
+  const receipt = ["controller", "runtime"].map((image) => ({
+    image,
+    sourceSha,
+    tag: "sha-" + sourceSha,
+    digest: "sha256:" + "a".repeat(64),
+  }));
+  await writeFile(join(root, "publication.json"), JSON.stringify(receipt));
+  const archive = execFileSync("zip", ["-q", "-", "publication.json"], { cwd: root });
+  await writeFile(join(root, "receipt.zip"), archive);
+  await writeFile(join(root, "gh"), '#!/bin/sh\ncat "$HOME/receipt.zip"\n', { mode: 0o700 });
+  return {
+    id: 789,
+    name: `container-publication-${run.id}-1`,
+    expired: false,
+    digest: "sha256:" + createHash("sha256").update(archive).digest("hex"),
+    workflow_run: { id: run.id, head_sha: run.head_sha },
   };
 }
