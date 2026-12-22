@@ -259,6 +259,7 @@ import {
   DependencyUnavailableError,
   RuntimeDiagnosticsTransportError,
   SandboxRepositoryRecipientUnverifiedError,
+  SandboxRevisionUnsupportedError,
   imageReferenceProblem,
   keyedSettingPath,
   KubernetesSecretWriteForbiddenError,
@@ -1000,6 +1001,19 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
       code: cause.diagnosticCode,
       stage: failure.stage,
       errorClass: "OpenShellSandboxConfigurationFailure",
+    };
+  }
+  if (
+    cause instanceof SandboxRevisionUnsupportedError &&
+    (cause.code === "SANDBOX_WORKLOAD_IMMUTABLE" || cause.code === "SANDBOX_POLICY_IMMUTABLE")
+  ) {
+    // The Sandbox Driver writes this message. It names the settings of the retained Sandbox
+    // that differ and holds none of their values (issue 8997).
+    return {
+      code: cause.code,
+      stage: failure.stage,
+      errorClass: "SandboxRevisionUnsupportedError",
+      ...(diagnosticMessage(cause.message) ? { message: cause.message } : {}),
     };
   }
   if (cause instanceof ChannelPublicEgressPolicyConflict) {

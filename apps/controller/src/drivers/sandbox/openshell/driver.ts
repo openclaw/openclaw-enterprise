@@ -1469,6 +1469,49 @@ export function sandboxFixedSettings(
   };
 }
 
+type KeysOfUnion<Value> = Value extends unknown ? keyof Value : never;
+type SandboxFixedSettings = ReturnType<typeof sandboxFixedSettings>;
+/** The name of each field that `sandboxFixedSettings` gives. */
+type SandboxFixedSettingField =
+  | Exclude<keyof SandboxFixedSettings, "template" | "policy">
+  | `template.${KeysOfUnion<SandboxFixedSettings["template"]> & string}`
+  | `policy.${keyof SandboxFixedSettings["policy"] & string}`;
+
+/**
+ * Who sets each field of `sandboxFixedSettings`. A list holds the setting names under the field
+ * that the Driver options set now. OCE supplies every other value under that field, so a release
+ * can change it, and a retained Sandbox keeps the value that it has. `fixed` is a field with one
+ * supported value, which a retained Sandbox must have. A new field of the builder does not
+ * compile until it has an entry here.
+ */
+export function sandboxFixedSettingOwners(
+  options: OpenShellSandboxDriverOptions,
+  layout: Pick<OpenShellHarnessLayout, "resources">,
+): Readonly<Record<SandboxFixedSettingField, readonly string[] | "fixed">> {
+  const resources = Object.entries(options.kubernetes.agentResources ?? {}).flatMap(
+    ([kind, value]) => {
+      const configured = asRecord(value);
+      const rendered = asRecord(layout.resources[kind]);
+      return configured === undefined
+        ? [`template.resources.${kind}`]
+        : Object.keys(configured)
+            // The layout can replace a configured quantity. OCE then supplies that value.
+            .filter((name) => isDeepStrictEqual(rendered?.[name], configured[name]))
+            .map((name) => `template.resources.${kind}.${name}`);
+    },
+  );
+  return {
+    log_level: options.logLevel === undefined ? [] : ["log_level"],
+    "template.resources": resources,
+    "template.user_namespaces":
+      options.kubernetes.userNamespaces === undefined ? [] : ["template.user_namespaces"],
+    "policy.version": "fixed",
+    "policy.filesystem": options.policy.filesystem === undefined ? [] : ["policy.filesystem"],
+    "policy.landlock": "fixed",
+    "policy.process": ["policy.process"],
+  };
+}
+
 function sandboxLaunchSpec(
   options: OpenShellSandboxDriverOptions,
   revision: Readonly<AgentRevision>,
@@ -2585,8 +2628,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   protected harnessFilesystemPolicy(
     workspacePath: string,
     mounts: readonly { readonly mount_path: string; readonly read_only: boolean }[],
+    options = this.options,
   ) {
-    return filesystemPolicy(this.options, { mount_path: workspacePath, read_only: false }, mounts);
+    return filesystemPolicy(options, { mount_path: workspacePath, read_only: false }, mounts);
   }
 
   protected abstract workspaceFilesystemPolicy(): OpenShellHarnessLayout["filesystem"];

@@ -243,6 +243,10 @@ export function isAgentNetworkRule(name: string, value: unknown): boolean {
 }
 
 /** Ignore protobuf default values; preserve every non-default field and array element. */
+export function canonicalOpenShellPolicy(value: unknown): unknown {
+  return canonical(value);
+}
+
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(canonical);

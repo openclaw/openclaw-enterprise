@@ -620,6 +620,13 @@ test("retained workload verification asks the Sandbox Driver in the revision's N
   assert.deepEqual(asked, [[fixture.revision.namespaceId, fixture.namespace, fixture.revision.id]]);
   // The check reads only. Compute writes no Kubernetes object for it.
   assert.deepEqual(fixture.writes, []);
+  // The Worker's failure event gets the Driver's code and message. The message names settings.
+  assert.deepEqual(fixture.driver.describePrepareRevisionFailure(refusal), {
+    code: "SANDBOX_WORKLOAD_IMMUTABLE",
+    stage: "prepare_revision",
+    errorClass: "SandboxRevisionUnsupportedError",
+    message: "The retained workload has other sizing.",
+  });
   // Another Compute Driver's revision is never passed to this Driver's Sandbox.
   await assert.rejects(
     fixture.driver.verifyRetainedWorkload(

@@ -71,6 +71,59 @@ type UpdateProviderResponse = {
 type ProviderMutation = "detach" | "attach";
 
 export function registerManagedStartupRenderingCases(): void {
+  test("a new managed Sandbox without its sizing is not a retained Sandbox with earlier defaults", async () => {
+    // Issue 8997: a retained Sandbox keeps a value that OCE supplied at its creation. A Sandbox
+    // that this deployment creates has no earlier value, and a missing limit is never one.
+    const client = workspaceGatewayClient();
+    const configuration = sandboxInstallation().drivers.sandbox.configuration;
+    configuration.gateway = {};
+    configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
+    // The Installation sets no sizing, so OCE supplies the only quantities.
+    assert.equal("agentResources" in configuration.kubernetes, false);
+    const driver = new ManagedOpenShellSandbox(configuration, {
+      id: "openshell-sandbox",
+      backend: backendFor(client),
+    });
+    let request: ManagedSandboxRequest | undefined;
+    let phase: ManagedSandboxPhase = "SANDBOX_PHASE_PROVISIONING";
+    let started = false;
+    client.createSandbox = async (value) => {
+      assertManagedSandboxRequest(value);
+      request = value;
+      return storedSandbox(value, { phase });
+    };
+    // This gateway stores the Sandbox without the resource requests and limits.
+    client.getSandbox = async () => {
+      if (request === undefined) {
+        return undefined;
+      }
+      const result = storedSandbox(structuredClone(request), { phase, resourceVersion: "7" });
+      assert.ok(isRecord(result.spec.template));
+      Reflect.deleteProperty(result.spec.template, "resources");
+      return result;
+    };
+    client.startSandbox = async () => {
+      started = true;
+      return assert.fail("A Sandbox without its limits must not start");
+    };
+    const { context, revision: fixtureRevision, requirements } = runtimeSandboxFixture(driver);
+    const revision = completeWorkspaceRevision(fixtureRevision, requirements);
+    requirements.environment = requirements.environment.filter(
+      ({ name }) => name !== "OPENCLAW_NODE_CA_PEM",
+    );
+    requirements.workspaceMounts = [];
+    await driver.ensureNamespace(context);
+    const provision = () => driver.provisionHarness({ ...context, revision, requirements });
+    await assert.rejects(provision(), /Stop the previous managed workload/);
+    // A retry finds a Sandbox that exists. It still cannot keep a setting that the Sandbox lacks.
+    phase = "SANDBOX_PHASE_STOPPED";
+    await assert.rejects(provision(), {
+      code: "SANDBOX_WORKLOAD_IMMUTABLE",
+      message: /Differing settings: template\.resources\.limits\.ephemeral-storage, /,
+    });
+    assert.equal(started, false);
+  });
+
   test("managed Harness rendering submits no PVC and keeps the bootstrap outside persistent state", async (t) => {
     const client = workspaceGatewayClient();
     const providerByName = (name: string): OpenShellProviderResponse => {
@@ -350,6 +403,10 @@ export function registerManagedStartupRenderingCases(): void {
         code: "SANDBOX_WORKLOAD_IMMUTABLE",
       });
     }
+    // The refusal names the setting and never its value.
+    await assert.rejects(resizedDriver.verifyRetainedHarness({ ...context, revision: successor }), {
+      message: /Differing settings: template\.resources\.requests\.cpu\.$/,
+    });
     // The revision that owns the Sandbox has no predecessor in it. Preparation decides alone.
     await resizedDriver.verifyRetainedHarness({ ...context, revision });
     const reownedDriver = changedDriver((options) => {
@@ -366,9 +423,86 @@ export function registerManagedStartupRenderingCases(): void {
         return driver.verifyRetainedHarness({ ...context, revision: successor });
       },
     ]) {
-      await assert.rejects(check(), { code: "SANDBOX_POLICY_IMMUTABLE" });
+      await assert.rejects(check(), {
+        code: "SANDBOX_POLICY_IMMUTABLE",
+        message:
+          /Differing settings: (policy\.process\.run_as_group, )?policy\.process\.run_as_user\.$/,
+      });
     }
     client.getPolicyStatus = getPolicyStatus;
+    // Issue 8997: the Sandbox keeps a value that it has when the Installation does not set that
+    // value now: a log level that OCE supplied, and a user namespace setting that the
+    // Installation removed.
+    const check = (selected: ManagedOpenShellSandbox) =>
+      selected.verifyRetainedHarness({ ...context, revision: successor });
+    const keptSpec = currentRequest().spec;
+    currentRequest().spec = structuredClone(keptSpec);
+    currentRequest().spec.log_level = "debug";
+    currentRequest().spec.template.user_namespaces = true;
+    await check(
+      changedDriver((options) => Reflect.deleteProperty(options.kubernetes, "userNamespaces")),
+    );
+    // A different value that the Installation sets is still a refusal.
+    await assert.rejects(check(driver), {
+      message: /Differing settings: template\.user_namespaces\.$/,
+    });
+    // A setting that the Sandbox does not have is not a value to keep. The message names the
+    // settings and stays in the length that the Worker logs.
+    Reflect.deleteProperty(currentRequest().spec, "log_level");
+    currentRequest().spec.template.user_namespaces = keptSpec.template.user_namespaces;
+    await assert.rejects(check(driver), { message: /Differing settings: log_level\.$/ });
+    Reflect.deleteProperty(currentRequest().spec.template, "resources");
+    await assert.rejects(check(driver), (error: Error) => {
+      assert.match(error.message, /settings: log_level, template\.resources\.\S+, .*\d more\.$/);
+      assert.ok(error.message.length <= 256, error.message);
+      return true;
+    });
+    currentRequest().spec = keptSpec;
+    // The same rule protects the static policy. A policy without Landlock or without its
+    // filesystem section, or without a path that the Harness needs, is not an earlier default.
+    const withPolicy = async (
+      change: (policy: Record<string, unknown>) => void,
+      expected: RegExp,
+      stored = true,
+    ) => {
+      const original = currentRequest().spec.policy;
+      const policy = structuredClone(original);
+      change(policy);
+      if (stored) {
+        currentRequest().spec.policy = policy;
+      }
+      client.getPolicyStatus = async (selector, signal) => ({
+        ...(await getPolicyStatus.call(client, selector, signal)),
+        policy,
+      });
+      await assert.rejects(check(driver), { code: "SANDBOX_POLICY_IMMUTABLE", message: expected });
+      currentRequest().spec.policy = original;
+      client.getPolicyStatus = getPolicyStatus;
+    };
+    const paths = (policy: Record<string, unknown>): string[] => {
+      assert.ok(isRecord(policy.filesystem) && Array.isArray(policy.filesystem.read_only));
+      return policy.filesystem.read_only;
+    };
+    await withPolicy(
+      (policy) => Reflect.deleteProperty(policy, "landlock"),
+      /settings: policy\.landlock\.compatibility\.$/,
+    );
+    await withPolicy(
+      (policy) => Object.assign(policy, { landlock: { compatibility: "best_effort" } }),
+      /settings: policy\.landlock\.compatibility\.$/,
+    );
+    await withPolicy(
+      (policy) => Reflect.deleteProperty(policy, "filesystem"),
+      /settings: policy\.filesystem\./,
+    );
+    // The Driver adds its bootstrap path last. The retained list must hold it.
+    await withPolicy((policy) => paths(policy).pop(), /settings: policy\.filesystem\.read_only\.$/);
+    // The stored policy agrees with the request. The current policy lost a default path.
+    await withPolicy(
+      (policy) => paths(policy).splice(paths(policy).indexOf("/opt"), 1),
+      /settings: policy\.filesystem\.read_only\.$/,
+      false,
+    );
     // The check refuses the old caller-config layout as preparation does.
     currentRequest().spec.template = {
       ...previousTemplate,
@@ -617,6 +751,47 @@ export function registerManagedStartupRenderingCases(): void {
           client.calls.some(([operation]) => operation === "deleteProvider"),
           false,
         );
+
+        // Issue 8997: an earlier release created this Sandbox with other built-in defaults: a
+        // smaller scratch limit and no read access to /opt. The Installation sets neither
+        // value, so the Sandbox keeps both and the next version still deploys.
+        const quantities = (kind: string): Record<string, unknown> => {
+          const { resources } = currentRequest().spec.template;
+          assert.ok(isRecord(resources) && isRecord(resources.fields));
+          const entry = resources.fields[kind];
+          assert.ok(isRecord(entry) && isRecord(entry.structValue));
+          assert.ok(isRecord(entry.structValue.fields));
+          return entry.structValue.fields;
+        };
+        const readOnlyPaths = (value: Readonly<Record<string, unknown>>): unknown[] => {
+          assert.ok(isRecord(value.filesystem) && Array.isArray(value.filesystem.read_only));
+          return value.filesystem.read_only;
+        };
+        phase = "SANDBOX_PHASE_STOPPED";
+        quantities("limits")["ephemeral-storage"] = { stringValue: "512Mi" };
+        for (const stored of [currentRequest().spec.policy, policy]) {
+          assert.equal(readOnlyPaths(stored).includes("/opt"), true);
+          readOnlyPaths(stored).splice(readOnlyPaths(stored).indexOf("/opt"), 1);
+        }
+        const kept = "rev_00000000-0000-4000-8000-000000000008";
+        await replacement.verifyRetainedHarness({
+          ...context,
+          revision: { ...revision, id: kept },
+        });
+        await provision(kept, replacement);
+        assert.equal(phase, "SANDBOX_PHASE_READY");
+        assert.equal((await readSandbox())?.labels["openclaw.dev/revision"], kept);
+        assert.deepEqual(quantities("limits")["ephemeral-storage"], { stringValue: "512Mi" });
+        assert.equal(readOnlyPaths(currentRequest().spec.policy).includes("/opt"), false);
+        assert.equal(readOnlyPaths(policy).includes("/opt"), false);
+        // A value that the Installation sets is still refused, and the refusal names it.
+        phase = "SANDBOX_PHASE_STOPPED";
+        quantities("requests").memory = { stringValue: "768Mi" };
+        await assert.rejects(provision("rev_00000000-0000-4000-8000-000000000009", replacement), {
+          code: "SANDBOX_WORKLOAD_IMMUTABLE",
+          message: /Differing settings: template\.resources\.requests\.memory\.$/,
+        });
+        quantities("requests").memory = { stringValue: "1Gi" };
 
         // A policy changed through the live API is not reflected in spec.policy.
         // Attachment reconciliation must refuse it before detaching a file Provider.

@@ -112,11 +112,37 @@ also on resume. Deleting an Agent removes its retained storage.
 
 A retained Sandbox keeps its resource requests and limits, log level, user
 namespace setting and static policy. Redeployment compares these settings with
-the Driver configuration before it stops the predecessor. A changed workload
-setting fails the deployment with `SANDBOX_WORKLOAD_IMMUTABLE`. A changed static
-policy fails it with `SANDBOX_POLICY_IMMUTABLE`. The Agent continues to run its
-current version. Restore the original Installation settings and deploy again.
-After a Stop, a deployment makes the same comparison and the Agent stays stopped.
+the Driver configuration before it stops the predecessor.
+
+- **A value that OCE supplies:** a release can change it. The Sandbox keeps the
+  value that it has and the deployment continues. The new value applies only
+  to new Sandboxes. This covers sizing, the log level, the user namespace
+  setting, and the read-only and read-write path lists.
+- **A value that the Installation sets:** a different value fails the
+  deployment with `SANDBOX_WORKLOAD_IMMUTABLE`, or `SANDBOX_POLICY_IMMUTABLE`
+  for the static policy. The Agent continues to run its current version.
+  Restore the original Installation settings and deploy again.
+
+The Installation sets the `kubernetes.agentResources` quantities that the Driver
+does not replace, `policy.process`, and these settings when they are present:
+`kubernetes.userNamespaces`, `logLevel` and `policy.filesystem`. The Driver
+replaces `ephemeral-storage` in requests and limits.
+
+OCE also refuses these differences, which are not an earlier default:
+
+- A setting that the Sandbox does not have, or a field that OCE does not send.
+- A Landlock setting or a policy version other than the supported one.
+- Path lists without a path that the Harness needs.
+- A difference between the policy from creation and the current policy.
+- Any filesystem difference when the Installation sets `policy.filesystem`.
+  This includes a path that the Driver adds. No Installation setting recovers
+  such an Agent. Copy its retained files and replace it, as the procedure
+  above describes.
+
+The Worker's local `worker.compute-prepare-failed` log event names up to three
+settings that differ, for example `template.resources.requests.memory`. It
+never holds a value. Exported logs do not keep the message. After a Stop, a
+deployment makes the same comparison and the Agent stays stopped.
 
 The Sandbox and runtime Provider names derive from the Agent ID. Stop and
 revision retirement retain the Sandbox and its storage. Replacement updates
