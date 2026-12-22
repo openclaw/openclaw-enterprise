@@ -108,7 +108,7 @@ func TestAuthenticatedPlatformInstallationOrder(t *testing.T) {
 "-n kube-system get configmap/local-path-config "*) printf 'apiVersion: v1\nkind: Pod\n' ;;
 "-n kube-system rollout status deployment/occ-openshell-workspace "*) ;;
 "get node k3d-occ-dev-owned-server-0 -o json") echo '{"spec":{"podCIDR":"10.42.0.0/24"}}' ;;
-"get nodes -o json") echo '{"items":[{"spec":{"podCIDR":"10.42.0.0/24","podCIDRs":["10.42.0.0/24"]},"status":{"nodeInfo":{"operatingSystem":"linux","architecture":"arm64"}}}]}' ;;
+"get nodes -o json") echo '{"items":[{"spec":{"podCIDR":"10.42.0.0/24","podCIDRs":["10.42.0.0/24"]},"status":{"addresses":[{"address":"172.30.42.3"}],"nodeInfo":{"operatingSystem":"linux","architecture":"arm64"}}}]}' ;;
 "get servicecidrs -o json") echo '{"items":[{"spec":{"cidrs":["10.43.0.0/16"]}}]}' ;;
 "get service openshell-gateway --namespace oce-system -o jsonpath={.spec.clusterIP}") echo 10.43.0.50 ;;
 ` + controlPlaneKubectlCases,
@@ -165,13 +165,21 @@ func TestAuthenticatedPlatformInstallationOrder(t *testing.T) {
 				strings.Contains(log[control[0]], "worker.replicaCount") {
 				t.Fatalf("expected one ordinary OCE install after Gateway readiness: %v", log)
 			}
-			if len(state.SandboxNetworkPolicyCeiling) != 3 {
-				t.Fatalf("expected one model ceiling rule per approved host: %#v", state.SandboxNetworkPolicyCeiling)
+			// Disabling managed channels must not expose cluster addresses to the Sandbox.
+			data, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, grant := range state.SandboxNetworkPolicyCeiling {
-				if grant.(map[string]any)["binary"] != openShellCodexBinaries()[1] {
-					t.Fatal("Local Setup must authorize only the cluster's Codex executable")
-				}
+			var installation map[string]any
+			if err := yaml.Unmarshal(data, &installation); err != nil {
+				t.Fatal(err)
+			}
+			actual := field(t, installation, "drivers", "compute", "configuration", "network", "excludedCidrs")
+			if !slices.Equal(actual.([]any), []any{"10.42.0.0/24", "10.43.0.0/16", "172.30.42.3/32"}) {
+				t.Fatalf("wrong OpenShell cluster exclusions: %v", actual)
+			}
+			if _, ok := installation["sandboxNetworkPolicyCeiling"]; ok {
+				t.Fatal("model credentials must not delegate ordinary network access")
 			}
 			checkWorkerAccess(t, state.directory, state.PlatformNamespace)
 			oce := readJSONFile(t, filepath.Join(state.directory, "helm-values.json"))

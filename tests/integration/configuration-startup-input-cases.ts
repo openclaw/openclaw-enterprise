@@ -141,7 +141,7 @@ export async function checkExternalObservabilityUrl(
   const queryBackslash = await loadWith({
     url: "https://grafana.example.test/d/operations?var-pattern=\\d+",
   });
-  assert.ok(queryBackslash?.installation.observability);
+  assert.ok(queryBackslash?.installation.observability?.url);
   assert.equal(
     new URL(queryBackslash.installation.observability.url).hostname,
     "grafana.example.test",
@@ -432,6 +432,32 @@ export function registerStartupInstallationInputCases({
       }),
       /must not contain an Installation ID/,
     );
+  });
+
+  test("startup rejects the retired ceiling overwrite option", async (t) => {
+    for (const overwrite of [false, true]) {
+      const configuration = {
+        ...installation(),
+        sandboxNetworkPolicyCeiling: [],
+        sandboxNetworkPolicyCeilingOverwriteOnStartup: overwrite,
+      };
+      await assert.rejects(
+        loadInstallationConfiguration({
+          mode: "production",
+          environment: { OCC_CONFIG_PATH: await fixture(t, configuration) },
+        }),
+        /unsupported option sandboxNetworkPolicyCeilingOverwriteOnStartup/,
+      );
+      // Programmatic snapshots must reject the retired key too, before development defaults.
+      await assert.rejects(
+        loadInstallationConfiguration({
+          mode: "development",
+          environment: {},
+          startupConfiguration: { configuration, logging: { level: "info" } },
+        }),
+        /sandboxNetworkPolicyCeilingOverwriteOnStartup is retired/,
+      );
+    }
   });
 
   test("startup rejects plaintext secrets, caller-authored identities, and unsupported schema options", async (t) => {

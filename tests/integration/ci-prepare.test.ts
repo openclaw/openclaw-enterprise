@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { randomUUID } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
   appendFile,
@@ -23,6 +23,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, test } from "node:test";
 import { metricsMonitoringImages } from "../../scripts/ci/metrics-monitoring-images.ts";
 import { defaultK3sImage, prepareLane, prepareFile } from "../../scripts/ci/prepare.ts";
+import { planEvent } from "../../scripts/ci/qa-advisory.mjs";
+import { advisoryRuntimeConsumers } from "../../scripts/ci/qa-runtime-image.mjs";
 import { registerOpenShellCredentialCases } from "./ci-prepare-openshell-credential-cases.ts";
 import { withStateLock } from "../../scripts/ci/state-lock.ts";
 import { listen } from "../helpers/listen.ts";
@@ -54,6 +56,7 @@ import {
   getGroup,
   getJob,
   getLane,
+  getSteps,
   loadSuites,
   parseActionSteps,
   parseWorkflow,
@@ -2155,68 +2158,56 @@ process.exit(2);
       callers.join(", "),
     );
     // Preparing the profile needs k3d, which only the full and k3d tool profiles install.
-    const ciWorkflow = await readFile(join(repositoryRoot, ".github/workflows/ci.yml"), "utf8");
-    const laneTable = /^ {10}LANE_TABLE: \|\n((?: {12}.*\n)+)/m.exec(ciWorkflow);
-    assert.ok(laneTable, "ci.yml declares the CI Impact lane table");
-    const fullIntegration = await readFile(
-      join(repositoryRoot, ".github/workflows/full-integration-execution.yml"),
-      "utf8",
+    const workflow = parseWorkflow(
+      await readFile(join(repositoryRoot, ".github/workflows/ci.yml"), "utf8"),
     );
-    const laneTableJson = laneTable[1];
-    assert.ok(laneTableJson);
-    const rawProfiles: unknown = JSON.parse(laneTableJson);
-    assert.ok(Array.isArray(rawProfiles));
-    const toolProfiles: [string, string, string][] = rawProfiles.map((value: unknown) => {
-      const row = asRecord(value);
-      assert.ok(typeof row?.lane === "string" && typeof row.profile === "string");
-      return ["ci.yml " + row.lane, row.lane, row.profile];
-    });
-    for (const match of fullIntegration.matchAll(
-      /- lane: ([a-z0-9-]+)\n\s+title: .*\n\s+profile: ([a-z]+)/g,
-    )) {
-      const lane = match[1];
-      const profile = match[2];
-      assert.ok(lane && profile);
-      toolProfiles.push(["full-integration-execution.yml " + lane, lane, profile]);
-    }
-    for (const [where, lane, profile] of toolProfiles) {
-      if (manifest.lanes[lane]?.prepare?.codexSeccomp) {
-        assert.ok(["full", "k3d"].includes(profile), `${where} needs the full or k3d tool profile`);
+    const matrixStep = getSteps(getJob(workflow, "impact")).find((step) => step.id === "matrix");
+    const laneTable = asRecord(matrixStep?.env)?.LANE_TABLE;
+    assert.ok(typeof laneTable === "string", "ci.yml declares the CI Impact lane table");
+    const full = asRecord(getJob(workflow, "image-lanes-same-sha").strategy);
+    const profiles: Record<string, unknown> = {
+      CI: JSON.parse(laneTable),
+      "Full Integration": asRecord(full?.matrix)?.include,
+    };
+    for (const [caller, rows] of Object.entries(profiles)) {
+      assert.ok(Array.isArray(rows), caller);
+      assert.ok(
+        rows.some((row) => asRecord(row)?.lane === "images-runtime-startup"),
+        caller,
+      );
+      for (const value of rows) {
+        const row = asRecord(value);
+        assert.ok(typeof row?.lane === "string" && typeof row.profile === "string");
+        if (manifest.lanes[row.lane]?.prepare?.codexSeccomp) {
+          assert.ok(
+            ["full", "k3d"].includes(row.profile),
+            `${caller} ${row.lane} needs the full or k3d tool profile`,
+          );
+        }
       }
     }
-    assert.ok(
-      toolProfiles.some(([where]) => where === "ci.yml images-runtime-startup"),
-      "the tool profile scan finds runtime startup lane 1",
-    );
   });
 
   test("QA workflows pin the Compose launcher's K3s image to the CI default", async () => {
     // Without the pin, dev-up resolves the +v1.35 channel through update.k3s.io,
     // so a channel-server outage fails every Compose QA run (finding 1056).
-    const workflows = tuples([
-      [".github/workflows/qa-advisory.yml", "qa"],
-      [".github/workflows/full-integration-execution.yml", "qa-matrix"],
-    ]);
-    for (const [path, jobName] of workflows) {
-      const source = await readFile(join(repositoryRoot, path), "utf8");
-      const document = asRecord(loadYaml(source));
-      assert.ok(document);
-      // Scalar concurrency is valid workflow syntax and must not affect the image pin checks.
-      for (const text of [
-        source,
-        JSON.stringify({ ...document, concurrency: "full-integration" }),
-      ]) {
-        const workflow = parseWorkflow(text);
+    const source = await readFile(join(repositoryRoot, ".github/workflows/ci.yml"), "utf8");
+    const document = asRecord(loadYaml(source));
+    assert.ok(document);
+    // Scalar concurrency is valid workflow syntax and must not affect the image pin checks.
+    for (const text of [source, JSON.stringify({ ...document, concurrency: "full-integration" })]) {
+      const workflow = parseWorkflow(text);
+      for (const jobName of ["qa", "qa-matrix"]) {
         assert.equal(
           asRecord(getJob(workflow, jobName).env)?.OCC_DEVELOPMENT_K3S_IMAGE,
           defaultK3sImage,
-          path,
+          jobName,
         );
-        // Workflow-wide would reach dev-up.test.mjs, which asserts the +v1.35 default.
-        const workflowEnv = workflow.env;
-        assert.ok(workflowEnv === undefined || asRecord(workflowEnv), path);
-        assert.equal(asRecord(workflowEnv)?.OCC_DEVELOPMENT_K3S_IMAGE, undefined, path);
       }
+      // Workflow-wide would reach dev-up.test.mjs, which asserts the +v1.35 default.
+      const workflowEnv = workflow.env;
+      assert.ok(workflowEnv === undefined || asRecord(workflowEnv));
+      assert.equal(asRecord(workflowEnv)?.OCC_DEVELOPMENT_K3S_IMAGE, undefined);
     }
   });
 
@@ -2561,6 +2552,64 @@ if (args[0] === "pull") {
     }
   });
 
+  test("Advisory shares the runtime only across distinct prepared jobs", () => {
+    const select = (inputs: Record<string, string>) => {
+      const { invocations } = planEvent(
+        { inputs },
+        { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main" },
+      );
+      return advisoryRuntimeConsumers(invocations);
+    };
+    const toolPolicy = "tests/integration/openshell-gateway-tool-policy-real.test.ts";
+    // A file may contain several cases, but one job needs only one image build.
+    assert.deepEqual(select({ test_file: toolPolicy }), []);
+    // The plugin withdrawal caller must build its own runtime. The scheduling
+    // proof spans two other jobs that can consume the exact same archive.
+    const mixed = select({
+      paths: "drivers/sandbox/openshell/withdraw-plugin,automation/manage-schedule",
+    });
+    assert.deepEqual(
+      mixed.map(({ file }: { file: string }) => file),
+      [toolPolicy, "tests/integration/oidc-agent-chat-k3d-real.test.ts"],
+    );
+  });
+
+  test("required runtime outputs admit a same-run retry and refuse missing or foreign producers", async () => {
+    const steps = parseActionSteps(
+      await readFile(join(repositoryRoot, ".github/actions/run-ci-lane/action.yml"), "utf8"),
+    );
+    const index = steps.findIndex(({ id }) => id === "require-runtime-artifact");
+    const guard = steps[index];
+    assert.ok(guard && typeof guard.run === "string");
+    assert.ok(index < steps.findIndex(({ id }) => id === "download-runtime-artifact"));
+    // An absent producer must not silently turn a shared consumer into a source build.
+    const env = {
+      GITHUB_RUN_ID: "123",
+      GITHUB_RUN_ATTEMPT: "2",
+      GITHUB_SHA: "a".repeat(40),
+      ARTIFACT_ID: "456",
+      ARCHIVE_SHA256: "b".repeat(64),
+      SOURCE_SHA: "a".repeat(40),
+      PRODUCER_RUN: "123",
+      PRODUCER_ATTEMPT: "1",
+    };
+    for (const override of [
+      {},
+      { ARTIFACT_ID: "" },
+      { ARTIFACT_ID: "456,789" },
+      { ARCHIVE_SHA256: "" },
+      { SOURCE_SHA: "c".repeat(40) },
+      { PRODUCER_RUN: "124" },
+      { PRODUCER_ATTEMPT: "3" },
+    ]) {
+      const result: SpawnSyncReturns<string> = spawnSync("bash", ["-e", "-c", guard.run], {
+        env: { ...env, ...override },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, Object.keys(override).length ? 1 : 0, result.stderr);
+    }
+  });
+
   test("Kubernetes runtime consumers reject a foreign artifact without a source-build fallback", async (t) => {
     for (const lane of ["gateway-routing", "production-tui"]) {
       const commands = await fixtureImageCommands(t, "artifact-import", lane, {
@@ -2621,6 +2670,13 @@ if (args[0] === "pull") {
     for (const [lane, file, variable] of [
       ["dev-up-k3d", "tests/integration/dev-up-k3d-real.test.mjs"],
       ["qa-matrix", "tests/integration/qa-matrix-real.test.mjs"],
+      ["openshell", "tests/integration/local-first-agent-openshell-k3d-real.test.mjs"],
+      ["openshell", "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts"],
+      [
+        "openshell",
+        "tests/integration/openshell-withdrawal-real.test.ts",
+        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+      ],
       ...["OCC_TEST_KUBERNETES_GATEWAY_IMAGE", "OCC_TEST_KUBERNETES_AGENT_IMAGE"].map(
         (variable) => [
           "gateway-routing",
@@ -2666,7 +2722,7 @@ if (args[0] === "pull") {
         result.stderr,
         variable
           ? /A runtime artifact cannot be combined with selected Gateway or TUI upgrade images/
-          : /Runtime artifacts are supported only by Docker Model Runtime, Gateway Routing, Production TUI and the ordinary image lanes/,
+          : /This lane or file cannot consume the shared runtime artifact/,
         lane,
       );
       await assert.rejects(() => stat(statePath), { code: "ENOENT" });

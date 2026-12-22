@@ -23,6 +23,7 @@ type InstallationScenario = {
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
+  savedModelProviders?: boolean;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
@@ -201,7 +202,7 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-function installationPluginCatalogs({
+export function installationPluginCatalogs({
   pluginCapabilities,
 }: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
   if (!pluginCapabilities) {
@@ -209,10 +210,23 @@ function installationPluginCatalogs({
   }
   const { credentialSlots, ...pluginPolicies } = pluginCapabilities;
   if (pluginPolicies.driver.implementation === "occ/openclaw-plugin") {
+    const noOverrides = { enabled: false, approval: [], reviewer: [] };
     return [
       {
         harnessId: "openclaw",
         pluginPolicies,
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+      {
+        harnessId: "codex",
+        pluginPolicies: {
+          driver: pluginPolicies.driver,
+          driverPolicySchema: pluginPolicies.driverPolicySchema,
+          approvers: { agent: true, plugin: false, tools: false },
+          toolDefaults: noOverrides,
+          tools: noOverrides,
+          managedMcp: { approval: [] },
+        },
         pluginDiscovery: { credential: "none", catalog: "combined" },
       },
     ];
@@ -266,6 +280,9 @@ export function installationFixture(
           }),
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
       ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
+      ...(dedicatedModelDelivery === "proxy" && scenario.savedModelProviders !== false
+        ? { savedModelProviders: true }
+        : {}),
       ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
       pluginCatalogs: scenario.pluginCatalogs ?? installationPluginCatalogs(scenario),
     },

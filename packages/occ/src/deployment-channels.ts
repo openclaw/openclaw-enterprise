@@ -1,13 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
-import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
 import {
   requireCredentialDelivery,
   type CredentialDeliveryPolicy,
 } from "./agent-credential-delivery.ts";
-import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import type {
   Agent,
   SandboxDriver,
@@ -19,7 +17,7 @@ import type {
   CredentialSourceReference,
   OpenClawConfigurationDocument,
   SecretBindings,
-  StoredCredentialSource,
+  CredentialSource,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -28,11 +26,8 @@ import { exactConfiguration, storedSecretBindings } from "./configuration-operat
 import { enabledChannelEntries } from "./channel-secret-bindings.ts";
 import { configurationSettingMessage, keyedSettingPath } from "./environment-references.ts";
 import {
-  AuthorizationDeniedError,
   ChannelCredentialError,
   ConfigurationHarnessError,
-  DependencyUnavailableError,
-  RepositoryPolicyDeploymentConflict,
   ResourceConflictError,
   ResourceStateConflictError,
   ScopeViolationError,
@@ -53,23 +48,12 @@ export interface PreparedDeploymentChannels {
   readonly channelValidators: readonly ChannelDriver["validateCredentials"][];
 }
 
-type CheckChannelPolicy = () => Promise<() => void>;
-
 type ChannelOutcome = { readonly error: Error } | undefined;
 interface ChannelValidation {
   readonly completed: Promise<ChannelOutcome>;
 }
 
-class ChannelPolicyRefused extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "The saved repository policy could not be admitted before Channel credential validation. Review the policy and selected Drivers.",
-    );
-  }
-}
-
 interface DeploymentChannelUse {
-  readonly checkPolicy: CheckChannelPolicy;
   readonly target: { readonly kind: "agent"; readonly namespaceId: string; readonly id: string };
   readonly prepared: PreparedDeploymentChannels;
 }
@@ -101,7 +85,6 @@ interface DeploymentChannelDependencies {
 
 export function createDeploymentChannelChecks(dependencies: DeploymentChannelDependencies) {
   async function authorizeDeploymentChannelUse(
-    state: PlatformReadView,
     principalId: string,
     { target, prepared }: DeploymentChannelUse,
   ) {
@@ -111,13 +94,6 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       id: prepared.configuration.id,
       namespaceId: target.namespaceId,
     });
-    return deploymentSandboxPolicy(
-      state,
-      dependencies.authority,
-      principalId,
-      target.namespaceId,
-      target.id,
-    );
   }
 
   async function assertCurrentDeploymentSource(
@@ -153,90 +129,21 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     }
   }
 
-  async function startDeploymentValidation(
-    principalId: string,
-    deployment: DeploymentChannelUse,
-    binding: string,
-    source: CredentialSourceReference,
-    handoff: (
-      current: Readonly<StoredCredentialSource> | undefined,
-      assertPolicy?: () => void,
-    ) => ChannelValidation,
-  ): Promise<ChannelValidation> {
-    const rollback = new Error("Channel policy preview completed");
-    let validation: ChannelValidation | undefined;
-    try {
-      const preview = async (state: PlatformUnitOfWork) => {
-        await dependencies.authority.holdAuthority(state);
-        await lockNamespace(state, deployment.target.namespaceId);
-        await dependencies.authority.authorize(principalId, "operate", source);
-        const policy = await authorizeDeploymentChannelUse(state, principalId, deployment);
-        await assertCurrentDeploymentSource(state, deployment, binding, source);
-        const current = await state.credentialSources.findCredentialSource(
-          source.namespaceId,
-          source.id,
-        );
-        let assertPolicy: (() => void) | undefined;
-        if (current && policy?.repositoryNetworkPolicy !== undefined) {
-          try {
-            assertPolicy = await deployment.checkPolicy();
-          } catch (error) {
-            // The preview can fail on a platform dependency before the Channel receives
-            // the credential. Keep the retry classification without copying Driver diagnostics.
-            if (error instanceof DependencyUnavailableError) {
-              throw new DependencyUnavailableError(
-                "A required dependency was unavailable during repository policy admission.",
-              );
-            }
-            if (
-              error instanceof AuthorizationDeniedError ||
-              error instanceof RepositoryPolicyDeploymentConflict
-            ) {
-              throw error;
-            }
-            throw new ChannelPolicyRefused();
-          }
-          await authorizeDeploymentChannelUse(state, principalId, deployment);
-          await dependencies.authority.authorize(principalId, "operate", source);
-        }
-        // Invoke the captured validator under the same locks as authorization.
-        // Release the locks before waiting for the provider's response.
-        validation = handoff(current, assertPolicy);
-        if (!assertPolicy) {
-          return validation;
-        }
-        // Discard grants staged by the policy preview before final admission.
-        throw rollback;
-      };
-      // The policy preview reuses this transaction and reads IAM after the lock wait.
-      return await dependencies.transactions.transact(preview, { readCommitted: true });
-    } catch (error) {
-      if (error === rollback && validation !== undefined) {
-        return validation;
-      }
-      await validation?.completed;
-      throw error;
-    }
-  }
-
   async function validateSourceCredential(
     source: CredentialSourceReference,
     binding: string,
     path: string,
-    captureProvider: (value: string) => (assertPolicy?: () => void) => ChannelValidation,
-    authorizeUse: () => Promise<unknown>,
+    captureProvider: (value: string) => () => ChannelValidation,
     principalId: string,
     use: DeploymentChannelUse | (() => Promise<void>),
   ): Promise<void> {
+    const authorizeUse =
+      typeof use === "function" ? use : () => authorizeDeploymentChannelUse(principalId, use);
     const authorizeOperate = () => dependencies.authority.authorize(principalId, "operate", source);
     const find = (state: PlatformReadView) =>
       state.credentialSources.findCredentialSource(source.namespaceId, source.id);
-    const readySource = (current: Readonly<StoredCredentialSource> | undefined) => {
-      if (
-        current?.ownerCapability !== "token_service" ||
-        current.type !== "static" ||
-        current.state !== "ready"
-      ) {
+    const readySource = (current: Readonly<CredentialSource> | undefined) => {
+      if (current === undefined || current.type !== "static" || current.state !== "ready") {
         throw new ResourceStateConflictError(
           "Channel credentials require a ready static TokenService Credential Source.",
         );
@@ -254,7 +161,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     const { owner, compute } = dependencies.requireGatewaySourceDelivery(
       selected.tokenServiceInstanceId,
     );
-    const currentSource = (current: Readonly<StoredCredentialSource> | undefined) => {
+    const currentSource = (current: Readonly<CredentialSource> | undefined) => {
       const active = readySource(current);
       const qualified = dependencies.requireGatewaySourceDelivery(active.tokenServiceInstanceId);
       if (
@@ -265,6 +172,17 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         throw new ChannelCredentialError("unavailable", path);
       }
     };
+    async function verifyLockedSource(state: PlatformReadView) {
+      if (typeof use === "function") {
+        await authorizeUse();
+        await authorizeOperate();
+      } else {
+        await authorizeOperate();
+        await authorizeUse();
+        await assertCurrentDeploymentSource(state, use, binding, source);
+      }
+      currentSource(await find(state));
+    }
     const resolve = AsyncLocalStorage.bind(async () => {
       try {
         return {
@@ -292,10 +210,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
           async (state) => {
             await dependencies.authority.holdAuthority(state);
             await lockNamespace(state, source.namespaceId);
-            await authorizeOperate();
-            await authorizeDeploymentChannelUse(state, principalId, use);
-            await assertCurrentDeploymentSource(state, use, binding, source);
-            currentSource(await find(state));
+            await verifyLockedSource(state);
             completed = resolve();
           },
           { readCommitted: true },
@@ -322,33 +237,22 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       throw new ChannelCredentialError("unavailable", path);
     }
     const startProvider = captureProvider(resolved.credential);
-    const handoff = (
-      current: Readonly<StoredCredentialSource> | undefined,
-      assertPolicy?: () => void,
-    ): ChannelValidation => {
-      currentSource(current);
-      return startProvider(assertPolicy);
-    };
     let validation: ChannelValidation | undefined;
-    if (typeof use === "function") {
-      try {
-        validation = await dependencies.transactions.transact(
-          async (state) => {
-            await dependencies.authority.holdAuthority(state);
-            await lockNamespace(state, source.namespaceId);
-            await authorizeUse();
-            await authorizeOperate();
-            validation = handoff(await find(state));
-            return validation;
-          },
-          { readCommitted: true },
-        );
-      } catch (error) {
-        await validation?.completed;
-        throw error;
-      }
-    } else {
-      validation = await startDeploymentValidation(principalId, use, binding, source, handoff);
+    try {
+      validation = await dependencies.transactions.transact(
+        async (state) => {
+          await dependencies.authority.holdAuthority(state);
+          await lockNamespace(state, source.namespaceId);
+          await verifyLockedSource(state);
+          // Start the validator under the authorization locks, then release them before waiting.
+          validation = startProvider();
+          return validation;
+        },
+        { readCommitted: true },
+      );
+    } catch (error) {
+      await validation?.completed;
+      throw error;
     }
     const outcome = await validation.completed;
     if (outcome?.error !== undefined) {
@@ -378,13 +282,6 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         "Channel validation must run outside a controller transaction.",
       );
     }
-    const authorizeUse =
-      typeof use === "function"
-        ? use
-        : () =>
-            dependencies.transactions.read((state) =>
-              authorizeDeploymentChannelUse(state, principalId, use),
-            );
     const bindings = storedSecretBindings(configuration.secretBindings);
     const withSecret: ChannelCredentialReader = async (binding, path, validate) => {
       const source = bindings[binding]?.source;
@@ -410,28 +307,15 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
             };
           }
         });
-        return (assertPolicy?: () => void): ChannelValidation => {
+        return (): ChannelValidation => {
           if (typeof use !== "function") {
             assertPreparedDeploymentDrivers(use.prepared);
-          }
-          try {
-            assertPolicy?.();
-          } catch {
-            throw new ChannelPolicyRefused();
           }
           return { completed: send() };
         };
       };
 
-      await validateSourceCredential(
-        source,
-        binding,
-        path,
-        captureProvider,
-        authorizeUse,
-        principalId,
-        use,
-      );
+      await validateSourceCredential(source, binding, path, captureProvider, principalId, use);
     };
     // Each Driver checks only its own provider section, so every installed validator runs.
     for (const [index, driver] of drivers.entries()) {
@@ -464,14 +348,6 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         id: agent.configurationId,
         namespaceId: input.namespaceId,
       });
-      await deploymentSandboxPolicy(
-        state,
-        dependencies.authority,
-        principalId,
-        input.namespaceId,
-        agent.id,
-        input.expectedRepositoryPolicyVersion,
-      );
       const metadata = await state.configurations.findConfiguration(
         input.namespaceId,
         agent.configurationId,
@@ -523,12 +399,10 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     principalId: string,
     { namespaceId, agentId }: DeployAgentInput,
     prepared: PreparedDeploymentChannels,
-    checkPolicy: CheckChannelPolicy,
   ) {
     await validateChannelCredentials(principalId, namespaceId, prepared.configuration, {
       target: { kind: "agent", id: agentId, namespaceId },
       prepared,
-      checkPolicy,
     });
   }
 

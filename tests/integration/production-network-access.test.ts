@@ -82,7 +82,7 @@ test("saved cluster sessions check the Gateway before preparing network policies
   // Resume the early checkpoint in a fresh shell before saving the selected tenant.
   run(`${setup}\n${stage}\nsave_session`);
   run(`${load}
-    [[ $namespace == example && -z \${TENANT_NAMESPACE:-} ]]
+    [[ $namespace == example && $OPENSHELL_NAMESPACE == oce-system && -z \${TENANT_NAMESPACE:-} ]]
     TENANT_NAMESPACE=selected-tenant
     save_session
   `);

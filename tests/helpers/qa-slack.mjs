@@ -18,17 +18,28 @@ import { createControlledChannelProxy } from "./channel-upstream-proxy.ts";
 import { parseGatewayObservation } from "./normal-agent-observation-receipts.ts";
 import { sessionEvidenceScript } from "./normal-agent-gateway-evidence.ts";
 
-export async function prepareQaSlack(f, proxy) {
+/** Install managed channel egress once; a given proxy must be one of its upstream endpoints. */
+export async function prepareQaChannelEgress(f, proxy) {
   assert.equal(
     f.controlPlane,
     "kubernetes",
     "live channel egress proof requires the Helm-installed Kubernetes control plane",
   );
   const configuration = f.configuration.drivers.compute.configuration;
+  const installed = configuration.runtime.channelEgress;
+  if (
+    installed !== undefined &&
+    (proxy === undefined ||
+      (installed.upstreamProxies ?? []).some((endpoint) => endpoint.url === proxy.url))
+  ) {
+    return;
+  }
   const path = join(f.stateDirectory, "helm-values.json");
   const values = JSON.parse(await readFile(path, "utf8"));
   const { channelEgress } = await installManagedChannelEgressFixture({
-    upstreamProxies: [{ url: proxy.url, addresses: [`${proxy.address}/32`] }],
+    ...(proxy === undefined
+      ? {}
+      : { upstreamProxies: [{ url: proxy.url, addresses: [`${proxy.address}/32`] }] }),
     namespace: f.state.platformNamespace,
     controllerImage: values.images.controller,
     workspaceGateway: {
@@ -49,8 +60,7 @@ export async function prepareQaSlack(f, proxy) {
   await f.saveInstallation(f.configuration);
 }
 
-export async function verifyQaSlack(f, agent) {
-  assert.equal(agent.preset, "Codex", "embedded OpenClaw Slack is not supported");
+export async function readQaSlack() {
   const slack = {
     appToken: await protectedText(process.env.OCC_TEST_QA_SLACK_APP_TOKEN_FILE, "Slack app token"),
     botToken: await protectedText(
@@ -64,6 +74,10 @@ export async function verifyQaSlack(f, agent) {
     channelId: process.env.OCC_TEST_QA_SLACK_CHANNEL_ID,
   };
   assert.match(slack.channelId ?? "", /^[CG][A-Z0-9]+$/);
+  return slack;
+}
+
+export async function checkQaSlackAccess(slack) {
   const gatewayIdentity = await slackApi("auth.test", slack.botToken);
   const senderIdentity = await slackApi("auth.test", slack.senderBotToken);
   assert.notEqual(gatewayIdentity.user_id, senderIdentity.user_id);
@@ -75,8 +89,18 @@ export async function verifyQaSlack(f, agent) {
     gatewayIdentity,
     senderIdentity,
   });
-  const proxy = await createControlledChannelProxy(f.resources, { cluster: f.state.cluster });
-  await prepareQaSlack(f, proxy);
+  return { gatewayIdentity, senderIdentity };
+}
+
+// Prepare the token Sources without saving the Configuration. The Console
+// must select the same Sources in its own channel editor.
+export async function prepareQaSlackChannel(
+  f,
+  agent,
+  slack,
+  senderIdentity,
+  { finalReplyOnly = false } = {},
+) {
   const base = `/namespaces/${agent.namespaceId}`;
   const configuration = await f.api("GET", `${base}/configurations/${agent.configurationId}`);
   const bindings = { ...configuration.secretBindings };
@@ -108,6 +132,7 @@ export async function verifyQaSlack(f, agent) {
     slack: {
       enabled: true,
       mode: "socket",
+      ...(finalReplyOnly ? { streaming: { mode: "off" } } : {}),
       appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
       botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
       dmPolicy: "disabled",
@@ -122,10 +147,31 @@ export async function verifyQaSlack(f, agent) {
       },
     },
   };
+  return { base, configuration, bindings, values };
+}
+
+export async function bindQaSlackChannel(f, agent, slack, senderIdentity, options = {}) {
+  const prepared = await prepareQaSlackChannel(f, agent, slack, senderIdentity, options);
+  const { base, configuration, bindings, values } = prepared;
   await f.api("PATCH", `${base}/configurations/${configuration.id}`, {
     values,
     secretBindings: bindings,
   });
+  return prepared;
+}
+
+export async function verifyQaSlack(f, agent) {
+  assert.equal(agent.preset, "Codex", "embedded OpenClaw Slack is not supported");
+  const slack = await readQaSlack();
+  const { gatewayIdentity, senderIdentity } = await checkQaSlackAccess(slack);
+  const proxy = await createControlledChannelProxy(f.resources, { cluster: f.state.cluster });
+  await prepareQaChannelEgress(f, proxy);
+  const { base, configuration, bindings, values } = await bindQaSlackChannel(
+    f,
+    agent,
+    slack,
+    senderIdentity,
+  );
   const proxySource = await f.api("POST", `${base}/credential-sources`, {
     name: `${agent.name} Gateway proxy credential`,
     type: "static",

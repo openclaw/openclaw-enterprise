@@ -25,7 +25,7 @@ export interface RequiredPermission {
     | "bound_credential_source"
     | "unless_consent_owner"
     | "saved_sandbox_policy_for_deployment"
-    | "explicit_repository_network_policy"
+    | "github_app_repository_access"
     | "saved_sandbox_policy_additions";
 }
 
@@ -155,7 +155,7 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       return [
         requirement("create", "agent", "namespace"),
         requirement("create", "configuration", "namespace"),
-        requirement("administer", "installation"),
+        requirement("administer", "installation", "installation", "gateway_managed_mode_disabled"),
         ...(["read", "operate", "deploy"] as const).map((action) =>
           requirement(action, "agent", "requested", "provisioning_work"),
         ),
@@ -247,7 +247,7 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     if (provisioning) {
       permissions.push(
         requirement("create", "configuration", "namespace"),
-        requirement("administer", "installation"),
+        requirement("administer", "installation", "installation", "gateway_managed_mode_disabled"),
       );
     } else {
       permissions.push(requirement("read", "configuration"));
@@ -289,8 +289,8 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     }
     if (deploying) {
       permissions.push(
-        requirement("manage_policy", "agent", "requested", "explicit_repository_network_policy"),
-        requirement("update", "sandbox_policy", "requested", "explicit_repository_network_policy"),
+        requirement("manage_policy", "agent", "requested", "github_app_repository_access"),
+        requirement("update", "sandbox_policy", "requested", "github_app_repository_access"),
         requirement(
           "operate",
           "credential_source",
@@ -356,7 +356,7 @@ function permissionDescription(
   if (operationId === "getAgentProvisioning" || operationId === "retryAgentProvisioning") {
     const verb = operationId === "getAgentProvisioning" ? "read" : "retry";
     // The provisioning_work rows are described here, not per row.
-    return `Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can ${verb} it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.`;
+    return `Requires create permission for Agent and Configuration resources in the requested Namespace. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can ${verb} it. After loading the work, OCC requires Installation administer if the saved plan sets gatewayManagedMode to false. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.`;
   }
   const names: Record<ResourceKind, string> = {
     installation: "Installation",
@@ -433,10 +433,10 @@ function permissionDescription(
         return "Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy.";
       }
       if (condition === "saved_sandbox_policy_for_deployment") {
-        return `Requires ${action} permission on the Agent's ${name} when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list.`;
+        return `Requires ${action} permission on the Agent's ${name} when it has saved network policy additions or saved GitHub App repository access.`;
       }
-      if (condition === "explicit_repository_network_policy") {
-        return `Requires ${action} permission on the exact ${name} when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list.`;
+      if (condition === "github_app_repository_access") {
+        return `Requires ${action} permission on the exact ${name} when the Agent has saved GitHub App repository access.`;
       }
       if (condition === "saved_sandbox_policy_additions") {
         return `Requires ${action} permission on the Agent's ${name} when it has saved network policy additions and the Agent has repository bindings after the update.`;

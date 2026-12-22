@@ -2,8 +2,10 @@ import type { ChannelProviderDriver, DriverImplementation } from "@openclaw-ente
 import { match } from "ts-pattern";
 
 import { SlackChannelDriver } from "./slack.ts";
+import { TeamsChannelDriver } from "./teams.ts";
+import { channelRequest, type ChannelProviderTransport } from "./transport.ts";
 
-export type BundledChannelDriverId = "slack-channel";
+export type BundledChannelDriverId = "slack-channel" | "teams-channel";
 
 /** Bundled `drivers.channel` selections and the provider each one serves. */
 export const BUNDLED_CHANNEL_DRIVERS: Readonly<
@@ -20,6 +22,11 @@ export const BUNDLED_CHANNEL_DRIVERS: Readonly<
     provider: "slack",
     implementation: "occ/slack-channel",
     definition: SlackChannelDriver,
+  },
+  "teams-channel": {
+    provider: "msteams",
+    implementation: "occ/teams-channel",
+    definition: TeamsChannelDriver,
   },
 });
 
@@ -40,34 +47,19 @@ export const DEFAULT_CHANNEL_DRIVER_SELECTIONS: readonly ChannelDriverSelection[
   ),
 );
 
-/** The OCC provider listener shared by every bundled Channel Driver. */
-export interface ChannelProviderTransport {
-  readonly proxyUrl?: string;
-  readonly managedProxyHosts?: readonly string[];
-  /** Production refuses provider requests when the managed OCC listener is absent. */
-  readonly expectProxy?: boolean;
-}
-
 /** Build the provider-to-Driver set that trusted composition gives to OCC and Compute. */
 export function createChannelProviders(
   selections: readonly ChannelDriverSelection[] = DEFAULT_CHANNEL_DRIVER_SELECTIONS,
   transport: ChannelProviderTransport = {},
 ): readonly ChannelProviderDriver[] {
+  const request = channelRequest(transport);
   return Object.freeze(
-    selections.map(({ id }) =>
+    selections.map(({ id, configuration }) =>
       Object.freeze({
         provider: BUNDLED_CHANNEL_DRIVERS[id].provider,
         driver: match(id)
-          .with(
-            "slack-channel",
-            () =>
-              new SlackChannelDriver(globalThis.fetch, transport.proxyUrl, {
-                ...(transport.managedProxyHosts === undefined
-                  ? {}
-                  : { managedProxyHosts: transport.managedProxyHosts }),
-                expectProxy: transport.expectProxy === true,
-              }),
-          )
+          .with("slack-channel", () => new SlackChannelDriver(request))
+          .with("teams-channel", () => new TeamsChannelDriver(configuration, request))
           .exhaustive(),
       }),
     ),

@@ -1,7 +1,9 @@
 import type { Namespace } from "@openclaw-enterprise/contracts";
 import { type createApiClient, requestFailure, responseFields } from "./api-client.mjs";
+import { resourceActionIcon } from "./resource-actions.mjs";
 import {
   button,
+  collectionSearch,
   dismissOnBackdrop,
   element,
   field,
@@ -14,7 +16,6 @@ import {
 import type { createNavigation } from "./navigation.mjs";
 import { describeFailure, displayDate, explainedConflict } from "./agents/list.mjs";
 import { createNamespaceDeletion } from "./namespace-deletion.mjs";
-import { pluginImportControl } from "./plugin-import.mjs";
 import {
   ASK_INSTALLATION_ADMINISTRATOR,
   askAdministratorTo,
@@ -144,29 +145,17 @@ export function renderNamespaces(
     collection,
   );
   if (items.length) {
-    const search = element("input", {
-      id: "namespace-search",
-      type: "search",
-      "aria-label": "Search Namespaces",
-      "data-refocus-key": "namespace-search",
-      placeholder: "Search Namespaces by name or ID",
-    });
-    search.value = context.searchQuery;
-    const clear = button(
-      "Clear search",
-      () => {
-        search.value = "";
-        search.focus();
-        updateMatches();
+    const { search, field: searchField } = collectionSearch(
+      {
+        id: "namespace-search",
+        "aria-label": "Search Namespaces",
+        "data-refocus-key": "namespace-search",
+        placeholder: "Search Namespaces by name or ID",
       },
-      { tone: "ghost", "data-refocus-key": "namespace-clear-search" },
+      resourceActionIcon("remove"),
     );
-    const searchToolbar = element(
-      "div",
-      { className: "collection-toolbar namespace-search" },
-      search,
-      clear,
-    );
+    search.value = context.searchQuery;
+    const searchToolbar = element("div", { className: "collection-toolbar" }, searchField);
     const list = element("ul", { className: "collection", "aria-label": "Namespaces" });
     const table = element(
       "div",
@@ -196,7 +185,6 @@ export function renderNamespaces(
         matched ||= !row.hidden;
       }
       searchToolbar.hidden = rows.size === 0;
-      clear.hidden = !search.value;
       table.hidden = !matched;
       noMatch.hidden = matched || rows.size === 0;
       empty.hidden = rows.size > 0;
@@ -211,6 +199,10 @@ export function renderNamespaces(
       };
       const badge = element("span", { className: "badge" });
       const setStatus = (status: Namespace["status"] | undefined) => {
+        badge.classList.toggle(
+          "progress-label",
+          status === "provisioning" || status === "deleting",
+        );
         const presentation =
           status === undefined ? { label: "Status unknown", tone: "warning" } : statuses[status];
         if (badge.textContent !== presentation.label) {
@@ -232,37 +224,15 @@ export function renderNamespaces(
         context.navigate("agents", item.id);
       });
       const row = element("li", { className: "resource-linked namespace-row" });
-      let publishAllowed = false;
-      let currentStatus: Namespace["status"] | undefined = item.status;
-      const importPlugin = button("Import plugin", () => openPluginImport(item, importPlugin), {
-        tone: "link",
-        size: "sm",
-        "data-refocus-key": `${item.id} namespace-plugin-import`,
-        "aria-label": `Import plugin into ${item.name ?? item.id}`,
-      });
-      importPlugin.hidden = true;
-      function updateImportAvailability() {
-        importPlugin.hidden =
-          !publishAllowed || (currentStatus !== "ready" && currentStatus !== "provisioning");
-      }
       const deletion = createNamespaceDeletion(
         {
           ...context,
           async readPermissions() {
-            const answer = responseFields(
+            return responseFields(
               await context.request(`/namespaces/${encodeURIComponent(item.id)}/permissions`),
             );
-            if (context.isCurrent()) {
-              publishAllowed = answer.publishPlugins === true;
-              updateImportAvailability();
-            }
-            return answer;
           },
-          statusChanged(status) {
-            currentStatus = status;
-            setStatus(status);
-            updateImportAvailability();
-          },
+          statusChanged: setStatus,
           onRemoved(namespace, refocus) {
             // The check Refresh requested disabled it while it read, which dropped focus to the
             // page; focus left there goes to the outcome too.
@@ -289,7 +259,6 @@ export function renderNamespaces(
         },
         item,
       );
-      deletion.actions.prepend(importPlugin);
       row.append(
         element(
           "div",
@@ -318,57 +287,6 @@ export function renderNamespaces(
   }
   if (refused) {
     showRefused();
-  }
-
-  function openPluginImport(namespace: Namespace, opener: HTMLButtonElement) {
-    const titleId = `import-plugin-${namespace.id}`;
-    const dialog = element("dialog", { className: "dialog", "aria-labelledby": titleId });
-    let writing = false;
-    const close = button("Close", () => {
-      if (!writing) {
-        dialog.close();
-      }
-    });
-    const importer = pluginImportControl(
-      {
-        namespaceId: namespace.id,
-        request: context.request,
-        isCurrent: () => context.isCurrent() && dialog.open,
-        onExpired: context.onExpired,
-      },
-      () => {},
-      {
-        expanded: true,
-        onWritingChange(value) {
-          writing = value;
-          close.disabled = value;
-        },
-      },
-    );
-    dialog.append(
-      element("h2", { id: titleId }, `Import plugin into ${namespace.name ?? namespace.id}`),
-      importer,
-      element("div", { className: "dialog-actions" }, close),
-    );
-    dialog.addEventListener("cancel", (event) => {
-      if (writing) {
-        event.preventDefault();
-      }
-    });
-    dialog.addEventListener(
-      "close",
-      () => {
-        dialog.remove();
-        if (context.isCurrent() && opener.isConnected) {
-          opener.focus();
-        }
-      },
-      { once: true },
-    );
-    dismissOnBackdrop(dialog);
-    context.view.append(dialog);
-    dialog.showModal();
-    dialog.querySelector<HTMLInputElement>('input[type="file"]')?.focus();
   }
 
   function openCreate() {
@@ -428,7 +346,7 @@ export function renderNamespaces(
     const cancel = button("Cancel", close);
     const submit = element(
       "button",
-      { type: "submit", className: "button button--primary" },
+      { type: "submit", className: "button button--primary progress-label" },
       "Create Namespace",
     );
     const form = element(

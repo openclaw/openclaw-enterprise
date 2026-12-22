@@ -97,10 +97,21 @@ export const WORKSPACE_SETUP_REFUSED_EXIT_STATUS = 2;
 export const WORKSPACE_SETUP_NATIVE_FAILED_EXIT_STATUS = 3;
 export const WORKSPACE_SETUP_NATIVE_TIMEOUT_EXIT_STATUS = 4;
 
-function workspaceSetupRuntime(allowVerifyExisting: boolean): string {
-  const verifyExistingGuard = allowVerifyExisting
-    ? '\n    if (process.argv[1] === "verify-existing") throw new Error("WORKSPACE_SETUP_RETRY");'
-    : "";
+type WorkspaceSetupProgram = "admitted" | "setup" | "openshell";
+
+function workspaceSetupRuntime(program: WorkspaceSetupProgram): string {
+  // Only undefined permits creation. Malformed profile bytes must compare unequal to
+  // every submitted string, including a literal U+FFFD. Leave marker decoding alone.
+  const readContent =
+    program === "admitted"
+      ? 'return fs.readFileSync(fd, "utf8");'
+      : `const bytes = fs.readFileSync(fd);
+    if (names.includes(path.basename(file)) && !require("node:buffer").isUtf8(bytes)) return null;
+    return bytes.toString("utf8");`;
+  const verifyExistingGuard =
+    program === "openshell"
+      ? '\n    if (process.argv[1] === "verify-existing") throw new Error("WORKSPACE_SETUP_RETRY");'
+      : "";
   return String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
@@ -135,7 +146,7 @@ function readRegular(file, limit = 32768) {
   try {
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || opened.nlink !== 1 || opened.size > limit) fail();
-    return fs.readFileSync(fd, "utf8");
+    ${readContent}
   } finally { fs.closeSync(fd); }
 }
 function atomicWrite(file, content) {
@@ -276,10 +287,11 @@ catch (error) {
 `;
 }
 
-// Admitted Compute revisions embed the original program bytes in their immutable commands.
-export const WORKSPACE_SETUP_RUNTIME = workspaceSetupRuntime(false);
+// Only frozen repository comparisons and completed-only verifier commands use these bytes.
+export const ADMITTED_WORKSPACE_SETUP_RUNTIME = workspaceSetupRuntime("admitted");
+export const WORKSPACE_SETUP_RUNTIME = workspaceSetupRuntime("setup");
 // Only the private OpenShell exec needs to defer fresh setup after a long lock wait.
-export const WORKSPACE_SETUP_RUNTIME_WITH_VERIFY_EXISTING = workspaceSetupRuntime(true);
+export const WORKSPACE_SETUP_RUNTIME_WITH_VERIFY_EXISTING = workspaceSetupRuntime("openshell");
 
 /** Metadata-only guard for Harness processes that share the initialized workspace. */
 export function workspaceSetupVerifier(
@@ -299,7 +311,7 @@ export function workspaceSetupVerifier(
   };
   return `{
     const verification = require("node:child_process").spawnSync(process.execPath,
-      ["-e", ${JSON.stringify(WORKSPACE_SETUP_RUNTIME)}], {
+      ["-e", ${JSON.stringify(ADMITTED_WORKSPACE_SETUP_RUNTIME)}], {
         input: ${JSON.stringify(JSON.stringify(identity))},
         env: { ...process.env, OPENCLAW_WORKSPACE_SETUP_PATH: undefined,
           OPENCLAW_WORKSPACE_DIR: ${workspaceExpression} },

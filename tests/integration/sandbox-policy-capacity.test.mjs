@@ -17,6 +17,7 @@ import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
+import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 
 const grants = (count) =>
   Array.from({ length: count }, (_, i) => ({
@@ -51,7 +52,7 @@ test("Installation startup accepts 16,384 ceiling rules and refuses 16,385", asy
   );
 });
 
-test("HTTP policy preview and save preserve 16,384 rules and reject excess entries", async (t) => {
+test("HTTP policy preview and save respect the full ceiling and OpenShell policy size", async (t) => {
   const sandboxDriver = new ManagedOpenShellSandbox(
     {
       gateway: {},
@@ -120,9 +121,24 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
   );
   assert.equal(unknownFacet.status, 400, JSON.stringify(unknownFacet.body));
   assert.equal(unknownFacet.body.error.code, "INVALID_REQUEST");
-  const additions = grants(16_384);
+  // The HTTP contract accepts the complete ceiling. OpenShell must reject
+  // an oversized native policy before saving it or handing any work to the Worker.
+  const full = grants(16_384);
+  const oversized = { expectedVersion: previous.data.policy.version, additions: full };
+  assert.ok(Buffer.byteLength(JSON.stringify(oversized)) > 64 * 1024);
+  const refused = await fixture.request("POST", `${path}/validate`, {
+    body: oversized,
+    timeout: 30_000,
+  });
+  assert.equal(refused.status, 200);
+  assert.equal(refused.data.success, false);
+  assert.match(refused.data.error.details[0].message, /262144 bytes/);
+  assert.equal(
+    (await fixture.request("PUT", path, { body: oversized, timeout: 30_000 })).status,
+    409,
+  );
+  const additions = full.slice(0, 8);
   const body = { expectedVersion: previous.data.policy.version, additions };
-  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 64 * 1024);
   const preview = await fixture.request("POST", `${path}/validate`, { body, timeout: 30_000 });
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   assert.equal(preview.data.success, true, JSON.stringify(preview.body));
@@ -131,10 +147,10 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
   assert.deepEqual(saved.data.additions, additions);
   const read = await fixture.request("GET", path, { timeout: 30_000 });
   assert.deepEqual(read.data.policy.additions, additions);
-  // The public Git default remains available alongside a full ceiling and all 16,384 additions.
-  assert.equal(read.data.ceiling.length, additions.length);
+  // The public Git default remains available alongside a full ceiling.
+  assert.equal(read.data.ceiling.length, full.length);
   assert.equal(read.data.defaults["oce-public-git-reads"].endpoints[0].host, "github.com");
-  const excess = [...additions, { ...additions[0], id: "one-too-many" }];
+  const excess = [...full, { ...full[0], id: "one-too-many" }];
   const invalid = await fixture.request("PUT", path, {
     timeout: 30_000,
     body: { expectedVersion: saved.data.version, additions: excess },
@@ -258,6 +274,30 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
   const unchanged = await fixture.request("GET", path, { timeout: 30_000 });
   assert.equal(unchanged.data.policy.version, saved.data.version);
   assert.deepEqual(unchanged.data.policy.additions, additions);
+
+  // A small policy can require many disjoint public ranges. Refuse the expansion
+  // before the Driver sees it and keep the last accepted additions.
+  const owner = "/installation/sandbox-network-policy-ceiling";
+  const current = await fixture.request("GET", owner, { timeout: 30_000 });
+  assert.equal(current.status, 200);
+  const fragmented = fragmentedNetworkPolicy();
+  const replaced = await fixture.request("PUT", owner, {
+    body: { expectedVersion: current.data.version, rules: fragmented.ceiling },
+  });
+  assert.equal(replaced.status, 200);
+  const draft = { expectedVersion: saved.data.version, additions: fragmented.additions };
+  const checked = await fixture.request("POST", `${path}/validate`, { body: draft });
+  assert.equal(checked.status, 200);
+  assert.equal(checked.data.success, false);
+  const refusal = checked.data.error.details[0];
+  assert.equal(refusal.path, "/additions");
+  assert.equal(refusal.code, "INVALID_VALUE");
+  assert.match(refusal.message, /262144 public-only port ranges/);
+  const denied = await fixture.request("PUT", path, { body: draft });
+  assert.equal(denied.status, 409);
+  assert.equal(denied.body.error.message, refusal.message);
+  const after = await fixture.request("GET", path);
+  assert.deepEqual(after.data.policy, unchanged.data.policy);
 });
 
 test("ceiling interval cache keeps shared-wildcard retention bounded across hosts", async (t) => {

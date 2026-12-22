@@ -7,7 +7,6 @@ import type {
   ConnectionEndpoint,
   ConnectionTemplateVersion,
   CredentialSource,
-  StoredCredentialSource,
   DeploymentRequestMatch,
   Namespace,
   OpenClawConfigurationDocument,
@@ -39,13 +38,15 @@ type PluginCatalogQuery = { readonly cursor?: string; readonly q?: string };
 
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
-  /** Harness family authorized to use this catalog. */
+  /** Default Harness for this Driver. */
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
   /** Releases supplied by the installation image, indexed by their catalog IDs. */
   readonly bundledReleases?: ReadonlyMap<string, PluginRelease>;
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
+  /** Preview a fixed endpoint without connecting to it or granting access. */
+  inspectMcpUrl?(url: string, displayName?: string): Promise<InspectedPluginPackage>;
   /** Resolve exact native requests for saved selections using OCC's authorized account search.
    * OCC binds the resulting requests to the admitted account origin and executable. */
   hostedAccountRequests?(
@@ -65,7 +66,7 @@ export interface PluginDriver extends Driver {
       slotId: string,
     ): readonly DeploymentRequestMatch[] | undefined;
     choices(
-      sources: readonly StoredCredentialSource[],
+      sources: readonly CredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
       releases?: readonly PluginRelease[],
     ): readonly AgentPluginCredentialSlot[];
@@ -78,26 +79,29 @@ export interface PluginDriver extends Driver {
     mcpToolDiscovery?(
       pluginId: string,
       slotId: string,
-      source: StoredCredentialSource | null,
+      source: CredentialSource | null,
       template?: ConnectionTemplateVersion,
       release?: PluginRelease,
     ): { readonly endpoint: string } | undefined;
     validate(
       selections: PluginDesiredState,
-      sources: readonly StoredCredentialSource[],
+      sources: readonly CredentialSource[],
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
       releases?: PluginReleaseMap,
-      /** Saved discovery may authorize one imported server. Admission always checks all slots. */
+      /** Saved discovery may authorize one MCP server. Admission always checks all slots. */
       savedSlot?: string,
     ): void | Promise<void>;
   };
+  /** Return deployment settings without mutating the draft. OCC repeats this check under lock. */
+  revisionSelections?(selections: PluginDesiredState): PluginDesiredState;
   /** Checks policy support without installing plugins or performing authenticated discovery. */
   validatePolicies(
     selections: PluginDesiredState,
     defaultApprovers?: PluginApprovers,
     releases?: PluginReleaseMap,
     phase?: "draft" | "deployment",
+    harnessId?: string,
   ): void;
   /**
    * Side-effect-free check of admitted selections against the Agent's Configuration values,
@@ -116,6 +120,7 @@ export interface PluginDriver extends Driver {
     credentialRuntime?: {
       readonly sandbox: string | undefined;
       readonly gateway: string | undefined;
+      readonly supportsPluginFiles?: true;
       /** Plugin IDs for which OCC authorized every selected credential binding for staged delivery. */
       readonly stagedPluginIds?: ReadonlySet<string>;
     },
@@ -125,6 +130,14 @@ export interface PluginDriver extends Driver {
   readonly discoveryCredential?: "required" | "none";
   /** The native catalog may also include authorized Namespace releases. */
   readonly catalogKind?: Exclude<PluginCatalogKind, "namespace">;
+  /** Scope discovery, selection and replay to components the Harness can run. */
+  catalogForHarness?(harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>):
+    | {
+        readonly policyCapabilities: PluginPolicyCapabilities;
+        /** IDs establish ownership. OCC supplies release metadata after the Namespace read check. */
+        accepts(plugin: string | PluginRelease): boolean;
+      }
+    | undefined;
   /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */
   discoveryAccount?(
     source: CredentialSource,

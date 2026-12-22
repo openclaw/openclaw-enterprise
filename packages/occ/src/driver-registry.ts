@@ -1,4 +1,5 @@
 import type {
+  PlatformBinding,
   ChannelDriver,
   ChannelProviderDriver,
   ComputeDriver,
@@ -7,6 +8,8 @@ import type {
   DriverCapability,
   NamespaceLifecycleParticipant,
   PluginDriver,
+  PluginDesiredState,
+  RevisionHarnessDescriptor,
   SandboxDriver,
 } from "@openclaw-enterprise/contracts";
 import { assertConfigurationSchema } from "@openclaw-enterprise/contracts";
@@ -41,11 +44,24 @@ export function supportsCatalogDiscovery(driver: PluginDriver, operation?: Catal
     : typeof driver.discoverCatalog === "function" && typeof driver.getCatalogPlugin === "function";
 }
 
-/** Use the same Namespace catalog for discovery, Agent writes and revision admission. */
-export function namespacePluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
+/** A catalog can recognize its selections without a network request. */
+export function catalogOwner(
+  drivers: readonly PluginDriver[],
+  harness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
+  id: string,
+) {
+  return drivers.find((driver) => driver.catalogForHarness?.(harness)?.accepts(id));
+}
+
+/** One local catalog owns both packaged components and readable Namespace releases. */
+export function combinedPluginDriver(drivers: readonly PluginDriver[], harnessId: string) {
   return drivers.find(
     (driver) =>
-      driver.harnessId === harnessId && driver.catalogKind === "combined" && driver.inspectPackage,
+      driver.inspectPackage &&
+      driver.catalogKind === "combined" &&
+      (driver.catalogForHarness
+        ? driver.catalogForHarness({ id: harnessId, mode: "dedicated" })
+        : driver.harnessId === harnessId),
   );
 }
 
@@ -105,6 +121,44 @@ export function unchangedDriver(selected: RegisteredDriver): boolean {
 export class DriverRegistry {
   private readonly registrations = new Map<string, RegisteredDriver>();
   private readonly selections = new Map<DriverCapability, RegisteredDriver>();
+  private platform: readonly PlatformBinding[] = [];
+  installPlatformDrivers(drivers: readonly PlatformBinding[]) {
+    if (this.platform.length || new Set(drivers.map((d) => d.id)).size !== drivers.length) {
+      throw new DriverSelectionError("Duplicate Platform registration.");
+    }
+    const entries = drivers.map((driver) => this.driverRegistrationEntry(driver));
+    for (const [key, entry] of entries) {
+      this.registrations.set(key, entry);
+    }
+    this.platform = Object.freeze([...drivers]);
+  }
+
+  platformDrivers(ids?: readonly string[]): readonly PlatformBinding[] {
+    if (ids !== undefined && (!Array.isArray(ids) || new Set(ids).size !== ids.length)) {
+      throw new ConfigurationHarnessError("Invalid Platform Driver selection.");
+    }
+    const selected = this.platform.filter((d) => ids === undefined || ids.includes(d.id));
+    if (ids && selected.length !== ids.length) {
+      const missing = ids.filter(
+        (id) =>
+          !selected.some((d) => d.id === id) &&
+          typeof id === "string" &&
+          /^[a-z0-9-]{1,63}$/.test(id),
+      );
+      throw new ConfigurationHarnessError(
+        "Unavailable Platform Driver selection" +
+          (missing.length ? " (" + missing.join(", ") + ")" : "") +
+          ".",
+      );
+    }
+    for (const driver of selected) {
+      const entry = this.registrations.get(driverKey("platform", driver.id));
+      if (!entry || !unchangedDriver(entry)) {
+        throw new DriverSelectionError("Platform Driver identity changed.");
+      }
+    }
+    return selected;
+  }
   private pluginRegistrations: readonly RegisteredDriver[] = [];
   private channelRegistrations: readonly RegisteredDriver[] = [];
   // Whether composition gave this controller its Channel Driver set, even an empty one.
@@ -411,9 +465,22 @@ export class DriverRegistry {
     });
   }
 
-  pluginDriver(harnessId: string, selection = false): PluginDriver {
+  pluginDriver(harnessId: string, selection?: PluginDesiredState): PluginDriver {
     const drivers = this.enabledPluginDrivers();
-    const driver = drivers.find((item) => item.harnessId === harnessId);
+    const primary = drivers.find((driver) => driver.harnessId === harnessId);
+    const harness = { id: harnessId, mode: "dedicated" } as const;
+    const owners = new Set<PluginDriver | undefined>();
+    for (const id of Object.keys(selection ?? {})) {
+      // The default Driver handles IDs from its external catalog.
+      owners.add(catalogOwner(drivers, harness, id) ?? primary);
+      if (owners.size > 1) {
+        throw new ConfigurationHarnessError(
+          `Plugin ${id} cannot be combined with selections from another Plugin Driver.`,
+        );
+      }
+    }
+    const [owner] = owners;
+    const driver = owners.size ? owner : (primary ?? combinedPluginDriver(drivers, harnessId));
     if (!driver) {
       if (selection && drivers.length > 0) {
         throw new ConfigurationHarnessError(

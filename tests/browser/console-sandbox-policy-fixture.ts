@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import type {
-  RepositoryNetworkGrant,
-  SandboxNetworkGrant,
-} from "../../packages/contracts/src/index.ts";
+import type { SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -14,7 +11,6 @@ export async function createPolicyConsole(
   t: TestContext,
   ceiling: SandboxNetworkGrant[] = [],
   defaultBinary = "/usr/bin/python3.11",
-  savedRepositoryGrants?: RepositoryNetworkGrant[],
 ) {
   const installation = buildSandboxInstallation();
   const backend = installation.backend[0];
@@ -30,7 +26,7 @@ export async function createPolicyConsole(
   // The test Compute Driver accepts operator-managed logins so OCC can admit an unprotected
   // revision. OpenShell still validates the policy. Bundled Kubernetes with OpenShell uses
   // protected model delivery and refuses live changes to those revisions.
-  const { fixture, namespace, state } = await createProxyModelFixture(t, "Policy rejection", {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Policy rejection", {
     sandboxInstallation: installation,
     computeDriver: createRuntimeLogComputeDriver({ sandboxNamespaceName: kubernetesNamespaceName }),
     sandboxNetworkPolicyCeiling: ceiling,
@@ -42,25 +38,6 @@ export async function createPolicyConsole(
     { executionMode: "dedicated", harnessAuth: { method: "runtime" } },
   );
   const base = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  if (savedRepositoryGrants !== undefined) {
-    assert.ok(state);
-    // The current API no longer admits these grants, so seed the version that an older
-    // controller saved before upgrade. All subsequent policy actions use real routes.
-    await state.transact(async ({ sandboxPolicies }) => {
-      const policy = await sandboxPolicies.find(namespace.id, agent.id);
-      assert.ok(policy);
-      assert.ok(
-        await sandboxPolicies.save(
-          {
-            ...policy,
-            version: policy.version + 1,
-            repositoryNetworkPolicy: savedRepositoryGrants,
-          },
-          policy.version,
-        ),
-      );
-    });
-  }
   assert.equal(
     (await fixture.request("PATCH", `${base}/editing`, { body: { enabled: true } })).status,
     200,

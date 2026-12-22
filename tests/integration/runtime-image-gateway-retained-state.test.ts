@@ -85,7 +85,6 @@ test(
           configuration: {},
         },
         compute: { id: driver.id, implementation: driver.implementation },
-        executionAdmission: { version: 2, mode: "unprotected" },
         servicePrincipalId: `sp-replacement-${randomUUID()}`,
         createdAt,
       };

@@ -4,7 +4,7 @@ import { availableParallelism, cpus } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { RequireJournal } from "./cleanup.ts";
+import { advisoryJournal, type RequireJournal } from "./cleanup.ts";
 import { sanitizeError } from "./failure-redaction.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
@@ -124,6 +124,7 @@ function imageDigests(env: NodeJS.ProcessEnv) {
     prometheus: "OCC_TEST_OBSERVABILITY_PROMETHEUS_IMAGE",
     grafana: "OCC_TEST_OBSERVABILITY_GRAFANA_IMAGE",
     loki: "OCC_TEST_OBSERVABILITY_LOKI_IMAGE",
+    tempo: "OCC_TEST_OBSERVABILITY_TEMPO_IMAGE",
     pairController: "OCC_PROBE_CONTROLLER_IMAGE",
     pairBroker: "OCC_PROBE_BROKER_IMAGE",
     pairOldController: "OCC_PROBE_OLD_CONTROLLER_IMAGE",
@@ -373,6 +374,7 @@ async function runFile(
           relativePath,
           laneName: lane.name,
           expectedTests: file.expectedTests,
+          ownership: file.ownership,
           env,
           focused: testName !== undefined,
         },
@@ -1014,6 +1016,15 @@ async function main() {
     if (!laneName || !options.state || !options.results) {
       throw new Error(`run requires <lane>, --state, and --results\n${usage()}`);
     }
+    const job = await advisoryJournal(laneName, options.state, options.results);
+    function requireAdvisoryJournal(present: boolean) {
+      if (!present) {
+        throw new Error("Missing Advisory journal");
+      }
+    }
+    if (job) {
+      requireAdvisoryJournal(job.present);
+    }
     return runLane(
       root,
       manifest,
@@ -1022,6 +1033,8 @@ async function main() {
       resolve(root, options.results),
       options.file,
       testName,
+      // Keep an empty journal through per-file cleanup for the final bound cleanup.
+      job ? requireAdvisoryJournal : undefined,
     );
   }
 

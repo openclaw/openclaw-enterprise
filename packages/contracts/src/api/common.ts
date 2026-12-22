@@ -1,8 +1,5 @@
 import { Type } from "typebox";
-import {
-  maxRepositoryNetworkGrants,
-  repositoryNetworkGrantPattern,
-} from "../repository-network-policy.ts";
+import { repositoryNetworkGrantPattern } from "../repository-network-policy.ts";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
@@ -88,12 +85,6 @@ export const AgentDeploymentBody = Type.Object(
       }),
     ),
     harnessOverrides: Type.Optional(HarnessSettings),
-    expectedRepositoryPolicyVersion: Type.Optional(
-      Type.Union([SandboxPolicyVersion, Type.Null()], {
-        description:
-          "Send the reviewed networking policy version to require a saved repository policy at that version. Send null to require no saved repository policy. Omit to skip this check. A version or a saved repository policy requires SandboxPolicy read. An authorized mismatch returns HTTP 409.",
-      }),
-    ),
   },
   { additionalProperties: false },
 );
@@ -101,11 +92,14 @@ export const AgentStopQuery = Type.Object(
   { expectedActiveRevisionId: Type.Optional(RevisionId) },
   { additionalProperties: false },
 );
+export const PlatformId = Type.String({ pattern: "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$" });
+export const PlatformIds = Type.Array(PlatformId, { uniqueItems: true, maxItems: 32 });
 export const FirstDeploymentIntent = Type.Object(
   {
     development: AgentDeploymentBody.properties.development,
     key: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" }),
     expectedConfigurationId: ConfigurationId,
+    expectedPlatformDrivers: Type.Optional(PlatformIds),
     expectedGeneration: ConfigurationGeneration,
     harnessOverrides: AgentDeploymentBody.properties.harnessOverrides,
   },
@@ -492,16 +486,26 @@ export const SecretValue = Type.String({
 
 export const AgentRuntimeCredentialsBody = Type.Object({}, { additionalProperties: false });
 
-export const DiscoverAgentModelsBody = Type.Object(
-  {
-    provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
-    authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
-    apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
-  },
-  { additionalProperties: false },
-);
+export const DiscoverAgentModelsBody = Type.Union([
+  Type.Object(
+    { modelProviderId: ModelProviderId, sourceId: CredentialSourceId },
+    { additionalProperties: false, title: "Saved Model Provider and Namespace Credential Source" },
+  ),
+  Type.Object(
+    {
+      provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
+      authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
+      apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
+    },
+    { additionalProperties: false, title: "Built-in provider and supplied credential" },
+  ),
+]);
+export type DiscoverAgentModelsBody = Type.Static<typeof DiscoverAgentModelsBody>;
 
-export const PluginCatalogHarnessId = Type.Union([Type.Literal("openclaw"), Type.Literal("codex")]);
+export const PLUGIN_CATALOG_HARNESSES = ["openclaw", "codex"] as const;
+export const PluginCatalogHarnessId = Type.Union(
+  PLUGIN_CATALOG_HARNESSES.map((id) => Type.Literal(id)),
+);
 
 const PluginCatalogPageFields = {
   harnessId: PluginCatalogHarnessId,
@@ -512,6 +516,13 @@ const NamespacePluginCatalogFields = {
   catalog: Type.Literal("namespace", {
     description:
       "List imported plugins available in this Namespace without using a hosted account.",
+  }),
+  q: PluginCatalogPageFields.q,
+};
+const CombinedPluginCatalogFields = {
+  catalog: Type.Literal("combined", {
+    description:
+      "List compatible bundled plugins and readable Namespace imports without a hosted account.",
   }),
   q: PluginCatalogPageFields.q,
 };
@@ -528,6 +539,10 @@ export const DiscoverAgentPluginsBody = Type.Union([
   ),
   Type.Object(PluginCatalogPageFields, { additionalProperties: false }),
   Type.Object(
+    { harnessId: PluginCatalogHarnessId, ...CombinedPluginCatalogFields },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { harnessId: PluginCatalogHarnessId, ...NamespacePluginCatalogFields },
     { additionalProperties: false },
   ),
@@ -535,7 +550,7 @@ export const DiscoverAgentPluginsBody = Type.Union([
 
 const mcpDiscoveryConnection = Type.Object(
   {
-    slot: Type.String({ minLength: 1, maxLength: 64 }),
+    slot: Type.String({ minLength: 1, maxLength: 128 }),
     sourceId: Type.Union([CredentialSourceId, Type.Null()], {
       description: "Use null to list tools without credentials for a public MCP slot.",
     }),
@@ -567,6 +582,7 @@ export const DiscoverSavedAgentPluginsBody = Type.Union([
     },
     { additionalProperties: false },
   ),
+  Type.Object(CombinedPluginCatalogFields, { additionalProperties: false }),
   Type.Object(NamespacePluginCatalogFields, { additionalProperties: false }),
 ]);
 
@@ -594,6 +610,7 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("delete"),
   Type.Literal("deploy"),
   Type.Literal("operate"),
+  Type.Literal("interact"),
   Type.Literal("administer"),
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
@@ -807,7 +824,7 @@ export const CreateAgentBody = Type.Object(
     nativeAdmin: Type.Optional(
       Type.Boolean({
         description:
-          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent operate; full administration requires Agent administer.",
+          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent interact; full administration requires Agent administer.",
       }),
     ),
     expectedConfigurationGeneration: Type.Optional(ConfigurationGeneration),
@@ -816,17 +833,11 @@ export const CreateAgentBody = Type.Object(
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
     gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    platformDrivers: Type.Optional(PlatformIds),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
-    repositoryNetworkPolicy: Type.Optional(
-      Type.Array(RepositoryNetworkGrantSchema, {
-        description:
-          "Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access.",
-        maxItems: maxRepositoryNetworkGrants,
-      }),
-    ),
   },
   { additionalProperties: false },
 );
@@ -965,6 +976,7 @@ export const UpdateAgentBody = Type.Object(
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
     gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    platformDrivers: Type.Optional(PlatformIds),
     networkProxy: Type.Optional(Type.Union([AgentNetworkProxySchema, Type.Null()])),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Union([Type.Ref("PluginApprovers"), Type.Null()])),
@@ -975,6 +987,7 @@ export const UpdateAgentBody = Type.Object(
     anyOf: [
       { required: ["configurationId"] },
       { required: ["gatewayManagedMode"] },
+      { required: ["platformDrivers"] },
       { required: ["networkProxy"] },
       { required: ["modelProviderId"] },
     ],
@@ -1098,9 +1111,10 @@ export const ERROR_CODES = Object.freeze([
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
   "DEPENDENCY_UNAVAILABLE",
+  "AUDIT_CAPACITY_EXCEEDED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
+  "CREDENTIAL_ISSUANCE_FAILED",
   "CREDENTIAL_TOKEN_UNSETTLED",
-  "SANDBOX_POLICY_PROTECTED_EXECUTION",
   "REPOSITORY_GIT_SENDER_UNQUALIFIED",
   "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
   "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED",
@@ -1179,17 +1193,18 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),
           Type.Literal("DEPENDENCY_UNAVAILABLE"),
+          Type.Literal("AUDIT_CAPACITY_EXCEEDED"),
           Type.Literal("CREDENTIAL_WITHDRAWAL_IN_PROGRESS", {
             description:
               "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
           }),
+          Type.Literal("CREDENTIAL_ISSUANCE_FAILED", {
+            description:
+              "Initial token issuance failed before any Credential Source was saved. Correct the configuration and retry registration.",
+          }),
           Type.Literal("CREDENTIAL_TOKEN_UNSETTLED", {
             description:
               "A provider token issued for the source may still be valid after a lost issue or revocation outcome; retry the deletion after the time in the message.",
-          }),
-          Type.Literal("SANDBOX_POLICY_PROTECTED_EXECUTION", {
-            description:
-              "Protected execution keeps only its Credential Proxy egress policy: Agent network policy additions are refused at save and deploy while the running or next revision is protected, and live application to a protected revision is refused.",
           }),
           Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
             description:

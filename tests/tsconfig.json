@@ -24,11 +24,17 @@
       "/console/standard-openclaw-preset.mjs": [
         "../scripts/console-storybook/standard-openclaw-preset.d.mts"
       ],
-      "/console/swe-preset.mjs": ["../scripts/console-storybook/swe-preset.d.mts"]
+      "/console/swe-preset.mjs": ["../scripts/console-storybook/swe-preset.d.mts"],
+      "/console/runtime-configuration-schema.mjs": [
+        "../scripts/console-storybook/runtime-configuration-schema.d.mts"
+      ]
     },
     "resolveJsonModule": true
   },
   "include": [
+    "helpers/teams-directory.ts",
+    "integration/teams-directory.test.ts",
+    "fixtures/teams-attachment-download.ts",
     "integration/metrics-monitoring-readiness.test.ts",
     "integration/occ-metrics-monitoring.test.ts",
     "integration/ci-prepare-advisory-cases.ts",
@@ -40,6 +46,7 @@
     "**/*.test.ts",
     "helpers/qa-http-chat.ts",
     "helpers/qa-scim-staging.ts",
+    "helpers/qa-sandbox-network-policy.ts",
     "helpers/kubernetes-two-cluster-inputs.ts",
     "helpers/loaded-proxy-installation.ts",
     "conformance/openshell-harness-codex-readiness-cases.ts",
@@ -99,7 +106,7 @@
     "conformance/plugin-driver-openclaw-policy-cases.ts",
     "conformance/plugin-driver-openclaw-tool-denial-cases.ts",
     "fixtures/codex-catalog-peer.mts",
-    "fixtures/egress-custody-postgres-observer.ts",
+    "fixtures/gateway-routing/cron-native-probe.ts",
     "conformance/standing-approval-history-cases.ts",
     "conformance/oauth-connection-fixtures.ts",
     "conformance/oauth-renewal-claim-cases.ts",
@@ -185,7 +192,6 @@
     "browser/console-agent-detail-cases.mts",
     "browser/console-agent-detail-deployment.ts",
     "../scripts/verify-console-release.ts",
-    "../deploy/runtime/google/install-gog.mts",
     "../deploy/runtime/managed-runtime-audit/*.ts",
     "../scripts/console-storybook/*.stories.ts",
     "../scripts/console/record-walkthrough.ts",
@@ -308,7 +314,7 @@
     "fixtures/runtime-image-failure-docker.ts",
     "fixtures/runtime-state/migration/*.mts",
     "fixtures/runtime-native-worker-restart.ts",
-    "fixtures/runtime-google-skill-policy.mts",
+    "fixtures/runtime-graph-skill-policy.mts",
     "fixtures/runtime-native-listener-peer.mts",
     "fixtures/runtime-native-supervisor-proof.mts",
     "fixtures/runtime-native-approver-proof.mts",
@@ -318,7 +324,6 @@
     "fixtures/staging-qualification-seccomp-child.ts",
     "helpers/staging-online-migration.ts",
     "fixtures/codex-local-plugins/probe.ts",
-    "fixtures/codex-local-plugins/enrollment.ts",
     "fixtures/runtime-gateway-peer-respawn.ts",
     "fixtures/runtime-gateway-writable-restart.ts",
     "fixtures/runtime-codex-subagent-model.ts",

@@ -1,4 +1,5 @@
 import {
+  enterModelCredential,
   focusedDescription,
   focusedText,
   LIVE_BUTTON,
@@ -71,7 +72,7 @@ import {
   pathRequests,
   recordFocusTrail,
   repositoryCheckbox,
-  setSlackSelection,
+  setDirectorySelection,
   settlePageRequests,
   stopFocusTrail,
   waitForCondition,
@@ -247,8 +248,13 @@ for (const width of [1440, 390]) {
     const dialog = page.getByRole("dialog");
     await tabTo(dialog.getByRole("button", { name: "Add rule", exact: true }));
     await page.keyboard.press("Enter");
-    const executable = dialog.getByRole("textbox", { name: "Executable path", exact: true });
-    assert.equal(await isFocused(executable), true, "Add rule focuses Executable path");
+    const scope = dialog.getByRole("combobox", { name: "Applies to", exact: true });
+    assert.equal(await isFocused(scope), true, "Add rule focuses its scope");
+    assert.equal(await scope.locator("option:checked").innerText(), "Whole Agent");
+    assert.equal(await dialog.getByRole("textbox", { name: "Executable path" }).count(), 0);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    assert.equal(await isFocused(dialog.getByRole("textbox", { name: "Executable path" })), true);
     const add = dialog.getByRole("button", { name: "Add Port ranges", exact: true });
     const starts = dialog.getByRole("spinbutton", { name: "Start port", exact: true });
     const ends = dialog.getByRole("spinbutton", { name: "End port", exact: true });
@@ -330,14 +336,8 @@ test("Agent policy ceiling rejection is announced in view and preserves unsaved 
   await page.getByRole("button", { name: "Back to rules", exact: true }).click();
   await page.getByLabel("Actions for network rule 1", { exact: true }).click();
   await page.getByRole("button", { name: "Remove rule", exact: true }).click();
-  assert.equal(
-    await page.getByRole("textbox", { name: "Executable path", exact: true }).count(),
-    0,
-  );
+  assert.equal(await page.getByRole("combobox", { name: "Applies to", exact: true }).count(), 0);
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
-  await page
-    .getByRole("textbox", { name: "Executable path", exact: true })
-    .fill("/usr/bin/python3.11");
   await page
     .getByRole("textbox", { name: "Destination hostname", exact: true })
     .fill("outside.example.org");
@@ -756,6 +756,9 @@ test("Agent policy proposals save separately or atomically request application t
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
   await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
+  await page
     .getByRole("textbox", { name: "Executable path", exact: true })
     .fill(delegatedPolicyGrant.binary);
   await page
@@ -890,7 +893,10 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
     body: { expectedVersion: initial.version, additions: [grant] },
   });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
-  assert.deepEqual(accepted.data, { success: true, data: { additions: [grant] } });
+  assert.deepEqual(accepted.data, {
+    success: true,
+    data: { additions: [grant], restrictions: [] },
+  });
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -902,6 +908,9 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
   await page.getByRole("button", { name: "Add Port ranges", exact: true }).click();
   await page.getByRole("spinbutton", { name: "Start port", exact: true }).fill("443");
   await page.getByRole("spinbutton", { name: "End port", exact: true }).fill("443");
+  await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
   const executable = page.getByRole("textbox", { name: "Executable path", exact: true });
   await executable.click();
   // Keyboard insertion exercises native maxlength handling; fill() can bypass it.
@@ -921,7 +930,7 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
   assert.equal(previewResponse.status(), 200);
   assert.deepEqual(record(await previewResponse.json()).data, {
     success: true,
-    data: { additions: [grant] },
+    data: { additions: [grant], restrictions: [] },
   });
   const saved = page.waitForResponse(
     (response) => response.request().method() === "PUT" && response.url().endsWith(base),
@@ -1112,6 +1121,7 @@ async function repositoryPolicyConsole(
           policy: repositoryAdmission.policy,
         },
     ...installationControllerOptions(installation, repositoryRegistry),
+    credentialDeliveryRegistration: owner,
     ...(modelCredentialSourcePresets && { modelCredentialSourcePresets }),
     ...(!live && { repositoryNetworkPolicyCeiling: [...grants, limited] }),
     sandboxNetworkPolicyCeiling: [
@@ -1222,6 +1232,7 @@ async function repositoryPolicyConsole(
 async function openRepositoryCreate(
   t: TestContext,
   suppliedSetup?: Awaited<ReturnType<typeof repositoryPolicyConsole>>,
+  agentName = "Scoped assistant",
 ) {
   const setup = suppliedSetup ?? (await repositoryPolicyConsole(t));
   const { fixture, namespaceId } = setup;
@@ -1231,9 +1242,8 @@ async function openRepositoryCreate(
   await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
   // The tabbed form opens at once with No Preset.
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Agent name", { exact: true }).fill("Scoped assistant");
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
+  await page.getByLabel("Agent name", { exact: true }).fill(agentName);
+  await enterModelCredential(page, "synthetic-console-model");
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -1249,7 +1259,7 @@ async function openRepositoryCreate(
 }
 
 const firstRepositoryDeploymentWarning =
-  /Deploying without a repository policy can require a new Agent to add per-repository access later\./;
+  /To use per-repository access for this deployment, select repositories in the Agent draft before deploying\./;
 
 test("Create Agent keeps the Runtime details focus ring above the deployment warning", async (t) => {
   // Service Accounts use a stored Source in this installation. With no repository selected,
@@ -1278,6 +1288,11 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
   await model.fill("gpt-4.1");
   await settlePageRequests(page);
 
+  const multiple = page.getByRole("button", { name: "Choose multiple models", exact: true });
+  await page.keyboard.press("Tab");
+  await nextFrames(page);
+  assert.equal(await hasFocus(multiple), true);
+
   // Wheel until the next control is just behind the sticky bar. Tab must reveal
   // its whole focus ring, even when the control is already inside the viewport.
   const runtime = page.locator("summary").filter({ hasText: "Runtime details" });
@@ -1299,7 +1314,7 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
       box.y + box.height > bar.y
     );
   }, "the wheel moves Runtime details behind the action bar");
-  assert.equal(await hasFocus(model), true);
+  assert.equal(await hasFocus(multiple), true);
 
   await page.keyboard.press("Tab");
   await nextFrames(page);
@@ -1353,7 +1368,8 @@ test("Console requires a registered GitHub App Client for per-repository Agent a
   assert.equal(await page.getByLabel("GitHub Source", { exact: true }).count(), 0);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespaceId}/credential-sources`).length,
-    0,
+    1,
+    "only the model Source was created",
   );
 });
 
@@ -1561,9 +1577,16 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   ]);
   assert.equal(clients[0].namespaceId, namespaceId);
   assert.equal(await access.getByRole("combobox").count(), 1);
-  await access.getByLabel("Repository grants", { exact: true }).selectOption("read");
+  const level = access.getByLabel("Repository grants", { exact: true });
+  assert.equal(await level.inputValue(), "write");
+  await level.selectOption("read");
   await access.getByRole("button", { name: "Save repository access" }).click();
-  await access.getByText("Saved access for acme/site.").waitFor();
+  await access.getByRole("button", { name: /acme\/site.*Read/ }).click();
+  assert.equal(await level.inputValue(), "read");
+  assert.equal(
+    await access.getByRole("button", { name: "Save repository access" }).isDisabled(),
+    true,
+  );
   await access.getByRole("button", { name: "Close" }).click();
 
   const { page: editor, agents } = await openRepositoryCreate(t, setup);
@@ -1581,11 +1604,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await editor.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
 
   await t.test("an assigned account alone cannot retry a rejected repository save", async (t) => {
-    const { page, requests } = await openRepositoryCreate(t, setup);
-    const name = page.getByLabel("Agent name", { exact: true });
-    await openCreateTab(page, "basics");
-    await name.fill("Site editor");
-    await openCreateTab(page, "repositories");
+    const { page, requests } = await openRepositoryCreate(t, setup, "Site editor");
     const account = page.getByLabel("GitHub account and Client");
     await account.selectOption("0");
     const assign = page.getByLabel(/Assign this account to the Agent/);
@@ -1749,17 +1768,17 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await memberPage.getByRole("checkbox", { name: /Website.*acme\/site/ }).check();
   assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").count(), 0);
   assert.deepEqual(
-    await memberPage.getByLabel("GitHub access for acme/site").locator("option").allTextContents(),
-    ["Read-only Git"],
+    await memberPage
+      .getByLabel("Git access for all selected repositories")
+      .locator("option")
+      .allTextContents(),
+    ["Read-only Git", "Read/write Git"],
   );
   const saved = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
   await memberPage.getByRole("button", { name: "Save repository access" }).click();
   const assignment = await saved;
   assert.equal(assignment.status(), 200, await assignment.text());
   await memberPage.getByText("Repository access saved.").waitFor();
-  // Live selection already fixes the Git grant. A second network editor would
-  // offer conflicting permissions the deployment cannot accept.
-  assert.equal(await memberPage.getByRole("button", { name: "Manage permissions" }).count(), 0);
   const selections = (await assignment.json()).data.repositoryAccess.repositories;
   assert.equal(selections.length, 1);
   const selected = selections[0];
@@ -1817,11 +1836,150 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     },
   });
   assert.equal(expanded.status, 200);
+  await t.test(
+    "one Git choice saves all repositories and narrows when a Read-only repository is added",
+    async (child) => {
+      async function namespaceGrant(
+        repositoryId: string,
+        repository: string,
+        access?: "read" | "write",
+        pullRequests = false,
+      ) {
+        const current = await fixture.request("GET", path + "?savedOnly=true");
+        const updated = await fixture.request("PUT", path, {
+          body: {
+            version: current.data.version,
+            changes: [
+              {
+                repositoryId,
+                repository,
+                namespaces: access
+                  ? [
+                      {
+                        namespaceId,
+                        access,
+                        ...(pullRequests && { apiLimits: { pull_requests: "write" } }),
+                      },
+                    ]
+                  : [],
+              },
+            ],
+          },
+        });
+        assert.equal(updated.status, 200);
+      }
+      // Both repositories allow pushes without PR creation. A shared Write choice
+      // must still produce the existing per-repository API fields.
+      const originalRepositories = [
+        { repositoryId: "73", repository: "acme/site" },
+        { repositoryId: "74", repository: "acme/payroll" },
+      ];
+      github.setRepositories([
+        ...originalRepositories,
+        { repositoryId: "75", repository: "acme/docs" },
+      ]);
+      try {
+        await namespaceGrant("74", "acme/payroll", "write");
+        await namespaceGrant("75", "acme/docs", "write");
+        const { page: createPage } = await openRepositoryCreate(child, setup, "Shared Git access");
+        await createPage.getByLabel("GitHub account and Client").selectOption("0");
+        await repositoryCheckbox(createPage, "acme/site").check();
+        const git = createPage.getByLabel("Git access for all selected repositories");
+        assert.equal(await git.count(), 1);
+        assert.equal(await git.inputValue(), "write");
+        await git.selectOption("read");
+        // Replacing the last selection with a different repository keeps Read.
+        await repositoryCheckbox(createPage, "acme/site").uncheck();
+        await repositoryCheckbox(createPage, "acme/payroll").check();
+        assert.equal(await git.inputValue(), "read");
+        await repositoryCheckbox(createPage, "acme/site").check();
+        await repositoryCheckbox(createPage, "acme/payroll").uncheck();
+        await createPage.getByRole("button", { name: "Undo", exact: true }).click();
+        assert.equal(await git.inputValue(), "read");
+        await repositoryCheckbox(createPage, "acme/payroll").uncheck();
+        await git.selectOption("write");
+
+        // Refresh must restore the active Write choice separately from the
+        // removed payroll repository's remembered Read grant.
+        const original = await createPage.locator("#create-agent-form").elementHandle();
+        assert.ok(original);
+        await createPage.getByRole("button", { name: "Refresh", exact: true }).click();
+        await createPage.waitForFunction((node) => !node.isConnected, original);
+        await openCreateTab(createPage, "repositories");
+        assert.equal(await git.inputValue(), "write");
+        await repositoryCheckbox(createPage, "acme/docs").check();
+        assert.equal(await git.inputValue(), "write");
+
+        // Choosing payroll again still honors its narrower remembered grant.
+        await repositoryCheckbox(createPage, "acme/payroll").check();
+        assert.equal(await git.inputValue(), "read");
+        await repositoryCheckbox(createPage, "acme/docs").uncheck();
+        await git.selectOption("write");
+        await openCreateTab(createPage, "basics");
+        const creating = responseTo(createPage, "POST", fixture.origin + agents);
+        await createPage.getByRole("button", { name: "Save Agent draft" }).click();
+        const created = await creating;
+        assert.equal(created.status(), 201, await created.text());
+        const sent = created.request().postDataJSON().repositoryAccess.repositories;
+        assert.deepEqual(
+          sent.map(({ repository, access }: { repository: string; access: string }) => ({
+            repository,
+            access,
+          })),
+          [
+            { repository: "acme/site", access: "write" },
+            { repository: "acme/payroll", access: "write" },
+          ],
+        );
+        assert.deepEqual((await created.json()).data.repositoryAccess.repositories, sent);
+
+        // A newly selected Read-only repository lowers the whole selection.
+        // Removing it must not silently restore Write on the remaining repository.
+        await namespaceGrant("74", "acme/payroll", "read");
+        const { page: limitedPage } = await openRepositoryCreate(
+          child,
+          setup,
+          "Read-only Git access",
+        );
+        await limitedPage.getByLabel("GitHub account and Client").selectOption("0");
+        const limitedGit = limitedPage.getByLabel("Git access for all selected repositories");
+        await repositoryCheckbox(limitedPage, "acme/site").check();
+        assert.equal(await limitedGit.inputValue(), "write");
+        await repositoryCheckbox(limitedPage, "acme/payroll").check();
+        assert.equal(await limitedGit.inputValue(), "read");
+        assert.equal(await limitedGit.locator('option[value="write"]').isDisabled(), true);
+        assert.match(
+          await accessibleDescription(limitedGit),
+          /at least one selected repository allows only Read-only Git/,
+        );
+        await repositoryCheckbox(limitedPage, "acme/payroll").uncheck();
+        assert.equal(await limitedGit.inputValue(), "read");
+        assert.equal(await limitedGit.locator('option[value="write"]').isDisabled(), false);
+        await limitedPage.getByRole("button", { name: "Undo", exact: true }).click();
+        assert.equal(await limitedGit.inputValue(), "read");
+        await openCreateTab(limitedPage, "basics");
+        const savingRead = responseTo(limitedPage, "POST", fixture.origin + agents);
+        await limitedPage.getByRole("button", { name: "Save Agent draft" }).click();
+        const read = await savingRead;
+        assert.equal(read.status(), 201, await read.text());
+        assert.deepEqual(
+          read
+            .request()
+            .postDataJSON()
+            .repositoryAccess.repositories.map((entry: { access: string }) => entry.access),
+          ["read", "read"],
+        );
+      } finally {
+        await namespaceGrant("74", "acme/payroll", "write", true);
+        await namespaceGrant("75", "acme/docs");
+        github.setRepositories(originalRepositories);
+      }
+    },
+  );
   await memberPage.goto(draft);
   const siteChoice = repositoryCheckbox(memberPage, "acme/site");
   const payrollChoice = repositoryCheckbox(memberPage, "acme/payroll");
-  const siteAccess = memberPage.getByLabel("GitHub access for acme/site");
-  const payrollAccess = memberPage.getByLabel("GitHub access for acme/payroll");
+  const siteAccess = memberPage.getByLabel("Git access for all selected repositories");
   const save = memberPage.getByRole("button", { name: "Save repository access" });
   const undo = memberPage.getByRole("button", { name: "Undo", exact: true });
 
@@ -1836,37 +1994,25 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await siteChoice.check();
   assert.equal(await siteAccess.inputValue(), "read");
 
-  // Only the new choice starts at its reviewed limit. Neither mixed Git
-  // levels nor matching Write levels with different API permissions can save.
+  // One choice applies to both repositories. Their different PR permissions
+  // allow Read only, and adding payroll must not widen the saved site grant.
   await payrollChoice.check();
-  assert.equal(await payrollAccess.inputValue(), "write");
-  await memberPage.getByText(/Choose the same Git access for every repository/).waitFor();
-
-  // Describe the chosen level, even when a broader grant is available.
-  assert.equal(
+  assert.equal(await siteAccess.count(), 1);
+  assert.equal(await memberPage.locator(".repository-card select").count(), 0);
+  assert.equal(await siteAccess.inputValue(), "read");
+  assert.equal(await siteAccess.locator('option[value="write"]').isDisabled(), true);
+  assert.match(
     await accessibleDescription(siteAccess),
+    /different pull request creation permissions/,
+  );
+  assert.equal(await save.isDisabled(), false);
+  assert.deepEqual(await memberPage.locator(".repository-access-summary").allTextContents(), [
     "Clone and fetch code without pushing changes.",
-  );
-  assert.equal(
-    await accessibleDescription(payrollAccess),
-    "Read and push code. File issues and open PRs if the runtime and GitHub allow it for every selected repository. Issue edits, PR reviews, approvals and merges also require issue and PR reads.",
-  );
-  assert.equal(await save.isDisabled(), true);
-  await siteAccess.selectOption("write");
-  assert.equal(
-    await accessibleDescription(siteAccess),
-    "Read and push code. File issues if the runtime and GitHub allow it for every selected repository.",
-  );
-  await memberPage
-    .getByRole("alert")
-    .filter({ hasText: /pull request writes/ })
-    .waitFor();
-  assert.equal(await save.isDisabled(), true);
-  await siteAccess.selectOption("read");
-  await payrollAccess.selectOption("read");
+    "Clone and fetch code without pushing changes.",
+  ]);
   await memberPage.getByRole("button", { name: "Remove acme/payroll" }).click();
   await undo.click();
-  assert.equal(await payrollAccess.inputValue(), "read");
+  assert.equal(await siteAccess.inputValue(), "read");
 
   // Rechecking keeps both choices, even after the second removal replaces Undo.
   await payrollChoice.uncheck();
@@ -1874,7 +2020,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await siteChoice.check();
   await payrollChoice.check();
   assert.equal(await siteAccess.inputValue(), "read");
-  assert.equal(await payrollAccess.inputValue(), "read");
   const both = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
   await save.click();
   const read = await both;
@@ -1891,18 +2036,18 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     { repositoryRef: "74", repository: "acme/payroll", review: payroll.review, access: "read" },
   ]);
   await memberPage.getByText("Repository access saved.").waitFor();
-  assert.equal(await payrollAccess.inputValue(), "read");
+  assert.equal(await siteAccess.inputValue(), "read");
 
   await t.test("Create Agent keeps Read on recheck after Refresh", async (child) => {
-    const { page: createPage } = await openRepositoryCreate(child, setup);
+    const { page: createPage } = await openRepositoryCreate(child, setup, "Site only");
     await createPage.getByLabel("GitHub account and Client").selectOption("0");
     const kept = repositoryCheckbox(createPage, "acme/site");
     const removed = repositoryCheckbox(createPage, "acme/payroll");
-    const grant = createPage.getByLabel("GitHub access for acme/payroll");
+    const grant = createPage.getByLabel("Git access for all selected repositories");
     await kept.check();
     await removed.check();
-    assert.equal(await grant.inputValue(), "write");
-    await grant.selectOption("read");
+    assert.equal(await grant.inputValue(), "read");
+    assert.equal(await grant.locator('option[value="write"]').isDisabled(), true);
     await removed.uncheck();
 
     // Keep the account through the site selection. Refresh rebuilds the form from the draft.
@@ -1917,17 +2062,15 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     assert.equal(await grant.inputValue(), "read");
     await removed.uncheck();
 
-    // Reenter the key after Refresh. Only the checked site belongs in the saved draft.
+    // Refresh preserves the saved Source. Only the checked site belongs in the draft.
     await openCreateTab(createPage, "basics");
-    await createPage.getByLabel("Agent name", { exact: true }).fill("Site only");
-    await createPage.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
     const post = responseTo(createPage, "POST", fixture.origin + agents);
     await createPage.getByRole("button", { name: "Save Agent draft" }).click();
     const response = await post;
     assert.equal(response.status(), 201, await response.text());
     const sent = record(record(response.request().postDataJSON()).repositoryAccess);
     assert.deepEqual(sent.repositories, [
-      { repositoryRef: "73", repository: "acme/site", review: site.review, access: "write" },
+      { repositoryRef: "73", repository: "acme/site", review: site.review, access: "read" },
     ]);
     const savedAgent = record(record(await response.json()).data);
     assert.deepEqual(record(savedAgent.repositoryAccess).repositories, sent.repositories);
@@ -2029,10 +2172,14 @@ test("Console approves a discovered GitHub account and saves only assigned repos
         winner.repositoryAssignmentVersion,
       );
       // Reload keeps the member’s Read choice even though Write is still available.
-      assert.equal(await payrollAccess.inputValue(), "read");
+      // The Agent response precedes the refreshed repository discovery and render.
+      await repositoryCheckbox(memberPage, "acme/payroll")
+        .and(memberPage.locator(":checked"))
+        .waitFor();
+      assert.equal(await siteAccess.inputValue(), "read");
       assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").isChecked(), true);
       assert.equal(
-        await accessibleDescription(payrollAccess),
+        await memberPage.locator(".repository-access-summary").innerText(),
         "Clone and fetch code without pushing changes.",
       );
       await siteChoice.check();
@@ -2123,9 +2270,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const manage = page.getByRole("button", { name: /Manage repositories for/ });
   await manage.click();
   await access.getByRole("button", { name: /acme\/renamed/ }).click();
-  const level = access.getByLabel("Repository grants", { exact: true });
-  assert.equal(await level.inputValue(), "none");
-  await level.selectOption("write");
+  assert.equal(await level.inputValue(), "write");
   await access.getByRole("button", { name: "Save repository access" }).click();
   await access.getByText("Saved access for acme/renamed.").waitFor();
   await access.getByRole("button", { name: "Close" }).click();
@@ -2164,7 +2309,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
       await memberPage.goto(draft);
       const original = await loaded;
       const choice = repositoryCheckbox(memberPage, "acme/renamed");
-      const git = memberPage.getByLabel("GitHub access for acme/renamed");
+      const git = memberPage.getByLabel("Git access for all selected repositories");
       await choice.check();
       await git.selectOption("write");
 
@@ -2239,7 +2384,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
   // Even the only available account is optional. A failed live check blocks
   // a Git assignment, but clearing it lets the administrator save a model-only draft.
-  const { page: draftPage, requests } = await openRepositoryCreate(t, setup);
+  const { page: draftPage, requests } = await openRepositoryCreate(t, setup, "Model only");
   const account = draftPage.getByLabel("GitHub account and Client");
   const saveDraft = draftPage.getByRole("button", { name: "Create Agent", exact: true });
   await account.waitFor();
@@ -2255,7 +2400,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(await saveDraft.isDisabled(), true);
   await account.selectOption({ label: "No GitHub account" });
   await openCreateTab(draftPage, "basics");
-  await draftPage.getByLabel("Agent name", { exact: true }).fill("Model only");
   const modelOnly = responseTo(draftPage, "POST", fixture.origin + agents);
   await saveDraft.click();
   const result = await modelOnly;
@@ -2283,7 +2427,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
 test("Shared GitHub Client edits preserve other grants and respect a separate Installation limit", async (t) => {
   const { fixture, namespaceId, github } = await discoveryConsole(t);
-  const operations = await fixture.createNamespace("Operations", { ready: true });
   const key = {
     appId: fixtureAppId,
     privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
@@ -2311,6 +2454,30 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const scoped = repositories(await register("Scoped", namespaceId));
   const sharedId = await register("Shared");
   const shared = repositories(sharedId);
+  const read = async (path: string) =>
+    (await fixture.request("GET", path + "?savedOnly=true")).data;
+
+  // A shared Client with one ready Namespace offers a grant without saving it.
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  const manage = page.getByRole("button", { name: "Manage repositories for Shared" });
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const engineering = access.getByLabel("Repository grants", { exact: true });
+  const save = access.getByRole("button", { name: "Save repository access" });
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/site/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
+  assert.equal(await save.isEnabled(), true);
+  await engineering.selectOption("none");
+  assert.equal(
+    await accessibleDescription(engineering),
+    "No repository access through this account.",
+  );
+  assert.equal(await save.isDisabled(), true);
+  await access.getByRole("button", { name: "Close" }).click();
+  assert.deepEqual((await read(shared)).limits, []);
+
+  const operations = await fixture.createNamespace("Operations", { ready: true });
   const site = { repositoryId: "73", repository: "acme/site" };
   const payroll = { repositoryId: "74", repository: "acme/payroll" };
   // Open a searchable account so a save must preserve the administrator's filter.
@@ -2322,8 +2489,6 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
       repository: "acme/project-" + id,
     })),
   ]);
-  const read = async (path: string) =>
-    (await fixture.request("GET", path + "?savedOnly=true")).data;
   // An existing Client grants Write on site. A separate administrator action
   // limits payroll to Read. The shared Client must not change either decision.
   const original = { ...site, namespaces: [{ namespaceId, access: "write" }] };
@@ -2341,15 +2506,11 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   });
   assert.equal(existing.status, 200);
 
-  const { page } = await newPage(t, fixture);
-  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.reload();
   const requests = apiRequests(page, fixture.origin);
-  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
-  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  await manage.click();
   const search = access.getByLabel("Find a repository");
   const assign = access.getByLabel("Assign a Namespace");
-  const engineering = access.getByLabel("Repository grants", { exact: true });
-  const save = access.getByRole("button", { name: "Save repository access" });
   await search.fill("site");
   await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
   assert.equal(await engineering.inputValue(), "write");
@@ -2359,16 +2520,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   );
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
-  assert.equal(
-    await accessibleDescription(operationsAccess),
-    "No repository access through this account.",
-  );
-  await operationsAccess.selectOption("read");
-  assert.equal(
-    await accessibleDescription(operationsAccess),
-    "Clone and fetch code without pushing changes.",
-  );
-  await operationsAccess.selectOption("write");
+  assert.equal(await operationsAccess.inputValue(), "write");
+  assert.equal(pathRequests(requests, "PUT", shared).length, 0);
   assert.equal(await access.getByRole("checkbox").count(), 0);
   assert.equal(
     await accessibleDescription(operationsAccess),
@@ -2382,6 +2535,13 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
     apiLimits: { pull_requests: "write" },
   };
   assert.deepEqual((await read(shared)).limits[0].namespaces, [...original.namespaces, added]);
+  await operationsAccess.selectOption("read");
+  assert.equal(
+    await accessibleDescription(operationsAccess),
+    "Clone and fetch code without pushing changes.",
+  );
+  await operationsAccess.selectOption("write");
+  assert.equal(await save.isDisabled(), true);
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
@@ -2390,6 +2550,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByRole("button", { name: /acme\/payroll/ }).click();
   await access.getByText(/Installation policy limits this repository to Read/).waitFor();
   await assign.selectOption(namespaceId);
+  assert.equal(await engineering.inputValue(), "none");
+  assert.equal(await save.isDisabled(), true);
   await engineering.selectOption("read");
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
@@ -2408,7 +2570,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByRole("button", { name: /acme\/site.*Operations.*Saved only/ }).waitFor();
   assert.equal(await access.getByRole("button", { name: /acme\/payroll/ }).count(), 0);
-  github.setRepositories([site, payroll, { repositoryId: "79", repository: "acme/docs" }]);
+  const docs = { repositoryId: "79", repository: "acme/docs" };
+  github.setRepositories([site, payroll, docs]);
   await access.getByRole("button", { name: "Check GitHub again" }).click();
   await access.getByRole("button", { name: /acme\/docs.*No grant/ }).waitFor();
   const restricted = { ...payroll, installationLimit: "read", namespaces: [] };
@@ -2425,7 +2588,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const savedSite = access.getByRole("button", { name: /acme\/site.*Operations/ });
   await savedSite.click();
   await assign.selectOption(namespaceId);
-  await engineering.selectOption("write");
+  assert.equal(await engineering.inputValue(), "write");
   github.installations[0]!.permissions.issues = "read";
   const refused = responseTo(page, "PUT", fixture.origin + shared);
   await save.click();
@@ -2458,6 +2621,33 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(githubSelection.access, "write");
   assert.equal(githubSelection.apiLimits.pull_requests, "write");
   assert.equal(githubSelection.issueCreation, false);
+
+  // Losing PR writes still permits pushes. Save must omit the PR limit.
+  await access.getByRole("button", { name: "Close" }).click();
+  github.installations[0]!.permissions.pull_requests = "read";
+  assert.equal((await fixture.request("GET", scoped)).status, 409);
+  await page.getByRole("button", { name: "Manage repositories for Scoped" }).click();
+  await access.getByRole("button", { name: /acme\/docs.*No grant/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
+  await save.click();
+  await access.getByText("Saved access for acme/docs.").waitFor();
+  assert.deepEqual((await read(scoped)).limits, [
+    original,
+    restricted,
+    { ...docs, namespaces: [{ namespaceId, access: "write" }] },
+  ]);
+  await access.getByRole("button", { name: "Close" }).click();
+
+  // After discovery records a Contents downgrade, PR permission alone cannot grant Git Write.
+  github.installations[0]!.permissions.pull_requests = "write";
+  github.installations[0]!.permissions.contents = "read";
+  assert.equal((await fixture.request("GET", shared)).status, 409);
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/docs.*No grant/ }).click();
+  await assign.selectOption(namespaceId);
+  assert.equal(await engineering.inputValue(), "none");
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No grant", "Read"]);
+  assert.equal(await save.isDisabled(), true);
 });
 
 test("GitHub saved-only edits preserve narrower Write grants after key rotation and respect caps and suspension", async (t) => {
@@ -2616,7 +2806,10 @@ test("Without guided deployment, Create Agent saves a Source-backed draft with n
 });
 
 test("a Namespace member enrolls a TokenService model credential before saving a deployable draft", async (t) => {
-  const { fixture, namespaceId } = await repositoryPolicyConsole(t, { stateOwnedIAM: true });
+  const { fixture, namespaceId } = await repositoryPolicyConsole(t, {
+    stateOwnedIAM: true,
+    agentProvisioning: false,
+  });
   const member = await fixture.createNamespaceMember("source-member", namespaceId, [
     ...MEMBER_WRITE,
     ["read", "sandbox_policy"],
@@ -2649,9 +2842,8 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   // The same credential field offers Source enrollment to the Namespace-scoped member.
   const credential = page.getByLabel("Model credential", { exact: true });
   assert.equal(await credential.isVisible(), true);
-  await credential.selectOption("new");
   await page.getByLabel("Agent name", { exact: true }).fill("Member model Agent");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-console-member-model");
+  await enterModelCredential(page, "synthetic-console-member-model");
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -2679,11 +2871,13 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   assert.equal(source.type, "static");
   assert.equal(record(source.config).provider_preset, "openai");
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
-  const [validation] = pathRequests(requests, "POST", `${agents}/validate`);
+  const [placement, validation] = pathRequests(requests, "POST", `${agents}/validate`);
   const [registration] = pathRequests(requests, "POST", sources);
-  assert.ok(validation && registration);
-  assert.deepEqual(record(validation.body).harnessAuth, { method: "api_key" });
-  assert.ok(requests.indexOf(validation) < requests.indexOf(registration));
+  assert.ok(placement && validation && registration);
+  assert.deepEqual(record(placement.body).harnessAuth, { method: "api_key" });
+  assert.ok(requests.indexOf(placement) < requests.indexOf(registration));
+  assert.deepEqual(record(validation.body).harnessAuth, { method: "credential_source", sourceId });
+  assert.ok(requests.indexOf(registration) < requests.indexOf(validation));
   assert.equal(pathRequests(requests, "POST", `${agents}/provision`).length, 0);
 
   const bindingsPath = `${namespace}/iam/access-bindings`;
@@ -2774,7 +2968,9 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   await repositoryCheckbox(page, "example/limited").uncheck();
   assert.equal(await repositoryCheckbox(page, "example/outside").isDisabled(), true);
   await mode.selectOption("profiles");
-  await page.getByText(/After deploying with access profiles, you need a new Agent/).waitFor();
+  await page
+    .getByText(/Access profiles set default permissions for the repositories you select/)
+    .waitFor();
   await mode.selectOption("scoped");
   assert.equal(await access.inputValue(), "read");
 
@@ -2804,6 +3000,9 @@ test("Agent policy combined save preserves the original policy when the revision
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id, "policy"));
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
+  await page
+    .getByRole("combobox", { name: "Applies to" })
+    .selectOption({ label: "Executable path or pattern" });
   await page
     .getByRole("textbox", { name: "Executable path", exact: true })
     .fill(delegatedPolicyGrant.binary);
@@ -2852,30 +3051,31 @@ test("Agent policy combined save preserves the original policy when the revision
 });
 
 test("Agent policy conflict reload retains the draft and revalidates the new version", async (t) => {
+  const grant = { ...delegatedPolicyGrant, binary: "/**" };
   const {
     fixture,
     namespace: rawNamespace,
     agent: rawAgent,
     base,
-  }: PolicyConsoleFixture = await createPolicyConsole(t, [delegatedPolicyGrant]);
+  }: PolicyConsoleFixture = await createPolicyConsole(t, [grant]);
   const namespace = resource(rawNamespace);
   const agent = agentFields(rawAgent);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "policy"));
   await page.getByRole("button", { name: "Manage rules", exact: true }).click();
   await page.getByRole("button", { name: "Add rule", exact: true }).click();
-  await page.getByRole("textbox", { name: "Rule ID", exact: true }).fill(delegatedPolicyGrant.id);
-  await page
-    .getByRole("textbox", { name: "Executable path", exact: true })
-    .fill(delegatedPolicyGrant.binary);
-  await page
-    .getByRole("textbox", { name: "Destination hostname", exact: true })
-    .fill(delegatedPolicyGrant.host);
+  await page.getByRole("textbox", { name: "Rule ID", exact: true }).fill(grant.id);
+  await page.getByRole("textbox", { name: "Destination hostname", exact: true }).fill(grant.host);
   await page.getByRole("button", { name: "Add Port ranges", exact: true }).click();
   await page.getByRole("spinbutton", { name: "Start port", exact: true }).fill("443");
   await page.getByRole("spinbutton", { name: "End port", exact: true }).fill("443");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save for later", exact: true }).waitFor();
+  await page
+    .getByRole("dialog")
+    .getByText("Whole Agent", { exact: true })
+    .filter({ visible: true })
+    .waitFor();
   // A separate supported API save advances the version after this browser's successful preview.
   assert.equal(
     (await fixture.request("PUT", base, { body: { expectedVersion: 1, additions: [] } })).status,
@@ -2883,17 +3083,20 @@ test("Agent policy conflict reload retains the draft and revalidates the new ver
   );
   await page.getByRole("button", { name: "Save for later", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "The policy changed" }).waitFor();
+  const current = record(record((await fixture.request("GET", base)).data).policy);
+  assert.equal(current.version, 2);
+  assert.deepEqual(current.additions, []);
   await page.getByRole("button", { name: "Refresh policy", exact: true }).click();
   await page.getByText(/Policy v2 reloaded. Your draft is retained/).waitFor();
   assert.equal(
     await page.getByRole("textbox", { name: "Rule ID", exact: true }).inputValue(),
-    delegatedPolicyGrant.id,
+    grant.id,
   );
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save for later", exact: true }).click();
   await page.getByText(/Policy v3 saved/).waitFor();
   assert.deepEqual(record(record((await fixture.request("GET", base)).data).policy).additions, [
-    delegatedPolicyGrant,
+    grant,
   ]);
 });
 
@@ -4166,11 +4369,11 @@ for (const action of ["disable", "drawer"]) {
       await page.getByRole("button", { name: "Disable Slack" }).click();
     } else {
       await page.getByRole("button", { name: "Edit Slack" }).click();
-      await setSlackSelection(
+      await setDirectorySelection(
         page.getByRole("combobox", { name: "Channels", exact: true }),
         "CPENDING123",
       );
-      await setSlackSelection(
+      await setDirectorySelection(
         page.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
         "UPENDING123",
       );

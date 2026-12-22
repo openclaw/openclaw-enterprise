@@ -18,7 +18,10 @@
       "expectedTests": [
         "saved cluster sessions check the Gateway before preparing network policies",
         "production Helm policies enforce workload network access levels"
-      ]
+      ],
+      "ownership": {
+        "scenario": "network/enforce-egress"
+      }
     }
   ]
 }

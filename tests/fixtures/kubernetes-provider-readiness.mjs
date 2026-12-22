@@ -109,7 +109,7 @@ export function providerReadinessFixture({
     namespace: { name: namespace, plane: "execution" },
     images: { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: agentName,
-    role: "agent",
+    program: { kind: "codex-app-server" },
     environment: {},
     loggingLevel: "info",
     harnessAuth: preparedAuth(driver, namespace, false),
