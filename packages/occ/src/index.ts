@@ -1,10 +1,12 @@
-export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
-export { OpenClawController } from "./controller.ts";
-export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export {
-  oauthConsentUpgradeRequired,
-  type LegacyCredentialSourceMetadata,
-} from "./credential-source-metadata.ts";
+  CONNECTION_CALLBACK_PATH,
+  connectionCallbackPath,
+  matchesPluginTemplate,
+} from "./oauth-template.ts";
+export { OpenClawController } from "./controller.ts";
+export { decodePluginArchive } from "./plugin-releases.ts";
+export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
+export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
 export type { CreateNamespaceInput } from "./namespace-operations.ts";
 export { namespaceCleanupPlan, participantCleanupSkippedDetail } from "./namespace-lifecycle.ts";
@@ -14,7 +16,7 @@ export type {
   NamespaceLifecycleEvidence,
   NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
-export type { PersistedNamespace } from "./ports/namespaces.ts";
+export { publicNamespaceShape, type PersistedNamespace } from "./ports/namespaces.ts";
 export { recognizedRuntimeFailureValues, runtimeFailureCause } from "./runtime-failure-cause.ts";
 export type {
   CompleteNamespaceConnectionInput,
@@ -23,10 +25,11 @@ export type {
 export type {
   CreateConnectionTemplateInput,
   UpdateConnectionTemplateInput,
-} from "./connection-administration.ts";
-export type {
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
+} from "@openclaw-enterprise/contracts";
+export {
+  parseJwtBearerSigningKey,
+  type CreateCredentialClientInput,
+  type RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
@@ -37,8 +40,29 @@ export {
   parseOAuthGrantedScopes,
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
+  postOAuthGrant,
 } from "./oauth-token-endpoint.ts";
-export { reduceCredentialPolicy, isReducedCredentialPlan } from "./credential-policy-reduction.ts";
+export {
+  PostgresScimUsers,
+  ScimError,
+  type ScimProfile,
+  type ScimUserRecord,
+} from "./state/scim-users.ts";
+export { PostgresScimConfiguration } from "./state/scim-configuration.ts";
+export type {
+  AuthorizedScimContext,
+  ScimAdministrationActor,
+  ScimOperatorConfiguration,
+} from "./state/scim-configuration.ts";
+export { PostgresScimGroups, scimGroupMemberLimit } from "./state/scim-groups.ts";
+export type {
+  ScimGroupFilter,
+  ScimGroupInput,
+  ScimGroupMember,
+  ScimGroupProfile,
+  ScimGroupRecord,
+  ScimUserGroupReference,
+} from "./state/scim-groups.ts";
 export { CredentialDeliveries } from "./state/credential-deliveries.ts";
 export type { CredentialDeliveryKey } from "./state/credential-deliveries.ts";
 export { CredentialDeliveryReductions } from "./state/credential-delivery-reductions.ts";
@@ -47,33 +71,13 @@ export {
   eligibleRepositoryApprovalScope,
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
-export {
-  preparedGitHubLive,
-  preparedGitHubRejectedMaterialMatch,
-} from "./state/prepared-github-state.ts";
+export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
-  AcceptedEgressAssociation,
-  AuthorizedSend,
-  CapturedEgressUse,
-  EgressExchangeOwner,
-  EgressPeer,
-  EgressResolution,
-  EgressSendDecision,
-  EgressStreamLease,
-  EgressStreamProgress,
   RuntimeFailureCause,
   RuntimeFailureEvidence,
   FirstDeploymentReceipt,
 } from "@openclaw-enterprise/contracts";
-export {
-  CredentialProxy,
-  resolveCredentialProxyCapacity,
-  STREAM_LEASE_CEILING_MS,
-  STREAM_LEASE_IDLE_MS,
-  STREAM_LEASE_RECHECK_MS,
-} from "./credential-proxy.ts";
-export type { CredentialProxyCapacity } from "./credential-proxy.ts";
 export type {
   BundledPresetVersion,
   CreatePresetInput,
@@ -97,7 +101,10 @@ export type {
   ValidateAgentCreateInput,
 } from "./agent-drafts.ts";
 export type { HarnessResolver } from "./agent-harness-topology.ts";
-export type { PlannedSecretHarnessAuth } from "./harness-auth.ts";
+export {
+  developmentCredentialRefusal,
+  type DedicatedModelDelivery,
+} from "./agent-credential-delivery.ts";
 export type { UpdateManagedCredentialSourceInput } from "./managed-credential-sources.ts";
 export type {
   AuthorityFence,
@@ -114,7 +121,6 @@ export type {
   AgentCredentialPushResult,
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
-export type { CreateSecretInput, UpdateSecretInput } from "./secret-operations.ts";
 export type {
   CreateServiceAccountInput,
   ServiceAccountDeletion,
@@ -135,7 +141,9 @@ export type { OperationRefusalHintCode } from "./deployment-work-status.ts";
 export {
   ActivationFailedError,
   ComputePreparationFailedError,
+  CredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
+  RepositoryCredentialAuthorityError,
   RepositoryExecutionRequiresRedeployError,
   ActivationPendingError,
   agentEntryMessage,
@@ -150,7 +158,10 @@ export {
   DeletionRetryOwnedError,
   DependencyUnavailableError,
   ClientRegistrationRefusedError,
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
+  GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,
   DeviceAuthorizationScopeMismatchError,
@@ -168,19 +179,13 @@ export {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   configurationSettingMessage,
-  CredentialProxyAdmissionError,
-  CredentialProxyRepositoryOnlyError,
   CredentialSourceConfigError,
-  CredentialSourceDriverError,
   CredentialSourceRevisionError,
-  CredentialSourceTypeNotOfferedError,
-  CredentialSourceUnprotectedError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   CredentialWithdrawalNotFoundError,
   CredentialWithdrawalRefusedError,
   GatewayPasswordValueError,
-  HarnessAuthSecretDriverError,
   IAMAccessBindingRoleError,
   IAMPolicyValidationError,
   IAMRoleInUseError,
@@ -188,13 +193,13 @@ export {
   KubernetesSecretWriteForbiddenError,
   ModelCredentialValueError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
   NativeWorkerSupportError,
   NoActiveAgentRevisionError,
   NotImplementedError,
   PluginPolicyValidationError,
-  ProvisioningSecretDriverError,
   QualifiedAuthorizationDeniedError,
   HiddenResourceAuthorizationDeniedError,
   quotedSettingKey,
@@ -215,7 +220,6 @@ export {
   SandboxGatewayUnavailableError,
   SandboxNamespaceRefusedError,
   SandboxNamespacePendingError,
-  ProtectedExecutionNetworkPolicyError,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
   SandboxPodQuotaExceededError,
@@ -224,15 +228,12 @@ export {
   RepositorySessionWithdrawnError,
   ScopeViolationError,
   TokenServiceSourceInputError,
-  SecretBindingDriverError,
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   SecretBindingValidationError,
-  SecretDriverOwnershipError,
-  SecretStorageDriverError,
-  SecretValueError,
-  StoredCredentialSourceConfigError,
+  SecretBackendMissingError,
+  SecretBackendUnavailableError,
   TransientDependencyError,
   WorkClaimLostError,
   AgentAuditDisclosureUnavailableError,
@@ -287,10 +288,22 @@ export type { InMemoryPlatformStateOptions, PlatformAuditSink } from "./state/pl
 export type { PlatformOperation } from "./ports/platform-operations.ts";
 export type { OAuthTokenCustody } from "./ports/oauth-credentials.ts";
 export type { PlatformReadView } from "./ports/platform-read-view.ts";
+export type { GitHubAppIntegration } from "./ports/github-app.ts";
+export {
+  GitHubInstallationChangedError,
+  GitHubRepositoryDiscoveryError,
+} from "./ports/github-app.ts";
+export { effectiveGitHubGrant } from "./github-discovery.ts";
+export type {
+  LiveRepositoryPolicy,
+  LiveRepositorySelection,
+  LoadRepositoryPolicy,
+} from "./live-repository-policy.ts";
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+export type { RepositoryTokenCopyRef } from "./ports/credential-sources.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
-export { resolveConfiguredHarnessId } from "./configured-harness.ts";
+export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
 export { imageReferenceProblem } from "./image-reference.ts";
 export type { ImageReferenceProblem } from "./image-reference.ts";
 export { DEPLOYMENT_FAILURE_STEPS, deploymentFailureStep } from "./deployment-failure-steps.ts";
@@ -364,8 +377,32 @@ export {
   PostgresHumanAuthenticationMaintenance,
   WritersNotStoppedError,
 } from "./state/human-authentication-maintenance.ts";
+export { RetiredRevisionError } from "./state/postgres-revisions.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
-export type { AgentAuditState } from "./ports/agent-audit.ts";
+export type {
+  AuditOtlpClaim,
+  AuditOtlpClaimItem,
+  AuditOtlpClaimResult,
+  AuditOtlpEvent,
+  AuditOtlpPrepareResult,
+  AuditOtlpPreparedCancelled,
+  AuditOtlpPreparedDeferred,
+  AuditOtlpPreparedReady,
+  AuditOtlpPreparedSelection,
+  AuditOtlpSettlement,
+} from "./state/postgres-audit-otlp.ts";
+export type {
+  AgentAuditState,
+  AgentScope,
+  AuditPolicyRecord,
+  RuntimeEvidence,
+  RuntimeEvidenceStore,
+} from "./ports/agent-audit.ts";
+export type {
+  AuditDeliveryHealthView,
+  AuditRetentionPolicyView,
+  NamespaceAuditPolicyView,
+} from "./agent-audit-reader.ts";
 export type {
   RepositoryBrokerReceipt,
   RepositorySessionAttempt,
@@ -375,7 +412,9 @@ export type {
   RepositoryStandingApproval,
 } from "./ports/repository-sessions.ts";
 export {
-  appendReceiptAuthorization,
+  type ReceiptAuditObserver,
+  type ReceiptAuditScope,
+  type ReceiptAuditDetails,
   PostgresCertificateRejectedError,
   PostgresPlatformState,
 } from "./state/postgres-state.ts";
@@ -453,19 +492,25 @@ export type {
 } from "./auth-persistence/schema-auth-boundary-v1.ts";
 export type { RuntimeLogReadGrant, RuntimeLogReadAdmission } from "./agent-runtime-observations.ts";
 export type { ControllerOptions, ReconciliationOperation } from "./controller-composition.ts";
+export type { SandboxPolicyPreview } from "./sandbox-policy.ts";
+export { checkedSandboxPolicySnapshot } from "./sandbox-policy-admission.ts";
+export {
+  effectiveSandboxAdditions,
+  sandboxPolicyForLiveEdit,
+  pluginNetworkAuthorityRetained,
+} from "./agent-deployment-admission.ts";
 export type {
+  CredentialNetworkRestriction,
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
-export type { LookupChannelDirectoryInput } from "./setup-discovery.ts";
 export type {
-  CreateCredentialSourceInput,
-  RotateCredentialSourceInput,
-} from "./credential-source-operations.ts";
+  DiscoveredModel,
+  LookupChannelDirectoryInput,
+  ModelCatalogReader,
+} from "./setup-discovery.ts";
+export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";
 
-export {
-  repositoryNetworkLimitForSelection,
-  supportsScopedRepositoryHistory,
-} from "./repository-network-policy.ts";
+export { repositoryNetworkLimitForSelection } from "./repository-network-policy.ts";

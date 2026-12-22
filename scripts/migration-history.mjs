@@ -4,11 +4,14 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { InstallationId } from "../packages/contracts/src/index.ts";
 import {
+  legacyProxyRetirement,
   preflight,
   readManifest,
-  receiptsMatchEntries,
   refuse,
+  reportProtectedCleanup,
+  requireMigrationReady,
   requireReceiptsMatchEntries,
+  sandboxPolicyRetirement,
 } from "./migration-history-preflight.ts";
 
 const directory = fileURLToPath(new URL("../migrations", import.meta.url));
@@ -21,6 +24,79 @@ const installationIdPattern =
   "pattern" in InstallationId && typeof InstallationId.pattern === "string"
     ? new RegExp(InstallationId.pattern, "u")
     : undefined;
+
+// TODO: Remove the 0153 preflight and conversion when the minimum supported
+// upgrade and database restore baseline includes migration 0153.
+const credentialBindingMigration = "0153_credential_deployment_bindings";
+const credentialBindingUpgradeRefusal = {
+  code: "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
+  message:
+    "Migration 0153 cannot safely match a saved credential policy to its binding or saved Harness credentials to their Source. Preserve the Agent revisions and reconcile their credential settings before retrying.",
+};
+const legacyCredentialBindings = `(admitted_spec->'credential_deployment') ? 'injectionPolicies'`;
+// Earlier migrations handle Credential Gateway snapshots, which also carry sourceType.
+const legacyHarnessSource = `admitted_spec #>> '{harness_auth,method}' = 'credential_source'
+  AND (admitted_spec->'harness_auth') ? 'tokenServiceInstanceId'`;
+const credentialBindingUpgradeGuard = `
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM occ.agent_revisions
+    CROSS JOIN LATERAL (SELECT admitted_spec->'credential_deployment' AS policy) deployment
+    WHERE (${legacyCredentialBindings}
+      AND CASE
+        WHEN jsonb_typeof(policy->'bindings') IS DISTINCT FROM 'array'
+          OR jsonb_typeof(policy->'injectionPolicies') IS DISTINCT FROM 'array' THEN true
+        ELSE jsonb_array_length(policy->'bindings') = 0
+          OR jsonb_array_length(policy->'bindings') <> jsonb_array_length(policy->'injectionPolicies')
+          OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(policy->'bindings') b
+            WHERE COALESCE(btrim(b->>'bindingRef'), '') = ''
+              OR b ? 'injectionPolicy'
+              OR (b #>> '{consumer,kind}' = 'credential_source'
+                  AND b #>> '{consumer,sourceId}' IS DISTINCT FROM b #>> '{sourceRef,id}')
+              OR (SELECT count(*) FROM jsonb_array_elements(policy->'injectionPolicies') p
+                  WHERE p->>'bindingRef'=b->>'bindingRef'
+                    AND jsonb_typeof(p->'allowedRequests')='array'
+                    AND p - 'bindingRef' - 'allowedRequests' = '{}'::jsonb) <> 1
+          )
+          OR (SELECT count(DISTINCT b->>'bindingRef') FROM jsonb_array_elements(policy->'bindings') b)
+            <> jsonb_array_length(policy->'bindings')
+      END)
+      OR (${legacyHarnessSource}
+        AND CASE
+          WHEN jsonb_typeof(admitted_spec->'credential_sources') IS DISTINCT FROM 'array' THEN true
+          ELSE (SELECT count(*) FROM jsonb_array_elements(admitted_spec->'credential_sources') source
+                WHERE source->>'sourceId'=admitted_spec #>> '{harness_auth,sourceId}'
+                  AND source->'sourceType'=admitted_spec #> '{harness_auth,sourceType}'
+                  AND source->'tokenServiceInstanceId'=admitted_spec #> '{harness_auth,tokenServiceInstanceId}') <> 1
+        END)
+  ) THEN
+    RAISE EXCEPTION 'Saved credential binding or Source association is missing or ambiguous' USING ERRCODE='55000';
+  END IF;
+END $$;`;
+
+const convertCredentialBindings = `
+UPDATE occ.agent_revisions r
+SET admitted_spec = r.admitted_spec
+  || CASE WHEN ${legacyHarnessSource} THEN jsonb_build_object(
+    'harness_auth', (r.admitted_spec->'harness_auth') - 'sourceType' - 'tokenServiceInstanceId'
+  ) ELSE '{}'::jsonb END
+  || CASE WHEN ${legacyCredentialBindings} THEN jsonb_build_object(
+    'credential_deployment', (r.admitted_spec->'credential_deployment') - 'injectionPolicies' ||
+    jsonb_build_object('bindings', (
+      SELECT jsonb_agg(
+        CASE WHEN b.value #>> '{consumer,kind}' = 'credential_source'
+          THEN b.value #- '{consumer,sourceId}' ELSE b.value END ||
+        jsonb_build_object('injectionPolicy', p.value - 'bindingRef')
+        ORDER BY b.position)
+      FROM jsonb_array_elements(r.admitted_spec #> '{credential_deployment,bindings}')
+        WITH ORDINALITY AS b(value, position)
+      JOIN jsonb_array_elements(r.admitted_spec #> '{credential_deployment,injectionPolicies}') p(value)
+        ON p.value->>'bindingRef'=b.value->>'bindingRef'
+    ))
+  ) ELSE '{}'::jsonb END
+WHERE ${legacyCredentialBindings} OR (${legacyHarnessSource});`;
 
 export class UnsupportedPostgresVersionError extends Error {
   constructor() {
@@ -37,24 +113,13 @@ export class UnsupportedPostgresVersionError extends Error {
  * @returns {import("./migration-history-preflight.ts").MigrationHistory}
  */
 function classifyReceipts(receipts, manifest) {
-  const expected = manifest.entries;
-  const providerCompleted = manifest.compatibleLineages?.providerCompleted;
-  const providerCount = providerCompleted?.entries.length ?? 0;
-  const providerLineage =
-    providerCompleted !== undefined &&
-    providerCount > 0 &&
-    receipts.length >= providerCount &&
-    receiptsMatchEntries(receipts, [
-      ...providerCompleted.entries,
-      ...expected.slice(providerCount),
-    ]);
-  if (!providerLineage) {
-    requireReceiptsMatchEntries(receipts, expected);
-  } else if (receipts.length === providerCount) {
+  const provider = manifest.compatibleLineages?.providerCompleted?.entries;
+  const lineage = requireReceiptsMatchEntries(receipts, manifest.entries, provider);
+  if (lineage === "provider" && receipts.length === provider?.length) {
     return "providerCompleted";
   }
   // The Provider and canonical lineages share every subsequent migration and catalog.
-  return catalogAtMigrationCount(receipts.length, expected.length);
+  return catalogAtMigrationCount(receipts.length, manifest.entries.length);
 }
 
 /**
@@ -215,6 +280,153 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 112 && completedCount > 112) {
     return "preGitHubSourceLifecycle";
+  }
+  if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
+    return "preLegacyProxySourceRetirement";
+  }
+  if (count === 115 && completedCount > 115) {
+    return "preGitHubIssueCreation";
+  }
+  if (count === 116 && completedCount > 116) {
+    return "preGitHubRepositoryReads";
+  }
+  if (count === 117 && completedCount > 117) {
+    return "preUpstreamProxyCredentialSources";
+  }
+  if (count === 118 && completedCount > 118) {
+    return "preServiceAccountSource";
+  }
+  if (count === 119 && completedCount > 119) {
+    return "preEmbeddedModelCredentialSources";
+  }
+  if (count === 120 && completedCount > 120) {
+    return "preConfigurationCredentialSources";
+  }
+  if (count === 121 && completedCount > 121) {
+    return "preGitHubAssignmentVersion";
+  }
+  if (count === 122 && completedCount > 122) {
+    return "preStrandsBoxGitHubRepositoryReads";
+  }
+  if (count === 123 && completedCount > 123) {
+    return "preSandboxPolicyCapacity";
+  }
+  if (count === 124 && completedCount > 124) {
+    return "preSandboxDeploymentNetworkGrants";
+  }
+  if (count === 125 && completedCount > 125) {
+    return "preNamespaceCleanupOwner";
+  }
+  if (count === 126 && completedCount > 126) {
+    return "preAgentRevisionDevelopment";
+  }
+  if (count === 127 && completedCount > 127) {
+    return "preHarnessCredentialSources";
+  }
+  if (count === 128 && completedCount > 128) {
+    return "preNamespaceSecretRetirement";
+  }
+  if (count === 129 && completedCount > 129) {
+    return "preAuditMilestone4";
+  }
+  if (count === 130 && completedCount > 130) {
+    return "preSandboxWildcardGrants";
+  }
+  if (count === 131 && completedCount > 131) {
+    return "preGitHubActionsRepositoryReads";
+  }
+  if (count === 132 && completedCount > 132) {
+    return "preScimDirectory";
+  }
+  if (count === 133 && completedCount > 133) {
+    return "preScimGroupOwnership";
+  }
+  if (count === 134 && completedCount > 134) {
+    return "prePullRequestCreationAnyExecutable";
+  }
+  if (count === 135 && completedCount > 135) {
+    return "preGitHubChecksAndStatusesReads";
+  }
+  if (count === 136 && completedCount > 136) {
+    return "preGitHubWriteSubtrees";
+  }
+  if (count === 137 && completedCount > 137) {
+    return "preOptionalGoogleTemplate";
+  }
+  if (count === 138 && completedCount > 138) {
+    return "preMultiServerMcpTemplates";
+  }
+  if (count === 139 && completedCount > 139) {
+    return "preInstallationPluginReleases";
+  }
+  if (count === 140 && completedCount > 140) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 141 && completedCount > 141) {
+    return "preAuditMetadataRetention";
+  }
+  if (count === 142 && completedCount > 142) {
+    return "preAuditOtlpOutbox";
+  }
+  if (count === 143 && completedCount > 143) {
+    return "preNamespaceNoKeyUpdateLocks";
+  }
+  if (count === 144 && completedCount > 144) {
+    return "preRetireProtectedRevisionSettings";
+  }
+  if (count === 145 && completedCount > 145) {
+    return "preAdminSelectedMcpRecipients";
+  }
+  if (count === 146 && completedCount > 146) {
+    return "preScimMembershipRemoval";
+  }
+  if (count === 147 && completedCount > 147) {
+    return "preOidcGroupMappingIat";
+  }
+  if (count === 148 && completedCount > 148) {
+    return "preModelProviders";
+  }
+  if (count === 149 && completedCount > 149) {
+    return "preModelProviderBasePaths";
+  }
+  if (count === 150 && completedCount > 150) {
+    return "preCredentialDeploymentBindings";
+  }
+  if (count === 151 && completedCount > 151) {
+    return "preSharedSandboxNetworkPolicy";
+  }
+  if (count === 152 && completedCount > 152) {
+    return "preModelProviderDiscovery";
+  }
+  if (count === 153 && completedCount > 153) {
+    return "prePlatformDrivers";
+  }
+  if (count === 154 && completedCount > 154) {
+    return "preOAuthModelProviders";
+  }
+  if (count === 155 && completedCount > 155) {
+    return "preRetireSavedRepositoryPolicy";
+  }
+  if (count === 156 && completedCount > 156) {
+    return "preModelProviderTemplates";
+  }
+  if (count === 157 && completedCount > 157) {
+    return "preGcpWorkloadIdentity";
+  }
+  if (count === 158 && completedCount > 158) {
+    return "preJwtBearerTemplates";
+  }
+  if (count === 159 && completedCount > 159) {
+    return "preRepositoryTokenSources";
+  }
+  if (count === 160 && completedCount > 160) {
+    return "preAgentInteract";
+  }
+  if (count === 161 && completedCount > 161) {
+    return "preAgentSystemPrompt";
   }
   if (count === completedCount) {
     return "completed";
@@ -590,12 +802,50 @@ async function checkMigration0097(client, installedCount, targetCount) {
 }
 
 /**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0120(client, installedCount, targetCount) {
+  // These counts cover the schemas that store upstream proxy Namespace Secret selections.
+  if (installedCount < 91 || installedCount >= 118 || targetCount < 118) {
+    return;
+  }
+  const { rows } = await client.query(
+    `SELECT EXISTS (SELECT 1 FROM occ.agents WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM occ.agent_revisions WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (
+         SELECT 1 FROM occ.agent_provisioning_work
+         WHERE status IN ('queued', 'running') AND (plan->'networkProxy') ? 'credentialSecretId'
+       ) AS legacy_proxy_references`,
+  );
+  if (rows[0]?.legacy_proxy_references === true) {
+    throw Object.assign(
+      new Error(
+        "Migration 0120 is blocked by legacy authenticated Network proxy selections. " +
+          "Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. " +
+          "Back up any data you need. Deletion permanently removes the workspace and version history. " +
+          "Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade.",
+      ),
+      { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
+    );
+  }
+}
+
+/**
  * @param {Pick<import("pg").Pool, "connect">} pool
- * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
+ * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined; reportCleanup?: (line: string) => void; reportAgentInteract?: (pending: boolean) => void }} [options]
  */
 export async function migrateWithHistory(
   pool,
-  { checkOnly = false, expectEmpty = false, requireCurrent = false, installationId } = {},
+  {
+    checkOnly = false,
+    expectEmpty = false,
+    requireCurrent = false,
+    installationId,
+    reportCleanup,
+    reportAgentInteract,
+  } = {},
 ) {
   if (installationId !== undefined && !installationIdPattern?.test(installationId)) {
     refuse("an expected Installation ID is invalid");
@@ -660,12 +910,128 @@ export async function migrateWithHistory(
         );
       }
     }
-    // Check 0095 credential cutover and 0097 OAuth endpoint authority preconditions before
-    // stopping writers, while the old controller can still settle or revoke affected records.
-    // The 0095 and 0097 SQL transactions recheck atomically on apply.
+    const credentialBindings = manifest.entries.findIndex(
+      ({ tag }) => tag === credentialBindingMigration,
+    );
+    const needsCredentialBindingUpgrade = installedCount <= credentialBindings;
+    // Check before stopping writers, while the old controller can still retire affected
+    // records. The SQL migrations repeat these checks atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
+      // Standalone credential delivery first appears in migration 0088.
+      if (installedCount >= 88 && needsCredentialBindingUpgrade) {
+        await requireMigrationReady(
+          client,
+          credentialBindingUpgradeGuard,
+          credentialBindingUpgradeRefusal,
+        );
+      }
       await checkMigration0097(client, installedCount, migrations.length);
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      const settings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_protected_revision_settings"),
+      );
+      if (installedCount >= 62 && installedCount <= settings) {
+        // Skip the migration lock. Run the guard that reports each affected Agent
+        // before an earlier migration can refuse the same work without details.
+        const guard = migrations[settings]?.sql[1];
+        if (!guard) {
+          refuse("the pending protected revision cleanup has no readiness guard");
+        }
+        if (reportCleanup) {
+          await reportProtectedCleanup(client, reportCleanup);
+        }
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
+      const retirement = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_legacy_proxy_sources"),
+      );
+      if (installedCount >= 62 && installedCount <= retirement) {
+        const guard = migrations[retirement]?.sql[0];
+        if (!guard) {
+          refuse("the pending legacy Proxy retirement has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
+      // 0084 added the retirement marker used by the guard. Agent selectors
+      // first became valid in 0101. Use the same guard again under lock on apply.
+      const network = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_shared_sandbox_network_policy"),
+      );
+      if (installedCount >= 84 && installedCount <= network) {
+        const guard = migrations[network]?.sql[1];
+        if (!guard) {
+          refuse("the pending sandbox network policy migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, sandboxPolicyRetirement);
+      }
+      await checkMigration0120(client, installedCount, migrations.length);
+      const bindings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_configuration_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= bindings) {
+        // Skip the migration's exclusive lock. Writers stay live during preflight.
+        const guard = migrations[bindings]?.sql[1];
+        if (!guard) {
+          refuse("the pending Configuration binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
+          message:
+            "Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. " +
+            "Back up any data you need. Delete an Agent only if a retained revision contains an old binding. " +
+            "Deletion permanently removes its workspace and version history.",
+        });
+      }
+      const models = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_harness_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= models) {
+        const guard = migrations[models]?.sql[1];
+        if (!guard) {
+          refuse("the pending Harness binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_HARNESS_BINDINGS",
+          message:
+            "On the installed release, remove Namespace Secret references from Agent drafts and Presets. " +
+            "Retry failed provisioning and let pending work finish. " +
+            "If you abandon a failed request, delete its model Secret only after retiring its other uses. " +
+            "Back up affected workspaces before deleting Agents with old revisions. " +
+            "Deleting an Agent permanently removes its workspace and version history.",
+        });
+      }
+      const secrets = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_namespace_secrets"),
+      );
+      if (installedCount > 0 && installedCount <= secrets) {
+        const guard = migrations[secrets]?.sql[1];
+        if (!guard) {
+          refuse("the pending Namespace Secret retirement has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
+          message:
+            "Remove Namespace Secret references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion.",
+        });
+      }
+      const interact = manifest.entries.findIndex(({ tag }) => tag === "0163_agent_interact");
+      const pending = installedCount > 0 && installedCount <= interact;
+      // Only inspect post-0131 policy here. Earlier histories still admit Secret
+      // permissions, which 0131 removes before the same guard runs on apply.
+      if (pending && installedCount > secrets) {
+        const guard = migrations[interact]?.sql[1];
+        if (!guard) {
+          refuse("the pending Agent chat permission migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_AGENT_INTERACT_INVALID",
+          message:
+            "Agent chat access cannot be preserved. Review invalid, duplicate or oversized IAM Role permissions and any agent:interact grant without agent:operate on the installed release before retrying.",
+        });
+      }
+      reportAgentInteract?.(pending);
     }
     if (!checkOnly) {
       if (history === "completed") {
@@ -699,6 +1065,25 @@ export async function migrateWithHistory(
                 });
               },
             };
+      if (needsCredentialBindingUpgrade) {
+        // Preserve the verified 0153 SQL and receipt. Run the one-time data conversion
+        // after 0153 drops the old checks and before it validates the new representation.
+        const statements = migrations[credentialBindings]?.sql;
+        const validate = statements?.findIndex((statement) =>
+          statement.includes("ADD CONSTRAINT agent_revisions_credential_deployment CHECK"),
+        );
+        if (statements === undefined || validate === undefined || validate < 1) {
+          refuse("migration 0153 has no credential binding validation statement");
+        }
+        statements.splice(
+          validate,
+          0,
+          credentialBindingUpgradeGuard,
+          "ALTER TABLE occ.agent_revisions DISABLE TRIGGER agent_revisions_are_immutable",
+          convertCredentialBindings,
+          "ALTER TABLE occ.agent_revisions ENABLE TRIGGER agent_revisions_are_immutable",
+        );
+      }
       await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
     }
     return history;

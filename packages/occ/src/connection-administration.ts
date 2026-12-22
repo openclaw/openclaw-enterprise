@@ -2,14 +2,15 @@ import {
   connectionValuesChanged,
   ConnectionTemplateValidationError,
   normalizeConnectionDestinations,
-  normalizeStaticKeyDestinations,
+  isAuthorizationCodeTemplate,
+  validateOAuthUrl,
   validateConnectionTemplateAuthorization,
   type AuditEvent,
   type ConnectionTemplate,
-  type ConnectionTemplateValues,
+  type OAuthTemplateMetadata,
   type ConnectionTemplateSettings,
-  type StaticKeyTemplateValues,
-  type StandardHttpMethod,
+  type CreateConnectionTemplateInput,
+  type UpdateConnectionTemplateInput,
   type McpAuthorizationMetadata,
   type OAuthClient,
   type OAuthRefreshAttempt,
@@ -21,137 +22,222 @@ import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
-interface OAuthTemplateSettings {
-  readonly scopes: readonly string[];
-  readonly authorizationParameters?: Readonly<Record<string, string>>;
-}
-type TemplateInput =
-  | StaticKeyTemplateValues
-  | (OAuthTemplateSettings &
-      (
-        | {
-            readonly mode: "manual";
-            readonly useSharedCallback?: boolean;
-            readonly issuer: string;
-            readonly authorizationUrl: string;
-            readonly tokenUrl: string;
-            readonly revocationUrl?: string;
-            readonly destinations: readonly {
-              readonly host: string;
-              readonly port?: number;
-              readonly path?: string;
-              readonly methods?: readonly StandardHttpMethod[];
-            }[];
-          }
-        | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly issuer: string }
-      ));
-export type CreateConnectionTemplateInput = TemplateInput & {
-  readonly namespaceId?: string;
-  readonly displayName: string;
-};
-export type UpdateConnectionTemplateInput =
-  { readonly displayName: string } | (TemplateInput & { readonly displayName?: string });
+type TemplateInput = Extract<
+  CreateConnectionTemplateInput | UpdateConnectionTemplateInput,
+  { mode: string }
+>;
+type OAuthInput = Extract<TemplateInput, { mode: "oauth" }>["oauthMetadata"];
+type McpAuthentication = Extract<OAuthInput, { serverUrl: string }>;
+type SharedMcpAuthentication = Extract<OAuthInput, { mcpServers: unknown }>;
+
 export type DiscoverMcp = (serverUrl: string, issuer?: string) => Promise<McpAuthorizationMetadata>;
 
 /** Code-only collaborator for issuer-owned endpoint validation and pinned token requests. */
 export interface OAuthIssuerOperations {
-  /** Check the selected renewal transport before offering a Client or exchanging a code. */
-  supportsRenewal?(requirements: {
-    readonly tokenUrl: string;
-    readonly method: OAuthClient["tokenEndpointAuthMethod"];
-    readonly requirePublicAddresses: boolean;
-  }): boolean;
   revalidate(
-    template: ConnectionTemplateValues & {
+    template: OAuthTemplateMetadata & {
       readonly tokenEndpointAuthMethod: OAuthClient["tokenEndpointAuthMethod"];
     },
     signal: AbortSignal,
   ): Promise<void>;
   fetchToken(
-    template: ConnectionTemplateValues,
+    template: OAuthTemplateMetadata,
     request: { readonly init: RequestInit; readonly attempt: OAuthRefreshAttempt | undefined },
   ): Promise<Response>;
 }
 
+function authenticationMethod(template: TemplateInput | ConnectionTemplateSettings) {
+  return template.mode === "oauth" ? template.oauthMetadata.grantType : template.mode;
+}
+
 async function effectiveConnectionTemplate(
-  input: TemplateInput,
+  template: TemplateInput,
   discover: DiscoverMcp,
-  configured = true,
 ): Promise<ConnectionTemplateSettings> {
-  if (input.mode === "static") {
-    return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
+  if (template.mode !== "oauth") {
+    return {
+      mode: template.mode,
+      destinations: normalizeConnectionDestinations(template.destinations, template.mode),
+    };
   }
+  try {
+    if (!("destinations" in template)) {
+      const input = template.oauthMetadata;
+      return await ("mcpServers" in input
+        ? sharedMcpTemplate(input, discover)
+        : discoverTemplate(input, discover));
+    }
+    const input = template.oauthMetadata;
+    const destinations = normalizeConnectionDestinations(template.destinations, input.setup);
+    if (input.grantType === "jwt_bearer") {
+      validateOAuthUrl("tokenUrl", input.tokenUrl);
+      return { mode: "oauth", oauthMetadata: input, destinations };
+    }
+    const oauthMetadata = {
+      ...input,
+      configured: true,
+      useSharedCallback: input.useSharedCallback === true,
+      authorizationParameters: input.authorizationParameters ?? {},
+    };
+    validateConnectionTemplateAuthorization(oauthMetadata);
+    return { mode: "oauth", oauthMetadata, destinations };
+  } catch (error) {
+    if (error instanceof ConnectionTemplateValidationError && error.field !== "destinations") {
+      throw new ConnectionTemplateValidationError("oauthMetadata/" + error.field, error.message);
+    }
+    throw error;
+  }
+}
+
+async function discoverTemplate(input: McpAuthentication, discover: DiscoverMcp) {
   const settings = {
-    configured,
+    configured: true,
     scopes: [...input.scopes],
     authorizationParameters: input.authorizationParameters ?? {},
   };
-  let values: ConnectionTemplateValues;
-  if (input.mode === "manual") {
-    values = {
-      ...settings,
-      mode: input.mode,
-      useSharedCallback: configured && input.useSharedCallback === true,
-      issuer: input.issuer,
-      authorizationUrl: input.authorizationUrl,
-      tokenUrl: input.tokenUrl,
-      ...(input.revocationUrl && { revocationUrl: input.revocationUrl }),
-      destinations: normalizeConnectionDestinations(input.destinations, { allowMethods: true }),
-    };
-  } else {
-    const observed = await discover(input.serverUrl, input.issuer);
-    if (observed.issuer !== input.issuer || !observed.authorizationUrl || !observed.tokenUrl) {
-      throw new ConnectionTemplateValidationError(
-        "issuer",
-        "Choose a verified issuer for this MCP server.",
-      );
-    }
-    const offered = [...observed.requestedScopes, ...(observed.resourceScopes ?? [])];
-    const allowed = new Set(offered.length ? offered : observed.supportedScopes);
-    const supported = observed.supportedScopes && new Set(observed.supportedScopes);
-    const configuredScopes = new Set(settings.scopes);
-    if (
-      configuredScopes.size &&
-      observed.requestedScopes.some((scope) => !configuredScopes.has(scope))
-    ) {
-      throw new ConnectionTemplateValidationError(
-        "scopes",
-        "Include the scopes required by the MCP server or choose no template limit.",
-      );
-    }
-    if (
-      settings.scopes.some((scope) => !allowed.has(scope) || (supported && !supported.has(scope)))
-    ) {
-      throw new ConnectionTemplateValidationError(
-        "scopes",
-        "Choose only scopes advertised for this MCP resource.",
-      );
-    }
-    const server = new URL(observed.serverUrl);
-    values = {
-      ...settings,
-      mode: input.mode,
-      useSharedCallback: configured && observed.authorizationResponseIssParameterSupported === true,
-      issuer: observed.issuer,
-      authorizationUrl: observed.authorizationUrl,
-      tokenUrl: observed.tokenUrl,
-      ...(observed.revocationUrl && { revocationUrl: observed.revocationUrl }),
-      destinations: normalizeConnectionDestinations(
-        [
-          {
-            host: server.hostname,
-            port: Number(server.port || 443),
-            path: server.pathname,
-          },
-        ],
-        { allowMethods: false },
-      ),
-      mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
-      observed,
-    };
+  const observed = await discover(input.serverUrl, input.issuer);
+  if (observed.issuer !== input.issuer || !observed.authorizationUrl || !observed.tokenUrl) {
+    throw new ConnectionTemplateValidationError(
+      "issuer",
+      "Choose a verified issuer for this MCP server.",
+    );
   }
-  validateConnectionTemplateAuthorization(values);
-  return values;
+  const offered = [...observed.requestedScopes, ...(observed.resourceScopes ?? [])];
+  const allowed = new Set(offered.length ? offered : observed.supportedScopes);
+  const supported = observed.supportedScopes && new Set(observed.supportedScopes);
+  const configuredScopes = new Set(settings.scopes);
+  if (
+    configuredScopes.size &&
+    observed.requestedScopes.some((scope) => !configuredScopes.has(scope))
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "scopes",
+      "Include the scopes required by the MCP server or choose no template limit.",
+    );
+  }
+  if (
+    settings.scopes.some((scope) => !allowed.has(scope) || (supported && !supported.has(scope)))
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "scopes",
+      "Choose only scopes advertised for this MCP resource.",
+    );
+  }
+  const server = new URL(observed.serverUrl);
+  const oauthMetadata = {
+    ...settings,
+    grantType: input.grantType,
+    setup: input.setup,
+    useSharedCallback: observed.authorizationResponseIssParameterSupported === true,
+    issuer: observed.issuer,
+    authorizationUrl: observed.authorizationUrl,
+    tokenUrl: observed.tokenUrl,
+    ...(observed.revocationUrl && { revocationUrl: observed.revocationUrl }),
+    mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
+    observed,
+  } satisfies OAuthTemplateMetadata;
+  validateConnectionTemplateAuthorization(oauthMetadata);
+  const destinations = normalizeConnectionDestinations(
+    [{ host: server.hostname, port: Number(server.port || 443), path: server.pathname }],
+    input.setup,
+  );
+  return { mode: "oauth" as const, oauthMetadata, destinations };
+}
+
+async function sharedMcpTemplate(
+  input: SharedMcpAuthentication,
+  discover: DiscoverMcp,
+): Promise<ConnectionTemplateSettings> {
+  const rows = input.mcpServers;
+  // A query cannot distinguish two destinations on the credential proxy.
+  const targets = new Set(rows.map(({ serverUrl }) => serverUrl.split("?", 1)[0]));
+  if (
+    rows.length < 2 ||
+    rows.length > 16 ||
+    rows.some((row) => !row.scopes.length) ||
+    targets.size !== rows.length
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "mcpServers",
+      "Choose distinct MCP destinations (host, port and path) and at least one scope per server.",
+    );
+  }
+  // The administrator approves the exact recipients. Verify each resource and
+  // its scopes independently before combining their OAuth settings.
+  const servers = await Promise.all(
+    rows.map(async (row, index) => {
+      const values = await discoverTemplate(
+        {
+          grantType: input.grantType,
+          setup: input.setup,
+          issuer: input.issuer,
+          serverUrl: row.serverUrl,
+          scopes: row.scopes,
+          authorizationParameters: input.authorizationParameters ?? {},
+        },
+        discover,
+      ).catch((error: unknown) => {
+        if (
+          error instanceof ConnectionTemplateValidationError &&
+          (error.field === "serverUrl" || error.field === "scopes")
+        ) {
+          throw new ConnectionTemplateValidationError(
+            `mcpServers/${index}/${error.field}`,
+            error.message,
+          );
+        }
+        throw error;
+      });
+      if (
+        values.oauthMetadata.mcp.serverUrl !== row.serverUrl ||
+        row.scopes.some(
+          (scope) =>
+            !values.oauthMetadata.observed.requestedScopes.includes(scope) &&
+            !values.oauthMetadata.observed.resourceScopes?.includes(scope),
+        )
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "mcpServers",
+          "Use the exact MCP server URL and scopes advertised by that resource.",
+        );
+      }
+      return values;
+    }),
+  );
+  const first = servers[0]!.oauthMetadata;
+  if (
+    servers.some(
+      ({ oauthMetadata: server }) =>
+        server.issuer !== first.issuer ||
+        server.authorizationUrl !== first.authorizationUrl ||
+        server.tokenUrl !== first.tokenUrl ||
+        server.revocationUrl !== first.revocationUrl ||
+        server.useSharedCallback !== first.useSharedCallback ||
+        server.observed.tokenEndpointAuthMethods?.join(",") !==
+          first.observed.tokenEndpointAuthMethods?.join(","),
+    )
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "mcpServers",
+      "These servers require separate OAuth connections.",
+    );
+  }
+  return {
+    destinations: normalizeConnectionDestinations(
+      servers.flatMap((server) => server.destinations),
+      input.setup,
+    ),
+    mode: "oauth",
+    oauthMetadata: {
+      ...first,
+      scopes: [...new Set(servers.flatMap((server) => server.oauthMetadata.scopes))],
+      mcpServers: servers.map(({ oauthMetadata: server }) => ({
+        ...server.mcp,
+        scopes: server.scopes,
+        requestedScopes: server.observed.requestedScopes,
+      })),
+    },
+  };
 }
 
 interface ConnectionAdministrationDependencies {
@@ -219,12 +305,11 @@ export function createConnectionAdministration({
     principalId: string,
     input: CreateConnectionTemplateInput,
     discover: DiscoverMcp,
-    setup: "starter" | "configured",
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
   ): Promise<Readonly<ConnectionTemplate>> {
     await authorizeAdministration(principalId);
-    const values = await effectiveConnectionTemplate(input, discover, setup === "configured");
+    const values = await effectiveConnectionTemplate(input, discover);
     return transact(async (state) => {
       await authorizeAdministration(principalId);
       await lockTemplateScope(state, input.namespaceId);
@@ -255,7 +340,7 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if ("mode" in input && (template.current.mode === "static") !== (input.mode === "static")) {
+    if ("mode" in input && authenticationMethod(template.current) !== authenticationMethod(input)) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );
@@ -266,6 +351,19 @@ export function createConnectionAdministration({
       const current = await state.connectionTemplates.lockConnectionTemplate(id);
       if (!current) {
         throw new ScopeViolationError("The connection template does not exist.");
+      }
+      if (
+        "mode" in input &&
+        input.mode === "oauth" &&
+        (input.expectedVersion !== undefined ||
+          "mcpServers" in input.oauthMetadata ||
+          (isAuthorizationCodeTemplate(current.current) &&
+            current.current.oauthMetadata.mcpServers)) &&
+        input.expectedVersion !== current.current.version
+      ) {
+        throw new ResourceStateConflictError(
+          "The Connection Template changed. Reload it before saving.",
+        );
       }
       const version =
         values && connectionValuesChanged(current.current, values)

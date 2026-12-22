@@ -25,13 +25,10 @@ export type DeploymentRequestPolicy =
       readonly toolName?: string;
     };
 
-/** An Agent grant permits every process in the bound Sandbox execution. */
-export type DeploymentRequestMatch = Pick<SandboxNetworkGrant, "host" | "ports"> & {
+/** Every request selects an executable path or pattern in one Sandbox execution. */
+export type DeploymentRequestMatch = Pick<SandboxNetworkGrant, "binary" | "host" | "ports"> & {
   readonly requestPolicy?: DeploymentRequestPolicy;
-} & (
-    | { readonly binary: string; readonly subject?: never }
-    | { readonly subject: "agent"; readonly binary?: never }
-  );
+};
 
 export interface NetworkAccessPolicy {
   readonly allowed: readonly DeploymentRequestMatch[];
@@ -47,7 +44,6 @@ export type CredentialInjectionRule = DeploymentRequestMatch & {
 };
 
 export interface CredentialInjectionPolicy {
-  readonly bindingRef: string;
   /** Only requests admitted for this binding can receive its credential. */
   readonly allowedRequests: readonly CredentialInjectionRule[];
 }
@@ -79,38 +75,38 @@ export interface CredentialDeploymentConfiguration {
 export type CredentialDeploymentReadiness =
   { readonly state: "ready" | "pending" } | { readonly state: "failed"; readonly code: string };
 
+type PluginCredentialConsumer = {
+  readonly kind: "plugin";
+  readonly pluginId: string;
+  readonly requirement: string;
+  readonly connection: string;
+};
+
+type DirectCredentialConsumer = { readonly kind: "credential_source" };
+type ModelCredentialConsumer = { readonly kind: "model"; readonly providerId: string };
+type RepositoryCredentialConsumer = { readonly kind: "repository" };
+
+type DeploymentCredentialConsumer =
+  | PluginCredentialConsumer
+  | DirectCredentialConsumer
+  | ModelCredentialConsumer
+  | RepositoryCredentialConsumer;
+
 /** The proxy selects and records delivery for each binding inside its own implementation. */
 export interface DeploymentCredentialBinding {
   readonly sourceRef: CredentialSourceReference;
   readonly bindingRef: string;
   readonly projection: { readonly environment: string };
-  readonly consumer:
-    | {
-        readonly kind: "plugin";
-        readonly pluginId: string;
-        readonly requirement: string;
-        readonly connection: string;
-      }
-    | { readonly kind: "credential_source"; readonly sourceId: string }
-    | { readonly kind: "model"; readonly providerId: string }
-    | { readonly kind: "repository" };
+  readonly consumer: DeploymentCredentialConsumer;
+  readonly injectionPolicy: CredentialInjectionPolicy;
 }
 
 /** Every request for this binding must use the one header the runtime can enforce. */
-export function bindingUsesHeader(
-  deployment: { readonly injectionPolicies: readonly CredentialInjectionPolicy[] } | undefined,
-  bindingRef: string,
-  header: string,
-): boolean {
-  const matching = deployment?.injectionPolicies.filter(
-    (policy) => policy.bindingRef === bindingRef,
-  );
-  const rules = matching?.[0]?.allowedRequests;
+export function bindingUsesHeader(binding: DeploymentCredentialBinding, header: string): boolean {
+  const rules = binding.injectionPolicy.allowedRequests;
   const expected = header.toLowerCase();
   return (
-    matching?.length === 1 &&
-    !!rules?.length &&
-    rules.every((rule) => credentialHeader(rule?.presentation) === expected)
+    rules.length > 0 && rules.every((rule) => credentialHeader(rule.presentation) === expected)
   );
 }
 
@@ -138,9 +134,7 @@ export function isNativeStagedRepositoryRevision(
     Pick<
       AgentRevision,
       | "namespaceId"
-      | "executionAdmission"
       | "harness"
-      | "egressPlan"
       | "harnessAuth"
       | "credentialSources"
       | "credentialDeployment"
@@ -154,9 +148,6 @@ export function isNativeStagedRepositoryRevision(
   const repository = revision.repositoryCredentials;
   const policy = revision.sandboxPolicy?.repositoryNetworkPolicy;
   if (
-    revision.executionAdmission.version !== 8 ||
-    revision.executionAdmission.mode !== "standalone" ||
-    revision.egressPlan !== undefined ||
     (revision.harness.id !== "codex" && revision.harness.id !== "openclaw") ||
     revision.harness.mode !== "dedicated" ||
     !deployment ||
@@ -193,8 +184,7 @@ export function isNativeStagedRepositoryRevision(
     binding.projection.environment !== "GITHUB_TOKEN" ||
     revision.harnessAuth.method !== "credential_source" ||
     revision.harnessAuth.sourceId !== model.sourceRef.id ||
-    revision.harnessAuth.tokenServiceInstanceId === undefined ||
-    !bindingUsesHeader(deployment, binding.bindingRef, "authorization") ||
+    !bindingUsesHeader(binding, "authorization") ||
     deployment.networkAccessPolicy.allowed.length === 0
   ) {
     return false;
@@ -203,7 +193,9 @@ export function isNativeStagedRepositoryRevision(
     ({ sourceId }) => sourceId === binding.sourceRef.id,
   );
   return (
-    snapshot?.sourceType === "github-app-installation" &&
-    snapshot.tokenServiceInstanceId === revision.harnessAuth.tokenServiceInstanceId
+    (snapshot?.sourceType === "github-app-installation" || snapshot?.sourceType === "static") &&
+    snapshot.tokenServiceInstanceId ===
+      revision.credentialSources?.find(({ sourceId }) => sourceId === model.sourceRef.id)
+        ?.tokenServiceInstanceId
   );
 }

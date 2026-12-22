@@ -83,7 +83,7 @@ export async function createControlledChannelProxy(
       const host = target?.[1]?.toLowerCase();
       const allowed =
         host &&
-        ["slack.com", "slack-edge.com", "slack-msgs.com"].some(
+        ["slack.com", "slack-edge.com", "slack-msgs.com", "slack-files.com"].some(
           (suffix) => host === suffix || host.endsWith(`.${suffix}`),
         );
       if (!forward || !allowed || !host) {
@@ -112,6 +112,10 @@ export async function createControlledChannelProxy(
   };
   const material = await tls?.(address);
   const server = material ? createTlsServer(material, handle) : createServer(handle);
+  let acceptedConnections = 0;
+  server.on("connection", () => {
+    acceptedConnections += 1;
+  });
   let tlsFailures = 0;
   server.on("tlsClientError", () => {
     tlsFailures += 1;
@@ -153,6 +157,7 @@ export async function createControlledChannelProxy(
     allowAuthentication: () => {
       acceptCredentials = true;
     },
+    acceptedConnections: () => acceptedConnections,
     tlsFailures: () => tlsFailures,
     replaceCertificate: (next: { key: string; cert: string }) => {
       if (!material) {

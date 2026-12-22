@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import {
+  clusterExclusions,
+  exclusionCandidateCases,
+} from "../helpers/production-upgrade-exclusion-candidates.ts";
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 const command = join(repository, "scripts/upgrade-production");
@@ -149,6 +153,260 @@ function run(action: string, f: Fixture, extra: string[] = [], options: RunOptio
   );
 }
 
+test("upgrade plans allow only the complete Agent chat conversion for a reviewed Installation", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const installation = join(f.rendered, "candidate-installation.yaml");
+  const receipt = join(f.rendered, "compatibility.json");
+  const candidateController = f.input.images.controller.split("@")[1];
+  assert.ok(candidateController);
+  await writeFile(
+    receipt,
+    JSON.stringify(
+      postgresCompatibilityReport("sha256:" + "b".repeat(64), candidateController, "current"),
+    ),
+    { mode: 0o600 },
+  );
+  const iam = {
+    ownerRole: "owner",
+    roles: [
+      { id: "owner", permissions: ["agent:read", "agent:operate"] },
+      { id: "old", permissions: ["agent:operate", "namespace:read"] },
+      { id: "source", permissions: ["credential_source:operate"] },
+    ],
+  };
+  await writeFile(join(f.rendered, "installation.yaml"), JSON.stringify({ iam }));
+  const converted = [
+    { id: "owner", permissions: ["agent:read", "agent:operate", "agent:interact"] },
+    { id: "old", permissions: ["agent:operate", "namespace:read", "agent:interact"] },
+    iam.roles[2],
+  ];
+  const plan = async (candidate: object) => {
+    await writeFile(installation, JSON.stringify({ iam: candidate }), { mode: 0o600 });
+    return run("plan", f, [
+      "--",
+      "--candidate-installation",
+      installation,
+      "--controller-compatibility-results",
+      receipt,
+    ]);
+  };
+  const accepted = await plan({ ...iam, roles: converted });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /agent:interact/);
+  assert.match(accepted.stdout, /pending/i);
+  // The offline command must not guess whether an operations-only Role was intentional.
+  const unchanged = run("plan", f);
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.match(unchanged.stdout, /agent:operate/);
+  for (const candidate of [
+    { ...iam, roles: [converted[0], ...iam.roles.slice(1)] },
+    {
+      ...iam,
+      roles: [
+        ...converted.slice(0, 2),
+        { id: "source", permissions: ["credential_source:operate", "agent:interact"] },
+      ],
+    },
+    {
+      ...iam,
+      roles: [
+        {
+          id: "owner",
+          permissions: ["agent:read", "agent:operate", "agent:interact", "agent:interact"],
+        },
+        ...converted.slice(1),
+      ],
+    },
+    { ...iam, ownerRole: "old", roles: converted },
+    { ...iam, defaultUserGroups: ["everyone"], roles: converted },
+  ]) {
+    const rejected = await plan(candidate);
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, /protected setting/);
+  }
+});
+
+test("upgrade plans accept only equivalent Gateway conversions across both protected files", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const values = join(f.rendered, "candidate-values.yaml");
+  const installation = join(f.rendered, "candidate-installation.yaml");
+  const peers = [{ namespaceSelector: { matchLabels: { team: "edge" } } }];
+  const old = {
+    gatewayClassName: "eg",
+    apiKeySecretName: "private-key",
+    // Helm --set-string stores these as text but renders numeric ports.
+    envoyHttpsTargetPort: "10443",
+    tenantGatewayPort: "8080",
+    remoteNodeCidrs: ["192.0.2.0/28"],
+    sandbox: {
+      enabled: true,
+      domain: "preview.example.net",
+      listenerPort: "8443",
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+    },
+  };
+  const routing = {
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: f.input.namespace,
+    envoyNamespace: "envoy-gateway-system",
+    endpointPort: 9443,
+    sandbox: { domain: "preview.example.net", publicPort: 7443 },
+  };
+  const network = { gatewayPort: 8080 };
+  const drivers = (configuration: object) => ({
+    compute: { id: "compute-kubernetes", configuration },
+  });
+  const proposed = {
+    gatewayClassName: "eg",
+    tenantGatewayPort: 8080,
+    private: {
+      apiKeySecretName: old.apiKeySecretName,
+      endpointPort: 9443,
+      remoteNodeCidrs: old.remoteNodeCidrs,
+    },
+    public: {
+      domains: [{ purpose: "sandbox", hostname: "*.preview.example.net" }],
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+      externalPort: 7443,
+    },
+  };
+  const save = (path: string, value: unknown) =>
+    writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  const originalValues = join(f.rendered, "values.yaml");
+  const originalInstallation = join(f.rendered, "installation.yaml");
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  await save(installation, { drivers: drivers({ network }) });
+  const plan = () =>
+    run("plan", f, ["--", "--candidate-values", values, "--candidate-installation", installation]);
+  await save(values, { gatewayRouting: proposed });
+  const accepted = plan();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /remove Compute Gateway routing/);
+  // A conversion cannot grant a second purpose, change a peer or silently move
+  // either client endpoint. Check this before the profile asks for approval.
+  for (const change of [
+    {
+      public: {
+        ...proposed.public,
+        domains: [
+          ...proposed.public.domains,
+          { purpose: "channels", hostname: "channels.example.net" },
+        ],
+      },
+    },
+    { public: { ...proposed.public, ingressPeers: [{ namespaceSelector: {} }] } },
+    { public: { ...proposed.public, listenerPort: 9444 } },
+    { public: { ...proposed.public, externalPort: 443 } },
+    { public: { ...proposed.public, tlsSecretName: "other-tls" } },
+    { private: { ...proposed.private, endpointPort: 443 } },
+    { private: { ...proposed.private, listenerPort: 9443 } },
+    { private: { ...proposed.private, targetPort: 10443 } },
+    { tenantGatewayPort: 8081 },
+    { private: { ...proposed.private, remoteNodeCidrs: ["192.0.2.0/24"] } },
+  ]) {
+    await save(values, { gatewayRouting: { ...proposed, ...change } });
+    assert.match(plan().stderr, /protected setting/);
+  }
+  await save(values, { gatewayRouting: proposed });
+  await save(installation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  assert.match(
+    plan().stderr,
+    /delete the entire drivers.compute.configuration.gatewayRouting block/,
+  );
+  await save(installation, { drivers: drivers({ network, extra: true }) });
+  assert.match(plan().stderr, /Installation changes a protected setting/);
+  await save(installation, { drivers: drivers({ network }) });
+  await save(originalInstallation, {
+    drivers: drivers({ network, gatewayRouting: { ...routing, gatewayNamespace: "other" } }),
+  });
+  assert.match(plan().stderr, /old Gateway identity/);
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  for (const tenantGatewayPort of ["08080", "+8080", "8080 ", true]) {
+    await save(originalValues, { gatewayRouting: { ...old, tenantGatewayPort } });
+    assert.match(plan().stderr, /tenantGatewayPort must be a decimal TCP port/);
+  }
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, {
+    drivers: drivers({ network: { gatewayPort: "8080" }, gatewayRouting: routing }),
+  });
+  assert.match(plan().stderr, /tenant port disagree/);
+  // Even matching legacy overrides cannot be retained by the chart. The old
+  // listener was always 443, so Envoy listens on 10443 during the conversion.
+  await save(originalValues, { gatewayRouting: { ...old, envoyHttpsTargetPort: 11443 } });
+  await save(originalInstallation, {
+    drivers: drivers({ network, gatewayRouting: { ...routing, envoyHttpsTargetPort: 11443 } }),
+  });
+  assert.match(plan().stderr, /envoyHttpsTargetPort/);
+  await save(originalValues, { gatewayRouting: old });
+  assert.match(plan().stderr, /Compute envoyHttpsTargetPort/);
+  await save(originalValues, { gatewayRouting: { enabled: false } });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network }) });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+
+  // An independently selected Driver does not consume the private chart Gateway.
+  // Its own configuration must survive a chart-only move, and it cannot host previews.
+  const ssh = { drivers: { compute: { id: "compute-ssh", configuration: {} } } };
+  await save(originalInstallation, ssh);
+  await save(installation, ssh);
+  assert.match(plan().stderr, /requires bundled Kubernetes Compute/);
+  await save(originalValues, {
+    gatewayRouting: { gatewayClassName: "eg", apiKeySecretName: "key" },
+  });
+  await save(values, {
+    gatewayRouting: { gatewayClassName: "eg", private: { apiKeySecretName: "key" } },
+  });
+  assert.equal(plan().status, 0);
+});
+
+// A release that requires network.excludedCidrs follows one that refuses the key, so
+// only the upgrade can add it. Existing exclusions stay protected: Compute saves
+// their digest when it admits a deployment.
+test("upgrade plans accept only newly added cluster exclusions in the candidate Installation", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const candidate = join(f.rendered, "candidate-installation.yaml");
+  for (const selected of exclusionCandidateCases) {
+    await t.test(selected.name, async () => {
+      const installation = (configuration: object, plugin?: object) => ({
+        drivers: {
+          ...(plugin && { plugin }),
+          compute: { id: "compute-kubernetes", configuration },
+        },
+      });
+      await writeFile(
+        join(f.rendered, "installation.yaml"),
+        JSON.stringify(installation(selected.baseline, selected.plugin?.baseline)),
+      );
+      await writeFile(
+        candidate,
+        JSON.stringify(installation(selected.candidate, selected.plugin?.candidate)),
+        { mode: 0o600 },
+      );
+      const plan = run("plan", f, ["--", "--candidate-installation", candidate]);
+      if (selected.allowed) {
+        assert.equal(plan.status, 0, plan.stderr);
+        assert.match(plan.stdout, /Installation change: Kubernetes Compute cluster exclusions/);
+        assert.doesNotMatch(plan.stdout, /Installation change: other settings/);
+        // The preview names the change and withholds the reviewed ranges.
+        for (const cidr of clusterExclusions) {
+          assert.ok(!plan.stdout.includes(cidr));
+        }
+      } else {
+        assert.equal(plan.status, 2, plan.stdout);
+        assert.match(plan.stderr, /candidate Installation changes a protected setting/);
+        assert.equal(plan.stdout, "");
+      }
+    });
+  }
+});
+
 test("operations hand off the selected profile and mode without changing the canonical options", async (t) => {
   const f = await fixture(t);
   const checkout = join(f.directory, "checkout");
@@ -170,6 +428,10 @@ test("operations hand off the selected profile and mode without changing the can
     "kubeconfig server CA": createHash("sha256").update(ca).digest("hex"),
   };
   await copyFile(command, adapter);
+  await copyFile(
+    join(repository, "scripts/upgrade-gateway-routing.py"),
+    join(scripts, "upgrade-gateway-routing.py"),
+  );
   const canonical = join(scripts, "upgrade-production-images");
   // This executable records the adapter's dependency contract; the next test invokes the real owner.
   await writeFile(
@@ -544,6 +806,80 @@ test("status keeps Helm uncertainty with linked, nonprivate, or unreadable dispa
   }
 });
 
+function statusDuringScan(evidence: string, setup: string) {
+  const interleave = `
+import os
+import runpy
+import sys
+
+${setup}
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+  const result = spawnSync(
+    "python3",
+    ["-c", interleave, command, "status", "--evidence-dir", evidence],
+    {
+      cwd: repository,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /evidence changed during this read.*Run status again/u);
+  return result.stdout;
+}
+
+for (const [change, replace] of [
+  ["names another run", 'run.with_name("restored").rename(run)'],
+  ["links back to the original", "run.symlink_to(previous)"],
+  ["disappears", ""],
+] as const) {
+  test(`status withholds completion when the run path ${change} during the scan`, async (t) => {
+    const f = await fixture(t);
+    await mkdir(f.evidence, { mode: 0o700 });
+    for (const marker of ["prepared", "helm-started", "completed"]) {
+      await writeFile(join(f.evidence, marker), "", { mode: 0o600 });
+    }
+
+    if (change === "names another run") {
+      const restored = join(f.directory, "restored");
+      await mkdir(restored, { mode: 0o700 });
+      for (const marker of ["prepared", "helm-started"]) {
+        await writeFile(join(restored, marker), "", { mode: 0o600 });
+      }
+    }
+
+    // Both scans still see completion on the open directory. A trailing /. must
+    // not make the final path check follow a replacement link back to it.
+    const output = statusDuringScan(
+      f.evidence + "/.",
+      `
+from pathlib import Path
+
+run = Path(sys.argv[-1])
+stat = os.stat
+
+def move_run(path, *args, **kwargs):
+    if path == "completed" and "dir_fd" in kwargs:
+        os.stat = stat
+        previous = run.rename(run.with_name("previous"))
+        ${replace}
+    return stat(path, *args, **kwargs)
+
+os.stat = move_run
+`,
+    );
+    assert.doesNotMatch(output, /Historical local evidence|Completion was recorded/u);
+    if (change === "names another run") {
+      const current = run("status", f);
+      assert.equal(current.status, 0, current.stderr);
+      assert.match(current.stdout, /Helm intent was recorded/u);
+      assert.match(current.stdout, /Keep writes paused/u);
+    }
+  });
+}
+
 test("status withholds conclusions when dispatch evidence is replaced during the scan", async (t) => {
   const f = await fixture(t);
   const dispatch = join(f.evidence, "dispatch");
@@ -553,11 +889,9 @@ test("status withholds conclusions when dispatch evidence is replaced during the
   await writeFile(join(dispatch, "attempt.intent"), "", { mode: 0o600 });
 
   // Replace the directory after it is opened so the old descriptor still has an entry.
-  const interleave = `
-import os
-import runpy
-import sys
-
+  const output = statusDuringScan(
+    f.evidence,
+    `
 dispatch = os.path.join(sys.argv[-1], "dispatch")
 inode = os.stat(dispatch).st_ino
 scandir = os.scandir
@@ -569,20 +903,9 @@ def scandir_during_upgrade(fd):
     return scandir(fd)
 
 os.scandir = scandir_during_upgrade
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-`;
-  const result = spawnSync(
-    "python3",
-    ["-c", interleave, command, "status", "--evidence-dir", f.evidence],
-    { cwd: repository, encoding: "utf8", env: { PATH: process.env.PATH } },
+`,
   );
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /evidence changed during this read.*Run status again/u);
-  assert.doesNotMatch(
-    result.stdout,
-    /Historical local evidence|Agent deployments may|No deployment/u,
-  );
+  assert.doesNotMatch(output, /Historical local evidence|Agent deployments may|No deployment/u);
   assert.deepEqual(await readdir(dispatch), []);
 });
 
@@ -593,20 +916,14 @@ test("status withholds conclusions when preparation is recorded during the scan"
   await mkdir(join(f.evidence, ".upgrade-lock"), { mode: 0o700 });
 
   // Publish preparation and release the lock after the first lookup, within one timestamp interval.
-  const interleave = `
-import os
-import runpy
-import sys
-from types import SimpleNamespace
-
+  const output = statusDuringScan(
+    f.evidence,
+    `
 stat = os.stat
 fstat = os.fstat
 
 def fstat_with_constant_times(fd):
-    item = fstat(fd)
-    return SimpleNamespace(
-        st_uid=item.st_uid, st_mode=item.st_mode, st_mtime_ns=0, st_ctime_ns=0
-    )
+    return os.stat_result(fstat(fd), {"st_mtime_ns": 0, "st_ctime_ns": 0})
 
 def stat_during_upgrade(path, *args, **kwargs):
     try:
@@ -620,22 +937,10 @@ def stat_during_upgrade(path, *args, **kwargs):
 
 os.stat = stat_during_upgrade
 os.fstat = fstat_with_constant_times
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-`;
-  const result = spawnSync(
-    "python3",
-    ["-c", interleave, command, "status", "--evidence-dir", f.evidence],
-    {
-      cwd: repository,
-      encoding: "utf8",
-      env: { PATH: process.env.PATH },
-    },
+`,
   );
-  assert.equal(result.status, 0, result.stderr);
   assert.equal(await readFile(join(f.evidence, "prepared"), "utf8"), "");
-  assert.match(result.stdout, /evidence changed during this read.*Run status again/u);
-  assert.doesNotMatch(result.stdout, /Historical local evidence|No deployment|Candidate startup/u);
+  assert.doesNotMatch(output, /Historical local evidence|No deployment|Candidate startup/u);
 });
 
 test("private profiles reject credentials and target overrides without disclosure", async (t) => {
@@ -807,7 +1112,7 @@ test("resume warns about Installation writes before approval even if the local f
   const values = JSON.stringify({ installation: { secretName: "occ-staged" } });
   const installation = JSON.stringify({
     drivers: {
-      plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+      plugin: [{ id: "codex-plugin", configuration: { catalogSource: "hosted" } }],
     },
   });
   const candidateValues = join(f.directory, "candidate-values.yaml");
@@ -1113,6 +1418,15 @@ test("recovery history requires the exact pair, a completed runner, and one curr
 test("the same local candidate is explained by plan and apply without printing its contents", async (t) => {
   const f = await fixture(t);
   const selectedProfile = await selectCheckout(f);
+  // Upgrades must not turn recorded metadata reads into credentialed hosted calls implicitly.
+  const legacy = { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } };
+  await writeFile(
+    join(f.rendered, "installation.yaml"),
+    JSON.stringify({ drivers: { plugin: [legacy] } }),
+  );
+  const unreviewed = run("plan", f);
+  assert.equal(unreviewed.status, 2);
+  assert.match(unreviewed.stderr, /catalogSource.*hosted/);
   const values = join(f.rendered, "candidate-values.yaml");
   const installation = join(f.rendered, "candidate-installation.yaml");
   const receipt = join(f.rendered, "compatibility.json");
@@ -1136,7 +1450,7 @@ test("the same local candidate is explained by plan and apply without printing i
     installation,
     JSON.stringify({
       drivers: {
-        plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+        plugin: [{ id: "codex-plugin", configuration: { catalogSource: "hosted" } }],
       },
     }),
     { mode: 0o600 },
@@ -1301,7 +1615,7 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.equal(wrongPair.status, 1);
   assert.equal(wrongPair.stderr, "controller compatibility receipt verification failed\n");
 
-  const noReport = run("plan", f);
+  const noReport = run("plan", f, ["--", "--candidate-installation", installation]);
   assert.equal(noReport.status, 0, noReport.stderr);
   assert.doesNotMatch(noReport.stdout, historyWarning);
   assert.ok(!noReport.stdout.includes(unconfirmedWarning));
@@ -1450,6 +1764,81 @@ test("fresh image upgrades refuse retired channel settings before dispatch", asy
       );
     }
   }
+});
+
+test("controller upgrades refuse the retired Box grant list before approval", async (t) => {
+  const { createStrandsCredentialProxyInstallationConfiguration } =
+    await import("../helpers/installation-driver-configuration.ts");
+  const f = await fixture(t);
+  const selected = await selectCheckout(f);
+  const values = join(f.rendered, "values.yaml");
+  // Changing registries changes the full reference even when the digest matches.
+  const installed = {
+    images: { controller: selected.images.controller.replace("registry.example", "mirror.test") },
+    repositoryCredentials: {
+      enabled: true,
+      image: "registry.example/broker@sha256:" + "d".repeat(64),
+    },
+  };
+  await writeFile(values, JSON.stringify(installed));
+  const baseline = join(f.rendered, "installation.yaml");
+  const current = createStrandsCredentialProxyInstallationConfiguration();
+  // The chart supplies Gateway routing outside the Installation file.
+  Reflect.deleteProperty(current.drivers.compute.configuration, "gatewayRouting");
+  const legacy = structuredClone(current);
+  const launcher = legacy.drivers.sandbox.configuration.kubernetes.stockLauncher;
+  const grant = {
+    profile: "openai-responses",
+    agentId: "agt_11111111-1111-4111-8111-111111111111",
+    sourceId: "cs_11111111-1111-4111-8111-111111111111",
+  };
+  Object.assign(launcher, { agentGrants: [grant] });
+  const original = JSON.stringify(legacy);
+  await writeFile(baseline, original);
+  const before = (await readdir(f.directory)).sort();
+  for (const action of ["plan", "preflight", "apply"]) {
+    const result = run(action, f, [], { automaticEvidence: true });
+    assert.equal(result.status, 2, action);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /stockLauncher\.agentGrants.*Review Agent and Source permissions/);
+    assert.ok(!result.stderr.includes(grant.sourceId) && !result.stderr.includes(grant.agentId));
+  }
+  // Removing the list from the proposed file must not hide the installed policy.
+  const candidate = join(f.rendered, "proposed.yaml");
+  await writeFile(candidate, JSON.stringify(current), { mode: 0o600 });
+  const options = ["--", "--candidate-installation", candidate];
+  const removed = run("plan", f, options);
+  assert.equal(removed.status, 2);
+  assert.match(removed.stderr, /baseline Installation.*Review Agent and Source permissions/);
+  assert.equal(await readFile(baseline, "utf8"), original);
+  assert.deepEqual((await readdir(f.directory)).sort(), before);
+
+  // A broker upgrade can require the installed controller reference.
+  await writeFile(values, JSON.stringify({ ...installed, images: selected.images }));
+  await writeFile(
+    f.profile,
+    JSON.stringify({
+      ...selected,
+      images: { ...selected.images, broker: "registry.example/broker@sha256:" + "b".repeat(64) },
+    }),
+  );
+  const retained = run("plan", f);
+  assert.equal(retained.status, 0, retained.stderr);
+  const protectedChange = run("plan", f, options);
+  assert.equal(protectedChange.status, 2);
+  assert.match(protectedChange.stderr, /changes a protected setting/);
+  await writeFile(values, JSON.stringify(installed));
+  await writeFile(f.profile, JSON.stringify(selected));
+
+  // The field itself is retired, including an empty list in a proposed file.
+  await writeFile(baseline, JSON.stringify(current));
+  const valid = run("plan", f);
+  assert.equal(valid.status, 0, valid.stderr);
+  Object.assign(launcher, { agentGrants: [] });
+  await writeFile(candidate, JSON.stringify(legacy));
+  const invalid = run("plan", f, options);
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /candidate Installation.*stockLauncher\.agentGrants/);
 });
 
 test("fresh runtime selection preserves separate stock Box images", async (t) => {
@@ -1949,14 +2338,13 @@ test("profile and native snapshot paths reject selected built-in authentication"
     const bin = join(f.directory, "bin");
     const invoked = join(f.directory, "cluster-tool-started");
     await mkdir(bin);
-    const kubectl = spawnSync("sh", ["-c", "command -v kubectl"], { encoding: "utf8" });
-    assert.equal(kubectl.status, 0, kubectl.stderr);
     // Keep kubectl's real offline decoder. Stop before any cluster operation
     // so even the raw-mode control cannot contact the API or refresh a token.
+    // A kubectl launcher may search PATH again. Exclude the fixture on that hop.
     const canary = 'printf "%s\n" "$0" > "$TEST_CLUSTER_MARKER"\nexit 74\n';
     await writeFile(
       join(bin, "kubectl"),
-      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  exec "$TEST_KUBECTL" "$@"\nfi\n' +
+      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  PATH="$ORIGINAL_TOOL_PATH" exec kubectl "$@"\nfi\n' +
         canary,
       { mode: 0o700 },
     );
@@ -1988,7 +2376,7 @@ test("profile and native snapshot paths reject selected built-in authentication"
           encoding: "utf8",
           env: {
             PATH: [bin, process.env.PATH].join(":"),
-            TEST_KUBECTL: kubectl.stdout.trim(),
+            ORIGINAL_TOOL_PATH: process.env.PATH,
             TEST_CLUSTER_MARKER: invoked,
             KUBERC: kuberc,
             OCC_UPGRADE_APPROVED_INPUTS: approval,

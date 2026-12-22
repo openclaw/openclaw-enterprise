@@ -324,7 +324,7 @@ install_yq() {
 }
 
 install_actionlint() {
-  local version="1.7.7"
+  local version="1.7.12"
   if actionlint_version_matches "${version}"; then
     actionlint -version
     return
@@ -334,7 +334,7 @@ install_actionlint() {
   download_file \
     "https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz" \
     "${archive}" \
-    "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+    "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
   tar -xzf "${archive}" -C "${bin_dir}" actionlint
   chmod 0755 "${bin_dir}/actionlint"
   actionlint -version
@@ -349,7 +349,16 @@ install_browser_dependencies() {
     fi
     # Installing a second Chromium and its dependencies does not prepare a host browser.
     if [[ -z "${OCC_TEST_BROWSER_EXECUTABLE:-}" ]]; then
-      pnpm exec playwright install --with-deps --only-shell chromium
+      bash "$root_dir/scripts/ci/setup-browser-apt.sh"
+      local started=$SECONDS result=0
+      pnpm exec playwright install --with-deps --only-shell chromium || result=$?
+      if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        printf 'Playwright Chromium and system dependencies took %ds (exit %d).\n' \
+          "$((SECONDS - started))" "$result" >>"$GITHUB_STEP_SUMMARY" || :
+      fi
+      if (( result != 0 )); then
+        return "$result"
+      fi
     fi
     # A system browser does not include Playwright's pinned video encoder.
     if [[ -n "${OCC_TEST_BROWSER_EXECUTABLE:-}" || -n "${OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR:-}" ]]; then
@@ -392,10 +401,15 @@ NODE
 require_node
 
 case "${profile}" in
-  baseline)
+  baseline|baseline-upgrade)
     need_command git
     need_command tar
     need_command pnpm
+    if [[ "$profile" == baseline-upgrade ]]; then
+      install_kubectl
+      install_helm
+      install_yq
+    fi
     ;;
   browser)
     install_browser_dependencies
@@ -421,6 +435,15 @@ case "${profile}" in
     ;;
   full)
     require_docker
+    install_kubectl
+    install_k3d
+    install_helm
+    install_yq
+    ;;
+  podman)
+    need_command podman
+    need_command podman-compose
+    podman info >/dev/null
     install_kubectl
     install_k3d
     install_helm

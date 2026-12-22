@@ -1,7 +1,17 @@
-import type { createCredentialSourceDrivers } from "./credential-source-drivers.ts";
+import type { SandboxDeploymentNetworkGrant } from "@openclaw-enterprise/contracts";
+import type { ManagedCredentialSources } from "./managed-credential-sources.ts";
 import {
-  type ConfigurationDriver,
-  type ResourceRef,
+  onlyRemovesRepositories,
+  createLiveRepositoryOperations,
+  staleRepositoryPolicy,
+  type GitHubAssignment,
+  type LiveRepositoryPolicy,
+  type LoadRepositoryPolicy,
+  type RepositoryDraftReview,
+  type RepositoryPicker,
+} from "./live-repository-policy.ts";
+import { withdrawAgentRepositoryAccess } from "./github-withdrawal.ts";
+import {
   type RepositoryNetworkPolicyCeiling,
   isInstallationRepositoryProfile,
   repositoryAccessSelections,
@@ -13,6 +23,8 @@ import {
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
+  type GitHubAppRepositorySelection,
+  type StaticCredentialSource,
   type RepositoryAccess,
   type RepositoryBindingRequest,
   type RepositoryBindingSelection,
@@ -25,19 +37,13 @@ import {
   type SourceBackedRepositoryRevisionState,
   type RevisionHarnessDescriptor,
   type SandboxDriver,
-  type SandboxNetworkGrant,
   codexProxiesRepositoryBroker,
   codexRepositoryBrokerNetworkProxy,
   type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import type { InstalledDriver } from "./installed-driver.ts";
-import { type HarnessResolver, validateRepositoryTopology } from "./agent-harness-topology.ts";
-import type { PlatformReadView } from "./ports/platform-read-view.ts";
-import { exactConfiguration } from "./configuration-operations.ts";
-import { driverOperation } from "./driver-operation.ts";
+import { validateRepositoryTopology } from "./agent-harness-topology.ts";
 import {
-  readRepositoryEditTopology,
-  repositoryPolicySaveValidator,
   type RepositoryPolicyResolution,
   delegatedRepositoryCeiling,
   repositoryGrantAuthority,
@@ -63,6 +69,7 @@ import {
 import {
   DependencyUnavailableError,
   DriverSelectionError,
+  InstallationRepositoryAccessRetiredError,
   RepositoryBindingSelectionError,
   RepositoryDriverNotConfiguredError,
   RepositoryOptionsUnavailableError,
@@ -96,9 +103,18 @@ export type SupportsStagedRepositoryRecipient = (input: {
   readonly harness: RevisionHarnessDescriptor;
 }) => boolean;
 
+export type StagedRepositorySource = GitHubAppInstallationCredentialSource | StaticCredentialSource;
+
+export interface ExistingRepositorySource {
+  readonly sourceId: string;
+  readonly resolveGrants: (
+    source: Readonly<StagedRepositorySource>,
+  ) => readonly RepositoryNetworkGrant[] | undefined;
+}
+
 export type StagedRepositoryCeiling = (input: {
   readonly namespaceId: string;
-  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+  readonly source: Readonly<StagedRepositorySource>;
   readonly bindings: readonly AdmittedRepositoryBinding[];
   readonly ceiling: RepositoryNetworkPolicyCeiling;
 }) => RepositoryNetworkPolicyCeiling;
@@ -110,36 +126,45 @@ export type PrepareStagedRepositorySource = (input: {
   readonly ceiling: RepositoryNetworkPolicyCeiling;
 }) =>
   | {
-      readonly appId: string;
-      readonly installationId: string;
-      readonly permissions: Readonly<Record<string, string>>;
+      readonly scope: GitHubAppRepositorySelection;
       readonly resolveGrants: (
-        source: Readonly<GitHubAppInstallationCredentialSource>,
+        source: Readonly<StagedRepositorySource>,
       ) => readonly RepositoryNetworkGrant[] | undefined;
     }
+  | ExistingRepositorySource
   | undefined;
+
+export interface StagedRepositorySelection {
+  readonly source: Readonly<StagedRepositorySource>;
+  readonly grants: readonly RepositoryNetworkGrant[];
+}
 
 export type StagedRepositoryCredentialAdmission = (input: {
   readonly namespaceId: string;
-  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+  readonly source: Readonly<StagedRepositorySource>;
   readonly bindings: readonly AdmittedRepositoryBinding[];
   readonly grants: readonly RepositoryNetworkGrant[];
   readonly ceiling: RepositoryNetworkPolicyCeiling;
   readonly sandbox?: SandboxDriver | undefined;
+  readonly enforceAdmissionOptOut?: boolean;
 }) =>
   | {
+      readonly repositoryAccess: readonly {
+        readonly repository: string;
+        readonly access: "read" | "write";
+        readonly operations: readonly string[];
+      }[];
       readonly credentialRequests: readonly CredentialInjectionRule[];
-      readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly publicRepositoryMetadataRequests: readonly DeploymentRequestMatch[];
+      readonly deploymentNetworkGrants?: readonly SandboxDeploymentNetworkGrant[];
     }
   | undefined;
 
-interface RepositoryPolicyDependencies {
+export interface RepositoryPolicyDependencies {
   readonly installationId: string;
-  readonly configurationDriver: () => ConfigurationDriver;
-  readonly credentialSourceOwner: ReturnType<
-    typeof createCredentialSourceDrivers
-  >["credentialSourceOwner"];
-  readonly selectedProxyOwner: () => InstalledDriver;
+  readonly verifyGitHubMembership: ManagedCredentialSources["verifyGitHubMembership"];
+  readonly tokenServiceInstanceId: () => string;
+  readonly discoveryTimeoutMs: number;
   readonly selectedCredentialDeliveryOwner: () => InstalledDriver;
   readonly supportsStagedRepositoryRecipient: SupportsStagedRepositoryRecipient | undefined;
   readonly repositoryCredentialAdmission: StagedRepositoryCredentialAdmission | undefined;
@@ -151,6 +176,7 @@ interface RepositoryPolicyDependencies {
     clientId: string,
     appId: string | undefined,
     draftState: PlatformUnitOfWork,
+    installationId?: string,
   ) => Promise<void>;
   readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
   readonly drivers: Pick<DriverRegistry, "hasSelection" | "selection">;
@@ -158,12 +184,18 @@ interface RepositoryPolicyDependencies {
   readonly selectedCompute: () => ComputeDriver;
   readonly backends: ReadonlyMap<string, BackendDefinition>;
   readonly sandboxDriver: () => SandboxDriver | undefined;
-  readonly authority: Pick<ControllerAuthority, "authorize" | "authorizationDecision" | "canRead">;
+  readonly authority: Pick<
+    ControllerAuthority,
+    "authorize" | "authorizeAgentPrincipal" | "authorizationDecision" | "canRead"
+  >;
   readonly holdNamespacePolicyActor: (
     state: PlatformUnitOfWork,
     principalId: string,
   ) => Promise<void>;
-  readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
+  readonly transactions: Pick<
+    ControllerTransactions,
+    "read" | "transact" | "requireIndependentMutation"
+  >;
   readonly getUpdatableAgent: (
     principalId: string,
     namespaceId: string,
@@ -175,6 +207,7 @@ interface RepositoryPolicyDependencies {
 
 export type InstallationRepositoryAdmission = Readonly<{
   policyMode?: "built-in";
+  live?: LoadRepositoryPolicy;
   policy: RepositoryPolicyDriver &
     RepositoryGrantPolicy & {
       listCatalog(input: { readonly namespaceId: string }): Promise<RepositoryOptions>;
@@ -241,6 +274,14 @@ function includesBinding(
         binding.repositoryRef === expected.repositoryRef && binding.profile === expected.profile,
     ) === true
   );
+}
+
+export function validateRepositoryDeliveryProfiles(
+  bindings: readonly Pick<RepositoryBindingSelection, "profile">[],
+): void {
+  if (bindings.some(({ profile }) => isInstallationRepositoryProfile(profile))) {
+    throw new InstallationRepositoryAccessRetiredError();
+  }
 }
 
 // An Agent with repository bindings reaches the repository credential broker through the
@@ -376,24 +417,27 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     return hasBuiltInRepositoryPolicy() || dependencies.drivers.hasSelection("repo");
   }
 
+  function usesLiveGitHubPolicy() {
+    return installationRepositoryAdmission?.live !== undefined;
+  }
+
+  const {
+    authorizeAssignment,
+    editableAssignment,
+    reviewRepositoryDraft,
+    reviewRepositoryAccess,
+    lockLiveReview,
+    liveOptions,
+  } = createLiveRepositoryOperations(dependencies, () => installationRepositoryAdmission?.live);
+
   async function listRepositoryOptions(
     principalId: string,
     namespaceId: string,
     agentId?: string,
-  ): Promise<Readonly<RepositoryOptions & { notConfigured?: true }>> {
+    query: Partial<GitHubAssignment> = {},
+  ): Promise<RepositoryPicker> {
     namespaceIdentity(namespaceId);
-    if (agentId !== undefined) {
-      const agent = await dependencies.getUpdatableAgent(principalId, namespaceId, agentId);
-      if (agent.status !== "active") {
-        throw new ResourceStateConflictError("The Agent does not accept repository changes.");
-      }
-    } else {
-      await dependencies.authority.authorize(principalId, "create", {
-        kind: "agent",
-        id: namespaceId,
-        namespaceId,
-      });
-    }
+    const assigned = await editableAssignment(principalId, namespaceId, agentId);
     const namespace = await dependencies.transactions.read((state) =>
       exactNamespace(state, namespaceId),
     );
@@ -428,6 +472,17 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
           ? error.message
           : "The selected Compute Driver cannot support repository options with this composition.",
       );
+    }
+    if (usesLiveGitHubPolicy()) {
+      if (namespace.status !== "ready") {
+        throw new ResourceStateConflictError(
+          "The Namespace must be ready to discover GitHub repositories.",
+        );
+      }
+      return liveOptions(principalId, namespaceId, agentId, assigned, query);
+    }
+    if (query.githubAppClientId || query.githubInstallationId) {
+      return staleRepositoryPolicy();
     }
     const owner = repositoryPermissionOwner(installationRepositoryAdmission);
     if (owner === undefined) {
@@ -504,22 +559,30 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       throw new DependencyUnavailableError("The repository policy changed while listing options.");
     }
     return immutableCopy({
-      options: result.options.map(
+      options: result.options.flatMap(
         ({ repositoryRef, displayName, allowedProfiles, description, ...provider }) => {
+          const profiles = allowedProfiles.filter(
+            (profile) => !isInstallationRepositoryProfile(profile),
+          );
+          if (profiles.length === 0) {
+            return [];
+          }
           // Never accept a provider-supplied limit or infer identity from display names.
           const githubAccess =
             "githubRepository" in provider &&
             typeof provider.githubRepository === "string" &&
-            allowedProfiles.includes("github-repository")
+            profiles.includes("github-repository")
               ? optionLimit(provider.githubRepository)
               : undefined;
-          return {
-            repositoryRef,
-            displayName,
-            allowedProfiles,
-            ...(description === undefined ? {} : { description }),
-            ...(githubAccess === undefined ? {} : { githubAccess }),
-          };
+          return [
+            {
+              repositoryRef,
+              displayName,
+              allowedProfiles: profiles,
+              ...(description === undefined ? {} : { description }),
+              ...(githubAccess === undefined ? {} : { githubAccess }),
+            },
+          ];
         },
       ),
     });
@@ -573,7 +636,11 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       }
       // TODO: support multiple independently approved bindings when session admission supports them.
       // Without a repository Driver nothing can be approved (finding 2362).
-      if (agent.repositoryAccess?.repositories.length !== 1 || !repositoryConfigured()) {
+      if (
+        usesLiveGitHubPolicy() ||
+        agent.repositoryAccess?.repositories.length !== 1 ||
+        !repositoryConfigured()
+      ) {
         return [];
       }
       const resolved = resolveRepositoryBindings(
@@ -626,33 +693,66 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     });
   }
 
-  function repositorySettings(
+  function resolveRepositorySettings(
     namespaceId: string,
     access: unknown,
     origin: "request" | "saved" = "request",
-  ): RepositoryAccess | undefined {
+    review?: RepositoryDraftReview,
+  ) {
     if (access === undefined) {
-      return undefined;
+      return {};
     }
     if (!validRepositoryAccess(access)) {
       throw origin === "request"
         ? new RepositoryBindingSelectionError(RepositoryBindingSelectionError.notApproved)
         : new SavedRepositorySelectionError();
     }
+    if (usesLiveGitHubPolicy() && (access.githubAppClientId || access.repositories.length)) {
+      if (!review || !isDeepStrictEqual(review.access, access)) {
+        return staleRepositoryPolicy();
+      }
+      if (!review.current) {
+        return { access: normalizedRepositoryAccess(access) };
+      }
+    } else if (access.githubInstallationId) {
+      return staleRepositoryPolicy();
+    }
     const resolved = resolveRepositoryBindings(
       namespaceId,
       repositoryAccessSelections(access),
       origin,
       installationRepositoryAdmission,
+      review?.current,
     );
-    if (resolved?.resolution.nativeGit === "v1" && !access.githubAppClientId) {
+    if (origin === "request" && resolved) {
+      validateRepositoryDeliveryProfiles(resolved.resolution.bindings);
+    }
+    const sourceId = resolved?.resolution.credentialSourceId;
+    const accessLevels = access.repositories.map(({ access: level }) => level);
+    if (
+      (sourceId !== undefined && (access.githubAppClientId || accessLevels.includes(undefined))) ||
+      (sourceId === undefined &&
+        !access.githubAppClientId &&
+        (resolved?.resolution.nativeGit === "v1" ||
+          accessLevels.some((level) => level !== undefined)))
+    ) {
       throw origin === "request"
         ? new RepositoryBindingSelectionError(
-            "Select a GitHub App Client for native Repository access.",
+            sourceId === undefined
+              ? "Select a GitHub App Client for native Repository access."
+              : "Select the credential and access levels approved for the repositories.",
           )
         : new SavedRepositorySelectionError();
     }
-    return normalizedRepositoryAccess(access);
+    return { access: normalizedRepositoryAccess(access), resolved };
+  }
+
+  function repositorySettings(
+    namespaceId: string,
+    access: unknown,
+    origin: "request" | "saved" = "request",
+  ): RepositoryAccess | undefined {
+    return resolveRepositorySettings(namespaceId, access, origin).access;
   }
 
   // A provider refusal for a submitted binding is a request error. The same
@@ -662,6 +762,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     bindings: readonly RepositoryBindingRequest[] | undefined,
     origin: "request" | "saved",
     admission?: InstallationRepositoryAdmission,
+    live?: LiveRepositoryPolicy,
   ):
     | {
         readonly driver: RepositoryPolicyDriver;
@@ -694,7 +795,9 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     try {
       const input = immutableCopy({ namespaceId, bindings });
       resolution =
-        admission === undefined ? driver.resolve(input) : admission.policy.resolveBindings(input);
+        admission === undefined
+          ? driver.resolve(input)
+          : (live?.policy ?? admission.policy).resolveBindings(input);
     } catch {
       // Every caller holds the Agent's or Namespace's grant, and the fixed text names no
       // repository or Driver reason, so it is a request or saved-state error, not a scope miss.
@@ -751,10 +854,9 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     try {
       const sandbox = dependencies.sandboxDriver();
       const owner = dependencies.selectedCredentialDeliveryOwner();
-      const proxy = owner.require("credential_proxy_delivery");
+      const proxy = owner.require("credential_proxy");
       return (
         sandbox !== undefined &&
-        owner.require("sandbox") === sandbox &&
         dependencies.repositoryCredentialAdmission !== undefined &&
         dependencies.supportsStagedRepositoryRecipient?.({ compute, sandbox, proxy, harness }) ===
           true
@@ -766,21 +868,24 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
 
   function stagedRepositoryAuthority(
     namespaceId: string,
-    source: Readonly<GitHubAppInstallationCredentialSource>,
+    { source, grants: selectedGrants }: StagedRepositorySelection,
     repository: NonNullable<ReturnType<typeof resolveRepositoryBindings>>,
+    live?: LiveRepositoryPolicy,
   ) {
-    const approve = dependencies.repositoryCredentialAdmission;
+    const approve = live?.admit ?? dependencies.repositoryCredentialAdmission;
     if (!approve) {
       return undefined;
     }
     const selection = { namespaceId, source, bindings: repository.resolution.bindings };
-    const configured = dependencies.repositoryNetworkPolicyCeiling;
-    const projectCeiling = dependencies.stagedRepositoryCeiling;
+    const configured =
+      live?.repositoryNetworkPolicyCeiling ?? dependencies.repositoryNetworkPolicyCeiling;
+    const projectCeiling = live?.projectCeiling ?? dependencies.stagedRepositoryCeiling;
     const admit = (grants: readonly RepositoryNetworkGrant[]) =>
       approve({ ...selection, grants, ceiling: configured, sandbox: dependencies.sandboxDriver() });
     const approvesAll = (grants: readonly RepositoryNetworkGrant[]) =>
       (admit(grants)?.credentialRequests.length ?? 0) > 0;
     return {
+      grants: selectedGrants,
       ceiling: projectCeiling ? projectCeiling({ ...selection, ceiling: configured }) : configured,
       admit,
       authority: projectCeiling
@@ -788,32 +893,65 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
             allows: (grant: RepositoryNetworkGrant) => approvesAll([grant]),
             approvesAll,
             unchanged: () =>
-              repository.unchanged() && dependencies.repositoryCredentialAdmission === approve,
+              repository.unchanged() &&
+              (live?.admit ?? dependencies.repositoryCredentialAdmission) === approve,
           }
         : readGrantAuthority(namespaceId),
     };
   }
 
-  function prepareRepositorySource(agent: Pick<Agent, "namespaceId" | "repositoryAccess">) {
+  function prepareRepositorySource(
+    agent: Pick<Agent, "namespaceId" | "repositoryAccess">,
+    live?: LiveRepositoryPolicy,
+  ) {
     const access = agent.repositoryAccess;
-    if (!access?.githubAppClientId || access.repositories.length === 0) {
+    if (!access?.repositories.length) {
       return undefined;
     }
-    const resolved = resolveRepositoryBindings(
+    return prepareResolvedRepositorySource(
       agent.namespaceId,
-      repositoryAccessSelections(agent.repositoryAccess),
-      "saved",
-      installationRepositoryAdmission,
+      access,
+      resolveRepositoryBindings(
+        agent.namespaceId,
+        repositoryAccessSelections(access),
+        "saved",
+        installationRepositoryAdmission,
+        live,
+      ),
+      live,
     );
+  }
+
+  function prepareResolvedRepositorySource(
+    namespaceId: string,
+    access: RepositoryAccess,
+    resolved: ReturnType<typeof resolveRepositoryBindings>,
+    live?: LiveRepositoryPolicy,
+  ) {
+    if (
+      access.repositories.length === 0 ||
+      (!access.githubAppClientId && resolved?.resolution.credentialSourceId === undefined)
+    ) {
+      return undefined;
+    }
     const prepared =
       resolved?.resolution.nativeGit === "v1" &&
-      dependencies.prepareStagedRepositorySource?.({
-        namespaceId: agent.namespaceId,
+      (live?.prepare ?? dependencies.prepareStagedRepositorySource)?.({
+        namespaceId,
         access,
         bindings: resolved.resolution.bindings,
-        ceiling: dependencies.repositoryNetworkPolicyCeiling,
+        ceiling:
+          live?.repositoryNetworkPolicyCeiling ?? dependencies.repositoryNetworkPolicyCeiling,
       });
-    if (!prepared || !resolved?.unchanged()) {
+    if (
+      !prepared ||
+      !resolved?.unchanged() ||
+      ("sourceId" in prepared
+        ? prepared.sourceId !== resolved.resolution.credentialSourceId ||
+          access.githubAppClientId !== undefined
+        : access.githubAppClientId === undefined ||
+          resolved.resolution.credentialSourceId !== undefined)
+    ) {
       throw new ResourceStateConflictError(
         "The selected GitHub App and repository access are unavailable. Review the approved repositories and access levels before deploying.",
       );
@@ -821,29 +959,102 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     return prepared;
   }
 
-  async function validateRepositoryClientSelection(
+  async function validateRepositoryDraftSelection(
     state: PlatformUnitOfWork,
     principalId: string,
-    agent: Pick<Agent, "namespaceId" | "repositoryAccess">,
-    previousClientId?: string,
-  ) {
-    const clientId = agent.repositoryAccess?.githubAppClientId;
+    namespaceId: string,
+    input: unknown,
+    options: {
+      readonly previous?: RepositoryAccess | undefined;
+      readonly review?: RepositoryDraftReview | undefined;
+      readonly expected?: string | undefined;
+      readonly savedAgent?: Pick<Agent, "id" | "namespaceId" | "servicePrincipalId">;
+    },
+  ): Promise<RepositoryAccess | undefined> {
+    const { previous, review, expected, savedAgent } = options;
+    const { access, resolved } = resolveRepositorySettings(namespaceId, input, "request", review);
+    if (access) {
+      await authorizeAssignment(principalId, previous, access);
+    }
+    // Compare under the Agent lock after authorization. Another editor may have
+    // committed the same removal, so it would no longer look like a strict reduction.
+    const current = previous?.assignmentVersion;
+    const removesAssignment =
+      access !== undefined &&
+      previous?.githubInstallationId !== undefined &&
+      access.githubInstallationId === undefined;
+    if (
+      (review !== undefined && review.previousAssignmentVersion !== current) ||
+      ((removesAssignment || expected !== undefined) && (!current || expected !== current))
+    ) {
+      throw new ResourceStateConflictError(
+        "The GitHub account assignment changed. Reload the Agent before saving.",
+        [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
+      );
+    }
+    if (!access) {
+      return undefined;
+    }
+    const clientId = access.githubAppClientId;
     if (!clientId) {
-      return;
+      const prepared = prepareResolvedRepositorySource(namespaceId, access, resolved);
+      if (prepared && "sourceId" in prepared) {
+        const source = await state.credentialSources.lockCredentialSource(
+          namespaceId,
+          prepared.sourceId,
+        );
+        if (
+          source?.type !== "static" ||
+          source.tokenServiceInstanceId !== dependencies.tokenServiceInstanceId() ||
+          !prepared.resolveGrants(source)?.length
+        ) {
+          throw new ResourceStateConflictError(
+            "The repository token Source is unavailable for this selection.",
+          );
+        }
+        const target = {
+          kind: "credential_source" as const,
+          namespaceId,
+          id: source.id,
+        };
+        await dependencies.authority.authorize(principalId, "operate", target);
+        if (!savedAgent) {
+          throw new ResourceStateConflictError(
+            "Create the Agent before selecting a repository token Source.",
+          );
+        }
+        await dependencies.authority.authorizeAgentPrincipal(
+          principalId,
+          savedAgent,
+          "operate",
+          target,
+        );
+      }
+      return access;
     }
-    if (clientId !== previousClientId) {
-      await dependencies.authority.authorize(principalId, "administer", {
-        kind: "installation",
-        id: dependencies.installationId,
-      });
+    if (review && !review.current) {
+      if (!onlyRemovesRepositories(previous, access)) {
+        staleRepositoryPolicy();
+      }
+      return access;
     }
-    const registration = prepareRepositorySource(agent);
-    await dependencies.validateDeploymentGitHubAppClient(
-      agent.namespaceId,
-      clientId,
-      registration?.appId,
-      state,
+    const registration = prepareResolvedRepositorySource(
+      namespaceId,
+      access,
+      resolved,
+      review?.current,
     );
+    if (review?.current) {
+      return access;
+    }
+    await dependencies.validateDeploymentGitHubAppClient(
+      namespaceId,
+      clientId,
+      registration && "scope" in registration ? registration.scope.appId : undefined,
+      state,
+      access.githubInstallationId,
+    );
+    return access;
   }
 
   function admitRepositoryCredentials(
@@ -852,23 +1063,23 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     harness: RevisionHarnessDescriptor,
     sandboxDriverId: string | undefined,
     admittedAtWallMs: number,
-    staged?: {
-      readonly source: Readonly<GitHubAppInstallationCredentialSource>;
-      readonly grants: readonly RepositoryNetworkGrant[];
-    },
+    staged?: StagedRepositorySelection,
+    live?: LiveRepositoryPolicy,
   ) {
     const resolved = resolveRepositoryBindings(
       agent.namespaceId,
       repositoryAccessSelections(agent.repositoryAccess),
       "saved",
       installationRepositoryAdmission,
+      live,
     );
     if (resolved === undefined) {
       return undefined;
     }
+    validateRepositoryDeliveryProfiles(resolved.resolution.bindings);
     let stagedAdmission: ReturnType<StagedRepositoryCredentialAdmission>;
     const stagedPolicy =
-      staged && stagedRepositoryAuthority(agent.namespaceId, staged.source, resolved);
+      staged && stagedRepositoryAuthority(agent.namespaceId, staged, resolved, live);
     if (staged) {
       if (
         staged.source.namespaceId !== agent.namespaceId ||
@@ -879,13 +1090,13 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       ) {
         throw new ResourceStateConflictError("The staged repository recipient is unavailable.");
       }
-      if (dependencies.stagedRepositoryCeiling === undefined) {
+      if (!live && dependencies.stagedRepositoryCeiling === undefined) {
         assertSelectedRepositoryGrants(staged.grants, resolved.resolution);
       }
       stagedAdmission = stagedPolicy?.admit(staged.grants);
       if (!stagedAdmission?.credentialRequests.length || !resolved.unchanged()) {
         throw new ResourceStateConflictError(
-          "The staged repository Source and saved grants cannot be admitted.",
+          "The selected Repository Source and repository grants cannot be admitted.",
         );
       }
     } else {
@@ -909,8 +1120,6 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     }
     return {
       credentials: immutableCopy(snapshot),
-      resolution: resolved.resolution,
-      nativeGit: resolved.resolution.nativeGit,
       requiresNetworkPolicy: resolved.resolution.requiresNetworkPolicy,
       stagedAdmission,
       stagedPolicy,
@@ -966,7 +1175,22 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     const updatedBindings = repositoryAccessSelections(updated.repositoryAccess);
     // Stop intent can be superseded before the active runtime is retired.
     // Removing a finite grant must remain irreversible throughout that interval.
-    if (bindingsChanged && agent.activeRevisionId) {
+    if (bindingsChanged && usesLiveGitHubPolicy()) {
+      await withdrawAgentRepositoryAccess(
+        state,
+        agent.namespaceId,
+        agent.id,
+        async (revision, sourceId) =>
+          !repositoryAccessAuthorizesStagedRevision(
+            updated.repositoryAccess,
+            revision,
+            await state.credentialSources.findCredentialSource(agent.namespaceId, sourceId),
+            undefined,
+          ),
+        dependencies.timestamp(),
+        dependencies.requestAuditId(),
+      );
+    } else if (bindingsChanged && agent.activeRevisionId) {
       const revision = await state.revisions.findRevision(
         agent.namespaceId,
         agent.id,
@@ -1015,7 +1239,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       (updatedBindings.length !== 1 ||
         activeApprovals.some((a) => !includesBinding(updatedBindings, a.binding)))
     ) {
-      // The caller holds update on the Agent. Like SecretReferencedError, the text says what
+      // The caller holds update on the Agent. The text says what
       // blocks without naming it: no approval ID, which only Agent administer reads.
       throw new ResourceStateConflictError(STANDING_APPROVAL_REFUSALS.bindingLocked);
     }
@@ -1153,7 +1377,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         repositoryGrantAuthority(namespaceId, admission?.policy, owner?.unchanged),
       );
     } catch {
-      // Owner lookup can fail before projection. Keep saved grants readable for withdrawal.
+      // Do not advertise repository access if the policy owner is unavailable.
       return [];
     }
   }
@@ -1167,103 +1391,19 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     }
   }
 
-  async function qualifyRepositoryEdit(
-    state: PlatformReadView | PlatformUnitOfWork,
-    agent: Readonly<Agent>,
-    version: number,
-    canRead: (target: ResourceRef) => Promise<boolean>,
-    resolveHarness: HarnessResolver | undefined,
-    additions: readonly SandboxNetworkGrant[] = [],
-  ) {
-    const { namespaceId } = agent;
-    const bindings = repositoryAccessSelections(agent.repositoryAccess);
-    const admission = installationRepositoryAdmission;
-    if (
-      !admission ||
-      !resolveHarness ||
-      !bindings?.length ||
-      agent.repositoryAccess?.githubAppClientId ||
-      additions.length > 0
-    ) {
-      return undefined;
-    }
-    try {
-      const compute = dependencies.selectedCompute();
-      const owner = dependencies.selectedProxyOwner();
-      const validate = repositoryPolicySaveValidator(compute, owner);
-      if (!validate) {
-        return undefined;
-      }
-      const authority = readGrantAuthority(namespaceId, admission);
-      if (authority === undefined) {
-        return undefined;
-      }
-      const configuration = dependencies.configurationDriver();
-      const { resolveBindings } = admission.policy;
-      const topology = await readRepositoryEditTopology(agent, resolveHarness, canRead, {
-        configurationOwnership: (id) =>
-          "audit" in state
-            ? state.configurations.lockConfiguration(namespaceId, id)
-            : state.configurations.findConfiguration(namespaceId, id),
-        configuration: async (metadata) =>
-          exactConfiguration(
-            await driverOperation(() =>
-              configuration.read({ id: metadata.id, namespaceId: metadata.namespaceId }),
-            ),
-            metadata,
-          ),
-        credentialSource: (id) =>
-          "audit" in state
-            ? state.credentialSources.lockCredentialSource(namespaceId, id)
-            : state.credentialSources.findCredentialSource(namespaceId, id),
-      });
-      if (!topology) {
-        return undefined;
-      }
-      const { harness, source } = topology;
-      const sourceDriver = dependencies.credentialSourceOwner(source);
-      const resolve = () => resolveRepositoryBindings(namespaceId, bindings, "saved", admission);
-      const repository = resolve();
-      if (!repository) {
-        return undefined;
-      }
-      const ownerSelected = () =>
-        repository.unchanged() && admission.policy.resolveBindings === resolveBindings;
-      const ownersCurrent = () =>
-        ownerSelected() &&
-        isDeepStrictEqual(resolve()?.resolution, repository.resolution) &&
-        ownerSelected() &&
-        dependencies.selectedCompute() === compute &&
-        dependencies.selectedProxyOwner() === owner &&
-        dependencies.configurationDriver() === configuration &&
-        dependencies.credentialSourceOwner(source) === sourceDriver;
-      return validate(
-        topology.placement,
-        harness,
-        source,
-        repository.resolution,
-        dependencies.repositoryNetworkPolicyCeiling,
-        authority,
-        version,
-        ownersCurrent,
-      );
-    } catch {
-      // Driver refusals can contain protected configuration and binding details.
-      return undefined;
-    }
-  }
-
   return {
     prepareRepositorySource,
-    validateRepositoryClientSelection,
+    validateRepositoryDraftSelection,
     namespaceRepositoryNetworkPolicyCeiling,
-    qualifyRepositoryEdit,
-    repositoryNetworkPolicyCeiling: dependencies.repositoryNetworkPolicyCeiling,
-    repositoryGrantAuthority: readGrantAuthority,
     bindInstallation,
     hasBuiltInRepositoryPolicy,
     builtInBackendDriver,
     listRepositoryOptions,
+    livePolicy: () => installationRepositoryAdmission?.live,
+    usesLiveGitHubPolicy,
+    reviewRepositoryDraft,
+    reviewRepositoryAccess,
+    lockLiveReview,
     listAgentStandingApprovals,
     listAgentStandingApprovalScopes,
     removeAgentStandingApproval,

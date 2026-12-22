@@ -90,11 +90,18 @@ file so that a failed refresh cannot overwrite a reviewed inventory. Supply the
 [approved policy](#keep-the-credential-plugin-policy-in-force).
 
 ```bash
-KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
-  node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
-  --inventory-eks "$EKS_CLUSTER_ARN" --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
-  > "$RUN_DIR/eks-addresses.json"
+INVENTORY="$RUN_DIR/eks-addresses-$(date -u +%Y%m%dT%H%M%SZ).json"
+(
+  set -o noclobber
+  KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
+    node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
+    --inventory-eks "$EKS_CLUSTER_ARN" --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
+    > "$INVENTORY"
+)
 ```
+
+The subshell refuses an existing destination before starting collection. If collection
+fails, do not use its file; select a fresh filename before retrying.
 
 Inventory requires a policy or an explicit opt-out, even for static credentials.
 Only with the credential owner's approval, unset `KUBERC`, omit
@@ -103,12 +110,15 @@ Only with the credential owner's approval, unset `KUBERC`, omit
 Success prints JSON with `apiCidrs` for API egress and `eks.webhookCidrs` for
 webhook ingress. Each address is IPv4 with a `/32` prefix. API address
 collection omits IPv6 and requires an IPv4 Service address and at least one
-IPv4 endpoint. It refuses malformed or incomplete replies. Review the addresses
-against the infrastructure policies and use the reviewed values in the plan
-below. The reads take place in sequence. Repeat them if the infrastructure
-changes.
-A failed or incomplete read exits with status 2 and leaves stdout empty. It
-writes the reason and any available `Next:` guidance to stderr.
+IPv4 endpoint. The command collects both address lists twice. If either list
+changes or a read fails or is incomplete, it exits with status 2, leaves stdout
+empty and gives the reason on stderr. If the addresses changed, run the command
+again.
+
+The reads are sequential. They can miss a temporary change, and addresses can
+change after the last read. Review the addresses against the infrastructure
+policies and use the reviewed values in the plan below. Repeat collection if
+the infrastructure changes.
 
 ## Select the resources and expected addresses
 
@@ -197,13 +207,13 @@ for webhook ingress. The adapter reads STS caller identity, EKS cluster details,
 and EC2 network interfaces filtered by VPC, cluster security group and cluster description.
 
 To reuse the saved inventory across namespaces, first review both address lists
-against your policies. Keep the intended `context` and `eks.clusterArn` in each
+in `$INVENTORY` against your policies. Keep it set to that reviewed file. Keep the intended `context` and `eks.clusterArn` in each
 plan, omit `apiCidrs` and `eks.webhookCidrs`, and run:
 
 ```bash
 KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
   node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
-  --config "$RUN_DIR/prerequisites.json" --eks-inventory "$RUN_DIR/eks-addresses.json"
+  --config "$RUN_DIR/prerequisites.json" --eks-inventory "$INVENTORY"
 ```
 
 The command rejects a different context or cluster ARN before contacting AWS
@@ -291,8 +301,8 @@ HTTP `404`. Invalid responses leave the check unknown.
 | EKS identity and webhook addresses | The account, ARN, TLS endpoint and CA identify the intended EKS cluster, and expected webhook `/32`s match the filtered control-plane interface inventory. |
 
 For `api-addresses` and `webhook-addresses`, `missing` lists observed `/32` addresses
-absent from the plan. `stale` lists planned `/32` addresses absent from the current
-inventory. An incomplete or unreadable inventory yields `unknown`.
+absent from the expected address set. `stale` lists expected `/32` addresses absent
+from the current inventory. An incomplete or unreadable inventory yields `unknown`.
 
 For `service-egress`, `missing` lists required grants absent from the named
 NetworkPolicy. An `ExternalName` Service is a DNS alias without a ClusterIP.
@@ -301,7 +311,7 @@ For a missing or unreadable dependency, verify the selected resource and
 read access before changing a NetworkPolicy.
 
 Reconcile address drift and missing grants through your infrastructure workflow.
-Review the deployed policies before changing the plan.
+Review the deployed policies before changing the expected addresses or grants.
 
 The report is a sequence of observations, not an atomic snapshot or an installation
 approval. API access from the operator does not establish access from Pods.

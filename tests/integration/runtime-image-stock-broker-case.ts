@@ -262,7 +262,7 @@ export async function verifyStockBroker(
     tls,
     gateway: { publicOrigin: "https://git.oce.svc", listen: "0.0.0.0:0" },
     limits: { gitResponseBytes: 4096, gitFetchResponseBytes: 200000 },
-    configuration: { allowGraphql: false, pushRefAllowlist: [`refs/heads/${workspaceBranch}`] },
+    pushRef: `refs/heads/${workspaceBranch}`,
   });
   const fixture = record(fixtureValue);
   const git = record(fixture.git);
@@ -553,7 +553,6 @@ NODE`;
     (await runFixtureCommand("git", ["rev-parse", name], { cwd: bare })).stdout.trim();
   assert.equal(await readBareRef(`refs/heads/${workspaceBranch}`), commit);
   await assert.rejects(readBareRef("refs/heads/disallowed"), /command failed \(exit 128\)/);
-  assert.equal(list(record(fixture.github).issuesOfTokens).length, 0);
   const tracePaths = list(git.trace).map((item) => text(record(item).path));
   assert.ok(
     tracePaths.some((path) => path.endsWith("/git-upload-pack")),

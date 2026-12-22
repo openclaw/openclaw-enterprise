@@ -111,11 +111,11 @@ export async function originalUnitPolicy(context: TestContext) {
   });
   const state = new PostgresPlatformState(pool);
   const iam = new NativeIAMDriver(state);
-  const { namespace, secret, agent } = await createNamespaceAgentState(state);
+  const { namespace, unbound, agent } = await createNamespaceAgentState(state);
   const request: AuthorizationRequest = {
     principalId: agent.servicePrincipalId,
-    action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    action: "read",
+    resource: { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
   };
   assert.equal((await iam.authorize(request)).allowed, false);
   const roleId = identifier("role");
@@ -128,7 +128,7 @@ export async function originalUnitPolicy(context: TestContext) {
         {
           id: roleId,
           namespaceId: namespace.id,
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          permissions: [{ action: "read", resourceKind: "configuration" }],
         },
       );
       const binding = await iam.createNamespaceAccessBinding(
@@ -139,8 +139,8 @@ export async function originalUnitPolicy(context: TestContext) {
           subjectKind: "identity",
           subjectId: agent.servicePrincipalId,
           roleId,
-          resourceKind: "secret",
-          resourceId: secret.id,
+          resourceKind: "configuration",
+          resourceId: unbound.id,
         },
       );
       const granted = await iam.authorize(request);

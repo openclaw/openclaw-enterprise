@@ -1,8 +1,8 @@
 import { chmod, writeFile } from "node:fs/promises";
+import { advisoryOwner } from "./resource-names.ts";
 import {
   nativeIAMBarrierFile,
   normalizeFile,
-  repositoryCredentialsFileNeedsBinary,
   type PrepareFileOptions,
   type PrepareLaneOptions,
 } from "./prepare-inputs.ts";
@@ -83,22 +83,13 @@ export async function runPreparationCli(
       "The selected private PostgreSQL fixture must be prepared within the test runner.",
     );
   }
-  if (
-    args.file &&
-    args.lane === "repository-credentials-container" &&
-    repositoryCredentialsFileNeedsBinary(normalizeFile(args.file))
-  ) {
-    throw new Error(
-      "Repository credential binary consumers must be prepared within the test runner.",
-    );
-  }
   const result = args.file
     ? await prepareFile({ lane: args.lane, file: args.file, statePath: args.state })
     : await prepareLane({
         lane: args.lane,
         statePath: args.state,
         file: args["selected-file"],
-        cleanupOwner: args["cleanup-owner"],
+        cleanupOwner: advisoryOwner(args.lane, args.state) ?? args["cleanup-owner"],
       });
   const env = { ...result.defaults, ...result.env };
   await appendGithubEnv(args["github-env"] ?? process.env.GITHUB_ENV, env);

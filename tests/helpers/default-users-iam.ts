@@ -34,7 +34,6 @@ const NAMESPACE_ACTIONS = {
   configuration: ["create", "read", "update", "delete"],
   preset: ["create", "read", "update", "delete"],
   service_account: ["create", "read", "update", "delete"],
-  secret: ["create", "read", "update", "delete", "operate"],
   credential_source: ["create", "read", "update", "delete", "operate"],
   namespace: ["read", "delete"],
 } satisfies Partial<Record<ResourceKind, readonly PermissionAction[]>>;
@@ -53,7 +52,6 @@ export function defaultUsersIAM({
         permissions: [
           "agent:create",
           "configuration:create",
-          "secret:create",
           "credential_source:create",
           "namespace:read",
           "preset:read",
@@ -62,11 +60,15 @@ export function defaultUsersIAM({
       { id: "namespace_creator", permissions: ["namespace:create"] },
       {
         id: "owner",
-        permissions: Object.entries(NAMESPACE_ACTIONS).flatMap(([kind, actions]) =>
-          actions.map(
-            (action): StartupPermission => `${kind as keyof typeof NAMESPACE_ACTIONS}:${action}`,
+        permissions: [
+          ...Object.entries(NAMESPACE_ACTIONS).flatMap(([kind, actions]) =>
+            actions.map(
+              (action): StartupPermission => `${kind as keyof typeof NAMESPACE_ACTIONS}:${action}`,
+            ),
           ),
-        ),
+          // Match the order of an existing Owner Role after the one-time policy migration.
+          "agent:interact",
+        ],
       },
     ],
     defaultUserGroups: ["default-user"],

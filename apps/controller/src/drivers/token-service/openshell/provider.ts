@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   Backend,
-  CredentialSource,
   GitHubAppInstallationCredentialSource,
   Namespace,
   OAuthCredentialSource,
@@ -29,6 +28,7 @@ import {
   ownedOpenShellWorkspace,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
+import { workspaceCleanupIdentity } from "../../../backends/openshell/workspace.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellProfileCredentialRefresh,
@@ -60,15 +60,18 @@ export interface OpenShellNativeProvider {
   readonly profileVersion: string;
 }
 
+type ProviderSource =
+  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+
 /** An existing Source may predate storage of the Workspace name. Both IDs are mandatory. */
 export interface StoredProvider {
   readonly namespace: Readonly<Namespace>;
-  readonly source: CredentialSource;
+  readonly source: ProviderSource;
   readonly workspaceId: string;
   readonly providerId: string;
 }
 
-type SourceIdentity = Pick<CredentialSource, "id" | "namespaceId" | "type">;
+type SourceIdentity = Pick<ProviderSource, "id" | "namespaceId" | "type">;
 
 export type ProviderIdentity = {
   readonly workspace: string;
@@ -77,19 +80,30 @@ export type ProviderIdentity = {
   readonly profileVersion?: string;
 };
 
+type ProviderRefresh = (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
+
+type StaticProviderEnrollment = {
+  readonly source: Omit<StaticCredentialSource, "createdAt">;
+  readonly credential: string;
+};
+
+type GitHubAppProviderEnrollment = {
+  readonly source: GitHubAppInstallationCredentialSource;
+  readonly deployment: boolean;
+  readonly refreshFor: ProviderRefresh;
+};
+
+type OAuthProviderEnrollment = {
+  readonly source: OAuthCredentialSource;
+  readonly credential: string;
+  readonly expiresAt: string;
+  readonly refreshFor: ProviderRefresh;
+};
+
 export type ProviderEnrollment =
-  | { readonly source: Omit<StaticCredentialSource, "createdAt">; readonly credential: string }
-  | {
-      readonly source: GitHubAppInstallationCredentialSource;
-      readonly deployment: boolean;
-      readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
-    }
-  | {
-      readonly source: OAuthCredentialSource;
-      readonly credential: string;
-      readonly expiresAt: string;
-      readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
-    };
+  StaticProviderEnrollment | GitHubAppProviderEnrollment | OAuthProviderEnrollment;
+
+type ProviderReadPurpose = "resolve" | "delivery" | "withdrawal";
 
 interface SourceWorkspace {
   readonly namespace: Readonly<Namespace>;
@@ -166,7 +180,7 @@ export class OpenShellProviderStore {
       credentialStore.implementation_name !== "openshell/openshell-driver-db-credstore"
     ) {
       throw new DependencyUnavailableError(
-        "The OpenShell TokenService preview requires the Gateway's local credential store.",
+        "OpenShell TokenService requires the Gateway's local credential store.",
       );
     }
     // The Gateway persists this undeletable Workspace in the same database as local Providers.
@@ -239,23 +253,37 @@ export class OpenShellProviderStore {
     }
   }
 
-  private async lookupWorkspace(
-    namespace: Readonly<Namespace>,
-    signal: AbortSignal,
-    expectedId?: string,
-    originalName?: string,
-  ) {
+  /** Namespace lifecycle and Source access must resolve the same store and placement. */
+  async workspacePlacement(namespace: Readonly<Namespace>, signal: AbortSignal) {
     signal.throwIfAborted();
     await this.checkStore(signal);
     const placed = await this.options.resolveNamespace(namespace);
     if (placed.id !== namespace.id || placed.status !== namespace.status) {
       ownershipConflict();
     }
-    const workspace = openShellWorkspaceName(placed);
+    const client = this.options.backend.client.clientForNamespace(placed.name);
+    return { namespace: placed, client };
+  }
+
+  cleanupIdentity(namespace: Readonly<Namespace>, signal: AbortSignal) {
+    return workspaceCleanupIdentity("token_service", this.options.backend.id, async () => {
+      const placed = await this.workspacePlacement(namespace, signal);
+      return { namespace: placed.namespace, gateway: { store: this.options.storeIdentity } };
+    });
+  }
+
+  private async lookupWorkspace(
+    namespace: Readonly<Namespace>,
+    signal: AbortSignal,
+    expectedId?: string,
+    originalName?: string,
+  ) {
+    const placement = await this.workspacePlacement(namespace, signal);
+    const { client } = placement;
+    const workspace = openShellWorkspaceName(placement.namespace);
     if (originalName !== undefined && workspace !== originalName) {
       ownershipConflict();
     }
-    const client = this.options.backend.client.clientForNamespace(workspace);
     const found = await client.getWorkspace(workspace, signal);
     if (!found) {
       // Only retirement has the saved name needed to confirm absence. Older Sources
@@ -269,7 +297,7 @@ export class OpenShellProviderStore {
     if (!owned) {
       ownershipConflict();
     }
-    return { namespace: placed, client, workspace, ...owned };
+    return { ...placement, workspace, ...owned };
   }
 
   async workspaceFor(
@@ -331,7 +359,7 @@ export class OpenShellProviderStore {
   async create(
     namespace: Readonly<Namespace>,
     input: ProviderEnrollment,
-    saveIdentity: (backendRef: ProviderIdentity) => Promise<CredentialSource>,
+    saveIdentity: (backendRef: ProviderIdentity) => Promise<ProviderSource>,
     signal: AbortSignal,
   ) {
     const { source } = input;
@@ -433,7 +461,7 @@ export class OpenShellProviderStore {
 
   /** Preserve the Provider ID and require the exact version we checked before rotation. */
   private async replaceCredential(
-    source: CredentialSource,
+    source: StaticCredentialSource,
     client: OpenShellGatewayClient,
     current: OpenShellNativeProvider,
     credential: string,
@@ -505,7 +533,7 @@ export class OpenShellProviderStore {
   async configureRenewal(
     saved: StoredProvider,
     expiresAt: string | undefined,
-    refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>,
+    refreshFor: ProviderRefresh,
     signal: AbortSignal,
   ) {
     const { client, provider, profile, key } = await this.renewableProvider(saved, signal);
@@ -566,7 +594,7 @@ export class OpenShellProviderStore {
   async readProvider(
     saved: StoredProvider,
     signal: AbortSignal,
-    purpose: "resolve" | "delivery" | "withdrawal",
+    purpose: ProviderReadPurpose,
   ): Promise<OpenShellNativeProvider> {
     if (purpose === "withdrawal") {
       return (await this.verifiedProvider(saved, signal, "withdrawal")).provider;
@@ -620,7 +648,7 @@ export class OpenShellProviderStore {
   /** Run only before the database commit. Never guess the identity of an unconfirmed create. */
   private async discardEnrollment(
     namespace: Readonly<Namespace>,
-    source: CredentialSource,
+    source: ProviderSource,
     workspaceId: string,
     profileVersion: string,
     providerId: string | undefined,
@@ -654,7 +682,7 @@ export class OpenShellProviderStore {
 
   private async removeNativeSource(
     namespace: Readonly<Namespace>,
-    saved: CredentialSource,
+    saved: ProviderSource,
     workspaceId: string,
     providerId: string | undefined,
     signal: AbortSignal,

@@ -21,21 +21,45 @@ import { modelEgressWarning } from "../apps/controller/src/drivers/compute/kuber
 
 import {
   normalizeOpenAiBaseUrl,
-  openAiBaseUrlRewritesIpv4,
   openAiBaseUrlSpellingMessage,
+  openAiBaseUrlSpellingProblem,
 } from "../apps/controller/src/drivers/openai-endpoint.ts";
+import {
+  baseUrlRewritesIpv4,
+  ipv4HostRewritten,
+  stripUrlEdges,
+  writtenUrlHost,
+  writtenUserinfo,
+} from "../packages/utils/src/index.ts";
 import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
-import { imageReferenceProblem } from "../packages/occ/src/image-reference.ts";
+import { sha256ImageReferenceProblem } from "../packages/occ/src/image-reference.ts";
 import {
   preparedRepositoryBackend,
   preparedRepositoryInstallation,
 } from "./lib/prepared-repository-installation.ts";
 
-interface SignInValues {
-  enabled: boolean;
+type OidcEnrollmentValues = Omit<ReturnType<typeof oidcEnrollmentPolicy>, "createAccount"> & {
+  createAccount:
+    | Exclude<ReturnType<typeof oidcEnrollmentPolicy>["createAccount"], { enabled: false }>
+    | { enabled: false; requireVerifiedEmail: boolean };
+};
+interface SignInCredentials {
   secretName?: string;
   clientIdKey?: string;
   clientSecretKey?: string;
+}
+interface OidcProviderValues extends SignInCredentials {
+  issuer: string;
+  authorizationUrl: string;
+  tokenUrl: string;
+  jwksUrl: string;
+  tokenAuth?: string;
+  displayName?: string;
+  enrollment?: OidcEnrollmentValues;
+  legacyCallback?: boolean;
+}
+interface SignInValues extends SignInCredentials {
+  enabled: boolean;
   allowedDomains?: unknown[];
   issuer?: string;
   authorizationUrl?: string;
@@ -43,11 +67,8 @@ interface SignInValues {
   jwksUrl?: string;
   tokenAuth?: string;
   displayName?: string;
-  enrollment?: Omit<ReturnType<typeof oidcEnrollmentPolicy>, "createAccount"> & {
-    createAccount:
-      | Exclude<ReturnType<typeof oidcEnrollmentPolicy>["createAccount"], { enabled: false }>
-      | { enabled: false; requireVerifiedEmail: boolean };
-  };
+  enrollment?: OidcEnrollmentValues;
+  providers?: Record<string, OidcProviderValues>;
 }
 interface ExternalSignInValues {
   recoveryUserId?: string | undefined;
@@ -85,7 +106,7 @@ interface SecretValues {
   repositoryCredentials: RepositoryValues;
   backend?: { chatgpt: ChatGptValues };
   logging: { collector: { enabled: boolean } };
-  gatewayRouting: { apiKeySecretName: string };
+  gatewayRouting: { private: { apiKeySecretName: string } };
   auth: ExternalSignInValues;
 }
 interface Driver {
@@ -103,6 +124,7 @@ interface NetworkPeer {
 }
 
 interface ProfileValues extends SecretValues {
+  strandsBox?: { workerReadiness: true };
   images: { controller: string };
   installation: { name: string };
   auth: ExternalSignInValues & { baseUrl: string };
@@ -113,12 +135,16 @@ interface ProfileValues extends SecretValues {
     trustedProxy?: { preset: string; cidrs: unknown[]; clientAddressHeader?: string };
   };
   cluster: { cidrs: unknown[] };
-  controlPlane: { nodeSelector?: InputRecord; installationChecksum?: string };
+  controlPlane: {
+    podIdentity?: "admission";
+    nodeSelector?: InputRecord;
+    installationChecksum?: string;
+  };
   dns: { namespace: string; podLabels: InputRecord };
   gatewayRouting: {
     enabled: boolean;
     gatewayClassName: string;
-    apiKeySecretName: string;
+    private: { apiKeySecretName: string };
     envoyNamespace: string;
   };
   metrics: {
@@ -140,6 +166,8 @@ interface ResourceRequests {
   limits: { cpu: string; memory: string };
 }
 interface ComputeConfiguration {
+  podIdentity?: "admission";
+  stockTenantAdmission?: StockTenantAdmission;
   authentication: { mode: string };
   images: { gateway: string; agent: string; requireImmutableDigest: boolean };
   resources: {
@@ -149,14 +177,17 @@ interface ComputeConfiguration {
   };
   network: {
     dns: { namespace: string; podLabels: InputRecord };
+    excludedCidrs?: readonly string[];
     gatewayPort: number;
     gatewayTrustedProxyCidrs: unknown[];
     pluginStatusProxySourceCidrs: unknown[];
+    providerHarness?: { mode: "namespace"; port: 18790 };
     repositoryCredentials?: NetworkPeer;
     publicGithubRead?: NetworkPeer & { address: string };
   };
-  gatewayRouting: { gatewayName: string; gatewayNamespace: string; envoyNamespace: string };
-  servicePrincipalCredentials: { mode: string; audience: string; expirationSeconds: number };
+  servicePrincipalCredentials:
+    | { mode: "disabled" }
+    | { mode: "projectedServiceAccountToken"; audience: string; expirationSeconds: number };
   runtime: {
     gatewayStorageClassName: string;
     nodeSelector: InputRecord;
@@ -178,7 +209,9 @@ interface RenderedInstallation {
     iam: Driver;
     compute: { id: string; configuration: ComputeConfiguration };
     secret: KubernetesDriver;
+    token_service: Driver;
     service_account?: Driver;
+    sandbox?: Driver;
   };
   repository?: ReturnType<typeof preparedRepositoryInstallation>;
 }
@@ -220,7 +253,7 @@ interface OutputFiles {
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
 const profilesDir = resolve(repoRoot, "deploy/profiles");
-const allowedProfiles = new Set(["openclaw", "codex"]);
+const allowedProfiles = new Set(["openclaw", "codex", "stock-box"]);
 const dnsSubdomain = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
 // Kubernetes Service names are DNS-1035 labels. The chart refuses any other
 // repositoryCredentials.serviceName.
@@ -243,16 +276,9 @@ const secretKeyRule = {
   validate: isKubernetesSecretKey,
   description: "a Kubernetes Secret key of at most 253 characters",
 };
-// Every image field takes a reference Kubernetes can pull, pinned to a lowercase SHA-256
-// digest. controllerImage and repository.image reach the chart; runtime.image reaches only
-// KubernetesComputeDriver (installation.yaml images.gateway and images.agent). The chart,
-// Compute and the image tools apply the same imageReferenceProblem rule.
-const digestImage = /@sha256:[a-f0-9]{64}$/;
-// Kubernetes refuses to pull a reference its parser refuses (InvalidImageName), such as one
-// with an uppercase repository path. Uppercase may appear only in the registry host (the first
-// component, when a / follows it) and in the tag.
+// Keep a field-specific diagnostic for uppercase repository paths.
 function pullableImageReference(value: string) {
-  const problem = imageReferenceProblem(value);
+  const problem = sha256ImageReferenceProblem(value);
   if (problem === "uppercase-repository") {
     return "repository path must be lowercase; Kubernetes refuses to pull an uppercase one. Only the registry host and the tag may use uppercase.";
   }
@@ -285,7 +311,7 @@ function fail(message: string): never {
 }
 
 function usage() {
-  return `Usage: node scripts/render-installation-profile.ts --profile openclaw|codex \\
+  return `Usage: node scripts/render-installation-profile.ts --profile openclaw|codex|stock-box \\
   --input <site-inputs.json> --out-dir <rendered-directory>
 
 The renderer writes values.yaml, installation.yaml, and preflight.json. Missing
@@ -483,7 +509,7 @@ function sharedModelBaseUrl(runtime: InputRecord, diagnostics: Diagnostics) {
   );
   // Normalize only after the raw spelling is accepted. `https://192.168.1/v1` would otherwise
   // become `https://192.168.0.1/v1` and pass Compute.
-  if (typeof value === "string" && value !== "" && openAiBaseUrlRewritesIpv4(value)) {
+  if (openAiBaseUrlSpellingProblem(value) === undefined && baseUrlRewritesIpv4(value)) {
     diagnostics.errors.push(
       `${field} IPv4 host must be four decimal octets from 0 to 255 with no leading zeros; other spellings parse as a different address.`,
     );
@@ -493,7 +519,7 @@ function sharedModelBaseUrl(runtime: InputRecord, diagnostics: Diagnostics) {
   if (url === undefined && value !== "") {
     diagnostics.errors.push(
       openAiBaseUrlSpellingMessage(field, value) ??
-        `${field} requires HTTPS, a nonzero port, and a path ending in /v1 without credentials, wildcards, query, or fragment.`,
+        `${field} requires HTTPS, a nonzero port, and no credentials, wildcards, query, or fragment.`,
     );
   }
   // Compute startup warns too: an operator's own NetworkPolicy can admit it (finding 2284).
@@ -534,27 +560,6 @@ function sharedModelProvider(runtime: InputRecord, diagnostics: Diagnostics) {
   };
 }
 
-// URL parsing strips only C0 controls and spaces (U+0000 to U+0020) from the ends.
-function stripUrlEdges(value: string) {
-  let start = 0;
-  let end = value.length;
-  while (start < end && value.charCodeAt(start) <= 0x20) {
-    start += 1;
-  }
-  while (end > start && value.charCodeAt(end - 1) <= 0x20) {
-    end -= 1;
-  }
-  return value.slice(start, end);
-}
-
-// Node drops an empty user info (https://@host, https://:@host, https:@host) and publishes the
-// host alone; Helm's URL parser keeps it, and the chart refuses an @ in the auth base URL. Like
-// URL parsing, this drops tabs and newlines and skips slashes or backslashes after the scheme,
-// so any @ before the host counts.
-function writtenUserinfo(value: string) {
-  return /^[a-z][a-z\d+.-]*:[/\\]*[^/\\?#]*@/i.test(stripUrlEdges(value).replace(/[\t\n\r]/g, ""));
-}
-
 // The API and the bootstrap Job accept only an absolute HTTP(S) origin (validHttpBaseURL).
 // Like the chart, this also refuses spellings URL parsing repairs: https:host, /. and /%2e,
 // and other Unicode spaces or invisible characters at either end (NBSP, U+3000, U+FEFF,
@@ -570,7 +575,7 @@ function writtenUserinfo(value: string) {
 // hex digit is 0-7 (https://ex%61mple.com, https://example.com%2e). Node publishes the decoded
 // host instead. Escapes whose first hex digit is 8-F stay, because Helm decodes those and
 // then checks the host (https://ex%C3%A4.com). %25, a truncated %, and %GG already fail URL
-// parsing. An IPv4 host that contains % and decodes to an IPv4 address stays on ipv4HostKept.
+// parsing. An IPv4 host that contains % and decodes to an IPv4 address gets the origin error first.
 // The chart runs its character checks on the decoded host too. Node drops some invisible
 // characters such as U+00AD and U+200B from a host, so https://ex%C2%ADample.com parses here
 // and fails in the chart; check the decoded written host. (Node already refuses the chart's
@@ -593,6 +598,7 @@ function httpOrigin(value: string) {
   } catch {
     return false;
   }
+  const writtenHost = writtenUrlHost(stripped);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
     url.username.length !== 0 ||
@@ -601,12 +607,10 @@ function httpOrigin(value: string) {
     url.pathname !== "/" ||
     url.search.length !== 0 ||
     url.hash.length !== 0 ||
-    !ipv4HostKept(value, url)
+    ipv4HostRewritten(url, writtenHost)
   ) {
     return false;
   }
-  // Same written host as ipv4HostKept: C0 and space edges, then the origin's host group.
-  const writtenHost = /^[a-z][a-z\d+.-]*:\/\/([^/?#:]+)/i.exec(stripped)?.[1];
   if (writtenHost !== undefined && /%[0-7][0-9A-Fa-f]/.test(writtenHost)) {
     return "host must not percent-encode an ASCII byte; the chart's URL parser rejects it.";
   }
@@ -628,20 +632,6 @@ function httpOrigin(value: string) {
     }
   }
   return true;
-}
-
-// The same rule as the chart and OCC_AUTH_BASE_URL: a leading zero is octal, and
-// hex, shorthand, a single integer or a trailing dot publish a different host. isIP accepts
-// only four decimal octets from 0 to 255 with no leading zeros, and the parser serializes every
-// IPv4 host that way, so the written host must equal the parsed one. Callers refuse user info
-// first (writtenUserinfo), so the host follows scheme:// directly.
-function ipv4HostKept(raw: string, url: URL) {
-  if (isIP(url.hostname) !== 4) {
-    return true;
-  }
-  const stripped = stripUrlEdges(raw);
-  const written = /^[a-z][a-z\d+.-]*:\/\/([^/?#:]+)/i.exec(stripped)?.[1];
-  return written === url.hostname;
 }
 
 // KubernetesComputeDriver.validateCodexSeccompProfile. A localhost profile is a
@@ -679,13 +669,6 @@ function parsedObservabilityUrl(value: string) {
     return undefined;
   }
   return url;
-}
-
-// ipv4HostKept is the chart and OCC_AUTH_BASE_URL written-host rule. Node's URL parser
-// already refuses an octet above 255, so a parsed IPv4 hostname never has one.
-function observabilityDestination(value: string) {
-  const url = parsedObservabilityUrl(value);
-  return url !== undefined && ipv4HostKept(value, url);
 }
 
 // The controller image's top-level symlinks (root Dockerfile runtime stage, node:24-bookworm-slim):
@@ -1070,26 +1053,40 @@ function isCidr(value: string) {
   return !coversIpv4;
 }
 
-function signInProvider(source: InputRecord, name: string, diagnostics: Errors) {
-  const path: FieldPath = ["controlPlane", name];
-  const rendered: SignInValues = { enabled: true };
-  for (const key of ["secretName", "clientIdKey", "clientSecretKey"] as const) {
-    const value = optionalString(
-      source,
-      [...path, key],
-      diagnostics,
-      key === "secretName" ? resourceNameRule : secretKeyRule,
-    );
-    if (value !== undefined) {
-      rendered[key] = value;
-    }
-  }
+function signInCredentials(
+  source: InputRecord,
+  path: FieldPath,
+  diagnostics: Errors,
+  requireSecretName: boolean,
+): SignInCredentials {
+  const readName = requireSecretName ? asString : optionalString;
+  const secretName = readName(source, [...path, "secretName"], diagnostics, resourceNameRule);
+  const clientIdKey = optionalString(source, [...path, "clientIdKey"], diagnostics, secretKeyRule);
+  const clientSecretKey = optionalString(
+    source,
+    [...path, "clientSecretKey"],
+    diagnostics,
+    secretKeyRule,
+  );
   // Omitted keys retain these chart defaults; a one-key override can collide too.
-  if ((rendered.clientIdKey ?? "client-id") === (rendered.clientSecretKey ?? "client-secret")) {
+  if ((clientIdKey ?? "client-id") === (clientSecretKey ?? "client-secret")) {
     diagnostics.errors.push(
-      `controlPlane.${name} client ID and client secret must use different Secret keys.`,
+      `${path.join(".")} client ID and client secret must use different Secret keys.`,
     );
   }
+  return {
+    ...(secretName === undefined ? {} : { secretName }),
+    ...(clientIdKey === undefined ? {} : { clientIdKey }),
+    ...(clientSecretKey === undefined ? {} : { clientSecretKey }),
+  };
+}
+
+function renderGoogle(source: InputRecord, diagnostics: Errors) {
+  const path: FieldPath = ["controlPlane", "google"];
+  const rendered: SignInValues = {
+    enabled: true,
+    ...signInCredentials(source, path, diagnostics, false),
+  };
   if (source.allowedDomains !== undefined) {
     rendered.allowedDomains = stringArray(source, [...path, "allowedDomains"], diagnostics, {
       validate: (value) => googleHostedDomain.test(value),
@@ -1114,6 +1111,10 @@ const oidcEndpoint =
 // must not name a port. Returns the lowercase host, or undefined.
 function oidcEndpointHost(value: string, { issuer = false } = {}) {
   const trimmed = value.trim();
+  // Match the API before URL parsing can strip an embedded tab or newline.
+  if (/\p{C}/u.test(trimmed)) {
+    return undefined;
+  }
   const match = oidcEndpoint.exec(trimmed);
   if (match === null || match[1]!.length > 253 || (issuer && /^https:\/\/[^/]*:/i.test(trimmed))) {
     return undefined;
@@ -1134,39 +1135,109 @@ function oidcEndpointHost(value: string, { issuer = false } = {}) {
     : undefined;
 }
 
-function renderOidc(source: InputRecord, diagnostics: Errors) {
-  const path: FieldPath = ["controlPlane", "oidc"];
-  const rendered = signInProvider(source, "oidc", diagnostics);
+const oidcEndpointRule: StringRule = {
+  validate: (value) => oidcEndpointHost(value) !== undefined,
+  description: "an https URL on port 443 with a DNS host name and no query or fragment",
+};
+
+type OidcAuthModule = typeof import("../apps/controller/src/auth/oidc.ts");
+
+function loadOidcRules(diagnostics: Errors): OidcAuthModule | undefined {
+  // Load the OIDC owner lazily so a plain checkout without node_modules still runs
+  // non-OIDC preflight checks (oidc.ts imports better-auth/oauth2).
+  try {
+    return createRequire(import.meta.url)("../apps/controller/src/auth/oidc.ts") as OidcAuthModule;
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND" &&
+      (error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND"
+    ) {
+      throw error;
+    }
+    diagnostics.errors.push(
+      "OIDC sign-in validation needs installed dependencies: run pnpm install first.",
+    );
+    return undefined;
+  }
+}
+
+const singleProviderOidcFields = [
+  "enrollment",
+  "issuer",
+  "authorizationUrl",
+  "tokenUrl",
+  "jwksUrl",
+  "secretName",
+  "clientIdKey",
+  "clientSecretKey",
+  "tokenAuth",
+  "displayName",
+];
+const oidcProviderFields = [...singleProviderOidcFields, "legacyCallback"];
+
+function renderOidcProvider(
+  source: InputRecord,
+  path: FieldPath,
+  options: { key?: string; displayNamePattern: RegExp },
+  diagnostics: Errors,
+): { values: OidcProviderValues; buttonLabel: string } {
+  const credentials = signInCredentials(source, path, diagnostics, options.key !== undefined);
   const issuer = asString(source, [...path, "issuer"], diagnostics, {
     validate: (value) => oidcEndpointHost(value, { issuer: true }) !== undefined,
     description:
       "an https URL on port 443 with a DNS host name and no query or fragment, written without a port",
   });
-  rendered.issuer = issuer;
-  for (const key of ["authorizationUrl", "tokenUrl", "jwksUrl"] as const) {
-    rendered[key] = asString(source, [...path, key], diagnostics, {
-      validate: (value) => oidcEndpointHost(value) !== undefined,
-      description: "an https URL on port 443 with a DNS host name and no query or fragment",
-    });
-  }
+  const authorizationUrl = asString(
+    source,
+    [...path, "authorizationUrl"],
+    diagnostics,
+    oidcEndpointRule,
+  );
+  const tokenUrl = asString(source, [...path, "tokenUrl"], diagnostics, oidcEndpointRule);
+  const jwksUrl = asString(source, [...path, "jwksUrl"], diagnostics, oidcEndpointRule);
   const tokenAuth = optionalString(source, [...path, "tokenAuth"], diagnostics, {
     validate: (value) => ["client_secret_post", "client_secret_basic"].includes(value),
     description: "client_secret_post or client_secret_basic",
   });
-  if (tokenAuth !== undefined) {
-    rendered.tokenAuth = tokenAuth;
+  let displayName: string | undefined;
+  let buttonLabel: string;
+  if (options.key !== undefined) {
+    if (source.displayName === undefined) {
+      buttonLabel = options.key;
+    } else {
+      displayName = optionalString(source, [...path, "displayName"], diagnostics, {
+        validate: (value) => options.displayNamePattern.test(value.trim()),
+        description: "1 to 40 printable characters",
+      });
+      buttonLabel = displayName !== undefined ? displayName.trim() : "";
+    }
+  } else {
+    const rawDisplayName = source.displayName;
+    if (rawDisplayName === undefined) {
+      buttonLabel = "single sign-on";
+    } else if (typeof rawDisplayName !== "string") {
+      diagnostics.errors.push(
+        `${path.join(".")}.displayName must be 1 to 40 printable characters.`,
+      );
+      buttonLabel = "single sign-on";
+    } else {
+      const trimmed = rawDisplayName.trim();
+      if (trimmed.length > 0 && !options.displayNamePattern.test(trimmed)) {
+        diagnostics.errors.push(
+          `${path.join(".")}.displayName must be 1 to 40 printable characters.`,
+        );
+      }
+      if (rawDisplayName.length > 0) {
+        displayName = rawDisplayName;
+      }
+      buttonLabel = trimmed.length > 0 ? trimmed : "single sign-on";
+    }
   }
-  const displayName = optionalString(source, [...path, "displayName"], diagnostics, {
-    validate: (value) => /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u.test(value.trim()),
-    description: "1 to 40 printable characters",
-  });
-  if (displayName !== undefined) {
-    rendered.displayName = displayName;
-  }
+  let enrollment: OidcEnrollmentValues | undefined;
   if (source.enrollment !== undefined) {
     try {
       const policy = oidcEnrollmentPolicy(source.enrollment);
-      rendered.enrollment = {
+      enrollment = {
         ...policy,
         // The resolved disabled policy has no Role; omit the internal null so
         // the rendered operator input still passes the same configuration parser.
@@ -1175,10 +1246,116 @@ function renderOidc(source: InputRecord, diagnostics: Errors) {
           : { enabled: false, requireVerifiedEmail: policy.createAccount.requireVerifiedEmail },
       };
     } catch (error) {
-      diagnostics.errors.push(`controlPlane.oidc.enrollment: ${(error as Error).message}`);
+      diagnostics.errors.push(`${path.join(".")}.enrollment: ${(error as Error).message}`);
     }
   }
-  return rendered;
+  return {
+    values: {
+      ...credentials,
+      issuer,
+      authorizationUrl,
+      tokenUrl,
+      jwksUrl,
+      ...(tokenAuth === undefined ? {} : { tokenAuth }),
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(enrollment === undefined ? {} : { enrollment }),
+    },
+    buttonLabel,
+  };
+}
+
+function renderOidc(source: InputRecord, hasGoogle: boolean, diagnostics: Errors): SignInValues {
+  const rules = loadOidcRules(diagnostics);
+  if (rules === undefined) {
+    return { enabled: true };
+  }
+  const {
+    MAX_OIDC_PROVIDERS,
+    OIDC_PROVIDER_KEY_PATTERN,
+    OIDC_DISPLAY_NAME_PATTERN,
+    oidcDisplayNamesMatch,
+  } = rules;
+  const seenLabels: string[] = hasGoogle ? ["Google"] : [];
+  const checkLabel = (path: string, buttonLabel: string) => {
+    const existing = seenLabels.find((label) => oidcDisplayNamesMatch(buttonLabel, label));
+    if (existing !== undefined) {
+      diagnostics.errors.push(
+        `${path} display label ${JSON.stringify(buttonLabel)} conflicts with another configured sign-in provider label ${JSON.stringify(existing)}.`,
+      );
+    } else {
+      seenLabels.push(buttonLabel);
+    }
+  };
+  if (source.providers === undefined) {
+    const { values, buttonLabel } = renderOidcProvider(
+      source,
+      ["controlPlane", "oidc"],
+      { displayNamePattern: OIDC_DISPLAY_NAME_PATTERN },
+      diagnostics,
+    );
+    checkLabel("controlPlane.oidc", buttonLabel);
+    return { enabled: true, ...values };
+  }
+  for (const field of singleProviderOidcFields) {
+    if (source[field] !== undefined) {
+      diagnostics.errors.push(
+        `controlPlane.oidc.${field} cannot be combined with controlPlane.oidc.providers.`,
+      );
+    }
+  }
+  const rawProviders = record(source.providers, "controlPlane.oidc.providers", diagnostics);
+  const providerKeys = Object.keys(rawProviders).sort();
+  if (
+    typeof source.providers === "object" &&
+    source.providers !== null &&
+    !Array.isArray(source.providers) &&
+    (providerKeys.length === 0 || providerKeys.length > MAX_OIDC_PROVIDERS)
+  ) {
+    diagnostics.errors.push(
+      `controlPlane.oidc.providers must define 1 to ${MAX_OIDC_PROVIDERS} providers.`,
+    );
+  }
+  const providers: Record<string, OidcProviderValues> = {};
+  let legacyCallbackKey: string | undefined;
+  for (const key of providerKeys) {
+    const providerPath: FieldPath = ["controlPlane", "oidc", "providers", key];
+    const providerLabel = providerPath.join(".");
+    if (!OIDC_PROVIDER_KEY_PATTERN.test(key)) {
+      diagnostics.errors.push(
+        `${providerLabel} key must match ${OIDC_PROVIDER_KEY_PATTERN.source}.`,
+      );
+    }
+    const providerSource = record(rawProviders[key], providerLabel, diagnostics);
+    closed(providerSource, providerLabel, oidcProviderFields, diagnostics);
+    const { values, buttonLabel } = renderOidcProvider(
+      providerSource,
+      providerPath,
+      { key, displayNamePattern: OIDC_DISPLAY_NAME_PATTERN },
+      diagnostics,
+    );
+    if (providerSource.legacyCallback !== undefined) {
+      const legacyCallback = asBoolean(
+        providerSource,
+        [...providerPath, "legacyCallback"],
+        diagnostics,
+      );
+      if (legacyCallback) {
+        if (legacyCallbackKey !== undefined) {
+          diagnostics.errors.push(
+            `at most one provider in controlPlane.oidc.providers may set legacyCallback: true (set on both ${legacyCallbackKey} and ${key}).`,
+          );
+        } else {
+          legacyCallbackKey = key;
+        }
+        values.legacyCallback = true;
+      }
+    }
+    if (buttonLabel.length > 0) {
+      checkLabel(providerLabel, buttonLabel);
+    }
+    providers[key] = values;
+  }
+  return { enabled: true, providers };
 }
 
 // Mirrors the chart's auth.google/auth.oidc checks. Activation is one-way, so every
@@ -1217,10 +1394,10 @@ function renderExternalSignIn(
   return {
     recoveryUserId,
     ...(passwordSignIn === undefined ? {} : { passwordSignIn }),
-    ...(controlPlane.google === undefined
+    ...(controlPlane.google === undefined ? {} : { google: renderGoogle(google, diagnostics) }),
+    ...(controlPlane.oidc === undefined
       ? {}
-      : { google: signInProvider(google, "google", diagnostics) }),
-    ...(controlPlane.oidc === undefined ? {} : { oidc: renderOidc(oidc, diagnostics) }),
+      : { oidc: renderOidc(oidc, controlPlane.google !== undefined, diagnostics) }),
   };
 }
 
@@ -1315,15 +1492,27 @@ function wellFormedText(value: unknown, path: string, diagnostics: Errors) {
   }
 }
 
-function buildInput(rawInput: unknown, diagnostics: Errors) {
+function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
   wellFormedText(rawInput, "", diagnostics);
   const input = record(rawInput, "input", diagnostics);
+  const isStockBox = profile === "stock-box";
   closed(
     input,
     "input",
-    ["controlPlane", "runtime", "channels", "codex", "repository", "publicGithubRead", "presets"],
+    isStockBox
+      ? ["controlPlane", "runtime", "channels", "stockBox", "presets"]
+      : [
+          "controlPlane",
+          "runtime",
+          "channels",
+          "codex",
+          "repository",
+          "publicGithubRead",
+          "presets",
+        ],
     diagnostics,
   );
+  const stockBox = isStockBox ? section(input, "stockBox", diagnostics) : undefined;
   const controlPlane = section(input, "controlPlane", diagnostics);
   const runtime = section(input, "runtime", diagnostics);
   const channels = section(input, "channels", diagnostics, false);
@@ -1337,7 +1526,12 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
     diagnostics,
   );
   const presets = section(input, "presets", diagnostics, false);
-  closed(presets, "presets", ["includeDefaults", "files"], diagnostics);
+  closed(
+    presets,
+    "presets",
+    isStockBox ? ["includeDefaults"] : ["includeDefaults", "files"],
+    diagnostics,
+  );
   closed(
     controlPlane,
     "controlPlane",
@@ -1346,6 +1540,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
       "namespace",
       "clusterName",
       "controllerImage",
+      ...(isStockBox ? [] : ["podIdentity"]),
       "authBaseUrl",
       "adminEmail",
       "bootstrapCredentialsSecretName",
@@ -1383,15 +1578,16 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
       "nodeSelector",
       "gatewayNodeSelector",
       "transportSecretPrefix",
-      "codexSeccompProfile",
-      "modelProvider",
+      ...(isStockBox ? [] : ["codexSeccompProfile", "modelProvider"]),
     ],
     diagnostics,
   );
   closed(
     channels,
     "channels",
-    ["managedEgress", "excludedCidrs", "upstreamProxies", "proxyTrust"],
+    isStockBox
+      ? ["managedEgress", "excludedCidrs"]
+      : ["managedEgress", "excludedCidrs", "upstreamProxies", "proxyTrust"],
     diagnostics,
   );
   closed(codex, "codex", ["managedServiceAccounts"], diagnostics);
@@ -1440,23 +1636,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
     diagnostics,
   );
   const oidc = section(controlPlane, "oidc", diagnostics, false);
-  closed(
-    oidc,
-    "controlPlane.oidc",
-    [
-      "enrollment",
-      "issuer",
-      "authorizationUrl",
-      "tokenUrl",
-      "jwksUrl",
-      "secretName",
-      "clientIdKey",
-      "clientSecretKey",
-      "tokenAuth",
-      "displayName",
-    ],
-    diagnostics,
-  );
+  closed(oidc, "controlPlane.oidc", [...singleProviderOidcFields, "providers"], diagnostics);
   const trustedProxy = section(controlPlane, "trustedProxy", diagnostics, false);
   closed(
     trustedProxy,
@@ -1473,6 +1653,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
   );
 
   return {
+    stockBox,
     controlPlane,
     runtime,
     channels,
@@ -1502,16 +1683,10 @@ const signInSecretDefaults = {
   google: "occ-google-login",
   oidc: "occ-oidc-login",
 };
-// The chart's default Gateway name (openclaw.gatewayRouting.gatewayName): the profile
-// never sets gatewayRouting.gatewayName, so Compute's routing must use this exact name.
-function chartGatewayName(releaseName: string) {
-  return `${releaseName}-agent-gateways`.slice(0, 63).replace(/-$/, "");
-}
-// The Secrets the chart generates for gateway routing when gatewayRouting.tlsSecretName is
-// unset, as the profile leaves it: the leaf certificate (openclaw.gatewayRouting.tlsSecretName)
-// and the root CA (openclaw.gatewayRouting.rootSecretName, named after the hashed Gateway).
+// The profile leaves private TLS to Helm. Reserve both generated Secret names
+// so a credential cannot overwrite the leaf certificate or its root CA.
 function chartGatewaySecretNames(releaseName: string, namespace: string) {
-  const gatewayName = chartGatewayName(releaseName);
+  const gatewayName = `${releaseName}-agent-gateways`.slice(0, 63).replace(/-$/, "");
   const routeLabel = sha256Hex(`${namespace}/${gatewayName}`).slice(0, 12);
   return {
     tls: `${gatewayName}-tls`.slice(0, 63).replace(/-$/, ""),
@@ -1526,7 +1701,7 @@ function chartGatewaySecretNames(releaseName: string, namespace: string) {
 // The public CA settings may share one Secret with each other, as the chart allows (finding 1059).
 const chartCollectorSecretNames = ["occ-otel-collector-config", "occ-otel-collector-exporter"];
 function dedicatedSecrets(
-  values: SecretValues,
+  values: ProfileValues,
   releaseName: string,
   namespace: string,
   diagnostics: Errors,
@@ -1542,43 +1717,50 @@ function dedicatedSecrets(
       (name) => [name, `the chart's log collector uses ${name}`] as const,
     ),
   ]);
-  const repository = values.repositoryCredentials;
-  const fields: (readonly [string, string | undefined, string?])[] = [
+  const { auth, backend, channelEgress, repositoryCredentials: repository } = values;
+  const fields: [field: string, name: string | undefined, group?: "ca"][] = [
     ["controlPlane.bootstrapCredentialsSecretName", values.bootstrap.credentials.secretName],
-    ...(values.backend?.chatgpt?.enabled
-      ? [
-          [
-            "codex.managedServiceAccounts.adminSecretName",
-            values.backend.chatgpt.secretName,
-          ] as const,
-        ]
-      : []),
-    ["controlPlane.databaseCa.secretName", values.database.caSecretName, "ca"],
-    ["controlPlane.gatewayApiKeySecretName", values.gatewayRouting.apiKeySecretName],
-    ...Object.entries(signInSecretDefaults)
-      .filter(([name]) => values.auth[name as "google" | "oidc"] !== undefined)
-      .map(
-        ([name, fallback]) =>
-          [
-            `controlPlane.${name}.secretName`,
-            values.auth[name as "google" | "oidc"]!.secretName ?? fallback,
-          ] as const,
-      ),
-    ...(repository.enabled
-      ? [
-          ...(
-            [
-              "serviceConfigSecretName",
-              "appKeySecretName",
-              "preparedCustodySecretName",
-              "tlsSecretName",
-            ] as const
-          ).map((key) => [`repository.${key}`, repository[key]] as const),
-          ["repository.publicCaSecretName", repository.publicCaSecretName, "ca"] as const,
-        ]
-      : []),
   ];
-  const groups = new Map();
+  if (backend?.chatgpt?.enabled) {
+    fields.push(["codex.managedServiceAccounts.adminSecretName", backend.chatgpt.secretName]);
+  }
+  fields.push(["controlPlane.databaseCa.secretName", values.database.caSecretName, "ca"]);
+  // The Worker can read the entire proxy CA Secret in Envoy's namespace.
+  if (channelEgress?.enabled && channelEgress.envoyNamespace === namespace) {
+    fields.push(["channels.proxyTrust.caSecretName", channelEgress.proxyTrust?.caSecretName, "ca"]);
+  }
+  fields.push([
+    "controlPlane.gatewayApiKeySecretName",
+    values.gatewayRouting.private.apiKeySecretName,
+  ]);
+  if (auth.google) {
+    fields.push([
+      "controlPlane.google.secretName",
+      auth.google.secretName ?? signInSecretDefaults.google,
+    ]);
+  }
+  if (auth.oidc?.providers) {
+    for (const [key, provider] of Object.entries(auth.oidc.providers)) {
+      fields.push([`controlPlane.oidc.providers.${key}.secretName`, provider.secretName]);
+    }
+  } else if (auth.oidc) {
+    fields.push([
+      "controlPlane.oidc.secretName",
+      auth.oidc.secretName ?? signInSecretDefaults.oidc,
+    ]);
+  }
+  if (repository.enabled) {
+    for (const key of [
+      "serviceConfigSecretName",
+      "appKeySecretName",
+      "preparedCustodySecretName",
+      "tlsSecretName",
+    ] as const) {
+      fields.push([`repository.${key}`, repository[key]]);
+    }
+    fields.push(["repository.publicCaSecretName", repository.publicCaSecretName, "ca"]);
+  }
+  const groups = new Map<string, "ca" | undefined>();
   for (const [field, name, group] of fields) {
     if (!name) {
       continue;
@@ -1661,6 +1843,184 @@ function collectorExporter(loggingCollector: InputRecord, enabled: boolean, diag
   return rendered;
 }
 
+// The renderer must run before workspace packages are installed. Keep the
+// managed name calculation in step with Kubernetes Compute's managedNamespaceName,
+// UUIDv4 for NamespaceId, and lowercase 8-4-4-4-12 hex UUID for Kubernetes UIDs.
+const stockNamespaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const stockKubeUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+interface StockTenantAdmission {
+  namespaceId: string;
+  namespaceName: string;
+  namespaceUid: string;
+  policyVersion: "v1.36";
+}
+
+function configureStockBox(
+  stock: InputRecord,
+  values: ProfileValues,
+  installation: RenderedInstallation,
+  releaseName: string,
+  namespace: string,
+  diagnostics: Diagnostics,
+) {
+  const compute = installation.drivers.compute.configuration;
+  const phase = stock.phase;
+  const common = ["phase", "companionImage", "policyVersion"];
+  if (phase !== "bootstrap" && phase !== "bound") {
+    diagnostics.errors.push("stockBox.phase must be bootstrap or bound.");
+  } else {
+    closed(
+      stock,
+      "stockBox",
+      [
+        ...common,
+        ...(phase === "bound"
+          ? ["namespaceId", "namespaceName", "namespaceUid"]
+          : ["bootstrapNamespace"]),
+      ],
+      diagnostics,
+    );
+  }
+  if (stock.policyVersion !== "v1.36") {
+    diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
+  }
+  const companionImage = asString(stock, ["stockBox", "companionImage"], diagnostics, {
+    validate: pullableImageReference,
+    description: "an immutable image reference with a SHA-256 digest",
+  });
+  if (
+    companionImage.includes("@") &&
+    compute.images.gateway.includes("@") &&
+    companionImage.split("@").at(-1) === compute.images.gateway.split("@").at(-1)
+  ) {
+    diagnostics.errors.push(
+      "stockBox.companionImage must have a different digest from runtime.image.",
+    );
+  }
+
+  const selector = compute.runtime.nodeSelector;
+  const arch = selector["kubernetes.io/arch"];
+  if ((arch !== "arm64" && arch !== "amd64") || selector["kubernetes.io/os"] !== "linux") {
+    diagnostics.errors.push(
+      "runtime.nodeSelector must select kubernetes.io/os linux and kubernetes.io/arch arm64 or amd64.",
+    );
+  }
+  // Require the selector to identify a qualified pool. Only the operator
+  // can verify that NodeRestriction is active and the nodes are qualified.
+  if (
+    !Object.keys(selector).some((key) => {
+      const prefix = key.split("/")[0];
+      return (
+        key.includes("/") &&
+        (prefix === "node-restriction.kubernetes.io" ||
+          prefix?.endsWith(".node-restriction.kubernetes.io"))
+      );
+    }) ||
+    Object.values(selector).some((value) => value === "")
+  ) {
+    diagnostics.errors.push(
+      "runtime.nodeSelector requires a protected node-restriction.kubernetes.io pool label and nonempty values.",
+    );
+  }
+
+  let target = "";
+  if (phase === "bound") {
+    const namespaceId = asString(stock, ["stockBox", "namespaceId"], diagnostics, {
+      validate: (id) => id.startsWith("ns_") && stockNamespaceUuid.test(id.slice(3)),
+      description: "an OCE Namespace ID (ns_ plus a lowercase UUIDv4)",
+    });
+    target = asString(stock, ["stockBox", "namespaceName"], diagnostics, namespaceRule);
+    if (target !== `oce-${sha256Hex(namespaceId).slice(0, 15)}`) {
+      diagnostics.errors.push(
+        "stockBox.namespaceName must match the managed name for stockBox.namespaceId.",
+      );
+    }
+    const namespaceUid = asString(stock, ["stockBox", "namespaceUid"], diagnostics, {
+      pattern: stockKubeUid,
+      description: "the live Kubernetes namespace UID (lowercase UUID)",
+    });
+    compute.stockTenantAdmission = {
+      namespaceId,
+      namespaceName: target,
+      namespaceUid,
+      policyVersion: "v1.36",
+    };
+  } else if (phase === "bootstrap") {
+    target = asString(stock, ["stockBox", "bootstrapNamespace"], diagnostics, namespaceRule);
+    if (!target.startsWith("stock-box-unused-")) {
+      diagnostics.errors.push(
+        "stockBox.bootstrapNamespace must start with stock-box-unused- and name an unused namespace.",
+      );
+    }
+  }
+  if (
+    target &&
+    [namespace, values.gatewayRouting.envoyNamespace, values.dns.namespace].includes(target)
+  ) {
+    diagnostics.errors.push("stockBox must not target the control-plane, Envoy or DNS namespace.");
+  }
+
+  values.strandsBox = { workerReadiness: true };
+  compute.images.agent = companionImage;
+  compute.network.providerHarness = { mode: "namespace", port: 18790 };
+  compute.servicePrincipalCredentials = { mode: "disabled" };
+  compute.runtime.modelProvider = {
+    protocol: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    supportsStandaloneWebSearch: false,
+  };
+  installation.drivers.sandbox = {
+    id: "strands-box-sandbox",
+    configuration: {
+      kubernetes: {
+        stockLauncher: { namespace: target },
+        seccompProfile: "oce-strands-box-v0.3.1.json",
+        nodeSelector: selector,
+        controlPlanePeer: {
+          namespace,
+          podLabels: {
+            "app.kubernetes.io/name": "openclaw-enterprise",
+            "app.kubernetes.io/instance": releaseName,
+            "app.kubernetes.io/component": "worker",
+          },
+        },
+      },
+      policy: { networkPolicies: [] },
+    },
+  };
+
+  diagnostics.warnings.push(
+    "File validation only. Do not deploy an Agent or deliver credentials until the operator verifies the live tenant and admission protections.",
+  );
+  diagnostics.prerequisites.push(
+    "Verify Kubernetes 1.36, a single cluster, a qualified protected Linux node pool, stock Box node profiles and the companion built from the selected Gateway digest.",
+    "Block launches and material delivery. Verify no RuntimeClass exemption and no alternate writers. Keep the independent freeze and all effective protections on any failure or unknown outcome.",
+  );
+  if (phase === "bootstrap") {
+    diagnostics.prerequisites.push(
+      `Verify ${target} is absent. Never create or register it. Keep managed tenants Restricted.`,
+    );
+    diagnostics.nextSteps.push(
+      `Prepare ${namespace}/occ-installation-startup from installation.yaml and the database, auth and routing Secrets. Leave the bootstrap Secret name unused for occ to create.`,
+      `Run occ installation install --release ${releaseName} --chart deploy/helm/openclaw-enterprise --kube-namespace ${namespace} --values values.yaml --receipt <fresh-receipt-directory> with the reviewed kubeconfig and context.`,
+      "Verify the Installation and images. Use occ namespace list to select the empty default Namespace created at bootstrap. Once its Restricted backing Namespace exists, grant the tenant API and Worker RoleBindings before waiting for ready.",
+      "Record the OCE ID, backing name, live UID and Gateway membership. Render bound in a separate directory for the same release and images. Keep the tenant Restricted through guard installation.",
+    );
+  } else if (phase === "bound") {
+    diagnostics.prerequisites.push(
+      `Verify ${target} is the original empty managed tenant. Check the Installation, release, image digests and reviewed startup Secret transition, including any immutable Secret successor and chart reference.`,
+    );
+    diagnostics.nextSteps.push(
+      "Follow docs/guides/deploy/strands-box-installation.md: verify the authenticated Installation ID, bind the startup Secret, and prepare offline with node scripts/prepare-stock-box-transition.ts --input /private/request.json --out-dir /private/NEW.",
+      `Freeze competing writers, drain API and unbound Workers, settle managedFields ownership of all six PSA labels on ${target}, and pin enforce/audit/warn versions to v1.36 using atomic UID and resourceVersion JSON Patch tests.`,
+      "While still Restricted, install and verify both the independently controlled reserve and primary guard sets on every serving API server (Pods, scheduling, and tenant lock) via trusted audit records.",
+      "Have the pinned operator switch enforce alone to Baseline v1.36 (keeping audit and warn Restricted at v1.36), verify live stock admission and denials, and create successor-secret.json once.",
+      `Run helm upgrade ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values /private/NEW/api-values.json --wait, verify the hook, mounted Secret bytes, and zero bound Workers, then run the second upgrade with worker-values.json.`,
+      "To retire or recover, stop Agents, drain writers, restore enforce to Restricted with atomic UID/resourceVersion tests, prepare an unbind transition, and retire the tenant lock only after unbound verification.",
+    );
+  }
+}
+
 function buildRendered(
   profile: Profile,
   parsed: ReturnType<typeof buildInput>,
@@ -1699,12 +2059,10 @@ function buildRendered(
     description: NAME_RULE,
   });
   const controllerImage = asString(controlPlane, ["controlPlane", "controllerImage"], diagnostics, {
-    pattern: digestImage,
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
   const runtimeImage = asString(runtime, ["runtime", "image"], diagnostics, {
-    pattern: digestImage,
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
@@ -1773,14 +2131,34 @@ function buildRendered(
     channels,
     ["channels", "managedEgress"],
     diagnostics,
-    true,
+    profile.name !== "stock-box",
   );
-  const exclusions = managedEgressEnabled
-    ? (stringArray(channels, ["channels", "excludedCidrs"], diagnostics, {
-        validate: isCidr,
-        description: "a canonical installation network CIDR",
-      }) as string[])
-    : [];
+  if (profile.name === "stock-box" && managedEgressEnabled) {
+    diagnostics.errors.push("channels.managedEgress must be disabled for stock-box.");
+  }
+  let exclusions: readonly string[] = [];
+  if (
+    managedEgressEnabled ||
+    profile.name === "stock-box" ||
+    channels.excludedCidrs !== undefined
+  ) {
+    // A checkout without installed dependencies must still produce a preflight report.
+    try {
+      const rules: typeof import("../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts") =
+        createRequire(import.meta.url)(
+          "../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts",
+        );
+      rules.validateClusterExclusions(channels.excludedCidrs);
+      exclusions = channels.excludedCidrs;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      diagnostics.errors.push(
+        code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND"
+          ? "Install dependencies with pnpm install to validate channels.excludedCidrs."
+          : "channels.excludedCidrs must list 1 to 128 unique canonical Pod, Service and node CIDRs.",
+      );
+    }
+  }
   const upstreamProxies: ChannelUpstreamProxyEndpoint[] = [];
   if (channels.upstreamProxies !== undefined) {
     if (!Array.isArray(channels.upstreamProxies) || channels.upstreamProxies.length > 32) {
@@ -1906,8 +2284,9 @@ function buildRendered(
       ? parsedObservabilityUrl(rawObservabilityUrl)
       : undefined;
   const rewrittenObservabilityIpv4 =
+    typeof rawObservabilityUrl === "string" &&
     parsedObservability !== undefined &&
-    !ipv4HostKept(rawObservabilityUrl as string, parsedObservability);
+    ipv4HostRewritten(parsedObservability, writtenUrlHost(stripUrlEdges(rawObservabilityUrl)));
   // A tab or newline is deleted. A backslash before the query becomes a slash. A backslash
   // in the query does not change the host. Userinfo already has its own message, including
   // when a tab sits in `http:\t//@host`.
@@ -1926,7 +2305,7 @@ function buildRendered(
     rewrittenObservabilityIpv4 || observabilityHostChars
       ? undefined
       : optionalString(controlPlane, ["controlPlane", "observabilityUrl"], diagnostics, {
-          validate: observabilityDestination,
+          validate: () => parsedObservability !== undefined,
           description: "an absolute HTTP or HTTPS URL without credentials or a fragment",
         });
   if (rewrittenObservabilityIpv4) {
@@ -1946,6 +2325,20 @@ function buildRendered(
     diagnostics,
     false,
   );
+  const admissionIdentity = controlPlane.podIdentity === "admission";
+  if (controlPlane.podIdentity !== undefined && !admissionIdentity) {
+    diagnostics.errors.push("controlPlane.podIdentity must be admission when supplied.");
+  }
+  if (admissionIdentity && collectorEnabled) {
+    diagnostics.errors.push(
+      "controlPlane.podIdentity: admission does not support controlPlane.loggingCollector.enabled.",
+    );
+  }
+  if (admissionIdentity && runtime.codexSeccompProfile !== undefined) {
+    diagnostics.errors.push(
+      "controlPlane.podIdentity: admission does not support runtime.codexSeccompProfile.",
+    );
+  }
   const collectorExporterValues = collectorExporter(
     loggingCollector,
     collectorEnabled,
@@ -2024,6 +2417,7 @@ function buildRendered(
       ...(clusterPort === undefined ? {} : { port: clusterPort }),
     },
     controlPlane: {
+      ...(admissionIdentity ? { podIdentity: "admission" } : {}),
       ...(controlPlane.nodeSelector === undefined
         ? {}
         : {
@@ -2042,12 +2436,14 @@ function buildRendered(
         diagnostics,
         resourceNameRule,
       ),
-      apiKeySecretName: asString(
-        controlPlane,
-        ["controlPlane", "gatewayApiKeySecretName"],
-        diagnostics,
-        resourceNameRule,
-      ),
+      private: {
+        apiKeySecretName: asString(
+          controlPlane,
+          ["controlPlane", "gatewayApiKeySecretName"],
+          diagnostics,
+          resourceNameRule,
+        ),
+      },
       envoyNamespace,
     },
     metrics: {
@@ -2096,9 +2492,7 @@ function buildRendered(
   };
 
   const installation: RenderedInstallation = {
-    occ: {
-      cluster: clusterName,
-    },
+    occ: { cluster: clusterName },
     ...(observabilityUrl === undefined ? {} : { observability: { url: observabilityUrl } }),
     backend: [],
     presets: {
@@ -2122,6 +2516,7 @@ function buildRendered(
       compute: {
         id: "compute-kubernetes",
         configuration: {
+          ...(admissionIdentity ? { podIdentity: "admission" } : {}),
           authentication: { mode: "inCluster" },
           images: {
             gateway: runtimeImage,
@@ -2161,6 +2556,7 @@ function buildRendered(
             },
           },
           network: {
+            ...(exclusions.length > 0 && { excludedCidrs: exclusions }),
             dns: {
               namespace: values.dns.namespace,
               podLabels: values.dns.podLabels,
@@ -2177,11 +2573,6 @@ function buildRendered(
               diagnostics,
               { warnWide: true },
             ),
-          },
-          gatewayRouting: {
-            gatewayName: chartGatewayName(releaseName),
-            gatewayNamespace: namespace,
-            envoyNamespace,
           },
           servicePrincipalCredentials: {
             mode: "projectedServiceAccountToken",
@@ -2215,7 +2606,7 @@ function buildRendered(
             ...(runtime.modelProvider === undefined
               ? {}
               : { modelProvider: sharedModelProvider(runtime, diagnostics) }),
-            ...(profile.name === "codex"
+            ...(profile.name === "codex" && !admissionIdentity
               ? {
                   codexSeccompProfile: asString(
                     runtime,
@@ -2239,6 +2630,7 @@ function buildRendered(
           authentication: { mode: "inCluster" },
         },
       },
+      token_service: { id: "occ", configuration: {} },
     },
   };
 
@@ -2314,7 +2706,6 @@ function buildRendered(
         resourceNameRule,
       ),
       image: asString(repository, ["repository", "image"], diagnostics, {
-        pattern: digestImage,
         validate: pullableImageReference,
         description: "an immutable image reference with a SHA-256 digest",
       }),
@@ -2431,18 +2822,18 @@ function buildRendered(
     );
     if (signIn.passwordSignIn === "recovery-only") {
       diagnostics.prerequisites.push(
-        "A Google or OIDC identity attached to every ordinary account before the helm upgrade that renders passwordSignIn: recovery-only; accounts without one cannot sign in until an administrator attaches it.",
+        "Attach a Google or OIDC identity to each manually managed ordinary account before the helm upgrade that renders passwordSignIn: recovery-only; otherwise, that account cannot sign in until an administrator attaches one. For SCIM provisioning, verify the recovery administrator's password sign-in after that upgrade, then enable SCIM and provision ordinary users.",
       );
     }
   }
   if (profile.name === "codex") {
     diagnostics.prerequisites.push(
       "Configured Codex seccomp profile installed and verified on every node selected by runtime.nodeSelector.",
-      "Hosted discovery and codex_pat runtime tokens stored later as Namespace Secrets or entered in the Console; the renderer does not create or verify those credentials.",
+      "Register a Credential Source in the Agent Namespace. Hosted discovery needs a supported account Source. Select a static Source for direct model delivery.",
     );
     if (Object.keys(managedServiceAccounts).length === 0) {
       diagnostics.warnings.push(
-        "Managed ChatGPT service-account issuance is not configured; Codex Agents must use an existing codex_pat token until backend provisioning is supplied and verified.",
+        "Managed ChatGPT service-account issuance is not configured. You can enroll an existing Codex PAT as a static Credential Source.",
       );
     } else {
       diagnostics.prerequisites.push(
@@ -2470,12 +2861,16 @@ function buildRendered(
     );
   }
 
-  diagnostics.nextSteps.push(
-    `Create or update the ${namespace}/occ-installation-startup Secret from installation.yaml.`,
-    `Precreate the ${namespace}/${values.bootstrap.credentials.secretName} Secret with admin-password and admin-service-key before installing Helm.`,
-    `Run helm upgrade --install ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values values.yaml.`,
-    "Verify authenticated OCC access with the retained service key after initialization.",
-  );
+  if (parsed.stockBox !== undefined) {
+    configureStockBox(parsed.stockBox, values, installation, releaseName, namespace, diagnostics);
+  } else {
+    diagnostics.nextSteps.push(
+      `Create or update the ${namespace}/occ-installation-startup Secret from installation.yaml.`,
+      `Precreate the ${namespace}/${values.bootstrap.credentials.secretName} Secret with admin-password and admin-service-key before installing Helm.`,
+      `Run helm upgrade --install ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values values.yaml.`,
+      "Verify authenticated OCC access with the retained service key after initialization.",
+    );
+  }
 
   const backendIds = new Set();
   for (const backend of installation.backend) {
@@ -2538,7 +2933,7 @@ function sameProfileFile(input: string, output: string) {
 // It never writes to stdout or stderr or exits; a refusal without a preflight rejects.
 export async function renderInstallationProfile(args: RenderArguments) {
   if (!allowedProfiles.has(args.profile!)) {
-    fail("--profile must be one of: openclaw, codex.");
+    fail("--profile must be one of: openclaw, codex, stock-box.");
   }
   if (args.input === undefined) {
     fail("--input is required.");
@@ -2566,7 +2961,7 @@ export async function renderInstallationProfile(args: RenderArguments) {
     readProfile(args.profile!),
     readJson(resolve(args.input), "input"),
   ]);
-  const parsed = buildInput(rawInput, diagnostics);
+  const parsed = buildInput(rawInput, diagnostics, profile.name);
   const { values, installation } = buildRendered(profile, parsed, diagnostics);
 
   if (diagnostics.errors.length === 0) {

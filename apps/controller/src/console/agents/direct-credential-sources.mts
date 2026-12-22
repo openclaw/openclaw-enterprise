@@ -82,11 +82,16 @@ export function isEligibleDirectTemplateSource(source: CredentialSourceSummary):
 }
 
 export function formatDirectSourceLabel(source: CredentialSourceSummary): string {
-  const detail =
-    source.type === "oauth2-refresh-token"
-      ? `OAuth · ${source.oauthIssuer ?? source.connectionTemplateId}`
-      : `Static Template · ${source.connectionTemplateId}`;
-  return `${source.name} · ${detail}`;
+  if (source.type === "oauth2-refresh-token") {
+    return `${source.name} · OAuth · ${source.oauthIssuer ?? source.connectionTemplateId}`;
+  }
+  if (source.type === "gcp-workload-identity") {
+    return `${source.name} · Google workload identity · ${source.serviceAccountEmail ?? source.connectionTemplateId}`;
+  }
+  if (source.type === "static") {
+    return `${source.name} · Static Template · ${source.connectionTemplateId}`;
+  }
+  return source.name;
 }
 
 export function validateDirectCredentialEnvironment(raw: string): string | undefined {
@@ -559,17 +564,26 @@ export function createDirectCredentialSourcesEditor(
   };
 }
 
+type CheckingWithdrawal = { kind: "loading" };
+type HistoricalRevision = { kind: "historical" };
+type ActiveBinding = { kind: "active" };
+type InactiveRevision = { kind: "inactive" };
+type RecordedWithdrawal = { kind: "recorded"; record: CredentialWithdrawalRecord };
+type WithdrawalCheckFailed = { kind: "error"; message: string };
+
 type RowWithdrawalState =
-  | { kind: "loading" }
-  | { kind: "historical" }
-  | { kind: "active" }
-  | { kind: "inactive" }
-  | { kind: "recorded"; record: CredentialWithdrawalRecord }
-  | { kind: "error"; message: string };
+  | CheckingWithdrawal
+  | HistoricalRevision
+  | ActiveBinding
+  | InactiveRevision
+  | RecordedWithdrawal
+  | WithdrawalCheckFailed;
+
+type WithdrawalTone = "neutral" | "info" | "warning" | "danger";
 
 function withdrawalStatusPresentation(state: RowWithdrawalState): {
   label: string;
-  tone: "neutral" | "info" | "warning" | "danger";
+  tone: WithdrawalTone;
   detail: string;
 } {
   if (state.kind === "loading") {

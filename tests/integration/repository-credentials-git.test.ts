@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  gatewayRequest,
   eventually,
   startCredentialServiceFixture,
 } from "../fixtures/repository-credentials/service-fixture.ts";
@@ -11,106 +11,21 @@ import { run } from "../fixtures/repository-credentials/process.ts";
 import { exerciseGit } from "../fixtures/repository-credentials/workflows.ts";
 import { runInFixtureContainer } from "../fixtures/repository-credentials/container.ts";
 
-type GatewayOptions = NonNullable<Parameters<typeof gatewayRequest>[2]>;
-
-test("real Git clones, fetches, switches and pushes using an explicit development token", async (t) => {
+test("real Git clones, fetches, switches and pushes through a prepared session", async (t) => {
   if (await runInFixtureContainer(t, "tests/integration/repository-credentials-git.test.ts")) {
     return;
   }
-  const fixture = await startCredentialServiceFixture(t, { profile: "git-write" });
+  const fixture = await startCredentialServiceFixture(t);
   await exerciseGit(t, fixture);
   assert.ok(fixture.git.trace.some((entry) => entry.gitProtocol === "version=2"));
   assert.ok(fixture.git.trace.some((entry) => entry.path.endsWith("/git-receive-pack")));
-  assert.equal(fixture.github.issuesOfTokens.length, 0);
+  assert.equal(fixture.permits, fixture.git.trace.length);
 });
 
 // The host case runs every acceptance and fault case in the container.
 if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
-  test("git-read clones, fetches and checks out while denying pushes and REST writes", async (t) => {
-    const fixture = await startCredentialServiceFixture(t, {
-      profile: "git-read",
-    });
-    const gitPath = new URL(fixture.opened.client.gitRemote).pathname;
-    const gitAuthorization = `Basic ${Buffer.from(
-      `${fixture.opened.client.gitUsername}:${fixture.opened.bearer}`,
-    ).toString("base64")}`;
-    // Denied routes must not issue a credential or contact either upstream,
-    // including when a client bypasses receive-pack discovery and posts directly.
-    for (const [target, options] of [
-      [
-        `${gitPath}/info/refs?service=git-receive-pack`,
-        { headers: { authorization: gitAuthorization } },
-      ],
-      [
-        `${gitPath}/git-receive-pack`,
-        {
-          method: "POST",
-          headers: {
-            authorization: gitAuthorization,
-            "content-type": "application/x-git-receive-pack-request",
-          },
-        },
-      ],
-      ["/repos/fixture/repository/issues", { method: "POST", body: { title: "Denied issue" } }],
-    ] satisfies [string, GatewayOptions][]) {
-      assert.equal((await gatewayRequest(fixture, target, options)).status, 400);
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
-      assert.equal(fixture.github.trace.length, 0);
-      assert.equal(fixture.github.authenticationAttempts.length, 0);
-      assert.equal(fixture.git.trace.length, 0);
-    }
-    const remoteRefs = () =>
-      run("git", ["for-each-ref", "--format=%(refname) %(objectname)"], { cwd: fixture.git.bare });
-    const beforeRefs = (await remoteRefs()).stdout;
-    const { client, checkout, commit } = await exerciseGit(t, fixture, { push: false });
-    await client.git(["checkout", "main"], { cwd: checkout });
-    assert.equal(
-      (await client.git(["rev-parse", "HEAD"], { cwd: checkout })).stdout.trim(),
-      await fixture.git.ref("refs/heads/main"),
-    );
-    await client.git(["checkout", "existing-branch"], { cwd: checkout });
-    assert.equal(
-      (await client.git(["rev-parse", "HEAD"], { cwd: checkout })).stdout.trim(),
-      commit,
-    );
-    assert.ok(fixture.git.trace.some((entry) => entry.gitProtocol === "version=2"));
-    assert.ok(fixture.git.trace.some((entry) => entry.path.endsWith("/git-upload-pack")));
-    assert.equal(fixture.github.issuesOfTokens.length, 0);
-    assert.equal((await gatewayRequest(fixture, "/repos/fixture/repository")).status, 200);
-    assert.equal(
-      (
-        await gatewayRequest(fixture, "/graphql", {
-          method: "POST",
-          body: { query: "query { viewer { login } }" },
-        })
-      ).status,
-      400,
-    );
-    const beforeGit = fixture.git.trace.length;
-    const beforeApi = fixture.github.trace.length;
-    const beforeAuthentication = fixture.github.authenticationAttempts.length;
-    const pushed = await client.git(["push", "origin", "HEAD:refs/heads/agent-feature"], {
-      cwd: checkout,
-      allowFailure: true,
-    });
-    assert.notEqual(pushed.code, 0);
-    assert.match(pushed.stderr, /400/);
-    assert.equal(fixture.git.trace.length, beforeGit);
-    assert.equal(fixture.github.trace.length, beforeApi);
-    assert.equal(fixture.github.authenticationAttempts.length, beforeAuthentication);
-    assert.equal(fixture.github.issuesOfTokens.length, 0);
-    assert.equal((await remoteRefs()).stdout, beforeRefs);
-    const deletion = await client.git(["push", "origin", "--delete", "existing-branch"], {
-      cwd: checkout,
-      allowFailure: true,
-    });
-    assert.notEqual(deletion.code, 0);
-    assert.equal((await remoteRefs()).stdout, beforeRefs);
-    assert.equal(fixture.git.trace.length, beforeGit);
-  });
-
   test("git-write preserves native repository deletion policy without widening or replay", async (t) => {
-    const fixture = await startCredentialServiceFixture(t, { profile: "git-write" });
+    const fixture = await startCredentialServiceFixture(t);
     // The same repository policy allows branch creation but forbids deletion;
     // real receive-pack must enforce it after the gateway admits the write.
     await run("git", ["config", "receive.denyDeletes", "true"], { cwd: fixture.git.bare });
@@ -135,7 +50,41 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
         .map(({ method, path }) => ({ method, path })),
       [{ method: "POST", path: "/fixture/repository.git/git-receive-pack" }],
     );
-    assert.equal(fixture.github.issuesOfTokens.length, 0);
+    assert.equal(fixture.permits, fixture.git.trace.length);
+  });
+
+  test("Git receives 413 for both chunked and declared oversized pushes", async (t) => {
+    const limit = 1024 * 1024;
+    const fixture = await startCredentialServiceFixture(t, {
+      limits: { gitPushInputBytes: limit },
+    });
+    const { client, checkout } = await exerciseGit(t, fixture);
+    const ref = "refs/heads/agent-feature";
+    const before = await fixture.git.ref(ref);
+    await writeFile(join(checkout, "large.bin"), randomBytes(8 * limit));
+    await client.git(["add", "large.bin"], { cwd: checkout });
+    await client.git(["commit", "-m", "Oversized push"], { cwd: checkout });
+    // Git sends a chunked pack above http.postBuffer and a declared length below it.
+    for (const postBuffer of [limit, 64 * limit]) {
+      const start = fixture.git.trace.length;
+      const result = await client.git(
+        ["-c", `http.postBuffer=${postBuffer}`, "push", "origin", `HEAD:${ref}`],
+        { cwd: checkout, allowFailure: true },
+      );
+      assert.notEqual(result.code, 0);
+      assert.match(result.stderr, /\b413\b/);
+      assert.doesNotMatch(result.stderr, /reset by peer/);
+      // A chunked push can send Git's four-byte authentication probe first.
+      assert.deepEqual(
+        fixture.git.trace
+          .slice(start)
+          .filter(
+            (entry) => entry.path.endsWith("/git-receive-pack") && entry.contentLength !== "4",
+          ),
+        [],
+      );
+      assert.equal(await fixture.git.ref(ref), before);
+    }
   });
 
   test("closed gateway sessions deny remote requests while native local work remains usable", async (t) => {
@@ -160,11 +109,7 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
   });
 
   test("accepted push with a lost response is never replayed by the service", async (t) => {
-    const fixture = await startCredentialServiceFixture(t, {
-      configuration: {
-        pushRefAllowlist: ["refs/heads/agent-feature", "refs/heads/uncertain-feature"],
-      },
-    });
+    const fixture = await startCredentialServiceFixture(t);
     const { client, checkout } = await exerciseGit(t, fixture);
     await writeFile(join(checkout, "uncertain.txt"), "Accepted despite lost response\n");
     await client.git(["add", "uncertain.txt"], { cwd: checkout });
@@ -174,12 +119,12 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
       entry.path.endsWith("/git-receive-pack"),
     ).length;
     fixture.git.disconnectAfterNextAcceptedPush();
-    const pushed = await client.git(["push", "origin", "HEAD:refs/heads/uncertain-feature"], {
+    const pushed = await client.git(["push", "origin", "HEAD:refs/heads/agent-feature"], {
       cwd: checkout,
       allowFailure: true,
     });
     assert.notEqual(pushed.code, 0);
-    assert.equal(await fixture.git.ref("refs/heads/uncertain-feature"), head);
+    assert.equal(await fixture.git.ref("refs/heads/agent-feature"), head);
     assert.equal(
       fixture.git.trace.filter((entry) => entry.path.endsWith("/git-receive-pack")).length,
       before + 1,
@@ -189,7 +134,6 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
 
 if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
   test("native Git clone respects a separate upload-pack response limit", async (t) => {
-    const { randomBytes } = await import("node:crypto");
     const {
       temporaryDirectory,
     }: {
@@ -198,7 +142,7 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
         prefix?: string,
       ) => Promise<string>;
     } = await import("../fixtures/repository-credentials/process.ts");
-    const { runPinnedClients } = await import("../fixtures/repository-credentials/clients.ts");
+    const { runNativeGit } = await import("../fixtures/repository-credentials/clients.ts");
     const seed = join(await temporaryDirectory(t, "git-large-seed-"), "seed");
     await run("git", ["init", "--initial-branch=main", seed]);
     await run("git", ["config", "user.name", "Fixture"], { cwd: seed });
@@ -214,7 +158,6 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
             limits: limited
               ? { gitFetchResponseBytes: 4096 }
               : { gitResponseBytes: 4096, gitFetchResponseBytes: 200000 },
-            profile: "git-read",
           });
           await run("git", ["push", fixture.git.bare, "HEAD:refs/heads/large-fixture"], {
             cwd: seed,
@@ -222,7 +165,7 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
           await run("git", ["symbolic-ref", "HEAD", "refs/heads/large-fixture"], {
             cwd: fixture.git.bare,
           });
-          const client = await runPinnedClients(t, fixture);
+          const client = await runNativeGit(t, fixture);
           const checkout = join(client.directory, "checkout");
           const clone = await client.git(["clone", fixture.opened.client.gitRemote, checkout], {
             allowFailure: limited,
@@ -245,12 +188,11 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
 
 if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
   test("native Git clone survives a quiet upload-pack response and session closure still cancels it", async (t) => {
-    const { runPinnedClients } = await import("../fixtures/repository-credentials/clients.ts");
+    const { runNativeGit } = await import("../fixtures/repository-credentials/clients.ts");
     const fixture = await startCredentialServiceFixture(t, {
-      profile: "git-read",
       limits: { gitFetchStallMs: 8000, gitFetchFirstHeaderMs: 20000 },
     });
-    const client = await runPinnedClients(t, fixture);
+    const client = await runNativeGit(t, fixture);
     const hold = fixture.git.holdNextFetch();
     t.after(hold.release);
     const clone = client.git([
@@ -288,12 +230,11 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
 
 if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
   test("native Git clone can wait for upload-pack response headers", async (t) => {
-    const { runPinnedClients } = await import("../fixtures/repository-credentials/clients.ts");
+    const { runNativeGit } = await import("../fixtures/repository-credentials/clients.ts");
     const fixture = await startCredentialServiceFixture(t, {
-      profile: "git-read",
       limits: { gitFetchFirstHeaderMs: 40000 },
     });
-    const client = await runPinnedClients(t, fixture);
+    const client = await runNativeGit(t, fixture);
     const hold = fixture.git.holdNextFetch({ beforeHeaders: true });
     t.after(hold.release);
     const clone = client.git([
@@ -314,11 +255,11 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
 
 if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD === "1") {
   test("native Git fails when a held upload-pack exceeds its configured timeout", async (t) => {
-    const { runPinnedClients } = await import("../fixtures/repository-credentials/clients.ts");
+    const { runNativeGit } = await import("../fixtures/repository-credentials/clients.ts");
     for (const beforeHeaders of [true, false]) {
       await t.test(beforeHeaders ? "response headers" : "response progress", async (t) => {
-        const fixture = await startCredentialServiceFixture(t, { profile: "git-read" });
-        const client = await runPinnedClients(t, fixture);
+        const fixture = await startCredentialServiceFixture(t);
+        const client = await runNativeGit(t, fixture);
         const hold = fixture.git.holdNextFetch({ beforeHeaders });
         t.after(hold.release);
         const clone = client.git(

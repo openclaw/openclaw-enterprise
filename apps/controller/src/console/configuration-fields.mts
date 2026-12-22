@@ -16,6 +16,7 @@ type FieldSchema = JSONSchema & {
   minItems?: number;
   maxItems?: number;
 };
+type FieldControl = (value: unknown, update: (next: unknown) => void) => HTMLElement;
 type FieldErrors = Readonly<ConsoleApiError["details"]>;
 
 const pointer = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
@@ -71,7 +72,13 @@ export function configurationFields(
     disabled = false,
     details = [],
     onEdit = () => {},
-  }: { disabled?: boolean; details?: FieldErrors; onEdit?: () => void } = {},
+    controls = {},
+  }: {
+    disabled?: boolean;
+    details?: FieldErrors;
+    onEdit?: () => void;
+    controls?: Readonly<Record<string, FieldControl>>;
+  } = {},
 ) {
   const root = element("fieldset", { disabled, className: "configuration-fields" });
   let draft = structuredClone(value);
@@ -99,7 +106,8 @@ export function configurationFields(
     const definition = typeof schema === "boolean" ? {} : schema;
     const label = definition.title ?? name;
     const box = element("div", { className: "form-field", "data-configuration-path": path });
-    if (definition.description) {
+    const control = controls[path];
+    if (definition.description && !control) {
       box.append(element("p", { className: "hint" }, definition.description));
     }
     const complex =
@@ -113,7 +121,14 @@ export function configurationFields(
       definition.dependentSchemas ||
       definition.enum?.some((item) => item !== null && typeof item === "object");
     const { items, type } = definition;
-    if (
+    if (control) {
+      box.append(
+        control(current, (next) => {
+          set(next);
+          changed();
+        }),
+      );
+    } else if (
       !complex &&
       definition.type === "object" &&
       definition.properties &&
@@ -123,7 +138,9 @@ export function configurationFields(
       let values = responseFields(current);
       for (const [key, child] of Object.entries(definition.properties)) {
         const childLabel = typeof child === "boolean" ? key : (child.title ?? key);
-        const required = definition.required?.includes(key);
+        const childPath = `${path}/${pointer(key)}`;
+        // A custom control owns the choice for an optional field as well as its value.
+        const required = definition.required?.includes(key) || controls[childPath] !== undefined;
         const present = Object.hasOwn(values, key);
         if (!required) {
           const include = element("input", {
@@ -151,7 +168,7 @@ export function configurationFields(
                 values = { ...values, [key]: next };
                 set(values);
               },
-              `${path}/${pointer(key)}`,
+              childPath,
               key,
             ),
           );

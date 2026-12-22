@@ -17,7 +17,8 @@ function tokenResponse(refreshToken = randomUUID()) {
 
 function manualSettings(issuer: Awaited<ReturnType<typeof controlledOAuthIssuer>>) {
   return {
-    mode: "manual",
+    grantType: "authorization_code",
+    setup: "manual",
     issuer: issuer.issuer,
     authorizationUrl: issuer.authorizationUrl,
     tokenUrl: issuer.tokenUrl,
@@ -36,16 +37,20 @@ export async function manualTokenUrls(t: TestContext) {
   const confidential = await f.register(issuer.issuer, allowed, secret);
   const publicClient = await f.register(issuer.issuer, [second]);
   const settings = manualSettings(issuer);
+  const { destinations, ...auth } = settings;
   const a = await f.save({ ...settings, displayName: "Team A", tokenUrl: first });
   const b = await f.save({ ...settings, displayName: "Team B", tokenUrl: second });
   const pending = await f.start(a, confidential.id);
   const edited = await f.inject("PATCH", "/connection-templates/" + a.id, {
-    ...settings,
-    tokenUrl: second,
-    scopes: ["read"],
+    destinations,
+    mode: "oauth",
+    oauthMetadata: { ...auth, tokenUrl: second, scopes: ["read"] },
   });
   assert.equal(edited.statusCode, 200, edited.body);
-  assert.equal(edited.json().data.current.redirectUri, b.current.redirectUri);
+  assert.equal(
+    edited.json().data.current.oauthMetadata.redirectUri,
+    b.current.oauthMetadata.redirectUri,
+  );
 
   const teamA = await f.connect(pending);
   const teamB = await f.connect(await f.start(b, confidential.id));
@@ -59,9 +64,9 @@ export async function manualTokenUrls(t: TestContext) {
       parameters.get("redirect_uri"),
     ]),
     [
-      [first, basic(secret), a.current.redirectUri],
-      [second, basic(secret), b.current.redirectUri],
-      [second, undefined, b.current.redirectUri],
+      [first, basic(secret), a.current.oauthMetadata.redirectUri],
+      [second, basic(secret), b.current.oauthMetadata.redirectUri],
+      [second, undefined, b.current.oauthMetadata.redirectUri],
     ],
   );
 
@@ -73,10 +78,20 @@ export async function manualTokenUrls(t: TestContext) {
   });
   assert.equal(rotation.statusCode, 200, rotation.body);
   assert.deepEqual(rotation.json().data.allowedTokenUrls, allowed);
-  for (const source of [teamA, teamB, publicGrant]) {
+  for (const [source, client] of [
+    [teamA, confidential],
+    [teamB, confidential],
+    [publicGrant, publicClient],
+  ] as const) {
     const result = await f.renew(source);
     assert.equal(result.statusCode, 200, result.body);
+    const { consent } = result.json().data;
+    assert.equal(consent.oauthClientId, client.id);
+    assert.equal(consent.clientId, client.clientId);
   }
+  // The public Client has no secret, but its Source still needs the registration for renewal.
+  const inUse = await f.inject("DELETE", "/credential-clients/" + publicClient.id);
+  assert.equal(inUse.statusCode, 409, inUse.body);
   assert.deepEqual(issuer.discoveryRequests, []);
   assert.deepEqual(
     issuer.requests.map(({ url, authorization }) => [url, authorization]),
@@ -210,18 +225,19 @@ export async function manualCallbacks(t: TestContext) {
   const f = await consentFixture(t, issuer.operations);
   const client = await f.register(issuer.issuer, [issuer.tokenUrl], randomUUID());
   const settings = manualSettings(issuer);
+  const { destinations, ...auth } = settings;
   const shared = await f.save({
     ...settings,
     displayName: "Manual callbacks",
     useSharedCallback: true,
   });
-  assert.equal(shared.current.useSharedCallback, true);
-  assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
+  assert.equal(shared.current.oauthMetadata.useSharedCallback, true);
+  assert.equal(shared.current.oauthMetadata.redirectUri, publicOrigin + "/oauth/callback");
   const update = async (useSharedCallback: boolean) => {
     const result = await f.inject("PATCH", "/connection-templates/" + shared.id, {
-      ...settings,
-      scopes: ["read"],
-      useSharedCallback,
+      destinations,
+      mode: "oauth",
+      oauthMetadata: { ...auth, scopes: ["read"], useSharedCallback },
     });
     assert.equal(result.statusCode, 200, result.body);
     return result.json().data;
@@ -233,7 +249,7 @@ export async function manualCallbacks(t: TestContext) {
   }
 
   // Even a provider denial must identify the right issuer on the shared callback.
-  const read = t.mock.method(f.secrets.privateSecrets, "withValue");
+  const read = t.mock.method(f.secrets, "withValue");
   const mismatch = issuer.issuer + "/";
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
@@ -251,10 +267,10 @@ export async function manualCallbacks(t: TestContext) {
   const wrongRoute = await f.start(shared, client.id);
   const distinct = await update(false);
   assert.equal(distinct.current.version, shared.current.version + 1);
-  assert.equal(distinct.current.useSharedCallback, false);
-  assert.match(distinct.current.redirectUri, /\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
+  assert.equal(distinct.current.oauthMetadata.useSharedCallback, false);
+  assert.match(distinct.current.oauthMetadata.redirectUri, /\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
   assert.equal((await f.complete(missingIssuer)).get("reason"), "issuer_required");
-  wrongRoute.pathname = new URL(distinct.current.redirectUri).pathname;
+  wrongRoute.pathname = new URL(distinct.current.oauthMetadata.redirectUri).pathname;
   assert.equal((await f.complete(wrongRoute)).get("reason"), "callback_mismatch");
   const wrongDenial = await f.complete(denial(await f.start(distinct, client.id)), mismatch);
   assert.equal(wrongDenial.get("reason"), "issuer_mismatch");
@@ -266,13 +282,20 @@ export async function manualCallbacks(t: TestContext) {
   await f.connect(await f.start(distinct, client.id), issuer.issuer);
   const restored = await update(true);
   assert.equal(restored.current.version, distinct.current.version + 1);
-  assert.equal(restored.current.useSharedCallback, true);
-  assert.equal(restored.current.redirectUri, shared.current.redirectUri);
+  assert.equal(restored.current.oauthMetadata.useSharedCallback, true);
+  assert.equal(
+    restored.current.oauthMetadata.redirectUri,
+    shared.current.oauthMetadata.redirectUri,
+  );
   await f.connect(pendingDistinct);
   await f.connect(await f.start(restored, client.id), issuer.issuer);
   assert.deepEqual(
     issuer.requests.map((request) => request.parameters.get("redirect_uri")),
-    [distinct.current.redirectUri, distinct.current.redirectUri, shared.current.redirectUri],
+    [
+      distinct.current.oauthMetadata.redirectUri,
+      distinct.current.oauthMetadata.redirectUri,
+      shared.current.oauthMetadata.redirectUri,
+    ],
   );
   assert.deepEqual(issuer.discoveryRequests, []);
   await f.cleanup();
@@ -282,7 +305,8 @@ export async function mcpTokenUrls(t: TestContext) {
   const issuer = "https://issuer.example.org";
   const resource = "https://resource.example.org";
   const serverUrl = resource + "/mcp";
-  const tokenUrl = issuer + "/token";
+  const audience = serverUrl + "?tenant=acme";
+  const tokenUrl = issuer + "/token?region=west";
   const metadata = {
     issuer,
     authorization_endpoint: issuer + "/authorize",
@@ -312,13 +336,15 @@ export async function mcpTokenUrls(t: TestContext) {
       }
       if (url === resource + "/metadata") {
         return Response.json({
-          resource,
-          authorization_servers: [issuer],
+          resource: audience,
+          authorization_servers: [issuer + "/"],
           scopes_supported: ["read"],
         });
       }
       if (request?.method === "POST") {
         tokens.push(url);
+        // Exchange and refresh must retain the complete resource identifier.
+        assert.equal(new URLSearchParams(String(request.body)).get("resource"), audience);
         assert.equal(request.redirect, "manual");
         return redirect ? Response.redirect(issuer + "/forbidden", 307) : tokenResponse();
       }
@@ -327,11 +353,22 @@ export async function mcpTokenUrls(t: TestContext) {
     },
   };
   const f = await consentFixture(t, oauthIssuerWithTransport(transport), { transport });
-  const config = { mode: "mcp_discovery", displayName: "Discovered", issuer, serverUrl };
+  const config = {
+    grantType: "authorization_code",
+    setup: "mcp_discovery",
+    displayName: "Discovered",
+    issuer,
+    serverUrl,
+  };
   const confidential = await f.register(issuer, [tokenUrl], randomUUID());
   const publicClient = await f.register(issuer, [tokenUrl]);
   const refuseSave = async () => {
-    const result = await f.inject("POST", "/connection-templates", { ...config, scopes: ["read"] });
+    const { displayName, ...oauthMetadata } = config;
+    const result = await f.inject("POST", "/connection-templates", {
+      displayName,
+      mode: "oauth",
+      oauthMetadata: { ...oauthMetadata, scopes: ["read"] },
+    });
     assert.ok(result.statusCode >= 400, result.body);
   };
   privateAddress = true;
@@ -340,13 +377,22 @@ export async function mcpTokenUrls(t: TestContext) {
   offline = true;
   await refuseSave();
   offline = false;
-  const shared = await f.save(config);
-  assert.equal(shared.current.useSharedCallback, true);
-  assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
-  const read = t.mock.method(f.secrets.privateSecrets, "withValue");
+  // The resource adds a root slash. The authorization server owns the issuer spelling.
+  const preview = await f.inject("POST", "/connection-templates/discover", { serverUrl });
+  assert.equal(preview.statusCode, 200, preview.body);
+  const observed = preview.json().data;
+  assert.equal(observed.issuer, issuer);
+  assert.deepEqual(observed.issuers, [issuer]);
+  const shared = await f.save({ ...config, issuer: observed.issuer });
+  assert.equal(shared.current.oauthMetadata.issuer, issuer);
+  assert.equal(shared.current.oauthMetadata.mcp.resource, audience);
+  assert.equal(shared.current.oauthMetadata.useSharedCallback, true);
+  assert.equal(shared.current.oauthMetadata.redirectUri, publicOrigin + "/oauth/callback");
+  const read = t.mock.method(f.secrets, "withValue");
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
     [issuer + "/wrong", "issuer_mismatch"],
+    [issuer + "/", "issuer_mismatch"],
   ]) {
     const result = await f.complete(await f.start(shared, confidential.id), iss);
     assert.equal(result.get("reason"), reason);
@@ -361,6 +407,10 @@ export async function mcpTokenUrls(t: TestContext) {
   privateAddress = true;
   await refuse();
   privateAddress = false;
+  // A saved issuer must still match fresh metadata exactly before code exchange.
+  metadata.issuer = issuer + "/";
+  await refuse();
+  metadata.issuer = issuer;
   metadata.token_endpoint = issuer + "/other";
   await refuse();
   metadata.token_endpoint = tokenUrl;
@@ -380,13 +430,14 @@ export async function mcpTokenUrls(t: TestContext) {
   // The SDK treats a malformed optional boolean as absent. Both checks must agree.
   metadata.authorization_response_iss_parameter_supported = "true";
   const derived = await f.save({ ...config, displayName: "Distinct callback" });
-  assert.equal(derived.current.useSharedCallback, false);
-  assert.match(derived.current.redirectUri, /\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
+  assert.equal(derived.current.oauthMetadata.useSharedCallback, false);
+  assert.match(derived.current.oauthMetadata.redirectUri, /\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
   // Another usable issuer cannot change the callback contract on an existing version.
   const other = "https://other.example.org";
   await f.register(other, [other + "/token"]);
   await f.save({
-    mode: "manual",
+    grantType: "authorization_code",
+    setup: "manual",
     displayName: "Other issuer",
     issuer: other,
     authorizationUrl: other + "/authorize",

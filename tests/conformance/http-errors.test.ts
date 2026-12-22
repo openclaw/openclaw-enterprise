@@ -29,14 +29,12 @@ import {
   ChannelDirectoryError,
   ConfigurationGenerationConflictError,
   ConfigurationHarnessError,
-  CredentialProxyAdmissionError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   DedicatedOpenClawSandboxError,
   DeletionRetryOwnedError,
   DependencyUnavailableError,
   DeviceAuthorizationStartError,
-  HarnessAuthSecretDriverError,
   IAMAccessBindingRoleError,
   IAMPolicyValidationError,
   IAMRoleInUseError,
@@ -50,8 +48,6 @@ import {
   PluginDiscoveryError,
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
-  ProtectedExecutionNetworkPolicyError,
-  ProvisioningSecretDriverError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -62,14 +58,10 @@ import {
   RuntimeLogsError,
   type RuntimeLogsErrorCode,
   ScopeViolationError,
-  SecretBindingDriverError,
   SecretBindingValidationError,
-  SecretStorageDriverError,
-  SecretValueError,
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
-  StoredCredentialSourceConfigError,
   TokenServiceSourceInputError,
   type TokenServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
@@ -78,15 +70,12 @@ import {
   AGENT_NAME_CONFLICT,
   agentPrincipalDenied,
   callerDenied,
-  CREDENTIAL_PROXY_INSTALLATION_PREVIEW,
   DEPENDENCY_UNAVAILABLE,
   GENERIC_DENIAL,
   NAMESPACE_NOT_READY,
   namespaceListDenied,
-  PROXY_REGISTRATION_UNAVAILABLE,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
-  storedCredentialSourceConfig,
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
@@ -202,17 +191,17 @@ const cases = [
   [
     "a non-empty Namespace names the remaining resource IDs that fit and counts the rest",
     new NamespaceNotEmptyError(
-      ["Agents", "Configurations", "Secrets", "pending Agent provisioning"],
+      ["Agents", "Configurations", "credential sources", "pending Agent provisioning"],
       {
         Agents: [],
         Configurations: Array.from({ length: 12 }, (_, index) => `cfg_${String(index).repeat(36)}`),
-        Secrets: ["sec_1"],
+        "credential sources": ["cs_1"],
       },
     ),
     {
       status: 409,
       code: "NAMESPACE_NOT_EMPTY",
-      message: `The requested Namespace is not empty. It still contains: Agents, Configurations (${["0", "1"].map((digit) => `cfg_${digit.repeat(36)}`).join(", ")} and 10 more), Secrets (sec_1), pending Agent provisioning.`,
+      message: `The requested Namespace is not empty. It still contains: Agents, Configurations (${["0", "1"].map((digit) => `cfg_${digit.repeat(36)}`).join(", ")} and 10 more), credential sources (cs_1), pending Agent provisioning.`,
     },
   ],
   [
@@ -251,16 +240,6 @@ const cases = [
       code: "CREDENTIAL_TOKEN_UNSETTLED",
       message:
         "A GitHub token issued for this credential source may still be valid, so it cannot be deleted yet. Retry the deletion after 2026-10-23T01:41:00.000Z, when GitHub's maximum token lifetime has passed.",
-    },
-  ],
-  [
-    "network policy additions refused at deploy under protected execution name the rule",
-    new ProtectedExecutionNetworkPolicyError("deploy"),
-    {
-      status: 409,
-      code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
-      message:
-        "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
     },
   ],
   [
@@ -334,32 +313,13 @@ const cases = [
     { status: 409, code: "RESOURCE_CONFLICT", message: SERVICE_ACCOUNT_BACKEND_MISMATCH },
   ],
   [
-    "installation-wide access without the OpenShell Proxy preview names the setting",
-    new CredentialProxyAdmissionError("installationPreview"),
-    { status: 409, code: "RESOURCE_CONFLICT", message: CREDENTIAL_PROXY_INSTALLATION_PREVIEW },
-  ],
-  [
-    "an OpenShell gateway without the Proxy's middleware names the operator fix",
-    new RetryLaterError("proxyRegistration"),
-    { status: 503, code: "DEPENDENCY_UNAVAILABLE", message: PROXY_REGISTRATION_UNAVAILABLE },
-  ],
-  [
-    "a stored credential source that breaks a later Gateway rule names the replacement",
-    new StoredCredentialSourceConfigError("token_url"),
+    "GitHub enrollment failure names the fix when the app cannot prepare access",
+    new RetryLaterError("githubRepositoryEnrollment"),
     {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
-      message: storedCredentialSourceConfig("token_url"),
-    },
-  ],
-  [
-    "a stored openai credential source with removed base_url names the supported replacement and rollout order",
-    new StoredCredentialSourceConfigError("base_url"),
-    {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
+      status: 503,
+      code: "DEPENDENCY_UNAVAILABLE",
       message:
-        "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.",
+        "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
     },
   ],
   [
@@ -430,16 +390,6 @@ const cases = [
       code: "INVALID_REQUEST",
       message: "The subject is not usable in this Namespace.",
       details: [{ path: "/bindings", code: "INVALID_VALUE" }],
-    },
-  ],
-  [
-    "a Secret value over the byte limit",
-    new SecretValueError("TOO_LONG", "Secret values must be at most 65536 UTF-8 bytes."),
-    {
-      status: 400,
-      code: "INVALID_REQUEST",
-      message: "Secret values must be at most 65536 UTF-8 bytes.",
-      details: [{ path: "/value", code: "TOO_LONG" }],
     },
   ],
   [
@@ -949,14 +899,14 @@ const cases = [
   [
     "an Agent principal denial names the Agent's missing grant and who gives it",
     new AgentPrincipalAuthorizationError("prn_agent", "operate", {
-      kind: "secret",
-      id: "sec_1",
+      kind: "credential_source",
+      id: "cs_1",
       namespaceId: "ns_1",
     }),
     {
       status: 403,
       code: "FORBIDDEN",
-      message: agentPrincipalDenied("This Agent", "one of its bound Secrets"),
+      message: agentPrincipalDenied("This Agent", "one of its bound CredentialSources"),
     },
   ],
   [
@@ -1053,56 +1003,6 @@ const cases = [
       status: 503,
       code: "DEPENDENCY_UNAVAILABLE",
       message: DEPENDENCY_UNAVAILABLE,
-    },
-  ],
-  [
-    "a Configuration Secret binding the selected Secret Driver cannot serve names the fix",
-    new SecretBindingDriverError(),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
-    },
-  ],
-  [
-    "a Harness authentication Secret the selected Secret Driver cannot serve names the fix",
-    new HarnessAuthSecretDriverError(),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own the Harness authentication Secret. Bind a Secret stored through the selected driver: set harnessAuth to another Secret, or create a new Secret with the key and bind that.",
-    },
-  ],
-  [
-    "an Agent provisioning Secret the selected Secret Driver cannot serve names the fix",
-    new ProvisioningSecretDriverError(),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own a Secret this Agent provisioning uses. Use only Secrets stored through the selected driver: save replacement Secrets and submit a new provisioning request with them.",
-    },
-  ],
-  [
-    "a Secret update the selected Secret Driver cannot perform names the fix",
-    new SecretStorageDriverError("update"),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own this Secret, so its value cannot be updated. Create a new Secret with the value through the selected driver and bind it in place of this one.",
-    },
-  ],
-  [
-    "a Secret delete the selected Secret Driver cannot perform names the fix",
-    new SecretStorageDriverError("delete"),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own this Secret, so its stored value cannot be deleted. Delete it once the Installation again selects the Secret Driver that stored it.",
     },
   ],
   [
@@ -1204,7 +1104,7 @@ for (const [name, error, expected] of cases) {
     );
     assert.doesNotMatch(failure.message, /internal detail/);
     // The wire cap (256 characters) must not cut a mapped message, such as a trailing doc link.
-    type WireError = { error: Pick<ErrorResponse["error"], "message" | "reason"> };
+    type WireError = { error: Pick<ErrorResponse["error"], "message"> };
     const sent: { body?: WireError } = {};
     const headers = new Map<string, string>();
     const reply = {
@@ -1224,8 +1124,8 @@ for (const [name, error, expected] of cases) {
     assert.ok(sent.body);
     assert.equal(sent.body.error.message, failure.message);
     assert.equal(
-      sent.body.error.reason,
-      undefined,
+      Object.hasOwn(sent.body.error, "reason"),
+      false,
       "unrelated failures must not request a registration retry",
     );
     assert.equal(headers.has("retry-after"), false);
@@ -1239,6 +1139,7 @@ for (const [name, error, expected] of cases) {
 // listed here with where it comes from, so a new one fails this test until someone decides which
 // it is.
 const NOT_PROVISIONING_REFUSALS = [
+  "CREDENTIAL_ISSUANCE_FAILED", // Only initial issuance during POST /credential-sources.
   // Discovery and runtime log reads, never a provisioning request.
   "CHANNEL_DIRECTORY_INVALID_RESPONSE",
   "CHANNEL_DIRECTORY_UNAVAILABLE",
@@ -1254,14 +1155,13 @@ const NOT_PROVISIONING_REFUSALS = [
   // meets it before its revision commits and names it with its own text.
   "RUNTIME_CREDENTIALS_CLUSTER_RBAC",
   // Raised by other routes themselves, outside this mapping.
+  "AUDIT_CAPACITY_EXCEEDED", // PUT /installation/audit-retention-policy cannot store its receipt.
   "INSTALLATION_EXISTS",
   "METHOD_NOT_ALLOWED",
   "NATIVE_ADMIN_RETURN_RATE_LIMITED",
   "RATE_LIMITED",
   "REPOSITORY_OPTIONS_UNAVAILABLE",
   "UNKNOWN_OUTCOME",
-  // Retained in the API error-code vocabulary; no current route raises it.
-  "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
 ];
 
 test("every API error code that may answer 503 is classified for Create Agent's and Deploy's pre-admission refusals", () => {
@@ -1341,7 +1241,7 @@ test("only the Configuration generation conflict reads as a stale save in the co
 });
 
 test("a submitted Secret binding destination names its rule and key, never the Secret", () => {
-  const source = { kind: "secret", namespaceId: "ns_1", id: "sec_private_id" };
+  const source = { kind: "credential_source", namespaceId: "ns_1", id: "cs_private_id" };
   for (const [destination, bindingsPath, message, details] of [
     [
       "OPENCLAW_TOKEN",
@@ -1378,7 +1278,7 @@ test("a submitted Secret binding destination names its rule and key, never the S
     assert.equal(failure.status, 400, destination);
     assert.equal(failure.message, message, destination);
     assert.deepEqual(failure.details, details, destination);
-    assert.doesNotMatch(JSON.stringify({ ...failure, message: failure.message }), /sec_private_id/);
+    assert.doesNotMatch(JSON.stringify({ ...failure, message: failure.message }), /cs_private_id/);
   }
 });
 
@@ -1395,7 +1295,7 @@ test("a denial for an unprovisioned principal other than the caller names no gra
       bindings: [],
     }),
   });
-  const resource: ResourceRef = { kind: "secret", namespaceId: "ns_1", id: "sec_1" };
+  const resource: ResourceRef = { kind: "credential_source", namespaceId: "ns_1", id: "cs_1" };
   const checked = (principalId: string) =>
     driver.authorize({ principalId, action: "operate", resource }).then((decision) => {
       assert.equal(decision.allowed, false);
@@ -1408,13 +1308,13 @@ test("a denial for an unprovisioned principal other than the caller names no gra
       );
     });
   const denied = {
-    requested: requestedValues({ params: { secretId: "sec_1" } }),
+    requested: requestedValues({ params: { sourceId: "cs_1" } }),
     actorId: "prn_caller",
   };
   assert.equal(requestFailure(await checked("prn_agent"), denied).message, GENERIC_DENIAL);
   assert.equal(
     requestFailure(await checked("prn_caller"), denied).message,
-    callerDenied("Secret operate", "Secret sec_1"),
+    callerDenied("CredentialSource operate", "CredentialSource cs_1"),
   );
 });
 
@@ -1426,8 +1326,8 @@ test("the console shows a named denial unless the view names the grant itself", 
   assert.equal(message(denial(named)), named);
   assert.equal(message(denial(GENERIC_DENIAL)), CONSOLE_ACCESS_DENIED);
   assert.equal(message(denial(serviceKeyOutsideNamespace("ns_1"))), CONSOLE_ACCESS_DENIED);
-  const need = namespaceListNeed("Secrets");
-  assert.equal(message(denial(named), false, need), namespaceListDenied("Secrets"));
+  const need = namespaceListNeed("Credential Sources");
+  assert.equal(message(denial(named), false, need), namespaceListDenied("Credential Sources"));
   assert.equal(message({ ...denial(named), refusal: "View refusal." }), "View refusal.");
 });
 
@@ -1443,13 +1343,13 @@ test("driverOperation keeps the fixed static-update refusals and redacts other T
       },
     );
   for (const message of [
-    "Stop the approved Agent before replacing this static credential.",
+    "Stop all Agents using this static credential before replacing it.",
     "Retire the target before replacing its credential.",
   ]) {
     assert.equal(await refused(message), message);
   }
   assert.equal(
-    await refused(`Stop the approved Agent before replacing this static credential. ${INTERNAL}`),
+    await refused(`Stop all Agents using this static credential before replacing it. ${INTERNAL}`),
     "The TokenService cannot complete this source operation.",
   );
 });

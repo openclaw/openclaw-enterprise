@@ -9,7 +9,7 @@ last_verified: "2026-11-02"
 Use the Source-backed Git path to push an empty commit from a dedicated Codex
 Agent to an approved test repository. TokenService holds the GitHub App signing
 key and installation token. OpenShell Credential Proxy injects the token for
-requests allowed by the Agent's saved repository policy.
+requests allowed by the Agent revision's repository policy.
 
 An [isolated run](https://github.com/openclaw/openclaw-enterprise/pull/7224)
 at `a009380c` with OCC custody verified write access, denied a push from a
@@ -20,16 +20,16 @@ with OpenShell custody remains unverified.
 
 - Use matching controller, runtime, CLI, and Helm artifacts. For OCC custody,
   [configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
-  For the OpenShell development preview, follow the
+  For OpenShell custody, follow the
   [Workspace setup](../../reference/credential-sources/openshell.md#configure-the-installation)
-  and keep OpenShell selected as TokenService. In both cases the Sandbox
-  supplies the Credential Proxy. Leave `drivers.credential_proxy` unset.
+  and keep OpenShell selected as TokenService. OCC registers the Sandbox's
+  paired Credential Proxy with either custody option.
 - Use a dedicated Codex Agent draft in a ready Namespace. Set up the
   [managed model Source](../deploy/deploy-first-agent.md#1-select-or-register-the-model-credential)
-  before deploying. Save repository policy before the first deployment.
+  before deploying. Save the Client and repository selections in the Agent draft.
 - Use an approved test repository with an initial commit. Install a GitHub App
   with **Contents write** and **Metadata read** on that repository. Keep its
-  App and installation IDs for the registry and its PEM signing key for registration.
+  numeric App ID and PEM signing key for registration.
 - Use an Installation administrator for setup. In the operator shell, check
   `gh auth status` with a GitHub account approved to read the test repository.
 
@@ -37,7 +37,14 @@ with OpenShell custody remains unverified.
 
 ## 1. Configure Source-backed repository access
 
-Select the GitHub Backend with `repository.id` and
+For Console setup, [configure the GitHub Backend](../../reference/backends.md#github-repository-credentials)
+without a registry. [Register the App and assign repositories](../repository-credentials.md#register-the-app).
+With OpenShell custody, review the [Gateway reveal setting](../../reference/credential-sources/openshell.md#github-app-custody)
+first. After assigning access, continue with [the Agent](#2-grant-the-agent-access-and-deploy).
+
+### Use a configured registry
+
+If you keep repository policy in a file, select the GitHub Backend with `repository.id` and
 `repository.configuration.sessionDurationSeconds`. Set `appId` and
 `githubInstallationId` once in the registry. They apply to all its repositories.
 In Helm, set `repositoryCredentials.registryConfigMapName` to the registry
@@ -48,7 +55,7 @@ You can configure repositories now or register the key first. To start without
 repository access, set `"repositories": []` and omit `installationAccess`.
 Start the API and Worker with the same registry.
 
-### Register the Client
+### Register the configured Client
 
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
@@ -68,7 +75,7 @@ For API registration, read `meta.githubAppRegistration` from
 as `expectedTokenUrl` on `POST /credential-clients`. The Console sends both.
 OCC rejects a mismatch before verifying or storing the key.
 
-### Configure the repository
+### Configure the repository in the registry
 
 With OpenShell custody, set `repository` to
 `OWNER/REPO` and `repositoryId` to the numeric ID as a string in the approved
@@ -81,10 +88,12 @@ and `metadata: read`. Set `access: write` in the
 If you changed the registry or ceiling, restart the API and Worker to load the settings.
 You can keep the same Client.
 
-Check the Sandbox's default network rules. Remove any rule that overlaps
-the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`
-on `github.com:443`. OCC rejects the deployment if it cannot enforce the
-Agent's repository policy.
+### Check network access for either setup
+
+Keep the generated [public Git read rule](../../reference/repository-credentials/public-git-reads.md)
+if enabled. Remove overlapping operator rules, such as an unrestricted grant
+for `/usr/bin/git` on `github.com:443`. OCC rejects deployments where it cannot
+enforce the Agent's repository policy.
 
 <a id="2-bind-the-agent-and-deploy-once"></a>
 
@@ -170,5 +179,9 @@ Remove the disposable test branch through GitHub after checking that it still
 points to your test commit. Then stop the Agent and wait for it to have no
 active revision. To retain read access,
 change the repository setting to **Read-only Git**, save the draft, and deploy
-again. To remove all repository access, clear the repository selection and
-save the draft.
+again. To remove managed repository access, clear the selection and save the
+draft. Before you deploy again, review [public Git reads](../../reference/repository-credentials/public-git-reads.md)
+and other network rules if the Agent must also lose access to public repositories.
+
+If an operator has prepared a development workspace, [use the Agent to check
+code changes](../topics/repository-development.md).

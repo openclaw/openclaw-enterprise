@@ -1,7 +1,7 @@
 # Kubernetes networking and isolation
 
-Configure tenant network boundaries, private Agent routes, and existing
-namespace ownership for the [Kubernetes Compute Driver](../kubernetes-compute.md).
+Configure networking and private routes for the
+[Kubernetes Compute Driver](../kubernetes-compute.md).
 
 ## Networking
 
@@ -127,6 +127,8 @@ select its Agent revision and binding. These policies grant the dedicated
 Gateway no direct access to public channel providers. OCC uses a separate
 provider listener.
 
+Teams Gateways use their Envoy listener for [guarded attachment downloads](../../../guides/integrations/teams.md#prepare-attachment-downloads).
+
 ## Explicit network profiles
 
 Ordinary DNS, model, repository-credential, authentication, channel, workspace-node,
@@ -195,7 +197,8 @@ error before changing workloads. A dedicated Codex Gateway started through the
 managed entry point refuses file reads and saves until its workspace node connects.
 Embedded Harnesses can use direct access.
 
-Installation Compute settings enable stable Agent routes:
+Helm supplies routing at startup. Only outside Helm, select your external
+Gateway in the Installation under `drivers.compute.configuration`.
 
 ```yaml
 gatewayRouting:
@@ -204,19 +207,13 @@ gatewayRouting:
   envoyNamespace: envoy-gateway-system
 ```
 
-Routing requires these three settings. Gateway name/namespace must match Helm's
-Gateway in its release namespace; `envoyNamespace` selects its data-plane Pods.
-`envoyHttpsTargetPort` defaults to `10443` and must match Helm. Compute grants
-Harness egress only to these Envoy Pods/port, including before enrollment.
-`endpointPort` defaults to `443`; it changes only generated WSS URLs. When set,
-configure the external load balancer to forward that port to the HTTPS listener.
-
-When `hostname` is omitted or empty, Compute and Helm derive the same Envoy
-Service hostname without a lookup; see
-[endpoint and route](../../gateway-routing.md#endpoint-and-route). Set the same
-explicit `hostname` in Compute and Helm for custom DNS or clients outside that
-cluster DNS context. Install Envoy Gateway and cert-manager and configure
-[private gateway infrastructure](../../../guides/deploy/workspace-routing.md#agent-workspace-files).
+Use the Gateway's actual name and namespace. `envoyNamespace` selects its
+proxy Pods. Compute permits Harness egress to those Pods on
+`envoyHttpsTargetPort` (default `10443`) before enrollment. Set `endpointPort`
+to the client port (default `443`) and arrange forwarding if necessary.
+Omit `hostname` for [Service DNS](../../gateway-routing.md#endpoint-and-route).
+Two clusters require an explicit name. For Helm, see
+[private routing setup](../../../guides/deploy/workspace-routing.md#agent-workspace-files).
 Do not put an Agent endpoint, service key, certificate, or file contents into
 native Configuration or an AgentRevision.
 
@@ -231,7 +228,7 @@ hostname and same-namespace Service:
   the suffix for native UI assets, deep links, and WebSocket paths.
 
 OCC bounds proxy requests to the selected Agent base. Public native UI browser
-traffic enters through OCC; Envoy and gateway Services remain private. See
+traffic enters through OCC. Keep the Envoy administrative listener and Agent Services private. See
 [Agent native admin UI](../../agent-native-admin.md#agent-host-identity).
 Namespaces receive the Gateway membership label used by `allowedRoutes`.
 Runtime-enabled dedicated versions receive a `/node` route and a
@@ -261,8 +258,10 @@ Only the experimental two-cluster profile creates `oce-gateways-<hash>` in the
 control cluster, with the first 24 hexadecimal characters of `sha256(namespaceId)`.
 That target has the storage-role label and omits the tenant discovery label.
 
-Compute prepares restricted Pod security, quotas/defaults and default-deny/DNS
-policies per target. Dedicated Gateway/Harness Pods, ServiceAccounts, private
+Compute prepares quotas, defaults, and default-deny and DNS policies per target.
+It sets Restricted Pod Security by default. For a [guarded stock Box tenant](configuration.md#guarded-stock-box-tenant),
+Compute verifies the labels that the operator controls.
+Dedicated Gateway/Harness Pods, ServiceAccounts, private
 PVCs and credential mounts stay separate. Harness projections exclude Gateway
 password/channel credentials; OCE does not project Harness model credentials
 into dedicated Gateways. Humans with native `operator.write` can separately save
@@ -330,7 +329,31 @@ deployments, a projected ServiceAccount token is short-lived, audience-scoped
 evidence from the issuing cluster. OCC does not accept it to
 [authenticate Agent requests](../../authorization.md#principals).
 
+### Limit Worker Namespace writes
+
+By default, the Worker can create, patch and delete Namespaces. After bootstrap,
+set the Helm value `namespaceWorker.tenantNamespace` to the Kubernetes name of
+one tenant Namespace (`oce-` and 15 hexadecimal digits). The Worker can then
+patch and delete only that Namespace and cannot create Namespaces. To provision
+another OCE Namespace, clear the value and upgrade the release.
+
+Keep the value in every Helm upgrade. Do not edit the live ClusterRole: a later
+upgrade restores the chart's rules or stops with a field ownership conflict.
+Helm rejects the value with `preprovisionedNamespace` or an execution cluster.
+The Kubernetes-only OpenShell launcher saves it for its bootstrap Namespace.
+
 ## Related
 
 - [Driver configuration and troubleshooting](../kubernetes-compute.md)
 - [Kubernetes security controls](../../security.md)
+
+## Teams callbacks
+
+The Teams Channel Driver declares its callback, so Compute publishes the
+[callback route](../channel.md#callback-ingress) for each Dedicated Agent that
+serves Teams. The route accepts only `POST` at
+`/namespaces/<namespace-id>/agents/<agent-id>/channels/msteams` on the
+`channels` public domain and rewrites it to the native `/api/messages` handler.
+The Teams SDK validates Microsoft's bearer token. See
+[Teams setup](../../../guides/integrations/teams.md) for the public hostname and
+credentials.

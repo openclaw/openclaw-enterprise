@@ -18,15 +18,48 @@ enforce, and which failures must stop the operation:
 - [Plugin](../reference/drivers/plugin.md) and [ServiceAccount](../reference/drivers/service-account.md)
 
 Installed npm packages can implement **Compute, Configuration, IAM, or Sandbox**.
-A Sandbox package can also provide Credential Proxy through one registration;
-follow the [legacy egress Driver walkthrough](credential-proxy-driver.md) for that
-paired capability and its profile limits. Secret, Plugin, and ServiceAccount
-have bundled selections only. If you need one of those capabilities, change the
-existing platform implementation; adding an npm package alone will not make it
-selectable. Use the [supported selections](../reference/drivers/selection.md#supported-selections)
-and [repository layout](../layout.md#source-ownership) to find its owner. Bundled
+The Installation selects Sandbox and Credential Proxy separately. The bundled
+OpenShell Drivers can share a registration. See
+[develop a Credential Proxy Driver](credential-proxy-driver.md). Secret, Plugin,
+and ServiceAccount have bundled selections only. To change one of those
+capabilities, update its bundled implementation.
+
+Use the [supported selections](../reference/drivers/selection.md#supported-selections)
+and [repository layout](../layout.md#source-ownership) to find the capability owner. Bundled
 infrastructure implementations live under `apps/controller/src/drivers/`; native
 IAM lives in `packages/iam/`. Composition lives in `apps/controller/src/composition/`.
+
+### Keep one contract per capability
+
+Start with a working request for a shared feature. Change only the
+Installation's Driver selection and backend settings. With equivalent
+permissions and resource state, the caller must be able to send the same
+request and get the result the contract guarantees.
+
+- **Reuse the caller's interface.** Keep the same API operations, request
+  and response fields, configuration keys, CLI flags and Console actions.
+  If a setting changes what the caller requests, define it in the shared
+  contract. Keep settings for connecting to and operating the backend
+  in the Driver.
+- **Define defaults once.** Share the schema and validation for common
+  fields. Specify units, limits, precedence and how to handle omitted,
+  empty and null values. Apply defaults in the operation that owns them.
+- **Ask for each decision once.** Derive access from the resource that
+  authorizes it. Preserve independent approvals even when they allow the
+  same action. Never require a second setting to repeat an approval.
+- **Share the decision logic.** Reuse the owning operation's logic for
+  preview, save, execution, live updates and recovery where supported.
+  Pass the result and its restrictions to the Driver. The Driver translates
+  and enforces them without reconstructing the decision.
+- **Preserve lifecycle guarantees.** Keep the contract's version checks,
+  error reporting, redaction, audit, retry, revocation and cleanup behavior.
+  Report what was saved and what took effect separately. Before retrying
+  saved work, recheck any permissions that can change.
+- **Declare limits.** Use the optional features the Driver declares
+  through its contract. Keep provider names out of shared decisions.
+  A Driver that cannot meet a required guarantee must not advertise the
+  capability. Reject unsupported requests as soon as the limit is known.
+  Never ignore a field, widen access or silently switch backends.
 
 ### Use the contracts in a separate Driver project
 
@@ -65,23 +98,21 @@ factories consume the original validated input. Callbacks receive an isolated,
 frozen copy and cannot replace configuration values. Declare runtime contributions only when a
 resource-owner binding supplies their authorization and lifecycle. A Sandbox
 advertising `networkPolicy` must contribute `(agent, sandbox-network-policy)`.
-Return the selected `id` and `implementation`, the expected
-`capability`, and its required methods on each capability object. For paired
-capabilities, return one `DriverRegistration` with shared lifecycle hooks
-instead of independent instances. The controller must declare the package
-as a direct production dependency at an exact version; update the lockfile with
-it. For a bundled implementation, follow the existing capability directory and
-wire it into controller composition. Consult the [package and factory contract](../reference/drivers/selection.md#package-identity-and-factory-exports)
+Return one Driver with the selected `id` and `implementation`, the expected
+`capability`, and its required methods. The controller must declare the package
+as a direct production dependency at an exact version. Update the lockfile with
+it. Consult the [package and factory contract](../reference/drivers/selection.md#package-identity-and-factory-exports)
 for the complete loader rules.
 
-Implement the failure paths as carefully as the successful ones. OCC owns
-platform authorization and resources; an execution Driver acts on the admitted
-scope it receives. Check backend ownership before changing a resource, make
-retried operations safe where the contract requires it, and fail rather than
-silently switching backends or broadening access. An installed package runs with
-control-plane authority, so its publisher and code need review. Startup validation
-can reject the wrong shape; it cannot establish that the code protects tenant
-boundaries.
+For a bundled implementation, follow the existing capability directory and wire
+it into controller composition.
+
+OCC owns platform authorization and resources. An execution Driver must
+stay within the scope it receives. Check backend ownership before changing
+a resource and make retries safe where the contract requires it. An
+installed package runs with control-plane authority, so review its publisher
+and code. Startup validation checks the shape of the configuration. It
+cannot establish that the code protects tenant boundaries.
 
 ## 3. Verify and document the change
 
@@ -99,18 +130,25 @@ implementation through its normal API or worker caller, with the real backend
 needed to prove the behavior. Cover consequential failures such as an unavailable
 backend, access outside the admitted scope, or cancellation where supported.
 
-Update the capability reference or implementation guide and the owning
-[runtime flow](runtime-flows.md) when behavior changes. Use the contributor
+### Compare implementations
+
+Run the same cases against each implementation of the shared feature.
+For the first implementation, record the requests and expected results
+with the contract so the next Driver can reuse them.
+
+1. Set a field to its default, then omit it. Try empty, null and invalid
+   values. For each input, compare the effective values, saved state and
+   field errors across implementations.
+2. Exercise an allowed request and a denied request. Check the actual
+   effect on the backend and the status the caller sees. For an unsupported
+   option, verify that the refusal identifies the limit and preserves
+   existing state.
+3. Where applicable, interrupt the operation, retry it and confirm cleanup.
+   If two approvals allow the same action, revoke one and verify that
+   recovery honors only the remaining approval's scope.
+
+Report results and verification gaps for each backend. Document any limit,
+what triggers it and how the caller can respond. When behavior changes,
+update the capability reference or implementation guide and the owning
+[runtime flow](runtime-flows.md). Use the contributor
 [documentation guide](documentation.md) for placement and writing conventions.
-
-### Check protected static Secret reads
-
-Copy the [test-only helper](../../tests/helpers/protected-static-secret-read.ts) into your Node.js 24 test project with packed contracts types. Call
-`await assertProtectedStaticSecretRead(t, driver, identity, isIdentityRefusal, 1_000)`
-inside `test("protected read", { timeout: 5_000 }, async (t) => { /* call here */ })`;
-run it with `node --test your-adapter.test.ts`. Supply a disposable Driver, valid
-`SecretIdentity`, and exact adapter error matcher. All reads share the supplied
-millisecond budget; Node's finite enclosing timeout fails hung reads and runs cleanup.
-The helper creates, rotates, and deletes one synthetic Secret. A create without a
-returned reference cannot be cleaned up. Cancellation does not prove I/O drained.
-This local check does not certify a backend or enable external Secret installation.

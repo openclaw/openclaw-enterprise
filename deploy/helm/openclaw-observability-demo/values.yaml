@@ -17,10 +17,16 @@ grafana:
   clients: []
   # Memory-backed SQLite data; counts against the container memory limit.
   dataSizeLimit: 64Mi
+tracing:
+  enabled: false
+  gatewayNamespace: ""
+  tlsSecretName: ""
 images:
   prometheus: docker.io/prom/prometheus@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
   grafana: docker.io/grafana/grafana@sha256:ac461fb352abc50da10a51c7d02462e9c05488f11f53f14b3ad79a8145f638a0
   loki: docker.io/grafana/loki:3.6.0@sha256:6a705de65df88aa0d90a44779606b0042722c86637335a73858f65f9fe9f9557
+  tempo: docker.io/grafana/tempo:2.9.0@sha256:65a5789759435f1ef696f1953258b9bbdb18eb571d5ce711ff812d2e128288a4
+  traceCollector: docker.io/otel/opentelemetry-collector-contrib:0.159.0@sha256:1f2c54a30e713fac6b3ae77a1ec84010c2007e29ced8ec666214fc2f6739c1cc
 resources:
   requests:
     cpu: 100m

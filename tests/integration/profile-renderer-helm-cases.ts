@@ -16,6 +16,8 @@ import {
 } from "./profile-renderer-inputs.ts";
 import {
   helmSkip,
+  renderedApiEnvironment,
+  renderedProfileRouting,
   loadYaml,
   helmTemplate,
   render,
@@ -56,12 +58,12 @@ export function generatedGatewaySecrets(releaseName: string, namespace = "opencl
     {
       name: `${gatewayName}-tls`.slice(0, 63).replace(/-$/, ""),
       role: "Gateway TLS certificate",
-      helm: /gatewayRouting\.apiKeySecretName must name a dedicated Secret; \S+ is also gatewayRouting\.tlsSecretName/,
+      helm: /gatewayRouting\.private\.apiKeySecretName must name a dedicated Secret; \S+ is also gatewayRouting\.private\.tlsSecretName/,
     },
     {
       name: `occ-gateway-${routeLabel}-root`,
       role: "Gateway root CA",
-      helm: /gatewayRouting\.apiKeySecretName must name a dedicated Secret; \S+ is also the generated Gateway root CA/,
+      helm: /gatewayRouting\.private\.apiKeySecretName must name a dedicated Secret; \S+ is also the generated Gateway root CA/,
     },
   ] as const;
 }
@@ -133,6 +135,26 @@ export function registerHelmCases(): void {
 
       const originalManifests = helmTemplate(original);
       const changedManifests = helmTemplate(changed);
+      const environment = {
+        OCC_CHART_GATEWAY_ROUTING: renderedProfileRouting(changedManifests),
+        OCC_INSTALLATION_CHECKSUM: renderedApiEnvironment(
+          changedManifests,
+          "OCC_INSTALLATION_CHECKSUM",
+        ),
+        OCC_CONFIG_PATH: join(changed.directory, "installation.yaml"),
+      };
+      assert.ok(await loadInstallationConfiguration({ mode: "production", environment }));
+      // A stale Secret can contain valid YAML. It must fail before policy reconciliation.
+      await assert.rejects(
+        loadInstallationConfiguration({
+          mode: "production",
+          environment: {
+            ...environment,
+            OCC_CONFIG_PATH: join(original.directory, "installation.yaml"),
+          },
+        }),
+        /does not match OCC_INSTALLATION_CHECKSUM/,
+      );
       for (const component of ["api", "worker"]) {
         assert.notEqual(
           deploymentChecksum(originalManifests, component),
@@ -175,13 +197,16 @@ export function registerHelmCases(): void {
             presets: { ...presets, ...("files" in presets ? { files: [...presets.files] } : {}) },
           }),
         );
+        const changedManifests = helmTemplate(changed);
         const runtime = await loadInstallationConfiguration({
           mode: "production",
-          environment: { OCC_CONFIG_PATH: join(changed.directory, "installation.yaml") },
+          environment: {
+            OCC_CHART_GATEWAY_ROUTING: renderedProfileRouting(changedManifests),
+            OCC_CONFIG_PATH: join(changed.directory, "installation.yaml"),
+          },
         });
         assert.ok(runtime?.defaultPresets);
         assert.deepEqual(runtime.defaultPresets.map((preset) => preset.name).sort(), expectedNames);
-        const changedManifests = helmTemplate(changed);
         for (const component of ["api", "worker"]) {
           assert.notEqual(
             deploymentChecksum(originalManifests, component),
@@ -225,7 +250,7 @@ export function registerHelmCases(): void {
         for (const { name, role, helm: refusal } of generatedGatewaySecrets(releaseName)) {
           assert.match(manifests, new RegExp(`\\n {2}secretName: "${name}"\\n`), name);
           const override = join(accepted.directory, "gateway-key-collision.yaml");
-          writeFileSync(override, `gatewayRouting:\n  apiKeySecretName: ${name}\n`);
+          writeFileSync(override, `gatewayRouting:\n  private:\n    apiKeySecretName: ${name}\n`);
           const error = await renderError(() => helmTemplate(accepted, [override], releaseName));
           assert.match(
             `${propertyAt(error, "stdout") ?? ""}${propertyAt(error, "stderr") ?? ""}`,
@@ -331,19 +356,19 @@ export function registerHelmCases(): void {
           "codex.managedServiceAccounts.adminSecretName",
           "occ-private-gateway-key",
           { backend: { chatgpt: { secretName: "occ-private-gateway-key" } } },
-          /gatewayRouting\.apiKeySecretName must name a dedicated Secret; occ-private-gateway-key is also backend\.chatgpt\.secretName/,
+          /gatewayRouting\.private\.apiKeySecretName must name a dedicated Secret; occ-private-gateway-key is also backend\.chatgpt\.secretName/,
           /controlPlane\.gatewayApiKeySecretName must name a dedicated Secret; occ-private-gateway-key is also codex\.managedServiceAccounts\.adminSecretName\./,
         ],
         [
           "controlPlane.gatewayApiKeySecretName",
           "occ-chatgpt-admin",
-          { gatewayRouting: { apiKeySecretName: "occ-chatgpt-admin" } },
-          /gatewayRouting\.apiKeySecretName must name a dedicated Secret; occ-chatgpt-admin is also backend\.chatgpt\.secretName/,
+          { gatewayRouting: { private: { apiKeySecretName: "occ-chatgpt-admin" } } },
+          /gatewayRouting\.private\.apiKeySecretName must name a dedicated Secret; occ-chatgpt-admin is also backend\.chatgpt\.secretName/,
           /controlPlane\.gatewayApiKeySecretName must name a dedicated Secret; occ-chatgpt-admin is also codex\.managedServiceAccounts\.adminSecretName\./,
         ],
         ...(
           [
-            [tls, "gatewayRouting.tlsSecretName"],
+            [tls, "gatewayRouting.private.tlsSecretName"],
             [root, "the generated Gateway root CA"],
             ["occ-database", "database.secretName"],
           ] as const
@@ -359,10 +384,14 @@ export function registerHelmCases(): void {
         ]),
         ...(
           [
-            ["appKeySecretName", tls, "gatewayRouting.tlsSecretName"],
+            ["appKeySecretName", tls, "gatewayRouting.private.tlsSecretName"],
             ["appKeySecretName", root, "the generated Gateway root CA"],
             ["appKeySecretName", "occ-database", "database.secretName"],
-            ["appKeySecretName", "occ-private-gateway-key", "gatewayRouting.apiKeySecretName"],
+            [
+              "appKeySecretName",
+              "occ-private-gateway-key",
+              "gatewayRouting.private.apiKeySecretName",
+            ],
             ["preparedCustodySecretName", "occ-database", "database.secretName"],
             [
               "preparedCustodySecretName",
@@ -404,12 +433,14 @@ export function registerHelmCases(): void {
       const override = join(accepted.directory, "secret-collision.json");
       writeFileSync(
         override,
-        JSON.stringify({ gatewayRouting: { apiKeySecretName: "occ-otel-collector-config" } }),
+        JSON.stringify({
+          gatewayRouting: { private: { apiKeySecretName: "occ-otel-collector-config" } },
+        }),
       );
       const error = await renderError(() => helmTemplate(accepted, [override]));
       assert.match(
         processOutput(error),
-        /logging\.collector\.configSecretName must name a dedicated Secret; occ-otel-collector-config is also gatewayRouting\.apiKeySecretName/,
+        /logging\.collector\.configSecretName must name a dedicated Secret; occ-otel-collector-config is also gatewayRouting\.private\.apiKeySecretName/,
       );
       await assertFieldRefusals(
         "codex",

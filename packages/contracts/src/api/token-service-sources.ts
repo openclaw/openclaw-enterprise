@@ -4,6 +4,7 @@ import {
   ConnectionTemplateId,
   CredentialClientId,
   CredentialSourceConfig,
+  GitHubNumericId,
   Name,
   RepositoryBindingRequestSchema,
   SecretValue,
@@ -14,7 +15,7 @@ const material = { ...SecretValue, writeOnly: true, description: "Opaque credent
 const managedConfig = {
   ...CredentialSourceConfig,
   description:
-    "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+    "Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries.",
 };
 
 export const RegisterTokenServiceSourceBody = Type.Object(
@@ -33,28 +34,63 @@ export const RegisterTokenServiceSourceBody = Type.Object(
   },
 );
 
+export const RegisterGcpWorkloadIdentitySourceBody = Type.Object(
+  {
+    name: Name,
+    type: Type.Literal("gcp-workload-identity"),
+    connectionTemplateId: ConnectionTemplateId,
+    serviceAccountEmail: Type.String({
+      maxLength: 254,
+      pattern: "^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$",
+    }),
+  },
+  {
+    $id: "RegisterGcpWorkloadIdentitySourceBody",
+    additionalProperties: false,
+    description:
+      "An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.",
+  },
+);
+
 export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
   {
     name: Name,
     type: Type.Literal("github-app-installation"),
     clientId: {
       ...CredentialClientId,
-      description: "OCC registration ID of the GitHub App client.",
+      description:
+        "Use the GitHub App Credential Client’s id (ccr_…) returned by OCC. The separate registrationId UUID identifies a registration attempt.",
     },
+    installationId: Type.Optional({
+      ...GitHubNumericId,
+      description:
+        "For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source.",
+    }),
     repositoryRefs: Type.Array(RepositoryBindingRequestSchema.properties.repositoryRef, {
       minItems: 1,
       maxItems: 16,
       uniqueItems: true,
-      description: "Repository references approved for this Namespace in the GitHub registry.",
+      description:
+        "For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references.",
     }),
   },
   {
     $id: "RegisterGitHubAppTokenServiceSourceBody",
     additionalProperties: false,
     description:
-      "Register a GitHub App installation Source. Select a registered App client. The Installation's GitHub registry verifies the App and supplies the installation and permissions for the selected repositories. Agent access requires a separate grant.",
+      "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
   },
 );
+
+export const CredentialSourceRegistrationSchemas = {
+  RegisterTokenServiceSourceBody,
+  RegisterGcpWorkloadIdentitySourceBody,
+  RegisterGitHubAppTokenServiceSourceBody,
+};
+
+export type CreateCredentialSourceBody = Type.Static<
+  (typeof CredentialSourceRegistrationSchemas)[keyof typeof CredentialSourceRegistrationSchemas]
+>;
 
 export const UpdateTokenServiceSourceBody = Type.Object(
   { config: Type.Optional(managedConfig), secret: Type.Optional(material) },

@@ -5,20 +5,8 @@ import {
   issueAttemptLiveBoundMs,
   providerClockSkewMs,
 } from "./driver/lifetime.ts";
-import type {
-  EgressSourceKey,
-  PreparedGitHubEgressSource,
-  Secret,
-} from "@openclaw-enterprise/contracts";
-import {
-  preparedGitHubLive as live,
-  preparedGitHubRejectedMaterialMatch,
-} from "@openclaw-enterprise/occ";
-import type {
-  PostgresClient,
-  PostgresPool,
-  PreparedGitHubMetadataAdmission,
-} from "@openclaw-enterprise/occ";
+import { preparedGitHubRejectedMaterialMatch } from "@openclaw-enterprise/occ";
+import type { PostgresClient, PostgresPool } from "@openclaw-enterprise/occ";
 import type {
   GitHubPreparationAdmission as Admission,
   GitHubPreparationAttempt as Attempt,
@@ -27,15 +15,12 @@ import type {
 } from "./prepared-contracts.ts";
 import type {
   CurrentTokenVersion,
-  InstalledTokenVersion,
   TokenMaterialReader,
 } from "../../../../backends/token-service/material.ts";
 
 // The provider expiry is an authenticated issuance result. The same clock-skew allowance
 // subtracted for use is added before we can conclude that the provider lifetime elapsed.
-const standingGitExpiry = `CASE WHEN f.source->>'adoption' IN ('prepared_repository_git',
-    'credential_proxy_repository_git','credential_proxy_github_installation',
-    'credential_proxy_github_repository')
+const standingGitExpiry = `CASE WHEN f.source->>'adoption' = 'prepared_repository_git'
   AND f.source #>> '{session,standingApprovalId}' IS NOT NULL AND NOT f.enabled
   AND a.state='committed' AND a.material_version IS NOT NULL
   AND a.admission=f.admission AND isfinite(a.provider_expires_at)
@@ -54,16 +39,9 @@ export const preparedAttemptSettled = (
 ) => `(${a}.custody IN ('revoked','expired','not_issued')
   OR (${a}.custody <> 'current' AND ${preparedAttemptSettlesAfter(a)} <= clock_timestamp()))`;
 
-const active = live("'ready'");
-const enrolling = live("'registering','ready'");
 const matching = "f.source_id = $1 AND f.source = $2::jsonb";
 const families = "occ.prepared_github_families";
 const attempts = "occ.prepared_github_attempts";
-type Source = PreparedGitHubEgressSource;
-export interface GitHubPreparationRequest {
-  readonly source: Source;
-  readonly urgency: "proactive" | "required";
-}
 
 type TokenSource = {
   readonly key: { readonly source: { readonly id: string } };
@@ -71,8 +49,6 @@ type TokenSource = {
 };
 
 type FamilyRow = {
-  source: Source;
-  issuer: Secret;
   admission: Admission;
   enabled: boolean;
   live: boolean;
@@ -96,25 +72,18 @@ const aad = (a: Admission, id: string) =>
 type FamilyOwner = Readonly<{
   active: string;
   adoption: readonly string[];
-  /** Predicates over family f, and the installation-selected owner bound to each transaction. */
+  /** Predicate over family f for the selected owner. */
   owns?: string;
   /** Lock the authority that can move to a different family before checking active to record an intent. */
   lockIssuance?: string;
-  driver?: import("@openclaw-enterprise/contracts").DriverRegistrationRef;
 }>;
 
 export class PreparedGitHubPostgres {
   private readonly pool: PostgresPool;
   private readonly custodyKey: Buffer;
   private readonly issuerAuthority: string;
-  // The two admission paths share custody, fencing and retirement, never their permissions.
   private readonly owner: FamilyOwner;
-  constructor(
-    pool: PostgresPool,
-    custodyKey: Buffer,
-    issuerAuthority: string,
-    owner: FamilyOwner = { active, adoption: ["prepared"] },
-  ) {
+  constructor(pool: PostgresPool, custodyKey: Buffer, issuerAuthority: string, owner: FamilyOwner) {
     this.pool = pool;
     this.custodyKey = custodyKey;
     this.issuerAuthority = issuerAuthority;
@@ -141,11 +110,6 @@ export class PreparedGitHubPostgres {
       await c.query("BEGIN");
       await c.query("SET LOCAL statement_timeout = '4000ms'");
       await c.query("SET LOCAL lock_timeout = '1000ms'");
-      if (this.owner.driver) {
-        await c.query("SELECT set_config('occ.repository_git_driver', $1, true)", [
-          JSON.stringify(this.owner.driver),
-        ]);
-      }
       const result = await work(c);
       try {
         await c.query("COMMIT");
@@ -170,161 +134,6 @@ export class PreparedGitHubPostgres {
     } finally {
       c.release(discard);
     }
-  }
-
-  async enroll(
-    source: Source,
-    issuer: Readonly<Secret>,
-    admission: PreparedGitHubMetadataAdmission,
-  ) {
-    const key = source.key.source.id;
-    await this.transaction(async (c) => {
-      await c.query(
-        `INSERT INTO ${families} (source_id,source,issuer,admission) VALUES ($1,$2,$3,$4)
-        ON CONFLICT (source_id) DO NOTHING`,
-        [key, source, issuer, admission],
-      );
-      const { rows } = await c.query(
-        `SELECT 1 FROM ${families} f WHERE ${matching}
-        AND f.issuer=$3::jsonb AND admission->>'issuerAuthority'=$4 AND enabled AND ${enrolling} FOR UPDATE OF f`,
-        [key, source, issuer, this.issuerAuthority],
-      );
-      if (!rows.length) {
-        throw new Error("Source or issuer changed during enrollment.");
-      }
-    });
-  }
-
-  async withdraw(source: Source) {
-    const key = source.key.source.id;
-    await this.transaction(async (c) => {
-      await c.query(`UPDATE ${families} f SET enabled=false,worker_claim=NULL WHERE ${matching}`, [
-        key,
-        source,
-      ]);
-      await c.query(
-        `UPDATE ${attempts} a SET custody='retire' FROM ${families} f WHERE ${matching}
-        AND NOT enabled AND a.source_id=f.source_id AND custody='current'`,
-        [key, source],
-      );
-    });
-  }
-
-  /** Withdraw this issuer's metadata families whose Agent is deleting or gone. Agent deletion
-   * is one-way and fences use at once (see the live predicate); retirement then revokes the
-   * current token. Agent deletion never waits on GitHub; deleting the source settles custody.
-   * A family locked by another transaction is skipped until the next pass. */
-  async withdrawEndedAgents() {
-    await this.transaction(async (c) => {
-      await c.query(
-        `WITH ended AS (SELECT source_id FROM ${families} f
-          WHERE enabled AND f.source->>'adoption'='prepared' AND admission->>'issuerAuthority'=$1
-          AND NOT EXISTS (SELECT 1 FROM occ.agents g WHERE g.status='active'
-            AND g.namespace_id=f.source #>> '{key,namespaceId}' AND g.id=f.source #>> '{grant,isolationId}')
-          FOR UPDATE OF f SKIP LOCKED),
-        stopped AS (UPDATE ${families} f SET enabled=false,worker_claim=NULL FROM ended e
-          WHERE f.source_id=e.source_id RETURNING f.source_id)
-        UPDATE ${attempts} a SET custody='retire' FROM stopped s
-        WHERE a.source_id=s.source_id AND a.custody='current'`,
-        [this.issuerAuthority],
-      );
-    });
-  }
-
-  /** Settled, or the earliest time every unsettled attempt settles (none for live custody). */
-  async withdrawalSettlement(source: Source) {
-    return this.transaction(async (c) => {
-      const { rows } = await c.query(
-        `SELECT count(*)::integer AS unsettled, CASE WHEN NOT bool_or(custody='current')
-          THEN max(${preparedAttemptSettlesAfter("a")}) END AS "settlesAt", bool_and(custody='revoking') AS revoking
-        FROM ${attempts} a JOIN ${families} f USING (source_id)
-        WHERE ${matching} AND NOT enabled AND NOT ${preparedAttemptSettled("a")}`,
-        [source.key.source.id, source],
-      );
-      const { unsettled, settlesAt, revoking } = rows[0] as {
-        unsettled: number;
-        settlesAt: Date | null;
-        revoking: boolean | null;
-      };
-      return unsettled === 0
-        ? { settled: true as const }
-        : {
-            settled: false as const,
-            // Every unsettled attempt is a revocation another owner has in flight.
-            revoking: revoking === true,
-            ...(settlesAt instanceof Date && Number.isFinite(settlesAt.getTime()) && { settlesAt }),
-          };
-    });
-  }
-
-  async registeredSource(reference: EgressSourceKey): Promise<Source | undefined> {
-    return this.transaction(async (c) => {
-      const { rows } = await c.query(
-        `SELECT source FROM ${families} f WHERE f.source_id=$1 AND f.source->'key'=$2::jsonb
-          AND f.enabled AND f.admission->>'issuerAuthority'=$3 AND ${active}`,
-        [reference.source.id, reference, this.issuerAuthority],
-      );
-      return (rows[0] as Pick<FamilyRow, "source"> | undefined)?.source;
-    });
-  }
-
-  async claim(claim: string, request?: GitHubPreparationRequest) {
-    return this.transaction(async (c) => {
-      // Proactive hints keep the normal cadence for short-lived tokens. If this use
-      // cannot proceed, it may advance the exact family's next check without stealing a live claim.
-      const due = "f.next_check_at <= clock_timestamp()";
-      const when = request?.urgency === "required" ? `(f.worker_claim IS NULL OR ${due})` : due;
-      const exact = request ? "AND f.source_id=$3 AND f.source=$4::jsonb" : "";
-      const { rows } = await c.query(
-        `WITH due AS (SELECT source_id FROM ${families} f
-        WHERE enabled AND admission->>'issuerAuthority'=$2 AND ${when} ${exact} AND ${active}
-        ORDER BY next_check_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-        UPDATE ${families} f SET next_check_at=clock_timestamp() + interval '60 seconds',worker_claim=$1
-        FROM due WHERE f.source_id=due.source_id RETURNING f.source, f.issuer`,
-        request
-          ? [claim, this.issuerAuthority, request.source.key.source.id, request.source]
-          : [claim, this.issuerAuthority],
-      );
-      return rows[0] as Pick<FamilyRow, "source" | "issuer"> | undefined;
-    });
-  }
-
-  async releaseClaim(source: Source, claim: string): Promise<void> {
-    await this.transaction(async (c) => {
-      await c.query(
-        `UPDATE ${families} f SET worker_claim=NULL WHERE ${matching} AND worker_claim=$3`,
-        [source.key.source.id, source, claim],
-      );
-    });
-  }
-
-  // The claim fences stale input observations, not unknown issuance. An unfinished attempt
-  // stays unfinished across claims, input rotation, and restarts. No provider I/O under a SQL lock.
-  async observeInput(source: Source, claim: string, version: string) {
-    const key = source.key.source.id;
-    return this.transaction(async (c) => {
-      const { rows } = await c.query(
-        `SELECT admission FROM ${families} f WHERE ${matching}
-        AND enabled AND worker_claim=$3 AND admission->>'issuerAuthority'=$4 AND ${active} FOR UPDATE OF f`,
-        [key, source, claim, this.issuerAuthority],
-      );
-      const old = (rows[0] as { admission: PreparedGitHubMetadataAdmission } | undefined)
-        ?.admission;
-      if (!old || old.inputVersion === version) {
-        return old;
-      }
-      const admission: PreparedGitHubMetadataAdmission = {
-        ...old,
-        inputVersion: version,
-        ownerEpoch: old.ownerEpoch + 1,
-      };
-      await c.query(`UPDATE ${families} SET admission=$2 WHERE source_id=$1`, [key, admission]);
-      await c.query(
-        `UPDATE ${attempts} SET custody='retire' WHERE source_id=$1 AND custody='current'`,
-        [key],
-      );
-      return admission;
-    });
   }
 
   /** Recovery remains available after withdrawal. Inspecting an uncertain issue or retirement
@@ -360,44 +169,22 @@ export class PreparedGitHubPostgres {
   /** Repo holds the live execution and grant locks in this transaction. Its use record and
    * draft allowance must commit under these same material locks, not after a separate check. */
   protected readonly tokens: TokenMaterialReader<PostgresClient, TokenSource> = {
-    readWarm: (c, source) => this.lockMaterial(c, source, null),
-    current: async (c, source, installed) =>
-      installed?.preparationAttemptId && installed.materialVersion
-        ? this.lockMaterial(c, source, installed)
-        : undefined,
+    readWarm: (c, source) => this.lockMaterial(c, source),
   };
 
-  private lockMaterial(
-    c: PostgresClient,
-    source: TokenSource,
-    installed: null,
-  ): Promise<(CurrentTokenVersion & { open(): Buffer }) | undefined>;
-  private lockMaterial(
-    c: PostgresClient,
-    source: TokenSource,
-    installed: InstalledTokenVersion,
-  ): Promise<CurrentTokenVersion | undefined>;
   private async lockMaterial(
     c: PostgresClient,
     source: TokenSource,
-    installed: InstalledTokenVersion | null,
-  ) {
-    const warm = installed === null;
-    const values = [
-      source.key.source.id,
-      source,
-      this.issuerAuthority,
-      ...(warm ? [] : [installed.preparationAttemptId, installed.materialVersion]),
-    ];
+  ): Promise<(CurrentTokenVersion & { open(): Buffer }) | undefined> {
     const { rows } = await c.query(
-      `SELECT a.id,a.admission,a.material_version,a.usable_until${warm ? ",a.sealed" : ""}
+      `SELECT a.id,a.admission,a.material_version,a.usable_until,a.sealed
        FROM ${families} f JOIN ${attempts} a USING (source_id)
        WHERE ${matching} AND f.enabled AND f.admission->>'issuerAuthority'=$3
          AND a.custody='current' AND a.state='committed' AND a.admission=f.admission
          AND a.usable_until BETWEEN clock_timestamp() AND clock_timestamp() + interval '61 minutes'
          AND a.provider_expires_at >= a.usable_until
-         ${warm ? "" : "AND a.id=$4 AND a.material_version=$5"} FOR SHARE OF f,a`,
-      values,
+       FOR SHARE OF f,a`,
+      [source.key.source.id, source, this.issuerAuthority],
     );
     if (rows.length !== 1) {
       return;
@@ -411,17 +198,11 @@ export class PreparedGitHubPostgres {
     ) {
       return;
     }
-    const version = {
+    let opened = false;
+    return {
       preparationAttemptId: row.id,
       materialVersion: row.material_version,
       usableUntil,
-    };
-    if (!warm) {
-      return version;
-    }
-    let opened = false;
-    return {
-      ...version,
       open: () => {
         if (opened || !(Date.now() < usableUntil)) {
           throw new Error("Prepared material unavailable.");

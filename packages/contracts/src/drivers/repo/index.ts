@@ -1,4 +1,3 @@
-import type { RepositoryGitDeliveryProfile } from "../credential-proxy/index.ts";
 import type { Driver } from "../index.ts";
 
 /** Opaque, nonempty identities: at most 512 UTF-8 bytes each, without ASCII controls. */
@@ -39,8 +38,14 @@ export interface RepositoryBindingSelection {
 export interface RepositoryAccess {
   readonly defaultProfile: string;
   readonly githubAppClientId?: string;
+  readonly githubInstallationId?: string;
+  /** Server-owned version of a saved live GitHub account assignment. */
+  readonly assignmentVersion?: string;
   readonly repositories: readonly (RepositoryBindingRequest & {
     readonly access?: "read" | "write";
+    /** Reviewed GitHub path and policy fingerprint for a live selection. */
+    readonly repository?: string;
+    readonly review?: string;
   })[];
 }
 
@@ -202,6 +207,9 @@ export type RepositoryCredentialRuntimeBinding = RepositoryCredentialMaterialRef
     | { readonly kind: "new"; readonly files: RepositoryCredentialSessionFiles }
     | { readonly kind: "retained" }
   );
+
+export type RepositoryGitDeliveryProfile =
+  "repository_git" | "github_installation" | "github_repository";
 
 /** The Repo contract owns the mapping from admitted profiles to sender requirements. */
 export function repositoryGitDeliveryProfile(

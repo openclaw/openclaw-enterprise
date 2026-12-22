@@ -1,4 +1,5 @@
 import type {
+  CredentialSource,
   CredentialSourceReference,
   CredentialSourceState,
 } from "@openclaw-enterprise/contracts";
@@ -8,11 +9,12 @@ export type CredentialSourceSummary = {
   id: string;
   namespaceId: string;
   name: string;
-  type: "static" | "oauth2-refresh-token" | "github-app-installation";
+  type: CredentialSource["type"];
   state: CredentialSourceState;
   createdAt: string;
   ref: CredentialSourceReference;
   connectionTemplateId?: string;
+  serviceAccountEmail?: string;
   modelPreset?: "openai" | "codex-pat";
   oauthConsentKind?: "builtin_codex" | "connection_template";
   oauthIssuer?: string;
@@ -39,6 +41,7 @@ export function readCredentialSourceMetadata(
     typeof data.name !== "string" ||
     !data.name ||
     (data.type !== "static" &&
+      data.type !== "gcp-workload-identity" &&
       data.type !== "oauth2-refresh-token" &&
       data.type !== "github-app-installation") ||
     Object.hasOwn(data, "ownerCapability") ||
@@ -71,6 +74,10 @@ export function readCredentialSourceMetadata(
     namespaceId,
     name: data.name,
     type: data.type,
+    ...(data.type === "gcp-workload-identity" &&
+      typeof data.serviceAccountEmail === "string" && {
+        serviceAccountEmail: data.serviceAccountEmail,
+      }),
     state,
     ...(reconnectRequired ? { reconnectRequired: true as const } : {}),
     createdAt: data.createdAt,

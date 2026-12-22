@@ -1,18 +1,19 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   STANDARD_HTTP_METHODS,
   inferenceKeyDestination,
+  inferenceTemplateDestination,
   isAllowedDirectCredentialEnvironment,
   isStandardHttpMethod,
   modelProviderRequestApproved,
   normalizeConnectionDestinations,
   normalizeInferenceBaseUrl,
-  normalizeStaticKeyDestinations,
   connectionValuesChanged,
   validateConnectionTemplateDestinations,
   CONFIGURATION_KINDS,
@@ -26,7 +27,6 @@ import {
   freezeAgentRevision,
   validPluginRevisionState,
   isDriverCapability,
-  isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
   isResourceKind,
   isSandboxFacet,
@@ -34,12 +34,19 @@ import {
   normalizeLoggingLevel,
   ConfigurationValidationError,
   ConnectionTemplateValidationError,
+  requireConfiguration,
+  SandboxNetworkPolicyConfiguration,
   sandboxNetworkGrantsWithinCeiling,
+  createSandboxNetworkGrantChecker,
+  derivePublicOnlyAdditions,
+  intersectPorts,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
   validateSandboxNetworkGrants,
   type AgentRevision,
   type PluginApprovalMode,
   type PluginReviewer,
-  type SecretReference,
   type ServiceAccountReference,
   type SandboxNetworkGrant,
 } from "../../packages/contracts/src/index.ts";
@@ -48,21 +55,20 @@ import { registerDeploymentPolicyCases } from "./contracts-deployment-policy-cas
 import { registerConfigurationCases } from "./contracts-configuration-cases.ts";
 import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-cases.ts";
 
-test("revision decoding rejects missing, retargeted, or expanded imported release pins", () => {
+test("revision decoding rejects retargeted or expanded imported release pins", () => {
   const digest = "a".repeat(64);
-  const pluginId = `occ-import:${digest}`;
+  const pluginId = "occ-plugin:reports@unversioned";
   const selected = {
     driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
     plugins: { [pluginId]: { enabled: true } },
   };
   const server = { name: "reports", url: "https://reports.example.org/mcp" };
-  const pin = { name: "reports", digest, mcpServers: [server] };
+  const pin = { id: pluginId, name: "reports", digest, skills: [], mcpServers: [server] };
   const withPin = (record: unknown) => ({ ...selected, importedReleases: { [pluginId]: record } });
   assert.ok(validPluginRevisionState(withPin(pin)));
 
   // A persisted revision must still point at the release selected on admission.
-  assert.equal(validPluginRevisionState(selected), false);
-  assert.equal(validPluginRevisionState(withPin({ ...pin, digest: "b".repeat(64) })), false);
+  assert.equal(validPluginRevisionState(withPin({ ...pin, name: "other" })), false);
   assert.equal(validPluginRevisionState(withPin({ ...pin, mcpServers: [server, server] })), false);
   // Executable bytes and credential material belong to their separate owners.
   assert.equal(validPluginRevisionState(withPin({ ...pin, skills: [{ files: [] }] })), false);
@@ -94,25 +100,31 @@ test("inference URLs preserve canonical private IPv4 destinations and reject uns
 });
 
 test("Static Templates canonicalize and version every approved HTTP destination", () => {
-  const destinations = normalizeStaticKeyDestinations([
-    { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
-    { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
-    { host: "SERVICE.EXAMPLE.ORG", port: 8443, path: "/reports/**", method: "GET" },
-  ]);
+  const destinations = normalizeConnectionDestinations(
+    [
+      { host: "service.example.org", port: 8443, path: "/reports/**", methods: ["GET"] },
+      { host: "10.77.43.42", port: 443, path: "/v1/responses", methods: ["POST"] },
+      { host: "SERVICE.EXAMPLE.ORG", port: 8443, path: "/reports/**", methods: ["GET"] },
+    ],
+    "static",
+  );
   assert.deepEqual(destinations, [
-    { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
-    { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
+    { host: "10.77.43.42", port: 443, path: "/v1/responses", methods: ["POST"] },
+    { host: "service.example.org", port: 8443, path: "/reports/**", methods: ["GET"] },
   ]);
   const template = { mode: "static" as const, destinations };
   assert.equal(
-    connectionValuesChanged(template, { ...template, destinations: [...destinations].reverse() }),
+    connectionValuesChanged(template, {
+      ...template,
+      destinations: normalizeConnectionDestinations([...destinations].reverse(), "static"),
+    }),
     false,
   );
   for (const change of [
     { host: "other.example.org" },
     { port: 8444 },
     { path: "/other" },
-    { method: "PUT" },
+    { methods: ["PUT"] },
   ]) {
     assert.equal(
       connectionValuesChanged(template, {
@@ -123,15 +135,26 @@ test("Static Templates canonicalize and version every approved HTTP destination"
     );
   }
   assert.throws(
-    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, host: "010.77.43.42" }]),
+    () =>
+      normalizeConnectionDestinations([{ ...destinations[0]!, host: "010.77.43.42" }], "static"),
     ConnectionTemplateValidationError,
   );
   assert.throws(
-    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "post" }]),
+    () => normalizeConnectionDestinations([{ ...destinations[0]!, methods: ["post"] }], "static"),
+    ConnectionTemplateValidationError,
+  );
+  // The database refuses "{" in a destination path, so the field check must refuse it first.
+  assert.throws(
+    () =>
+      normalizeConnectionDestinations(
+        [{ ...destinations[0]!, path: "/v1/items/{number}" }],
+        "static",
+      ),
     ConnectionTemplateValidationError,
   );
   assert.equal(
-    normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "M-SEARCH" }])[0]?.method,
+    normalizeConnectionDestinations([{ ...destinations[0]!, methods: ["M-SEARCH"] }], "static")[0]
+      ?.methods?.[0],
     "M-SEARCH",
   );
 });
@@ -228,7 +251,7 @@ test("direct credential environment validation enforces format and strict reserv
   }
 });
 
-test("manual OAuth connection templates validate optional methods, canonical paths, and version bumps", () => {
+test("manual OAuth templates validate optional methods and narrow Plugin requests", () => {
   assert.deepEqual(STANDARD_HTTP_METHODS, ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
   for (const method of STANDARD_HTTP_METHODS) {
     assert.equal(isStandardHttpMethod(method), true, method);
@@ -247,7 +270,6 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
     { host: "api.example.org", port: 443, path: "/v2/**" },
   ]);
-  assert.equal("methods" in normalized[1]!, false);
 
   // Valid canonical paths including root subtree and UTF-8 / space escapes pass when methods are present.
   assert.deepEqual(
@@ -273,6 +295,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     [{ host: "api.example.org", path: "/v1/items;all", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1//items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/*/items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/items/{number}", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%2f/items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%ZZ", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%C3%28", methods: ["GET"] }],
@@ -292,31 +315,26 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     );
   }
 
-  // mcp_discovery explicitly refuses methods.
-  assert.throws(
-    () =>
-      normalizeConnectionDestinations(
-        [{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }],
-        { allowMethods: false },
-      ),
-    ConnectionTemplateValidationError,
-  );
   const baseManual = {
-    mode: "manual" as const,
-    issuer: "https://auth.example.org",
-    authorizationUrl: "https://auth.example.org/authorize",
-    tokenUrl: "https://auth.example.org/token",
-    scopes: ["read"],
-    authorizationParameters: {},
+    mode: "oauth" as const,
+    oauthMetadata: {
+      grantType: "authorization_code" as const,
+      setup: "manual" as const,
+      issuer: "https://auth.example.org",
+      authorizationUrl: "https://auth.example.org/authorize",
+      tokenUrl: "https://auth.example.org/token",
+      scopes: ["read"],
+      authorizationParameters: {},
+      useSharedCallback: false,
+      configured: true,
+    },
     destinations: [{ host: "api.example.org", port: 443, path: "/v1/**" }],
-    useSharedCallback: false,
-    configured: true,
   };
   assert.throws(
     () =>
       validateConnectionTemplateDestinations({
         ...baseManual,
-        mode: "mcp_discovery",
+        oauthMetadata: { ...baseManual.oauthMetadata, setup: "mcp_discovery" },
         destinations: [{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }],
       }),
     ConnectionTemplateValidationError,
@@ -341,29 +359,6 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     }),
   );
 
-  // Adding, editing, or removing methods bumps the immutable Template version.
-  const withGet = {
-    ...baseManual,
-    destinations: [
-      { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET" as const] },
-    ],
-  };
-  const withGetPost = {
-    ...baseManual,
-    destinations: [
-      {
-        host: "api.example.org",
-        port: 443,
-        path: "/v1/**",
-        methods: ["GET" as const, "POST" as const],
-      },
-    ],
-  };
-  assert.equal(connectionValuesChanged(baseManual, withGet), true);
-  assert.equal(connectionValuesChanged(withGet, withGetPost), true);
-  assert.equal(connectionValuesChanged(withGetPost, baseManual), true);
-  assert.equal(connectionValuesChanged(withGetPost, structuredClone(withGetPost)), false);
-
   // intersectCredentialRequests honors destination.methods when present.
   const reviewed = [
     {
@@ -379,7 +374,6 @@ test("manual OAuth connection templates validate optional methods, canonical pat
       requestPolicy: { type: "http" as const, method: "DELETE", path: "/v1/items" },
     },
   ];
-  assert.deepEqual(intersectCredentialRequests(reviewed, withGet.destinations), [reviewed[0]]);
   // A method-limited destination keeps only HTTP rules with a listed method: a rule
   // without a request policy or an MCP rule gets nothing, though both fit an unlimited row.
   const unlimited = [{ host: "api.example.org", port: 443, path: "/**" }];
@@ -393,6 +387,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     ...transportOnly,
     requestPolicy: { type: "mcp" as const, method: "tools/call", path: "/v1/mcp" },
   };
+  assert.deepEqual(intersectCredentialRequests(reviewed, getOnly), [reviewed[0]]);
   for (const rule of [transportOnly, mcp]) {
     assert.deepEqual(intersectCredentialRequests([rule], getOnly), []);
     assert.deepEqual(intersectCredentialRequests([rule], unlimited), [rule]);
@@ -401,7 +396,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
 
 test("a provider request must match a static template's approved method and destination", () => {
   const provider = { baseUrl: "https://10.77.43.42/v1", protocol: "openai-responses" as const };
-  const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
+  const request = inferenceTemplateDestination(provider.baseUrl, provider.protocol);
   const template = { mode: "static" as const, destinations: [request] };
   assert.equal(modelProviderRequestApproved(provider, template), true);
   assert.equal(
@@ -414,7 +409,7 @@ test("a provider request must match a static template's approved method and dest
   assert.equal(
     modelProviderRequestApproved(provider, {
       ...template,
-      destinations: [{ ...request, method: "GET" }],
+      destinations: [{ ...request, methods: ["GET"] }],
     }),
     false,
   );
@@ -465,6 +460,36 @@ test("network delegation covers every requested host label and port without broa
     assert.equal(sandboxNetworkGrantsWithinCeiling([grant], [glob]), false, binary);
     assert.equal(sandboxNetworkGrantsWithinCeiling([glob], ceiling), false, binary);
   }
+  // Only an editor's input can omit the selector. A stored grant or ceiling cannot.
+  const { binary: _executable, ...omitted } = grant;
+  const input = (addition: unknown) =>
+    requireConfiguration(SandboxNetworkPolicyConfiguration, { additions: [addition] });
+  assert.doesNotThrow(() => input(omitted));
+  assert.throws(
+    () => validateSandboxNetworkGrants([omitted], "/rules"),
+    ConfigurationValidationError,
+  );
+  for (const invalid of [
+    { ...grant, binary: null },
+    { ...grant, binary: "/usr/bin/\x7f" },
+    { ...grant, subject: "agent" },
+    { ...omitted, subject: "agent" },
+  ]) {
+    assert.throws(() => input(invalid), ConfigurationValidationError);
+  }
+  // A dotted IP is never a DNS label pattern, even when every label matches.
+  const literal = { ...grant, host: "10.22.33.44" };
+  assert.doesNotThrow(() => validateSandboxNetworkGrants([literal]));
+  assert.equal(sandboxNetworkGrantsWithinCeiling([literal], [literal]), true);
+  for (const host of ["*.*.*.*", "*.22.33.44", "10.22.33.45"]) {
+    assert.equal(sandboxNetworkGrantsWithinCeiling([literal], [{ ...grant, host }]), false);
+  }
+  for (const host of ["010.22.33.44", "10.22", "0x0a.0x16.0x21.0x2c"]) {
+    assert.throws(
+      () => validateSandboxNetworkGrants([{ ...grant, host }]),
+      ConfigurationValidationError,
+    );
+  }
   assert.equal(
     sandboxNetworkGrantsWithinCeiling(
       [grant],
@@ -472,6 +497,35 @@ test("network delegation covers every requested host label and port without broa
     ),
     false,
   );
+  // Exact-host and wildcard grants can jointly cover a range; indexing must retain that union.
+  assert.equal(
+    sandboxNetworkGrantsWithinCeiling([grant], [{ ...ceiling[0], host: grant.host }, ceiling[1]]),
+    true,
+  );
+  // Fragmented shared-host coverage must retain gaps and exact/wildcard union semantics.
+  const fragmented = Array.from({ length: 16_384 }, (_, index) => ({
+    ...grant,
+    id: `fragment-${index}`,
+    host: index % 2 === 0 ? grant.host : "*.example.org",
+    ports: [{ from: index * 3 + 1, to: index * 3 + 1 }],
+  }));
+  const fragmentedChecker = createSandboxNetworkGrantChecker(fragmented);
+  for (const entry of fragmented) {
+    assert.equal(fragmentedChecker({ ...entry, host: grant.host }), true);
+    assert.equal(
+      fragmentedChecker({
+        ...entry,
+        host: grant.host,
+        ports: [{ from: entry.ports[0]!.from + 1, to: entry.ports[0]!.from + 1 }],
+      }),
+      false,
+    );
+  }
+  const mutableCeiling = structuredClone(ceiling);
+  const admits = createSandboxNetworkGrantChecker(mutableCeiling);
+  mutableCeiling[0].ports[0]!.to = 443;
+  assert.equal(admits(grant), true, "compiled admission retains its ceiling snapshot");
+  assert.equal(sandboxNetworkGrantsWithinCeiling([grant], mutableCeiling), false);
   assert.equal(sandboxNetworkGrantsWithinCeiling([grant], []), false);
   // Coverage needs a port: an empty or reversed range never proves containment.
   for (const ports of [[], [{ from: 445, to: 443 }], [{ from: 65535, to: 1 }]]) {
@@ -488,7 +542,7 @@ test("network delegation covers every requested host label and port without broa
       [{ ...grant, host: "api..example.org" }],
       "/additions/0/host",
       "INVALID_VALUE",
-      "Use a valid DNS host or single-label wildcard.",
+      "Use a valid DNS hostname pattern supported by the selected Sandbox Driver.",
     ],
     [
       [{ ...grant, ports: [{ from: 445, to: 443 }] }],
@@ -509,6 +563,114 @@ test("network delegation covers every requested host label and port without broa
   }
 });
 
+test("a wildcard ceiling limits exact additions to public addresses on the delegated ports", () => {
+  const range = (from: number, to = from) => ({ from, to });
+  const addition = {
+    id: "reports",
+    binary: "/**",
+    host: "reports.example.org",
+    ports: [range(8082, 8085), range(8080, 8082), range(443)],
+  };
+  const wildcard = { ...addition, id: "public", host: "report*.example.org" };
+  const exact = { ...addition, id: "private", ports: [range(8081), range(8082, 8083)] };
+  const curl = { ...addition, id: "curl", binary: "/usr/bin/curl" };
+  const ceiling = [wildcard, exact, curl];
+  const additions = [addition];
+  const frozen = { additions, publicOnlyAdditions: derivePublicOnlyAdditions(additions, ceiling) };
+  const restricted = [range(443), range(8080), range(8084, 8085)];
+  assert.deepEqual(frozen.publicOnlyAdditions, [{ id: "reports", ports: restricted }]);
+  assert.deepEqual(splitSandboxNetworkAdditions(frozen), [
+    { ...addition, ports: [range(8081, 8083)], publicOnly: false },
+    { ...addition, ports: restricted, publicOnly: true },
+  ]);
+  // Credential admission removed 443 from the transport. Only overlapping surviving ports remain.
+  assert.deepEqual(intersectPorts(restricted, [range(8080, 8084)]), [range(8080), range(8084)]);
+  assert.deepEqual(intersectPorts([range(443)], [range(8443)]), []);
+  // Duplicate ranges in either input must not multiply the resulting grants.
+  const repeated = Array.from({ length: 512 }, () => range(80, 443));
+  const overlap = intersectPorts(repeated, [...repeated, range(1000)]);
+  assert.equal(overlap.length, 1);
+  assert.deepEqual(overlap[0], range(80, 443));
+
+  // A narrower ceiling cannot authorize the frozen private part. A broader one
+  // permits recovery but cannot turn the frozen public part into private access.
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [wildcard]), false);
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [wildcard, exact]), true);
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [addition]), true);
+  assert.deepEqual(frozen.publicOnlyAdditions, [{ id: "reports", ports: restricted }]);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions }, [wildcard]), false);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions: [wildcard] }, [wildcard]), true);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions: [wildcard] }, [addition]), false);
+
+  // Sixteen exact exceptions can split one legal range into seventeen public intervals.
+  const span = { ...addition, ports: [range(8000, 8032)] };
+  const alternate = Array.from({ length: 16 }, (_, i) => range(8001 + 2 * i));
+  const fragmented = {
+    additions: [span],
+    publicOnlyAdditions: derivePublicOnlyAdditions(
+      [span],
+      [
+        { ...wildcard, ports: span.ports },
+        { ...exact, ports: alternate },
+      ],
+    ),
+  };
+  assert.deepEqual(
+    splitSandboxNetworkAdditions(fragmented).map((part) => part.ports),
+    [alternate, Array.from({ length: 17 }, (_, i) => range(8000 + 2 * i))],
+  );
+  // The limit applies across the whole snapshot. Use just one extra interval,
+  // keeping the pre-fix allocation small enough to run under the ordinary test budget.
+  const capacity = fragmentedNetworkPolicy();
+  const full = capacity.additions.slice(0, 512);
+  const atLimit = derivePublicOnlyAdditions(full, capacity.ceiling);
+  assert.ok(atLimit);
+  assert.equal(
+    atLimit.reduce((count, part) => count + part.ports.length, 0),
+    262_144,
+  );
+  const last = { id: "extra", ports: [range(1)] };
+  const excess = [...full, { ...capacity.grant, ...last }];
+  assert.throws(
+    () => derivePublicOnlyAdditions(excess, capacity.ceiling),
+    /262144 public-only port ranges/,
+  );
+  assert.throws(
+    () =>
+      validatePublicOnlyAdditions({ additions: excess, publicOnlyAdditions: [...atLimit, last] }),
+    /262144 public-only port ranges/,
+  );
+
+  const part = { id: "reports", ports: [range(8080)] };
+  for (const publicOnlyAdditions of [
+    [],
+    [part, part],
+    [{ ...part, id: "missing" }],
+    [{ ...part, ports: [] }],
+    [{ ...part, ports: [range(8079, 8080)] }],
+    [{ ...part, ports: [range(443, 8080)] }],
+    [{ ...part, ports: [range(8081), range(8080)] }],
+    [{ ...part, ports: [range(8081), range(8082)] }],
+    [{ ...part, ports: [range(8081, 8083), range(8082)] }],
+    [{ ...part, host: "other.example.org" }],
+  ]) {
+    assert.throws(
+      () => validatePublicOnlyAdditions({ additions, publicOnlyAdditions }),
+      /public-only/,
+    );
+  }
+  for (const host of ["*.example.org", "10.57.0.2"]) {
+    assert.throws(
+      () =>
+        splitSandboxNetworkAdditions({
+          additions: [{ ...addition, host }],
+          publicOnlyAdditions: [part],
+        }),
+      /public-only/,
+    );
+  }
+});
+
 test("the Driver contract exposes the supported platform capabilities", () => {
   assert.deepEqual(DRIVER_CAPABILITIES, [
     "iam",
@@ -519,11 +681,9 @@ test("the Driver contract exposes the supported platform capabilities", () => {
     "sandbox",
     "plugin",
     "channel",
+    "platform",
     "repo",
-    "credential_gateway",
-    "credential_refresh",
     "credential_proxy",
-    "credential_proxy_delivery",
     "token_service",
   ]);
   assert.equal(Object.isFrozen(DRIVER_CAPABILITIES), true);
@@ -537,6 +697,8 @@ test("the Driver contract exposes the supported platform capabilities", () => {
     "providers",
     "legacy",
     "repository_credentials",
+    "credential_gateway",
+    "credential_refresh",
     "",
     undefined,
   ]) {
@@ -661,7 +823,6 @@ test("the singleton platform resource model keeps Namespace ownership explicit",
     "configuration",
     "preset",
     "service_account",
-    "secret",
     "agent",
     "agent_revision",
     "credential_source",
@@ -672,7 +833,16 @@ test("the singleton platform resource model keeps Namespace ownership explicit",
   for (const kind of RESOURCE_KINDS) {
     assert.equal(isResourceKind(kind), true);
   }
-  for (const unsupported of ["provider", "driver", "plugin", "gateway", "claw", "", undefined]) {
+  for (const unsupported of [
+    "secret",
+    "provider",
+    "driver",
+    "plugin",
+    "gateway",
+    "claw",
+    "",
+    undefined,
+  ]) {
     assert.equal(isResourceKind(unsupported), false);
   }
 });
@@ -693,11 +863,12 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   };
   const listTool: { enabled: boolean } = { enabled: true };
   const mutableRevision = {
+    systemPrompt: { addition: "Ask before pushing." },
     id: "revision-a-1",
     namespaceId: "namespace-a",
     agentId: "agent-a",
+    development: true,
     revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     backendId: "chatgpt",
     configurationId: "configuration-a",
     configurationKind: "agent",
@@ -750,6 +921,9 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   } satisfies AgentRevision;
 
   const admitted = freezeAgentRevision(mutableRevision);
+  mutableRevision.systemPrompt.addition = "Changed after admission";
+  assert.deepEqual(admitted.systemPrompt, { addition: "Ask before pushing." });
+  assert.equal(Reflect.set(admitted.systemPrompt, "addition", "Changed by a Driver"), false);
   assert.ok(isServiceAccountHarnessAuth(admitted.harnessAuth));
   assert.ok(admitted.repositoryCredentials?.bindings[0]);
   assert.notEqual(admitted, mutableRevision);
@@ -868,7 +1042,7 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   }, TypeError);
 });
 
-test("an admitted standalone credential policy cannot be retargeted through its draft", () => {
+test("an admitted staged credential policy cannot be retargeted through its draft", () => {
   const namespaceId = `ns_${randomUUID()}`;
   const sourceId = `cs_${randomUUID()}`;
   const tokenServiceInstanceId = randomUUID();
@@ -883,13 +1057,16 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     sourceRef: { kind: "credential_source" as const, namespaceId, id: sourceId },
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+    },
   };
   const revision = {
     id: `rev_${randomUUID()}`,
     namespaceId,
     agentId: `agt_${randomUUID()}`,
+    development: true,
     revision: 1,
-    executionAdmission: { version: 8, mode: "standalone" },
     backendId: null,
     configurationId: `cfg_${randomUUID()}`,
     configurationKind: "agent",
@@ -902,8 +1079,6 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     harnessAuth: {
       method: "credential_source",
       sourceId,
-      tokenServiceInstanceId,
-      sourceType: "static",
     },
     credentialSources: [{ sourceId, tokenServiceInstanceId, sourceType: "static" }],
     credentialDeployment: {
@@ -911,12 +1086,6 @@ test("an admitted standalone credential policy cannot be retargeted through its 
       proxyDriverId: "native-proxy",
       networkAccessPolicy: { allowed: [request] },
       bindings: [binding],
-      injectionPolicies: [
-        {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
-        },
-      ],
     },
     servicePrincipalId: "agent-principal",
     createdAt: "2026-11-20T00:00:00.000Z",
@@ -931,11 +1100,10 @@ test("an admitted standalone credential policy cannot be retargeted through its 
   binding.sourceRef.id = `cs_${randomUUID()}`;
   assert.equal(policy.networkAccessPolicy.allowed[0]?.host, "api.openai.com");
   assert.equal(
-    policy.injectionPolicies[0]?.allowedRequests[0]?.requestPolicy?.path,
+    policy.bindings[0]?.injectionPolicy.allowedRequests[0]?.requestPolicy?.path,
     "/v1/responses",
   );
   assert.equal(policy.bindings[0]?.sourceRef.id, sourceId);
-  assert.equal(Object.isFrozen(policy.bindings[0]?.sourceRef), true);
   assert.throws(() => {
     // @ts-expect-error Verify the runtime freeze for an untyped Driver callback.
     policy.bindings[0].sourceRef.id = "replacement";
@@ -953,33 +1121,22 @@ test("only a codex_pat Harness binding names a ServiceAccount source, and only e
     kind: "secret",
     namespaceId,
     id: `sec_${randomUUID()}`,
-  } satisfies SecretReference;
+  };
   const managed = { method: "codex_pat", source: account } as const;
   assert.deepEqual(normalizeHarnessAuthBinding(managed), managed);
   assert.equal(isServiceAccountHarnessAuth(managed), true);
-  assert.equal(isSecretHarnessAuth(managed), false);
-  for (const binding of [
-    { method: "api_key", source: secret },
-    { method: "codex_pat", source: secret },
-  ] as const) {
-    const { method } = binding;
-    assert.deepEqual(normalizeHarnessAuthBinding(binding), binding);
-    assert.equal(isSecretHarnessAuth(binding), true, method);
-    assert.equal(isServiceAccountHarnessAuth(binding), false, method);
-  }
-  // The predicates read the method and the source kind together.
   for (const method of ["api_key", "oauth"] as const) {
     const binding = { method, source: account };
     // @ts-expect-error Exercise the predicate on an unsupported JavaScript input.
     assert.equal(isServiceAccountHarnessAuth(binding), false, method);
-    // @ts-expect-error Exercise the predicate on an unsupported JavaScript input.
-    assert.equal(isSecretHarnessAuth(binding), false, method);
   }
   for (const invalid of [
     // A managed account authenticates only through the Codex PAT login.
     { method: "api_key", source: account },
     { method: "oauth", source: account },
-    // Browser OAuth now binds a Gateway credential source, never a Secret.
+    // Only a Credential Source can supply a model key or token.
+    { method: "api_key", source: secret },
+    { method: "codex_pat", source: secret },
     { method: "oauth", source: secret },
     // The retired managed-account shape.
     { method: "chatgpt_service_account", serviceAccountId: account.id },

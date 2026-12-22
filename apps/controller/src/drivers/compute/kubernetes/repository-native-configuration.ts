@@ -2,13 +2,22 @@ import type {
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
 } from "@openclaw-enterprise/contracts";
+import { configurationSettingMessage } from "@openclaw-enterprise/occ";
+import { asRecord } from "@openclaw-enterprise/utils";
+import { RevisionGatewayConfigurationError } from "../configuration-failure.ts";
 
 export const REPOSITORY_CLIENT_BIN = "/opt/oce/repository-credentials/bin";
 
+export const IMAGE_SKILLS_DIRECTORY = "/usr/local/lib/oce/skills";
+// A Strands Box Shell serves only the home and the workspace, so a Box Pod copies the skills here.
+export const BOX_SKILLS_DIRECTORY = "/home/node/.oce/skills";
+// The Gateway builds the skill list from its own disk, so its Pod needs the same copy.
+export function copyImageSkills(destination: string): string {
+  return `{const fs=require("node:fs"); fs.rmSync(${JSON.stringify(destination)},{recursive:true,force:true}); fs.cpSync(${JSON.stringify(IMAGE_SKILLS_DIRECTORY)},${JSON.stringify(destination)},{recursive:true});}`;
+}
 const REPOSITORY_REST_SKILL = "github-repository-rest";
-const REPOSITORY_REST_SKILL_DIRECTORY = `/usr/local/lib/oce/skills/${REPOSITORY_REST_SKILL}`;
 const DIRECT_CREDENTIAL_SKILL = "direct-credentials";
-const DIRECT_CREDENTIAL_SKILL_DIRECTORY = `/usr/local/lib/oce/skills/${DIRECT_CREDENTIAL_SKILL}`;
+const DIRECT_CREDENTIAL_SKILL_DIRECTORY = `${IMAGE_SKILLS_DIRECTORY}/${DIRECT_CREDENTIAL_SKILL}`;
 
 function object(
   value: OpenClawConfigurationValue | undefined,
@@ -18,7 +27,9 @@ function object(
     return {};
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`Repository credentials require ${path} to be an object.`);
+    throw new RevisionGatewayConfigurationError(
+      configurationSettingMessage(path, "must be an object"),
+    );
   }
   return value as OpenClawConfigurationDocument;
 }
@@ -34,8 +45,8 @@ function projectExec(
     paths !== undefined &&
     (!Array.isArray(paths) || paths.some((entry) => typeof entry !== "string"))
   ) {
-    throw new Error(
-      `Repository credentials require ${path}.pathPrepend to be an array of strings.`,
+    throw new RevisionGatewayConfigurationError(
+      configurationSettingMessage(`${path}.pathPrepend`, "must be an array of strings"),
     );
   }
   return {
@@ -114,8 +125,8 @@ function includeSkill(
   const load = object(skills.load, "skills.load");
   const extraDirs = load.extraDirs ?? [];
   if (!Array.isArray(extraDirs) || extraDirs.some((dir) => typeof dir !== "string")) {
-    throw new Error(
-      "Repository credentials require skills.load.extraDirs to be an array of strings.",
+    throw new RevisionGatewayConfigurationError(
+      configurationSettingMessage("skills.load.extraDirs", "must be an array of strings"),
     );
   }
   const agents = object(configuration.agents, "agents");
@@ -144,10 +155,22 @@ function includeSkill(
   };
 }
 
+export function usesBoxRepositoryRestSkill(configuration: OpenClawConfigurationDocument) {
+  const skills = asRecord(configuration.skills);
+  const directories = asRecord(skills?.load)?.extraDirs;
+  const entry = asRecord(skills?.entries)?.[REPOSITORY_REST_SKILL];
+  return (
+    Array.isArray(directories) &&
+    directories.includes(`${BOX_SKILLS_DIRECTORY}/${REPOSITORY_REST_SKILL}`) &&
+    asRecord(entry)?.enabled !== false
+  );
+}
+
 export function includeRepositoryRestSkill(
   configuration: OpenClawConfigurationDocument,
+  skillsDirectory = IMAGE_SKILLS_DIRECTORY,
 ): OpenClawConfigurationDocument {
-  return includeSkill(configuration, REPOSITORY_REST_SKILL_DIRECTORY, (skills) =>
+  return includeSkill(configuration, `${skillsDirectory}/${REPOSITORY_REST_SKILL}`, (skills) =>
     skills.map((name) =>
       typeof name === "string" && name.trim() === "github" ? REPOSITORY_REST_SKILL : name,
     ),
@@ -168,6 +191,7 @@ export function includeDirectCredentialSkill(
 export function repositoryRestSkillConfiguration(
   configuration: OpenClawConfigurationDocument,
   publicationAllowed: boolean,
+  skillsDirectory = IMAGE_SKILLS_DIRECTORY,
 ): OpenClawConfigurationDocument {
   const skills = object(configuration.skills, "skills");
   const entries = object(skills.entries, "skills.entries");
@@ -188,11 +212,24 @@ export function repositoryRestSkillConfiguration(
       },
     };
   }
-  return includeRepositoryRestSkill({
-    ...configuration,
-    skills: {
-      ...skills,
-      entries: { ...entries, github },
+  return includeRepositoryRestSkill(
+    {
+      ...configuration,
+      skills: {
+        ...skills,
+        entries: { ...entries, github },
+      },
     },
-  });
+    skillsDirectory,
+  );
+}
+
+/** The Box Shell cannot read bundled skills. Preserve an explicit selection. */
+export function withoutBundledSkills(
+  configuration: OpenClawConfigurationDocument,
+): OpenClawConfigurationDocument {
+  const skills = object(configuration.skills, "skills");
+  return skills.allowBundled === undefined
+    ? { ...configuration, skills: { ...skills, allowBundled: [] } }
+    : configuration;
 }

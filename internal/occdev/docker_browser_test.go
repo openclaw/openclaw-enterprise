@@ -104,7 +104,8 @@ func TestBootstrapPrepareBrowserTLSMounts(t *testing.T) {
 	t.Setenv("OCC_DEVELOPMENT_CONTAINER_ENGINE", "docker")
 	t.Setenv("FAKE_DOCKER_LOG", logPath)
 	fakeEngine(t, "docker", `
-"compose -f compose.yaml -f compose.native-admin.yaml up --no-start --build --no-deps browser-proxy") printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG" ;;
+"compose -f compose.yaml -f compose.native-admin.yaml build browser-proxy") printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG" ;;
+"compose -f compose.yaml -f compose.native-admin.yaml up --no-start --no-build --no-deps browser-proxy") printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG" ;;
 "compose -f compose.yaml -f compose.native-admin.yaml ps --all --quiet browser-proxy") printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"; echo "browser-proxy-id" ;;
 inspect*) printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"; echo '{"image":"proxy-image:dev","user":"1000:1000"}' ;;
 *"process.getuid"*) printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"; echo "[1000,1000]" ;;
@@ -122,7 +123,8 @@ inspect*) printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"; echo '{"image":"proxy-image:d
 	}
 	logged := string(logData)
 	for _, want := range []string{
-		"compose -f compose.yaml -f compose.native-admin.yaml up --no-start --build --no-deps browser-proxy",
+		"compose -f compose.yaml -f compose.native-admin.yaml build browser-proxy",
+		"compose -f compose.yaml -f compose.native-admin.yaml up --no-start --no-build --no-deps browser-proxy",
 		"compose -f compose.yaml -f compose.native-admin.yaml ps --all --quiet browser-proxy",
 		filepath.Join(directory, "mount-browser-tls.crt") + ":/routing/mount-browser-tls.crt:rw,z",
 		filepath.Join(directory, "mount-browser-tls.key") + ":/routing/mount-browser-tls.key:rw,z",
@@ -139,9 +141,13 @@ func TestBootstrapPrepareBrowserTLSMountsPodman(t *testing.T) {
 	directory := privateBootstrapDirectory(t)
 	logPath := filepath.Join(repository, "podman.log")
 	t.Setenv("OCC_DEVELOPMENT_CONTAINER_ENGINE", "podman")
+	// The standalone Docker Compute launcher pins this provider but controls its own Pod mode.
+	t.Setenv("PODMAN_COMPOSE_PROVIDER", "podman-compose")
+	t.Setenv("PODMAN_COMPOSE_IN_POD", "true")
 	t.Setenv("FAKE_PODMAN_LOG", logPath)
 	fakeEngine(t, "podman", `
-"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml up --no-start --no-deps browser-proxy") printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG" ;;
+"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml build browser-proxy") printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG" ;;
+"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml up --no-start --no-build --no-deps browser-proxy") printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG" ;;
 "compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml ps --format json")
   printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG"
   printf '%s\n' '[{"Id":"bootstrap-id","Labels":{"io.podman.compose.service":"bootstrap"}},{"Id":"browser-proxy-id","Labels":{"io.podman.compose.service":"browser-proxy"}}]'
@@ -163,7 +169,8 @@ func TestBootstrapPrepareBrowserTLSMountsPodman(t *testing.T) {
 	}
 	logged := string(logData)
 	for _, want := range []string{
-		"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml up --no-start --no-deps browser-proxy",
+		"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml build browser-proxy",
+		"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml up --no-start --no-build --no-deps browser-proxy",
 		"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml ps --format json",
 		"browser-proxy-id",
 		"1000 1000 mount-browser-tls.crt mount-browser-tls.key",
@@ -178,7 +185,7 @@ func TestBootstrapPrepareBrowserTLSMountsPodman(t *testing.T) {
 
 	// Duplicate matching containers must fail closed.
 	fakeEngine(t, "podman", `
-"compose -f compose.yaml up --no-start --no-deps browser-proxy") ;;
+"compose -f compose.yaml build browser-proxy"|"compose -f compose.yaml up --no-start --no-build --no-deps browser-proxy") ;;
 "compose -f compose.yaml ps --format json")
   printf '%s\n' '[{"Id":"p1","Labels":{"io.podman.compose.service":"browser-proxy"}},{"Id":"p2","Labels":{"io.podman.compose.service":"browser-proxy"}}]'
   ;;

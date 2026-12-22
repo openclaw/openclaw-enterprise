@@ -5,13 +5,19 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
+import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
-import type { HarnessAuthSnapshot } from "../../packages/contracts/src/index.ts";
+import type {
+  Namespace,
+  ComputeRevisionContext,
+  HarnessExecutionMode,
+  HarnessAuthSnapshot,
+} from "../../packages/contracts/src/index.ts";
 import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import { followContainerLog } from "./container-log-capture.ts";
 import { createInstallationDriverConfiguration } from "./installation-driver-configuration.ts";
@@ -43,6 +49,29 @@ type DiagnosticOptions = {
 };
 
 type ManifestOptions = { redactions?: readonly (string | undefined | null)[] };
+
+/** A single k3s server proxies requests to local Pods over its cni0 bridge. */
+export async function discoverPodProxySourceCidrs(kubectl: Kubectl) {
+  const nodes = JSON.parse(await kubectl("get", "nodes", "-o", "json")).items;
+  assert.equal(nodes.length, 1, "Pod proxy discovery requires a single k3s server");
+  const [network = ""] = String(nodes[0].spec?.podCIDR ?? "").split("/");
+  assert.ok(isIPv4(network), "the k3s server must have an IPv4 Pod CIDR");
+  // Any Pod address on the node routes through the bridge; skip the network and bridge
+  // addresses, which the kernel reports as local.
+  const octets = network.split(".").map(Number);
+  octets[3] = octets[3]! + 2;
+  const { stdout } = await execute(process.env.OCC_DOCKER_BIN ?? "docker", [
+    "exec",
+    nodes[0].metadata.name,
+    "ip",
+    "route",
+    "get",
+    octets.join("."),
+  ]);
+  const source = /\bdev\s+cni0\b.*\bsrc\s+(\S+)/u.exec(stdout)?.[1];
+  assert.ok(isIPv4(source ?? ""), "the API server must reach local Pods over the cni0 bridge");
+  return [`${source}/32`];
+}
 
 export function kubectlArguments(
   { kubeconfigPath, kubernetesContext }: Selection,
@@ -560,6 +589,42 @@ function resourceItems(value: unknown): unknown[] | undefined {
   return items;
 }
 
+/** The operator discovers cluster ranges before handing configuration to the scoped controller. */
+export async function realClusterExclusions(kubectl: Kubectl) {
+  const exclusions = new Set<string>();
+  const list = async (kind: string) => {
+    const items = resourceItems(JSON.parse(await kubectl("get", kind, "-o", "json")));
+    assert.ok(items?.length, `Missing ${kind} for cluster exclusions`);
+    return items;
+  };
+  const includeRanges = (ranges: unknown, kind: string) => {
+    assert.ok(Array.isArray(ranges) && ranges.length, `Missing ${kind} CIDRs`);
+    for (const cidr of ranges) {
+      assert.ok(typeof cidr === "string");
+      exclusions.add(cidr);
+    }
+  };
+  for (const value of await list("nodes")) {
+    const node = asRecord(value);
+    includeRanges(asRecord(node?.spec)?.podCIDRs, "Pod");
+    const addresses = asRecord(node?.status)?.addresses;
+    assert.ok(Array.isArray(addresses));
+    let hasNodeIp = false;
+    for (const address of addresses) {
+      const ip = asRecord(address)?.address;
+      if (typeof ip === "string" && isIP(ip)) {
+        exclusions.add(`${ip}/${isIP(ip) === 4 ? 32 : 128}`);
+        hasNodeIp = true;
+      }
+    }
+    assert.ok(hasNodeIp, "Missing node IP for cluster exclusions");
+  }
+  for (const value of await list("servicecidrs")) {
+    includeRanges(asRecord(asRecord(value)?.spec)?.cidrs, "Service");
+  }
+  return [...exclusions];
+}
+
 export function createKubernetesClient({
   selection,
   kubectl = (...args) => kubectlFor(selection, args),
@@ -773,38 +838,95 @@ export function createKubernetesInstallationConfiguration({
   };
 }
 
-/** Provision only a synthetic fixture credential through the actual owning Secret Driver. */
-export async function createKubernetesFixtureHarnessAuth({
-  authentication,
-  namespaceId,
-}: {
-  authentication: KubernetesAuthentication;
-  namespaceId: string;
-}) {
+// Exercise real Source custody and revision staging against the disposable
+// Namespace. The Compute suite supplies the Worker authorization decision.
+export async function createKubernetesFixtureHarnessAuth(
+  authentication: KubernetesAuthentication,
+  owner: Namespace,
+) {
+  const { kubernetesNamespaceName } =
+    await import("../../apps/controller/src/drivers/compute/kubernetes/index.ts");
   const { KubernetesSecretDriver } =
     await import("../../apps/controller/src/drivers/secret/kubernetes/index.ts");
-  const driver = new KubernetesSecretDriver({ authentication });
-  const identity = { id: `sec_${randomUUID()}`, namespaceId, name: "Kubernetes fixture model key" };
-  const backendRef = await driver.create(identity, `fixture-only-${randomUUID()}`);
-  const snapshot = {
-    method: "api_key",
-    source: { kind: "secret", namespaceId, id: identity.id },
-    secretDriverId: driver.id,
-  } satisfies HarnessAuthSnapshot;
-  return {
-    snapshot,
-    context: {
-      secretEnvironment: [],
-      harnessAuth: {
-        ...snapshot,
-        backendRef: await driver.resolve({
-          ...identity,
-          driverId: driver.id,
-          createdAt: new Date().toISOString(),
-          backendRef,
-        }),
-      },
+  const { OCCTokenServiceDriver } =
+    await import("../../apps/controller/src/drivers/token-service/occ/driver.ts");
+  const { InMemoryPlatformState } = await import("../../packages/occ/src/index.ts");
+  const installationId = `ins_${randomUUID()}`;
+  const tokenServiceInstanceId = randomUUID();
+  const state = new InMemoryPlatformState();
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: installationId,
+      name: "Compute fixture",
+      createdAt: owner.createdAt,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: tokenServiceInstanceId,
+      driverId: "occ",
+      storeIdentity: installationId,
+    });
+    await unit.namespaces.createNamespace(owner);
+  });
+  const storage = new KubernetesSecretDriver(
+    { authentication },
+    { installationSecretNamespace: owner.existingNamespace ?? kubernetesNamespaceName(owner.id) },
+  );
+  const service = new OCCTokenServiceDriver(
+    "occ",
+    installationId,
+    storage,
+    tokenServiceInstanceId,
+    state,
+  );
+  const namespaceId = owner.id;
+  const { id } = await service.createSource(
+    {
+      type: "static",
+      namespaceId,
+      name: "Fixture model",
+      config: {},
+      lifecycleConfig: { settings: {} },
+      secret: `fixture-only-${randomUUID()}`,
     },
+    AbortSignal.timeout(30000),
+  );
+  const sourceRef = { kind: "credential_source", namespaceId, id } as const;
+  const authorize = async () => {};
+  const resolve = async (signal: AbortSignal) => {
+    const { credential, version } = await service.resolveCredential(
+      { sourceRef, tokenServiceInstanceId },
+      signal,
+    );
+    assert.ok(version);
+    return { value: credential, version };
+  };
+  return (mode: HarnessExecutionMode) => {
+    const snapshot = {
+      method: "credential_source",
+      sourceId: id,
+      ...(mode === "dedicated" && { startup: { delivery: "direct", loginMode: "api_key" } }),
+    } satisfies HarnessAuthSnapshot;
+    const context: ComputeRevisionContext =
+      mode === "dedicated"
+        ? {
+            harnessAuth: snapshot,
+            harnessStartupCredential: { authorize, resolve },
+          }
+        : {
+            harnessAuth: snapshot,
+            gatewayStartupCredentials: {
+              authorize,
+              async resolve(signal, key) {
+                assert.ok(key);
+                const { value, version } = await resolve(signal);
+                return { [key]: { value, sourceVersion: version } };
+              },
+            },
+          };
+    const credentialSources = [
+      { sourceId: id, sourceType: "static", tokenServiceInstanceId },
+    ] as const;
+    return { snapshot, credentialSources, context };
   };
 }
 
@@ -821,28 +943,24 @@ export async function assertGatewayModelTurn({
 }) {
   assert.ok(gatewayPassword, "Kubernetes model probes require the loopback gateway password.");
   const endpoint = `${gatewayUrl}/v1/chat/completions`;
-  const denied = await fetch(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "openclaw/default", messages: [] }),
+  const payload = JSON.stringify({
+    model: "openclaw/default",
+    stream: false,
+    messages: [
+      { role: "user", content: `Reply with exactly this nonce and no other text: ${nonce}` },
+    ],
   });
+  const chat = (headers: Record<string, string>) =>
+    fetch(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: payload,
+      signal: AbortSignal.timeout(180_000),
+    });
+  const denied = await chat({});
   assert.ok([401, 403].includes(denied.status), "the real gateway must reject unauthenticated use");
 
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${gatewayPassword}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "openclaw/default",
-      stream: false,
-      messages: [
-        { role: "user", content: `Reply with exactly this nonce and no other text: ${nonce}` },
-      ],
-    }),
-    signal: AbortSignal.timeout(180_000),
-  });
+  const response = await chat({ authorization: `Bearer ${gatewayPassword}` });
   const body = await response.text();
   for (const secret of [gatewayPassword, ...secrets]) {
     if (secret) {

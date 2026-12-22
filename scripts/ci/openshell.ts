@@ -39,7 +39,6 @@ const kubectlVersion = "v1.36.4";
 const k3sImage =
   "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657";
 const openShellChartArchive = `openshell-${openShellVersion}.tgz`;
-const openShellWorkspaceChartArchive = `openshell-workspace-${openShellVersion}.tgz`;
 const openShellSourceArchive = `openshell-v${openShellVersion}.tar.gz`;
 const openShellSourceRoot = `openshell-${openShellVersion}`;
 const openShellSourceSha256 = "350edee6f3dcef4da264b3e71d95191264d9dc980d448a4e45d3fb4522983617";
@@ -207,19 +206,16 @@ function kubectlArgs(cluster: Cluster, args: string[]): string[] {
   return ["--kubeconfig", cluster.kubeconfig, "--context", cluster.context, ...args];
 }
 
-async function acquireOpenShellCharts(execFile: ExecuteFile, helm: string, directory: string) {
+async function acquireOpenShellChart(execFile: ExecuteFile, helm: string, directory: string) {
   const chartDirectory = join(directory, "chart");
   const chartPath = join(chartDirectory, openShellChartArchive);
-  const workspaceChartPath = join(chartDirectory, openShellWorkspaceChartArchive);
   const sourceDirectory = join(directory, "source");
   const sourceRoot = join(sourceDirectory, openShellSourceRoot);
   const sourceChart = join(sourceRoot, "deploy", "helm", "openshell");
-  const sourceWorkspaceChart = join(sourceRoot, "deploy", "helm", "openshell-workspace");
   await ensurePrivateDirectory(chartDirectory);
   await ensurePrivateDirectory(sourceDirectory);
   await rm(sourceRoot, { recursive: true, force: true });
   await rm(chartPath, { force: true });
-  await rm(workspaceChartPath, { force: true });
   const sourceArchive = await downloadPinnedArtifact({
     artifact: {
       name: "OpenShell source archive",
@@ -237,7 +233,6 @@ async function acquireOpenShellCharts(execFile: ExecuteFile, helm: string, direc
     "-C",
     sourceDirectory,
     `${openShellSourceRoot}/deploy/helm/openshell`,
-    `${openShellSourceRoot}/deploy/helm/openshell-workspace`,
   ]);
   await execFile(helm, [
     "package",
@@ -249,21 +244,9 @@ async function acquireOpenShellCharts(execFile: ExecuteFile, helm: string, direc
     "--destination",
     chartDirectory,
   ]);
-  await execFile(helm, [
-    "package",
-    sourceWorkspaceChart,
-    "--version",
-    openShellVersion,
-    "--app-version",
-    openShellVersion,
-    "--destination",
-    chartDirectory,
-  ]);
   await chmod(chartPath, 0o600);
-  await chmod(workspaceChartPath, 0o600);
   await execFile(helm, ["show", "chart", chartPath]);
-  await execFile(helm, ["show", "chart", workspaceChartPath]);
-  return { gateway: chartPath, workspace: workspaceChartPath };
+  return chartPath;
 }
 
 function isAgentSandboxNode(node: unknown): node is AgentSandboxNodes["items"][number] {
@@ -630,9 +613,7 @@ async function prepareOpenShell({
     assertRuntimeSmokeImage(env.OCC_TEST_KUBERNETES_AGENT_IMAGE),
   );
 
-  const charts = candidate
-    ? { gateway: candidate.gatewayChart, workspace: candidate.workspaceChart }
-    : await acquireOpenShellCharts(execFile, helm, directory);
+  const chart = candidate?.gatewayChart ?? (await acquireOpenShellChart(execFile, helm, directory));
   await installAgentSandbox(execFile, kubectl, selectedCluster, directory, registerImage);
 
   const gatewayImage = chartDeployableImageReference(
@@ -651,8 +632,7 @@ async function prepareOpenShell({
   return {
     OCC_TEST_OPENSHELL_K3D_REAL: "1",
     OCC_TEST_OPENSHELL_HELM: helm,
-    OCC_TEST_OPENSHELL_HELM_CHART: charts.gateway,
-    OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART: charts.workspace,
+    OCC_TEST_OPENSHELL_HELM_CHART: chart,
     OCC_TEST_OPENSHELL_CHART_VERSION: candidate?.gatewayAppVersion ?? openShellVersion,
     ...(candidate && { OCC_TEST_OPENSHELL_SOURCE_REVISION: candidate.sourceRevision }),
     OCC_TEST_OPENSHELL_GATEWAY_IMAGE: gatewayImage,

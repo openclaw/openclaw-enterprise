@@ -30,6 +30,7 @@ import {
 
 const coreKinds = [
   "ConfigMap",
+  "LimitRange",
   "Secret",
   "Service",
   "ServiceAccount",
@@ -164,13 +165,13 @@ type FixtureOptions = {
 
 type NamespacedName = { name: string; namespace: string };
 type SelectorRequest = { labelSelector?: string };
-type WriteRequest = { body: FixtureObject };
+type WriteRequest = { body: FixtureObject; fieldManager?: string };
 type DeleteRequest = NamespacedName & {
   body?: { preconditions?: { uid?: string; resourceVersion?: string } };
 };
 type WriteObject = (
   request: WriteRequest,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; create?: boolean },
 ) => Promise<FixtureObject>;
 
 type NamespacedWrites<Kind extends string> = Partial<
@@ -206,7 +207,13 @@ type FixtureClients = {
   networking: NamespacedClient<"NetworkPolicy">;
   objects: {
     read?: (object: FixtureObject) => Promise<FixtureObject>;
-    patch?: (object: FixtureObject) => Promise<FixtureObject>;
+    create?: (object: FixtureObject) => Promise<FixtureObject>;
+    patch?: (
+      object: FixtureObject,
+      pretty?: unknown,
+      dryRun?: unknown,
+      fieldManager?: string,
+    ) => Promise<FixtureObject>;
     delete?: (object: FixtureObject, ...args: unknown[]) => Promise<void>;
   };
   discovery: {
@@ -540,14 +547,21 @@ export function createDedicatedDeployKubernetesFixture(
   };
 
   function setupWrites<Kind extends string>(api: NamespacedWrites<Kind>, kind: Kind) {
-    const write: WriteObject = async ({ body }, { replace = false } = {}) => {
+    const write: WriteObject = async (
+      { body, fieldManager },
+      { replace = false, create = false } = {},
+    ) => {
       const previous = objects.get(key(kind, body.metadata.name, body.metadata.namespace));
       // Like the API server: every write bumps resourceVersion, and a replace that names a
       // stale one is a 409 Conflict (finding 1678). Two writes with the metadata of one read,
       // as workspaceNodeReady once did (#2750 review), fail here as they do live.
       const current = previous?.metadata.resourceVersion;
       const named = body.metadata.resourceVersion;
-      if (replace && previous !== undefined && named !== undefined && named !== current) {
+      if (
+        (replace || kind === "Deployment" || kind === "Service") &&
+        named !== undefined &&
+        named !== current
+      ) {
         throw Object.assign(
           new Error(
             `Operation cannot be fulfilled on ${kind} ${body.metadata.name}: the object has been modified`,
@@ -555,8 +569,32 @@ export function createDedicatedDeployKubernetesFixture(
           { statusCode: 409 },
         );
       }
+      if (previous && body.metadata.managedFields && body.spec === undefined) {
+        const updated = {
+          ...previous,
+          metadata: {
+            ...previous.metadata,
+            ...body.metadata,
+            resourceVersion: String(Number(current) + 1),
+          },
+        };
+        save(updated);
+        return updated;
+      }
       const changed =
         kind === "Deployment" && JSON.stringify(previous?.spec) !== JSON.stringify(body.spec);
+      const managedFields =
+        typeof fieldManager === "string" && fieldManager.length > 0
+          ? [
+              {
+                manager: fieldManager,
+                operation: create ? "Update" : "Apply",
+                apiVersion: (body as { apiVersion?: string }).apiVersion,
+                fieldsType: "FieldsV1",
+                fieldsV1: { "f:metadata": {}, "f:spec": {} },
+              },
+            ]
+          : previous?.metadata.managedFields;
       const value: FixtureObject = {
         ...previous,
         ...structuredClone(body),
@@ -565,6 +603,7 @@ export function createDedicatedDeployKubernetesFixture(
           ...body.metadata,
           uid: `${body.metadata.name}-uid`,
           resourceVersion: String(Number(current ?? "0") + 1),
+          ...(managedFields === undefined ? {} : { managedFields }),
         },
       };
       if (kind === "Deployment") {
@@ -598,7 +637,7 @@ export function createDedicatedDeployKubernetesFixture(
       return value;
     };
     api[`patchNamespaced${kind}`] = write;
-    api[`createNamespaced${kind}`] = write;
+    api[`createNamespaced${kind}`] = (request: WriteRequest) => write(request, { create: true });
     api[`replaceNamespaced${kind}`] = (request: WriteRequest) => write(request, { replace: true });
   }
   const remove = (
@@ -644,19 +683,33 @@ export function createDedicatedDeployKubernetesFixture(
   clients.core.readNamespace = async ({ name }) => read("Namespace", name);
   clients.objects.read = async (object) =>
     read(object.kind, object.metadata.name, object.metadata.namespace);
-  clients.objects.patch = async (object) => {
+  clients.objects.patch = async (object, _pretty, _dryRun, fieldManager) => {
     const previous = objects.get(key(object.kind, object.metadata.name, object.metadata.namespace));
+    const managedFields =
+      typeof fieldManager === "string" && fieldManager.length > 0
+        ? [
+            {
+              manager: fieldManager,
+              operation: "Apply",
+              apiVersion: (object as { apiVersion?: string }).apiVersion,
+              fieldsType: "FieldsV1",
+              fieldsV1: { "f:metadata": {}, "f:spec": {} },
+            },
+          ]
+        : previous?.metadata.managedFields;
     const value = {
       ...object,
       metadata: {
         ...object.metadata,
         uid: previous?.metadata.uid ?? `${object.metadata.name}-uid`,
         resourceVersion: String(Number(previous?.metadata.resourceVersion ?? "0") + 1),
+        ...(managedFields === undefined ? {} : { managedFields }),
       },
     };
     save(value);
     return value;
   };
+  clients.objects.create = clients.objects.patch;
   clients.objects.delete = async (object, ...args) => {
     const options = asRecord(args.at(-1));
     remove(
@@ -678,6 +731,23 @@ export function createDedicatedDeployKubernetesFixture(
     }
     if (role === "agent" && sandboxDriver !== undefined) {
       return { items: state.providerPod === undefined ? [] : [structuredClone(state.providerPod)] };
+    }
+
+    // Do not invent a live credential reader before its Deployment exists.
+    const reader = [...objects.values()].some(({ kind, metadata, spec }) => {
+      if (kind !== "Deployment" || metadata.namespace !== requestedNamespace) {
+        return false;
+      }
+      const template = asRecord(asRecord(spec)?.template);
+      const selected = asRecord(asRecord(template?.metadata)?.labels);
+      return (
+        metadata.name.startsWith(`${role}-`) &&
+        (!labels["openclaw.dev/revision"] ||
+          selected?.["openclaw.dev/revision"] === labels["openclaw.dev/revision"])
+      );
+    });
+    if (!reader) {
+      return { items: [] };
     }
 
     const status: PodStatus = { phase: "Running", podIP: "10.42.0.12" };

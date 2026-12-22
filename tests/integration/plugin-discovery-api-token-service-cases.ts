@@ -114,11 +114,15 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
       body: {
         namespaceId: fixture.namespace.id,
         displayName: "External account",
-        mode: "manual",
-        issuer,
-        authorizationUrl: `${issuer}/authorize`,
-        tokenUrl: `${issuer}/token`,
-        scopes: ["read"],
+        mode: "oauth",
+        oauthMetadata: {
+          grantType: "authorization_code",
+          setup: "manual",
+          issuer,
+          authorizationUrl: `${issuer}/authorize`,
+          tokenUrl: `${issuer}/token`,
+          scopes: ["read"],
+        },
         destinations: [{ host: "api.example.test", path: "/v1/**" }],
       },
     }),
@@ -154,10 +158,10 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
       namespaceId: fixture.namespace.id,
       name: "External OAuth account",
       connectionTemplateId: approved.id,
+      credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         version: approved.current.version,
-        oauthClientId: client.id,
         ownerPrincipalId: actor.principal.id,
       },
       grant: {

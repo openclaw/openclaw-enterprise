@@ -1,57 +1,28 @@
-import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
-import {
-  isName,
-  type AuditEvent,
-  type CredentialRefreshStatus,
-  type LegacyCredentialSource as CredentialSource,
-  type StoredCredentialSource,
-  type CredentialSourceStatus,
-  type CredentialSourceType,
-  type EgressRef,
-  type Namespace,
-  type OAuthConnectionStatus,
-  type ResourceRef,
-  type SecretReference,
-  type TokenService,
+import { usesSharedTokenLifecycle } from "@openclaw-enterprise/contracts";
+import type {
+  AuditEvent,
+  CredentialRefreshStatus,
+  CredentialSource,
+  Namespace,
+  TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
+
+import type { DirectTemplateReads } from "./agent-credential-access.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import type { createCredentialEgressAdmission } from "./credential-egress-admission.ts";
 import {
-  PROTECTED_SOURCE_TIMEOUT_MS,
-  type CredentialSourceDrivers,
-} from "./credential-source-drivers.ts";
-import {
-  credentialSourceMetadata,
-  oauthCredentialSourceMetadata,
-  githubAppCredentialSourceMetadata,
-  legacyCredentialSourceMetadata,
-  type LegacyCredentialSourceMetadata as CredentialSourceMetadata,
+  readCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
-  isManagedTokenServiceSource,
 } from "./credential-source-metadata.ts";
 import {
   CredentialDeliveryFailedError,
-  CredentialSourceConfigError,
   DependencyUnavailableError,
-  keyedSettingPath,
   NamespaceNotReadyError,
-  NotImplementedError,
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
-import type { DirectTemplateReads } from "./agent-credential-access.ts";
-import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
-import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
-
-export interface CreateCredentialSourceInput {
-  readonly namespaceId: string;
-  readonly name: string;
-  readonly type: string;
-  readonly config?: Readonly<Record<string, string>>;
-  readonly secrets?: Readonly<Record<string, SecretReference>>;
-}
+import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 export interface RotateCredentialSourceInput {
   readonly namespaceId: string;
@@ -59,33 +30,19 @@ export interface RotateCredentialSourceInput {
 }
 
 interface CredentialSourceDependencies {
-  readonly transactions: Pick<
-    ControllerTransactions,
-    "read" | "transact" | "requireIndependentMutation"
-  >;
-  readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority" | "canRead">;
-  readonly sourceDrivers: Pick<CredentialSourceDrivers, "credentialSourceOwner">;
-  readonly egressAdmission: Pick<
-    ReturnType<typeof createCredentialEgressAdmission>,
-    "admitPreparedTokenSource" | "admitCredentialFreeMetadata" | "protectedSourceTypes"
-  >;
+  readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
+  readonly authority: Pick<ControllerAuthority, "authorize" | "canRead">;
   readonly getNamespace: (principalId: string, namespaceId: string) => Promise<Readonly<Namespace>>;
-  readonly bindCreator: IAMPolicyOperations["bindCreator"];
-  readonly nextSourceId: () => string;
-  readonly timestamp: () => string;
-  readonly tokenService: () => Pick<TokenService, "register">;
-  readonly preparedIssuer: (ref: EgressRef) => NonNullable<ReturnType<TokenService["issuer"]>>;
-  readonly readConnectionStatus: (
-    namespaceId: string,
-    sourceId: string,
-  ) => Promise<OAuthConnectionStatus>;
+  readonly readRefreshStatus: (
+    source: TokenServiceSourceInstance,
+  ) => Promise<CredentialRefreshStatus>;
   readonly refreshTokenServiceSource: (
     namespaceId: string,
     sourceId: string,
   ) => Promise<CredentialRefreshStatus>;
   readonly directTemplateCapable: (
     state: DirectTemplateReads,
-    source: Readonly<StoredCredentialSource>,
+    source: Readonly<CredentialSource>,
   ) => Promise<boolean>;
 }
 
@@ -122,13 +79,6 @@ function sharedTemplateReads(view: PlatformReadView): DirectTemplateReads {
   };
 }
 
-function legacySource(
-  source: Readonly<StoredCredentialSource> | undefined,
-): Readonly<CredentialSource> | undefined {
-  return source?.ownerCapability === "token_service" ? undefined : source;
-}
-
-/** A mint that did not produce a token is reported with the Driver's safe failure code. */
 function assertRefreshMinted(status: CredentialRefreshStatus): void {
   if (status.state === "ready") {
     return;
@@ -137,190 +87,19 @@ function assertRefreshMinted(status: CredentialRefreshStatus): void {
   throw new DependencyUnavailableError(`TokenService did not mint a token${code}.`);
 }
 
-function credentialSourceFieldsMatch(
-  type: Readonly<CredentialSourceType>,
-  group: "config" | "secrets",
-  values: Readonly<Record<string, unknown>>,
-): void {
-  const specs = type[group];
-  const known = new Set(specs.map((spec) => spec.name));
-  const shown = (field: string) => keyedSettingPath(group, field);
-  for (const field of Object.keys(values)) {
-    if (!known.has(field)) {
-      const allowed = specs.length === 0 ? "none" : specs.map((spec) => spec.name).join(", ");
-      throw new CredentialSourceConfigError(
-        field,
-        `Credential source type ${type.type} has no field ${shown(field)}: remove it. Its ${group} fields: ${allowed}.`,
-        group,
-      );
-    }
-  }
-  for (const spec of specs) {
-    if (spec.required && values[spec.name] === undefined) {
-      throw new CredentialSourceConfigError(
-        spec.name,
-        group === "secrets"
-          ? `Credential source type ${type.type} requires ${shown(spec.name)}: add a reference to a Secret in this Namespace.`
-          : `Credential source type ${type.type} requires ${shown(spec.name)}: add it.`,
-        group,
-      );
-    }
-  }
+function reportsRefreshStatus(metadata: CredentialSourceManagementMetadata): boolean {
+  // A required OAuth consent upgrade takes precedence over a still-usable token.
+  return metadata.state === "ready" && !metadata.status && usesSharedTokenLifecycle(metadata.type);
+}
+
+function withRefreshStatus(
+  metadata: CredentialSourceManagementMetadata,
+  refresh: CredentialRefreshStatus,
+): CredentialSourceManagementMetadata {
+  return Object.freeze({ ...metadata, status: { state: refresh.state, refresh } });
 }
 
 export function createCredentialSourceOperations(dependencies: CredentialSourceDependencies) {
-  /**
-   * Reserve a protected Source before configuring its exact issuer family. An uncertain
-   * issuer outcome leaves a record whose DELETE can withdraw that family.
-   */
-  async function createCredentialSource(
-    principalId: string,
-    input: CreateCredentialSourceInput,
-    audit?: (source: Readonly<CredentialSourceMetadata>) => AuditEvent,
-    registrationAudit?: (source: Readonly<CredentialSourceMetadata>) => AuditEvent,
-  ): Promise<Readonly<CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }>> {
-    dependencies.transactions.requireIndependentMutation(
-      "Credential source registration and deletion",
-    );
-    if (!isName(input.name)) {
-      throw new ScopeViolationError("The credential source name is invalid.");
-    }
-    const written = Object.freeze({ ...(input.config ?? {}) });
-    const secretRefs = Object.freeze({ ...(input.secrets ?? {}) });
-    namespaceIdentity(input.namespaceId);
-    const registration = await dependencies.transactions.transact((state) =>
-      reserveCredentialSource(state, principalId, input, written, secretRefs, registrationAudit),
-    );
-    const { namespace, source, issuer, egress } = registration;
-    if (egress.adoption === "prepared" && issuer) {
-      try {
-        await dependencies.tokenService().register(
-          {
-            kind: dependencies.preparedIssuer(egress.key.provider).tokenKind,
-            source: egress,
-            secret: issuer,
-          },
-          AbortSignal.timeout(PROTECTED_SOURCE_TIMEOUT_MS),
-        );
-      } catch (error) {
-        await dependencies.transactions.transact((state) =>
-          state.credentialSources.markCredentialSourceDeleting(source.namespaceId, source.id),
-        );
-        throw error;
-      }
-    }
-    const ready = await dependencies.transactions.transact(async (state) => {
-      await lockNamespace(state, namespace.id);
-      const marked = legacySource(
-        await state.credentialSources.markCredentialSourceReady(namespace.id, source.id),
-      );
-      if (marked !== undefined && audit !== undefined) {
-        await state.audit.append(audit(legacyCredentialSourceMetadata(marked)));
-      }
-      return marked;
-    });
-    if (ready === undefined) {
-      throw new ResourceStateConflictError("The credential source changed during registration.");
-    }
-    return legacyCredentialSourceMetadata(ready, {
-      state: egress.adoption === "prepared" ? "pending" : "ready",
-    });
-  }
-
-  async function reserveCredentialSource(
-    state: PlatformUnitOfWork,
-    principalId: string,
-    input: CreateCredentialSourceInput,
-    written: Readonly<Record<string, string>>,
-    secretRefs: Readonly<Record<string, SecretReference>>,
-    registrationAudit?: (source: Readonly<CredentialSourceMetadata>) => AuditEvent,
-  ) {
-    await dependencies.authority.holdAuthority(state);
-    const target: ResourceRef = {
-      kind: "credential_source",
-      id: input.namespaceId,
-      namespaceId: input.namespaceId,
-    };
-    await dependencies.authority.authorize(principalId, "create", target);
-    const locked = await lockNamespace(state, input.namespaceId);
-    // AccessBinding deletes hold this lock: authorize again so a revocation that committed
-    // while this write waited stops it before it leaves a durable Owner binding or grant.
-    await dependencies.authority.authorize(principalId, "create", target);
-    if (locked.status !== "ready") {
-      throw new NamespaceNotReadyError();
-    }
-    const protectedType = dependencies.egressAdmission
-      .protectedSourceTypes()
-      .find(({ type }) => type.type === input.type);
-    if (protectedType === undefined) {
-      throw new CredentialSourceConfigError(
-        "type",
-        "Register static credentials or OAuth through TokenService.",
-      );
-    }
-    const { type, driver } = protectedType;
-    const config = written;
-    credentialSourceFieldsMatch(type, "config", config);
-    credentialSourceFieldsMatch(type, "secrets", secretRefs);
-    if (protectedType.issuer && type.rotation === "refresh") {
-      throw new NotImplementedError(
-        "credential_source_refresh",
-        "This prepared issuer does not support on-demand rotation.",
-      );
-    }
-    const sourceId = dependencies.nextSourceId();
-    const prepared = protectedType?.issuer
-      ? await dependencies.egressAdmission.admitPreparedTokenSource(
-          protectedType.issuer,
-          state,
-          principalId,
-          locked.id,
-          sourceId,
-          config,
-          secretRefs[protectedType.issuer.issuerInput]!,
-        )
-      : undefined;
-    const egress =
-      prepared?.source ??
-      (await dependencies.egressAdmission.admitCredentialFreeMetadata(
-        state,
-        principalId,
-        locked.id,
-        sourceId,
-        config,
-      ));
-
-    const registering = legacySource(
-      await state.credentialSources.createCredentialSource(
-        Object.freeze({
-          id: sourceId,
-          egress,
-          namespaceId: locked.id,
-          name: input.name,
-          type: type.type,
-          config,
-          secrets: secretRefs,
-          ownerCapability: "credential_proxy",
-          driverId: driver.id,
-          state: "registering",
-          createdAt: dependencies.timestamp(),
-        }),
-      ),
-    );
-    if (!registering) {
-      throw new ResourceStateConflictError("The legacy Source registration changed owner.");
-    }
-    await dependencies.bindCreator(state, principalId, {
-      kind: "credential_source",
-      id: registering.id,
-      namespaceId: locked.id,
-    });
-    if (registrationAudit !== undefined) {
-      await state.audit.append(registrationAudit(legacyCredentialSourceMetadata(registering)));
-    }
-    return { namespace: locked, source: registering, issuer: prepared?.issuer, egress };
-  }
-
   async function rotateCredentialSource(
     principalId: string,
     input: RotateCredentialSourceInput,
@@ -347,13 +126,9 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           "The credential source does not belong to the exact Namespace.",
         );
       }
-      if (
-        !isManagedTokenServiceSource(source) ||
-        source.type === "static" ||
-        source.state !== "ready"
-      ) {
+      if (source.type === "static" || source.state !== "ready") {
         throw new ResourceStateConflictError(
-          "Only a ready TokenService OAuth or GitHub App installation Source can be renewed.",
+          "Only a ready, renewable TokenService Source can be renewed.",
         );
       }
       return source;
@@ -369,16 +144,11 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           source.namespaceId,
           source.id,
         );
-        if (
-          !isManagedTokenServiceSource(current) ||
-          current.type !== source.type ||
-          current.state !== "ready"
-        ) {
+        if (current === undefined || current.type !== source.type || current.state !== "ready") {
           throw new ResourceStateConflictError("The credential Source was retired during renewal.");
         }
-        return current.type === "github-app-installation"
-          ? githubAppCredentialSourceMetadata(current)
-          : oauthCredentialSourceMetadata(view, current, { state: "ready", refresh });
+        const metadata = await readCredentialSourceMetadata(view, current);
+        return reportsRefreshStatus(metadata) ? withRefreshStatus(metadata, refresh) : metadata;
       });
     } catch (error) {
       if (failureAudit) {
@@ -412,68 +182,42 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       id: credentialSourceId,
       namespaceId,
     });
-    const source = await dependencies.transactions.read(async (state) => {
-      await exactNamespace(state, namespaceId);
-      const source = await state.credentialSources.findCredentialSource(
-        namespaceId,
-        credentialSourceId,
-      );
-      if (!source) {
-        throw new ScopeViolationError(
-          "The credential source does not belong to the exact Namespace.",
+    const { metadata, tokenServiceInstanceId } = await dependencies.transactions.read(
+      async (state) => {
+        await exactNamespace(state, namespaceId);
+        const source = await state.credentialSources.findCredentialSource(
+          namespaceId,
+          credentialSourceId,
         );
-      }
-      return source;
-    });
-    if (isManagedTokenServiceSource(source)) {
-      if (source.type === "static") {
-        return credentialSourceMetadata(source);
-      }
-      if (source.type === "github-app-installation") {
-        return githubAppCredentialSourceMetadata(source);
-      }
-      let refresh: OAuthConnectionStatus | undefined;
-      if (source.state === "ready") {
-        try {
-          refresh = await dependencies.readConnectionStatus(namespaceId, source.id);
-        } catch (error) {
-          if (
-            !(error instanceof DependencyUnavailableError) &&
-            !(error instanceof ResourceStateConflictError)
-          ) {
-            throw error;
-          }
+        if (!source) {
+          throw new ScopeViolationError(
+            "The credential source does not belong to the exact Namespace.",
+          );
         }
-      }
-      return dependencies.transactions.read((view) =>
-        oauthCredentialSourceMetadata(
-          view,
-          source,
-          refresh === undefined ? undefined : { state: refresh.state, refresh },
-        ),
-      );
+        return {
+          metadata: await readCredentialSourceMetadata(state, source),
+          tokenServiceInstanceId: source.tokenServiceInstanceId,
+        };
+      },
+    );
+    if (!reportsRefreshStatus(metadata)) {
+      return metadata;
     }
-    if (source.ownerCapability === "credential_proxy" && source.egress !== undefined) {
-      try {
-        dependencies.sourceDrivers.credentialSourceOwner(source);
-      } catch {
-        return legacyCredentialSourceMetadata(source, {
-          state: "failed",
-          reason:
-            "The Driver that admitted this credential source is no longer selected or available.",
-        });
-      }
-      const prepared =
-        source.egress.adoption !== "prepared" ||
-        (source.state === "ready" &&
-          (await dependencies
-            .preparedIssuer(source.egress.key.provider)
-            .ready(source.egress, AbortSignal.timeout(PROTECTED_SOURCE_TIMEOUT_MS))));
-      return legacyCredentialSourceMetadata(source, {
-        state: source.state === "ready" && prepared ? "ready" : "pending",
+    try {
+      const refresh = await dependencies.readRefreshStatus({
+        sourceRef: metadata.ref,
+        tokenServiceInstanceId,
       });
+      return withRefreshStatus(metadata, refresh);
+    } catch (error) {
+      if (
+        error instanceof DependencyUnavailableError ||
+        error instanceof ResourceStateConflictError
+      ) {
+        return metadata;
+      }
+      throw error;
     }
-    throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
   }
 
   async function listCredentialSources(
@@ -484,15 +228,14 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
     const catalog = await dependencies.transactions.read((state) =>
       state.credentialSources.listCredentialSources(namespace.id),
     );
-    const sources: Readonly<StoredCredentialSource>[] = [];
+    const sources: Readonly<CredentialSource>[] = [];
     for (const source of catalog) {
       if (
-        source.ownerCapability !== "credential_gateway" &&
-        (await dependencies.authority.canRead(principalId, {
+        await dependencies.authority.canRead(principalId, {
           kind: "credential_source",
           id: source.id,
           namespaceId: namespace.id,
-        }))
+        })
       ) {
         sources.push(source);
       }
@@ -502,16 +245,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       return Object.freeze(
         await Promise.all(
           sources.map(async (source) => {
-            if (!isManagedTokenServiceSource(source)) {
-              return legacyCredentialSourceMetadata(source);
-            }
-            if (source.type === "github-app-installation") {
-              return githubAppCredentialSourceMetadata(source);
-            }
-            const metadata =
-              source.type === "static"
-                ? credentialSourceMetadata(source)
-                : await oauthCredentialSourceMetadata(view, source);
+            const metadata = await readCredentialSourceMetadata(view, source);
             return source.connectionTemplateId === undefined
               ? metadata
               : Object.freeze({
@@ -525,7 +259,6 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
   }
 
   return {
-    createCredentialSource,
     rotateCredentialSource,
     readCredentialSource,
     listCredentialSources,

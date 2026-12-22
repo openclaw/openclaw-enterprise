@@ -1,15 +1,16 @@
+import { match } from "ts-pattern";
 import {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+  SOURCE_REPOSITORIES_CONFIG_KEY,
   type AuditEvent,
+  type CreateCredentialSourceBody,
   type CredentialSourceMetadata,
   type CredentialSourceStatus,
   type CredentialWithdrawalStatus,
   type PushAgentCredentialsBody,
-  type SecretReference,
 } from "@openclaw-enterprise/contracts";
 import {
   PostgresCommitOutcomeUnknownError,
-  type LegacyCredentialSourceMetadata,
   type UpdateManagedCredentialSourceInput,
 } from "@openclaw-enterprise/occ";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../backends/token-service/codex-oauth-preset.ts";
@@ -24,40 +25,8 @@ function phaseAudit(event: AuditEvent, phase: string | undefined): AuditEvent {
 }
 
 function clientCredentialSource(
-  source:
-    | Readonly<CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }>
-    | LegacyCredentialSourceMetadata,
+  source: Readonly<CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }>,
 ): Record<string, unknown> {
-  if ("ownerCapability" in source) {
-    const {
-      id,
-      namespaceId,
-      name,
-      type,
-      ownerCapability,
-      config,
-      secrets,
-      state,
-      ref,
-      egress,
-      status,
-    } = source;
-    return {
-      id,
-      namespaceId,
-      name,
-      type,
-      ownerCapability,
-      config,
-      secrets,
-      state,
-      ref,
-      ...(egress === undefined
-        ? {}
-        : { egress: { adoption: egress.adoption, retention: egress.retention } }),
-      ...(status === undefined ? {} : { status }),
-    };
-  }
   if (source.type === "oauth2-refresh-token" && source.consent.kind === "builtin_codex") {
     return { ...source, consent: { ...source.consent, ...BUILTIN_CODEX_OAUTH_PRESET } };
   }
@@ -100,76 +69,46 @@ export const credentialSourceHandlers = {
     namespaceId,
     mutationEvent,
   }) {
-    if (
-      body?.type === "github-app-installation" &&
-      "clientId" in body &&
-      "repositoryRefs" in body
-    ) {
-      const created = await controller
-        .createManagedCredentialSource(
-          context.actorId,
-          namespaceId,
-          {
-            type: "github-app-installation",
-            clientId: body.clientId as string,
-            repositoryRefs: body.repositoryRefs as readonly string[],
-            name: body.name as string,
-          },
-          (resource, phase) => phaseAudit(mutationEvent(resource), phase),
-        )
-        .catch((error: unknown) => {
-          if (error instanceof PostgresCommitOutcomeUnknownError) {
-            throw failure(
-              503,
-              "DEPENDENCY_UNAVAILABLE",
-              "The GitHub App Source may already exist. If it is missing from your list, ask a Namespace operator with access to read it before retrying.",
-            );
-          }
-          throw error;
-        });
-      reply
-        .status(201)
-        .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });
-      return;
-    }
-    if (body && !("secret" in body)) {
-      const created = await controller.createCredentialSource(
-        context.actorId,
-        {
-          namespaceId,
-          name: body.name as string,
-          type: body.type as string,
-          ...(body.config === undefined ? {} : { config: body.config as Record<string, string> }),
-          ...(body.secrets === undefined
-            ? {}
-            : { secrets: body.secrets as Record<string, SecretReference> }),
-        },
-        (source) => mutationEvent({ kind: "credential_source", id: source.id, namespaceId }),
-      );
-      reply
-        .status(201)
-        .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });
-      return;
-    }
-    const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } =
-      (body?.config as Record<string, string> | undefined) ?? {};
-    const created = await controller.createManagedCredentialSource(
-      context.actorId,
-      namespaceId,
-      {
-        type: "static",
-        name: body!.name as string,
-        lifecycleConfig: { settings },
-        secret: body!.secret as string,
-        ...(providerPreset === undefined ? {} : { providerPreset }),
-        ...(body!.connectionTemplateId === undefined
-          ? {}
-          : { connectionTemplateId: body!.connectionTemplateId as string }),
-      },
-      (resource, phase) => phaseAudit(mutationEvent(resource), phase),
-    );
-    const source = clientCredentialSource(created);
-    reply.status(201).send({ data: source, meta: { requestId: request.id } });
+    const input = match(body as CreateCredentialSourceBody)
+      .with({ type: "github-app-installation" }, ({ clientId, ...source }) => ({
+        ...source,
+        credentialClientId: clientId,
+      }))
+      .with({ type: "gcp-workload-identity" }, (source) => source)
+      .with({ type: "static" }, ({ config, ...source }) => {
+        const {
+          [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset,
+          [SOURCE_REPOSITORIES_CONFIG_KEY]: repositoryCeiling,
+          ...settings
+        } = config ?? {};
+        return {
+          ...source,
+          lifecycleConfig: { settings },
+          ...(providerPreset === undefined ? {} : { providerPreset }),
+          ...(repositoryCeiling === undefined ? {} : { repositoryCeiling }),
+        };
+      })
+      .exhaustive();
+    const created = await controller
+      .createManagedCredentialSource(context.actorId, namespaceId, input, (resource, phase) =>
+        phaseAudit(mutationEvent(resource), phase),
+      )
+      .catch((error: unknown) => {
+        if (
+          input.type === "github-app-installation" &&
+          error instanceof PostgresCommitOutcomeUnknownError
+        ) {
+          throw failure(
+            503,
+            "DEPENDENCY_UNAVAILABLE",
+            "The GitHub App Source may already exist. If it is missing from your list, ask a Namespace operator with access to read it before retrying.",
+          );
+        }
+        throw error;
+      });
+    reply
+      .status(201)
+      .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });
   },
   async listCredentialSources({ controller, context, request, reply, namespaceId }) {
     const sources = await controller.listCredentialSources(context.actorId, namespaceId);
@@ -212,19 +151,29 @@ export const credentialSourceHandlers = {
       mutationEvent(resource, undefined, undefined, { reasonCode });
     const config = body?.config as Record<string, string> | undefined;
     const secret = body?.secret as string | undefined;
-    const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } = config ?? {};
-    const presetUpdate = config === undefined ? {} : { providerPreset: providerPreset ?? null };
+    const {
+      [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset,
+      [SOURCE_REPOSITORIES_CONFIG_KEY]: repositoryCeiling,
+      ...settings
+    } = config ?? {};
+    const configUpdate =
+      config === undefined
+        ? {}
+        : {
+            providerPreset: providerPreset ?? null,
+            ...(repositoryCeiling !== undefined && { repositoryCeiling }),
+          };
     const lifecycleUpdate =
       config !== undefined && Object.keys(settings).length > 0
         ? { lifecycleConfig: { settings } }
         : {};
     let input: UpdateManagedCredentialSourceInput;
     if (secret !== undefined) {
-      input = { secret, ...lifecycleUpdate, ...presetUpdate };
+      input = { secret, ...lifecycleUpdate, ...configUpdate };
     } else if (lifecycleUpdate.lifecycleConfig !== undefined) {
-      input = { lifecycleConfig: lifecycleUpdate.lifecycleConfig, ...presetUpdate };
+      input = { lifecycleConfig: lifecycleUpdate.lifecycleConfig, ...configUpdate };
     } else {
-      input = { providerPreset: providerPreset ?? null };
+      input = { ...configUpdate, providerPreset: providerPreset ?? null };
     }
     const updated = await controller.updateManagedCredentialSource(
       context.actorId,

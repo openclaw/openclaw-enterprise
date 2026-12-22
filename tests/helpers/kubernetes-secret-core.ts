@@ -161,7 +161,11 @@ export class FakeSecretCoreV1Api
     ) {
       throw Object.assign(new Error("delete precondition conflict"), { code: 409 });
     }
-    this.secrets.delete(key);
+    if (existing.metadata.finalizers?.length) {
+      existing.metadata.deletionTimestamp = new Date();
+    } else {
+      this.secrets.delete(key);
+    }
     return {};
   }
 }

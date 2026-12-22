@@ -25,7 +25,12 @@ export const configurationContributions = [
   },
 ] satisfies readonly ConfigurationContribution[];
 
-export const observations = { namespaces: [] as string[], closed: 0 };
+export const observations = {
+  namespaces: [] as string[],
+  retired: [] as { namespace: string; sourceId: string }[],
+  closed: 0,
+  failClose: false,
+};
 
 export function createDriver({
   id,
@@ -43,15 +48,18 @@ export function createDriver({
   const delivery = {
     id: configuration.contract === "foreign-identity" ? "foreign" : id,
     implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     deployProxy: unavailable,
     configureDeployment: unavailable,
     getDeploymentStatus: unavailable,
     removeDeployment: unavailable,
+    async retireSource(namespace, source) {
+      observations.retired.push({ namespace: namespace.name, sourceId: source.id });
+    },
   } satisfies CredentialProxyDriver;
   if (configuration.contract === "missing-method") {
     // An installed package can advertise a contract it does not actually implement.
-    Reflect.deleteProperty(delivery, "getDeploymentStatus");
+    Reflect.deleteProperty(delivery, "retireSource");
   }
   return {
     ...(malformedRaw && { id, implementation, capability: "sandbox" }),
@@ -67,7 +75,12 @@ export function createDriver({
             dedicated: Object.freeze({ supported: true }),
           }),
         }),
-        networkPolicy: { wildcards: false, portRanges: false, live: true },
+        networkPolicy: {
+          distinguishesExecutable: true,
+          wildcards: false,
+          portRanges: false,
+          live: true,
+        },
         cleanup: unavailable,
         provisionHarness: unavailable,
         provisionStagedHarness: unavailable,
@@ -78,7 +91,7 @@ export function createDriver({
         applyNetworkPolicy: unavailable,
         harnessStatus: unavailable,
       },
-      credential_proxy_delivery: delivery,
+      credential_proxy: delivery,
     },
     namespaceLifecycleHooks: {
       async ensureNamespace({ namespace }) {
@@ -88,8 +101,8 @@ export function createDriver({
     },
     close() {
       observations.closed++;
-      if (malformedRaw) {
-        throw new Error("Raw Sandbox close failed.");
+      if (malformedRaw || observations.failClose) {
+        throw new Error("Sandbox close failed.");
       }
     },
   };

@@ -12,7 +12,6 @@ type SourceParser = {
   parse(text: string, options?: ParserOptions<unknown>): unknown;
 };
 
-type MutationSource = readonly [label: string, source: string];
 type AcceptedMutation = readonly [label: string, file: string, source: string];
 type RejectedMutation = readonly [label: string, source: string, expected: RegExp, file?: string];
 
@@ -22,15 +21,8 @@ const sharedJsonMembers = "drivers/json-members.ts";
 const installation = "drivers/repo/github/installation.ts";
 const preparedConfiguration = "drivers/repo/github/access/prepared-configuration.ts";
 const preparedGit = "drivers/repo/github/access/prepared-repository-git.ts";
-const openShellEvidence = "drivers/egress-proxy/openshell-repository-git-evidence.ts";
 const custodySelection = "composition/repository-credentials/custody-selection.ts";
-const evidenceImport = "../../drivers/egress-proxy/openshell-repository-git-evidence.ts";
-const entrypoints = [
-  "repository-credentials.ts",
-  sharedFields,
-  sharedJsonMembers,
-  openShellEvidence,
-];
+const entrypoints = ["repository-credentials.ts", sharedFields, sharedJsonMembers];
 
 async function appendSource(
   root: string,
@@ -75,16 +67,6 @@ test("credential source boundary rejects new raw capabilities in the real source
 
   const accepted: readonly AcceptedMutation[] = [
     [
-      "OpenShell evidence admits its exact contract symbol",
-      openShellEvidence,
-      'import { repositoryGitRecipientFields as fields } from "@openclaw-enterprise/contracts"; void fields;',
-    ],
-    [
-      "custody selection admits only its reviewed evidence symbols",
-      custodySelection,
-      `import { openShellGitRecipientEvidence as evidence, openShellPreviewEnded as ended } from "${evidenceImport}"; void evidence; void ended;`,
-    ],
-    [
       "adjacent adapter source remains outside the credential scan",
       "drivers/egress-proxy/boundary-unscanned.ts",
       'import { request } from "node:https"; void request;',
@@ -103,11 +85,6 @@ test("credential source boundary rejects new raw capabilities in the real source
       "repository installation admits its exact field helpers",
       installation,
       'import { object as record, closed as check, nonempty as text } from "../../../composition/installation-fields.ts"; void record; void check; void text;',
-    ],
-    [
-      "prepared Git admits its existing transaction class and worker identity",
-      preparedGit,
-      'import { CredentialDeliveries as Deliveries } from "@openclaw-enterprise/occ"; import { randomUUID as uuid } from "node:crypto"; void Deliveries; void uuid;',
     ],
     [
       "repository credential registry admits hashing",
@@ -203,132 +180,12 @@ test("credential source boundary rejects new raw capabilities in the real source
     }
   });
 
-  for (const replacement of ["symlink", "directory"]) {
-    await t.test(`OpenShell evidence cannot be replaced with a ${replacement}`, async () => {
-      const path = join(root, openShellEvidence);
-      const saved = join(temporary, "openshell-evidence.ts");
-      await rename(path, saved);
-      try {
-        if (replacement === "symlink") {
-          await symlink(saved, path);
-        } else {
-          await mkdir(path);
-        }
-        await assert.rejects(verify(root), {
-          message: `Invalid credential entrypoint: ${openShellEvidence}`,
-        });
-      } finally {
-        await rm(path, { recursive: true });
-        await rename(saved, path);
-      }
-    });
-  }
-
   const cases: readonly RejectedMutation[] = [
     [
       "the shared JSON parser cannot read files",
       'import { readFile } from "node:fs/promises";',
       /unreviewed runtime import from node:fs\/promises \(readFile\)/,
       sharedJsonMembers,
-    ],
-    // These mutations must be rejected at the evidence file itself: merely
-    // exempting the selector's import or ignoring this file cannot pass.
-    ...(
-      [
-        ["file IO", 'import { readFile } from "node:fs/promises";'],
-        ["network IO", 'import { request } from "node:https";'],
-        ["ordinary builtin expansion", 'import { hostname } from "node:os";'],
-        [
-          "adjacent contract symbol",
-          'import { requireConfiguration } from "@openclaw-enterprise/contracts";',
-        ],
-        ["credential material", 'import * as material from "../repo/github/access/material.ts";'],
-        [
-          "additional loader",
-          'import { loadPublicCa } from "../../composition/repository-credentials/public-ca.ts";',
-        ],
-        ["adapter source", 'import "./openshell.ts";'],
-        ["side-effect import", 'import "@openclaw-enterprise/contracts";'],
-        ["namespace import", 'import * as contracts from "@openclaw-enterprise/contracts";'],
-        ["inline type side effect", 'import { type Extra } from "@openclaw-enterprise/contracts";'],
-        ["dynamic import", 'void import("@openclaw-enterprise/contracts");'],
-        [
-          "dependency re-export",
-          'export { repositoryGitRecipientFields } from "@openclaw-enterprise/contracts";',
-        ],
-        [
-          "relative dependency expansion",
-          'import { extra } from "../repo/access/protected-repository-git-installation.ts";',
-        ],
-      ] satisfies readonly MutationSource[]
-    ).map(([label, source]): RejectedMutation => [
-      `OpenShell evidence rejects ${label}`,
-      source,
-      /unreviewed OpenShell evidence/,
-      openShellEvidence,
-    ]),
-    [
-      "OpenShell evidence rejects raw network globals",
-      'void fetch("https://example.invalid");',
-      /raw global fetch/,
-      openShellEvidence,
-    ],
-    [
-      "OpenShell evidence rejects process access",
-      "void process.env;",
-      /raw process capability env/,
-      openShellEvidence,
-    ],
-    [
-      "OpenShell evidence rejects CommonJS loading",
-      'require("node:fs");',
-      /raw global require/,
-      openShellEvidence,
-    ],
-    [
-      "OpenShell evidence cannot re-export a local dependency",
-      "export { repositoryGitRecipientFields };",
-      /raw I\/O binding cannot be re-exported/,
-      openShellEvidence,
-    ],
-    [
-      "OpenShell evidence cannot re-export a local relative dependency",
-      "export { recipient };",
-      /raw I\/O binding cannot be re-exported/,
-      openShellEvidence,
-    ],
-    [
-      "new non-selector importer cannot acquire OpenShell evidence",
-      `import { openShellGitRecipientEvidence, openShellPreviewEnded } from "${evidenceImport}";`,
-      /openshell-repository-git-evidence.ts is not reviewed for/,
-      "composition/repository-credentials/new-evidence-consumer.ts",
-    ],
-    ...(
-      [
-        [
-          "extra symbol",
-          `import { openShellGitRecipientEvidence as allowed, protectedRepositoryGitInstallationSql } from "${evidenceImport}";`,
-        ],
-        ["namespace import", `import * as evidence from "${evidenceImport}";`],
-        ["side-effect import", `import "${evidenceImport}";`],
-        ["dynamic import", `void import("${evidenceImport}");`],
-        ["direct re-export", `export { openShellGitRecipientEvidence } from "${evidenceImport}";`],
-        [
-          "emitted extra symbol",
-          `import { protectedRepositoryGitInstallationSql } from "${evidenceImport.replace(/\.ts$/, ".js")}";`,
-        ],
-      ] satisfies readonly MutationSource[]
-    ).map(([label, source]): RejectedMutation => [
-      `custody selection rejects evidence ${label}`,
-      source,
-      /openshell-repository-git-evidence.ts is not reviewed for/,
-      custodySelection,
-    ]),
-    [
-      "custody selection cannot re-export local evidence",
-      "export { openShellGitRecipientEvidence };",
-      /raw I\/O binding cannot be re-exported/,
-      custodySelection,
     ],
     [
       "custody selection still cannot load adjacent adapter source",
@@ -553,8 +410,8 @@ test("credential source boundary rejects new raw capabilities in the real source
       preparedGit,
     ],
     [
-      "transaction class cannot be re-exported locally",
-      "export { CredentialDeliveries };",
+      "prepared Git cannot re-export its imported utility",
+      "export { isDeepStrictEqual };",
       /raw I\/O binding cannot be re-exported/,
       preparedGit,
     ],
@@ -605,7 +462,7 @@ test("credential source boundary rejects new raw capabilities in the real source
       "client code cannot load a service owner",
       'import { bearerDigest } from "../../../access/sessions.ts";',
       /client runtime cannot load service owner drivers\/repo\/access\/sessions.ts/,
-      "drivers/repo/github/access/client/router.ts",
+      "drivers/repo/github/access/client/launch.ts",
     ],
     [
       "configuration composition cannot open files outside the protected reader",
@@ -635,7 +492,7 @@ test("credential source boundary rejects new raw capabilities in the real source
       "credential owners cannot delegate to the anonymous listener",
       'import "../public-read/server.js";',
       /public GitHub reader and repository credential owners cannot load one another/,
-      "drivers/repo/github/access/static-token.ts",
+      "drivers/repo/github/access/material.ts",
     ],
     [
       "the anonymous reader cannot read credential files",
@@ -648,12 +505,6 @@ test("credential source boundary rejects new raw capabilities in the real source
       'import { request } from "node:http";',
       /unreviewed runtime import from node:http/,
       "composition/repository-credentials/boundary-regression.ts",
-    ],
-    [
-      "the shared protected Git installation predicate cannot become a sender",
-      'import { request } from "node:https";',
-      /unreviewed runtime import from node:https/,
-      "drivers/repo/access/protected-repository-git-installation.ts",
     ],
     [
       "new Backend source is scanned",
@@ -768,7 +619,7 @@ test("credential source boundary rejects new raw capabilities in the real source
     ],
     [
       "client command owner",
-      'import { launchClient } from "../github/access/client/launch.ts";',
+      'import "../github/access/client/launch.ts";',
       /service code cannot load client command owner/,
     ],
     [
@@ -815,7 +666,7 @@ test("credential source boundary rejects new raw capabilities in the real source
     ],
     [
       "the platform Driver cannot spawn client commands",
-      'import { launchClient } from "./access/client/launch.ts";',
+      'import "./access/client/launch.ts";',
       /service code cannot load client command owner/,
       "drivers/repo/github/driver.ts",
     ],

@@ -8,7 +8,11 @@ import type {
   RepositorySessionPhase,
   RepositorySessionRepository,
 } from "../ports/repository-sessions.ts";
-import { enqueueWithAuditSql, type PostgresQueryClient } from "./postgres-work-queue.ts";
+import {
+  asWork,
+  type WorkAuditObservation,
+  type PostgresQueryClient,
+} from "./postgres-work-queue.ts";
 
 const columns = `namespace_id, agent_id, revision_id, repository_ref, admission_id,
   duration_seconds, deadline_wall_ms, phase, session_id, created_at, updated_at,
@@ -110,6 +114,7 @@ function decodeOptionalRow<T>(row: unknown, decode: (value: unknown) => T): T | 
 /** Uses the enclosing State transaction; database constraints own persisted invariants. */
 export function postgresRepositorySessions(
   client: PostgresQueryClient,
+  observeAudit?: (observation: WorkAuditObservation) => void,
 ): RepositorySessionRepository {
   return {
     ...postgresStandingRepositoryApprovals(client),
@@ -139,13 +144,17 @@ export function postgresRepositorySessions(
             (v.namespace_id,v.agent_id,v.id,work.actor_id)
             AND cleanup.agent_target IS NULL AND cleanup.namespace_target IS NULL AS same_owner
          FROM occ.agent_revisions v JOIN occ.agents a
-           ON (a.namespace_id,a.id,a.active_revision_id)=(v.namespace_id,v.agent_id,v.id)
+           ON (a.namespace_id,a.id)=(v.namespace_id,v.agent_id)
          JOIN occ.controller_work work ON (work.namespace_id,work.agent_id,work.revision_id)=(v.namespace_id,v.agent_id,v.id)
            AND work.idempotency_key='agent_revision:' || v.id || ':reconcile'
            AND work.agent_target IS NULL AND work.namespace_target IS NULL
          LEFT JOIN occ.controller_work cleanup ON cleanup.idempotency_key=$4
          WHERE (v.namespace_id,v.agent_id,v.id)=($1,$2,$3)
            AND a.status='active'
+           AND (a.active_revision_id=v.id OR (
+             work.state IN ('queued','claimed')
+             AND v.admitted_spec#>>'{repository_credentials,authorization}'='credential_source'
+           ))
            AND v.admitted_spec->'repository_credentials' IS NOT NULL
            AND NOT (v.admitted_spec->'repository_credentials' ? 'standingApprovalId')`,
         [owner.namespaceId, owner.agentId, owner.revisionId, key],
@@ -166,13 +175,19 @@ export function postgresRepositorySessions(
           key,
           recorded.actor_id,
         ];
-        if (requestId === undefined) {
-          await client.query(insert, parameters);
-        } else {
-          await client.query(enqueueWithAuditSql(`${insert} RETURNING *`, 6), [
-            ...parameters,
-            requestId,
-          ]);
+        const inserted = await client.query(`${insert} RETURNING *`, parameters);
+        if (requestId !== undefined && inserted.rows[0] !== undefined) {
+          try {
+            observeAudit?.({
+              work: asWork(inserted.rows[0]),
+              action: "openclaw.controller_work.queued",
+              reasonCode: "WORK_QUEUED",
+              outcome: "success",
+              requestId,
+            });
+          } catch {
+            /* Audit must not roll back withdrawal. */
+          }
         }
       }
       await client.query(
@@ -261,7 +276,11 @@ export function postgresRepositorySessions(
         `INSERT INTO occ.repository_session_attempts
          (namespace_id, agent_id, revision_id, repository_ref, admission_id,
           duration_seconds, deadline_wall_ms, phase, session_id, created_at, updated_at, broker_protocol, predecessor_admission_id, execution_fingerprint)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'opening', NULL, $8, $8, $9, $10, $11)
+         SELECT $1, $2, $3, $4, $5, $6, $7, 'opening', NULL, $8, $8, $9, $10, $11
+         FROM occ.agent_revisions
+         WHERE namespace_id = $1 AND agent_id = $2 AND id = $3
+           AND NOT (admitted_spec ?| ARRAY['retired', 'credential_deployment'])
+           AND admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy}' IS NULL
          RETURNING ${columns}`,
         [
           input.namespaceId,
@@ -277,6 +296,11 @@ export function postgresRepositorySessions(
           input.executionFingerprint ?? null,
         ],
       );
+      if (!result.rows.length) {
+        throw new ScopeViolationError(
+          "The repository session does not match its admitted revision.",
+        );
+      }
       return attemptFromRow(result.rows[0]);
     },
     advanceAttempt: async (input) => {

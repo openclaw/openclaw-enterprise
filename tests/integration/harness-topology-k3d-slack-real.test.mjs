@@ -329,6 +329,7 @@ test(
       const refused = await topology.adminRequest(
         "POST",
         `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/deploy`,
+        { development: true },
       );
       assert.equal(refused.status, 503);
       assert.equal(refused.error.code, "CHANNEL_CREDENTIAL_UNAVAILABLE");

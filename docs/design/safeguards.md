@@ -6,11 +6,11 @@ current behavior from remaining design work.
 
 ## Implementation status
 
-Secret storage, exact binding authorization, delivery for one Agent revision, and
-transactional mutation audit are implemented. With Kubernetes, canonical Secrets
-live in the tenant storage namespace; the worker materializes admitted
-runtime Secrets for the exact consumer of direct delivery. Managed Proxy
-delivery keeps the real model credential outside the Harness. General model
+OCC authorizes use of each bound Credential Source with
+[asynchronous mutation audit](../flows/audit-ledger.md). TokenService owns its
+credentials. Compute manages copies for approved workloads. Credential Proxy
+can authenticate a request while keeping the upstream value outside the Harness.
+General model
 mediation, OAG audit, universal pre-execution policy enforcement, and
 mutually authenticated workload transport remain broader design requirements.
 See [Secret storage](../reference/drivers/secret.md),
@@ -19,28 +19,13 @@ See [Secret storage](../reference/drivers/secret.md),
 
 ## Secret access
 
-The approved [SecretDriver storage and delivery](../../specs/.archive/14-secret-driver.md)
-contract uses Installation-selected `KubernetesSecretDriver` by default. Each
-Secret belongs to one Namespace, can be created before any Agent exists, and
-uses a Namespace-unique name. Same-Namespace Agents may consume it only through
-explicit Agent harness-auth or Configuration bindings and assignment checks; cross-Namespace
-references are unsupported. Namespace membership, Configuration access, Agent
-access, or possession of a reference does not grant consumption. OCC stores
-immutable Namespace/backend metadata without `agentId`, and the driver stores
-mutable secret material independently of gateway creation. Protected storage
-writes may contain plaintext; ordinary responses, OCC persistence, versions,
-ConfigMaps, and audit records contain references only.
+A user creates a Credential Source and binds it to an Agent in the same
+Namespace. Both the deployer and the Agent need permission to use that Source.
+OCC returns metadata and keeps values out of revisions and audit records.
 
-Default delivery is explicit Kubernetes `secretKeyRef` environment injection
-into the selected consumer for a saved version. Configuration bindings
-serve the gateway; Agent `harnessAuth` serves only the model-executing Harness.
-Native OpenClaw SecretRefs resolve the embedded environment. The dedicated
-[model-credential boundary](workloads.md#openclaw-gateways) keeps keys out of its gateway. Updating a Secret keeps its
-reference stable and does not restart a workload; the operator redeploys or
-restarts each consumer that should observe the latest value. Old versions
-retain references, not historical values. Admission checks current authorization;
-Kubernetes process restarts do not reauthorize delivered env values. Immediate
-loss of access requires stopping the workload or revoking the upstream credential.
+OCC TokenService stores Source and Client values through the Secret Driver.
+OpenShell manages its own storage. Neither creates a separately manageable
+OCC Secret. The owner and address of a stored value stay internal.
 
 The selected TokenService owns the canonical Namespace-scoped CredentialSource
 and its static credential, OAuth grant, or GitHub installation token. OCC authorizes Source operations and
@@ -53,42 +38,25 @@ preset instead.
 See [Source lifecycle](../reference/credential-sources.md) for supported delivery
 and admission limits.
 
-A direct `harnessAuth` API-key binding references an OCC Secret in its exact Namespace. The Secret
-Driver owns storage; Kubernetes projects the source only into dedicated Codex
-or the combined embedded OpenClaw gateway/Harness. Each consumer requires its
-own admission and dispatch authorization; the dedicated gateway gets no key.
+A Configuration binding delivers a static value to the Gateway. A direct
+model binding delivers it to the Harness. With Dedicated execution the Gateway
+receives only its own bindings. With Embedded execution the Agent shares the
+Gateway process and can read both. The deployer must select
+[development mode](../reference/agents/deployment.md#development-mode) for
+each Embedded or unsandboxed deployment and whenever Agent code can read
+a usable credential. This includes a copyable repository session token.
 
-For a provider-managed account, API-side Kubernetes Compute stores the issued
-access token and pinned provider workspace in one account-owned Secret in the
-tenant storage namespace. The Agent revision records only the OCC account
-identity, exact credential reference, and verified private Backend/workspace
-ownership. The worker materializes the admitted credential into a runtime Secret for that Agent revision in the data plane, which Kubernetes projects into the associated
-dedicated Codex workload. Codex logs in with its access token under the forced
-provider workspace. Its separate gateway never receives the
-token, workspace, or provider admin credential; embedded access-token execution
-is unsupported. The API has tenant-local credential provisioning permissions.
-The worker reads canonical control-plane Secrets and manages data-plane Secrets for each Agent revision;
-Agent workloads receive no direct Secret API permissions. A trusted worker with
-Deployment write access can also indirectly project tenant Secrets, so its
-effective trust boundary remains each granted tenant namespace. Provider credentials
-never enter OCC resources, snapshots, routes, or audit records.
+For startup delivery, Compute puts each approved value in a Kubernetes Secret
+for the recipient and revision. A container restart reuses that copy. After
+replacing a Source, redeploy to pick up the change. Stop the workload or revoke
+the credential upstream if access must end immediately.
 
-Kubernetes Compute now materializes admitted runtime Secrets across the selected
-Gateway and Harness targets without shared cross-namespace Secret references.
-The selected SecretDriver owns canonical storage; Compute owns the runtime
-projections. Logical Secret ownership remains the Agent's Namespace, and existing
-bindings and consumption checks still apply. See the
-[storage contract](../reference/drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials).
-
-A trusted dedicated gateway may receive its existing Agent-scoped gateway and
-Channel credentials and Secrets explicitly bound by its approved Configuration.
-Its [identity boundary](access.md#runtime-trust-across-targets) excludes dedicated
-Harness identity and model credentials as well as broad controller credentials.
-The managed Proxy path keeps upstream credentials outside Harness execution
-and supplies scoped placeholders. Each target must restrict workload-write
-authority to the resources required for the deployment, since that authority
-can indirectly expose Secrets there. Workload-bound transport authentication
-remains a design requirement.
+Agent workloads need no Kubernetes permission to read the store. Protect the
+Worker and restrict workload managers on each target. Anyone who can change a
+workload can indirectly expose Secrets there. See the
+[identity boundary](access.md#runtime-trust-across-targets) and
+[model delivery](workloads.md#openclaw-gateways). Workload-bound transport
+authentication remains a design requirement.
 
 ## Failure behavior
 
@@ -187,13 +155,8 @@ The platform preserves:
 - **Enforced containment:** a candidate cannot run its Harness or receive
   traffic before its selected sandbox driver proves enforcement of the entire
   admitted policy.
-- **Namespace-owned secrets:** the selected `SecretDriver` stores material without
-  requiring an Agent or gateway. Explicit Configuration bindings serve gateways;
-  Agent `harnessAuth` serves the selected model-executing Harness. Each consumer
-  requires independent exact authorization. Cross-Namespace sharing, historical
-  value snapshots, and automatic rotation are unsupported. Dedicated Codex may
-  instead receive its bound account's directly projected token and forced
-  workspace. The separate Gateway receives no credential through `harnessAuth`; a caller can independently authorize a supported static Source for Gateway startup.
+- **Credential use.** Authorize each binding and restrict each delivery to its
+  admitted recipient. See [credential access](#secret-access).
 - **Selected model inference:** one Installation-selected `InferenceDriver`
   invokes only the exact approved external-provider or local model target. A
   denied or unavailable target never falls back to another model or source.

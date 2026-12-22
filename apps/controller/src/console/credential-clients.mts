@@ -7,6 +7,7 @@ import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthDeleteButton } from "./oauth-deletion.mjs";
+import { openGitHubAccess, type GitHubDiscovery } from "./github-app-access.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
   availabilityLabel,
@@ -15,7 +16,6 @@ import {
   openCredentialClientRegistration,
   privateKeyFile,
   readPrivateKey,
-  sameTokenUrls,
 } from "./oauth-client-registration.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
@@ -25,11 +25,23 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
     installationAdministration: "required",
     expectedStatus: 200,
     includeMeta: true,
-  })) as { data: CredentialClient[]; meta: { githubAppRegistration?: GitHubAppRegistration } };
+  })) as {
+    data: CredentialClient[];
+    meta: {
+      githubAppRegistration?: GitHubAppRegistration;
+      githubDiscovery?: GitHubDiscovery;
+      githubAppScopes?: ("namespace" | "installation")[];
+    };
+  };
   if (!Array.isArray(data)) {
     throw new Error("Invalid Client catalog response.");
   }
-  return { clients: data, githubApp: meta.githubAppRegistration };
+  return {
+    clients: data,
+    githubApp: meta.githubAppRegistration,
+    githubDiscovery: meta.githubDiscovery,
+    scopes: meta.githubAppScopes ?? [],
+  };
 }
 
 function issuerDetails(client: CredentialClient) {
@@ -43,9 +55,11 @@ function issuerDetails(client: CredentialClient) {
       element(
         "p",
         { className: "hint" },
-        github
-          ? "Register a new client for the configured GitHub installation before deploying."
-          : "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
+        github && client.installations
+          ? "No GitHub installations approved. Review installations to grant access."
+          : github
+            ? "Register a new client for the configured GitHub installation before deploying."
+            : "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
       ),
     );
   }
@@ -59,7 +73,20 @@ function issuerDetails(client: CredentialClient) {
     ),
     ...client.allowedTokenUrls.map((url) => element("div", {}, url)),
   );
-  return element("div", {}, identity, urls);
+  return element(
+    "div",
+    {},
+    identity,
+    github && client.installations
+      ? element(
+          "div",
+          {},
+          client.installations.map((item) => item.accountLogin).join(", ") ||
+            "No approved installations",
+        )
+      : null,
+    urls,
+  );
 }
 
 export function renderCredentialClients(
@@ -75,17 +102,17 @@ export function renderCredentialClients(
     "Authentication",
   ]);
   section.classList.add("credential-client-catalog");
-  let githubApp: GitHubAppRegistration | undefined;
+  let catalog: Awaited<ReturnType<typeof loadCredentialClients>>;
   async function refresh(message?: string) {
     create.disabled = true;
     list.replaceChildren();
     notice.textContent = "Loading credential clients…";
     try {
-      const catalog = await loadCredentialClients(context);
+      const loaded = await loadCredentialClients(context);
       if (!context.isCurrent()) {
         return;
       }
-      githubApp = catalog.githubApp;
+      catalog = loaded;
       const visible = catalog.clients.filter((item) =>
         availableInNamespace(item, currentNamespace),
       );
@@ -94,9 +121,30 @@ export function renderCredentialClients(
           const scope = availabilityLabel(item, namespaces);
           const github = item.kind === "github-app";
           const actions = [];
+          if (github && item.installations) {
+            actions.push(
+              button(
+                "Manage repositories",
+                () =>
+                  openGitHubAccess(
+                    context,
+                    section,
+                    item,
+                    namespaces,
+                    catalog.githubDiscovery,
+                    () => void refresh(),
+                  ),
+                {
+                  size: "sm",
+                  "aria-label": "Manage repositories for " + item.displayName,
+                },
+              ),
+            );
+          }
           if (
-            item.allowedTokenUrls.length > 0 &&
-            (github || item.tokenEndpointAuthMethod !== "none")
+            (github && !!item.installations) ||
+            (item.allowedTokenUrls.length > 0 &&
+              (github || item.tokenEndpointAuthMethod !== "none"))
           ) {
             actions.push(rotationButton(item));
           }
@@ -135,12 +183,27 @@ export function renderCredentialClients(
   }
 
   function edit() {
+    const { githubApp, githubDiscovery, scopes } = catalog;
     openCredentialClientRegistration(context, {
       parent: section,
       namespaces,
       ...(githubApp && { githubApp }),
-      onClose(client) {
+      ...(githubDiscovery && { githubDiscovery }),
+      githubAppScopes: scopes,
+      currentNamespace,
+      onRegistration(client) {
         void refresh(client ? "Registered " + client.displayName + "." : undefined);
+        if (client?.kind === "github-app" && client.installations) {
+          openGitHubAccess(
+            context,
+            section,
+            client,
+            namespaces,
+            githubDiscovery,
+            () => void refresh(),
+            true,
+          );
+        }
       },
     });
   }
@@ -168,7 +231,7 @@ export function renderCredentialClients(
       label: github ? "New private key file" : "New client secret",
       control: value,
       help: github
-        ? "The selected TokenService verifies the key before replacement. Subsequent mints use it without a restart."
+        ? "OCC verifies the replacement key with GitHub. New tokens use the key without a restart."
         : "Subsequent OAuth exchanges use the replacement secret.",
     });
     const cancel = button("Cancel", () => dialog.close());
@@ -228,36 +291,16 @@ export function renderCredentialClients(
         }
         value.disabled = true;
         status.textContent = "Rotating…";
-        const result = (await context.request(
-          "/credential-clients/" + encodeURIComponent(client.id) + "/rotate",
-          {
-            method: "POST",
-            installationAdministration: "required",
-            body: github
-              ? { kind: "github-app", privateKey }
-              : { kind: "oauth2", clientSecret: value.value },
-          },
-        )) as CredentialClient;
+        await context.request("/credential-clients/" + encodeURIComponent(client.id) + "/rotate", {
+          method: "POST",
+          expectedStatus: 200,
+          installationAdministration: "required",
+          body: github
+            ? { kind: "github-app", privateKey }
+            : { kind: "oauth2", clientSecret: value.value },
+        });
         if (!dialog.open || !context.isCurrent()) {
           return;
-        }
-        if (
-          result.id !== client.id ||
-          result.kind !== client.kind ||
-          result.displayName !== client.displayName ||
-          result.namespaceId !== client.namespaceId ||
-          (client.kind === "github-app" &&
-            (result.kind !== "github-app" ||
-              result.appId !== client.appId ||
-              !sameTokenUrls(result.allowedTokenUrls, client.allowedTokenUrls))) ||
-          (client.kind === "oauth2" &&
-            (result.kind !== "oauth2" ||
-              result.issuer !== client.issuer ||
-              !sameTokenUrls(result.allowedTokenUrls, client.allowedTokenUrls) ||
-              result.clientId !== client.clientId ||
-              result.tokenEndpointAuthMethod !== client.tokenEndpointAuthMethod))
-        ) {
-          throw Error("Unconfirmed client rotation");
         }
         message = "Rotated " + client.displayName + ".";
         dialog.close();

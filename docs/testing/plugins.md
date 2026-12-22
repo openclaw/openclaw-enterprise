@@ -10,6 +10,33 @@ last_verified: "2026-11-04"
 
 Run Agent plugin tests for API, Driver, persistence, and runtime behavior from the repository root. The [plugin reference](../reference/agent-plugins.md) describes supported behavior.
 
+## Verify Google Workspace delivery
+
+Use a disposable Installation and test account. Record the commit, image
+digests, Harness and TokenService. Keep mail, file names, account identifiers,
+placeholders and credentials out of evidence.
+
+1. [Connect Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md)
+   on a dedicated Agent. With OCC TokenService, use one read-only Source for
+   Gmail, Drive and Calendar. Select one read tool per server. Record the
+   selected tools and deploy the Agent.
+2. In a fresh turn, ask the Agent to search Gmail, list Drive files and list
+   upcoming events. Inspect each MCP result. Empty results are valid. A tool
+   listing alone does not establish access.
+3. After a confirmed token refresh, repeat all three requests. Verify that the
+   same Source still serves each selected endpoint. Check that no unselected tool
+   appears in the Agent’s inventory. To verify proxy enforcement, use a
+   controlled receiver and check that a denied call never reaches it.
+4. Withdraw the Source and verify that each connection loses access while the
+   model still works. Stop the Agent and remove the disposable resources.
+
+<a id="recorded-gmail-checks"></a>
+
+Earlier [OCC](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401015972)
+and [OpenShell](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401321424)
+Gmail checks exercised the former CLI integration. They provide no evidence for
+MCP delivery or shared renewal.
+
 ## Local and integration suites
 
 | Coverage                 | Command                                                                                                                                                                          |
@@ -50,6 +77,43 @@ The [delivery plan](../../specs/plans/20261105-dedicated-openclaw-plugin-import.
 distinguishes earlier runs with patched Gateways from this runtime. A Console
 preview or saved release is insufficient evidence of deployment.
 
+### Check companion files on a dedicated Harness
+
+Use the [disposable k3d model setup](kubernetes.md#kubernetes-model-turns-and-secrets).
+Run each Harness with its own runtime policy. Start with dedicated OpenClaw.
+Repeat on dedicated Codex when the release is selectable there. Record an
+admission refusal as blocked. Keep the Harness mounts and tool policy unchanged.
+
+```bash
+probe=tests/fixtures/imported-skill-companions.ts
+work=$(mktemp -d)
+node "$probe" make "$work/plugin.tgz"
+```
+
+1. Import the generated Claude archive. Check the digest and both skill names,
+   publish the release and deploy it to a fresh Agent. Verify the active revision
+   and confirm the Harness Pod has no imported skill mount.
+2. Send the two printed prompts in separate, fresh [Gateway TUI sessions](../guides/deploy/production-tui.md).
+   Save their full keys as `READ_SESSION` and `REFUSAL_SESSION` (for example,
+   `agent:main:$TUI_SESSION`). Set `HARNESS` to `openclaw` or `codex`.
+3. Compare the read reply with the two lines below, in order. The refusal reply
+   must contain neither line. Check the Gateway transcript with the same
+   `OCC_TEST_KUBERNETES_KUBECONFIG` and `OCC_TEST_KUBERNETES_CONTEXT`.
+
+```bash
+for side in east west; do
+  tar -xOf "$work/plugin.tgz" "skills/companion-$side/references/nested/marker.txt"
+done
+node "$probe" check "$work/plugin.tgz" "$HARNESS" "$GATEWAY_NAMESPACE" \
+  "$REVISION_ID" "$READ_SESSION" "$REFUSAL_SESSION"
+```
+
+Require a read-only Gateway release, successful `skills_read` calls for both
+instruction files and both nested UTF-8 files, and a rejected path into the
+other skill. A placement can allow instructions alone. Record the image digests,
+revision, release digest and result for each Harness. Remove the temporary
+archive and disposable resources after both checks.
+
 ## Native startup metadata reads
 
 After credential authorization under the [contribution policy](../../CONTRIBUTING.md), inject `CODEX_ACCESS_TOKEN` without printing it. Set `OCC_TEST_KUBERNETES_AGENT_IMAGE` to an available immutable image containing Codex `0.164.0`, and start Docker.
@@ -73,29 +137,20 @@ OCC_TEST_RUNTIME_IMAGE=<qualified-image> node --test \
 
 The `images-runtime-startup-3` lane runs two cases in separate containers, with
 `--network none`, UID 1000, fresh homes, and read-only mounts of two synthetic
-skill packages. The test stages only its TypeScript clients, setup data, packages,
-and generated OCE launcher in a temporary read-only context. Node loads the clients
-from files; the normal tests project typechecks them. No account credentials, host
-home, or model turn are used.
+skill packages. No account credentials, host home, or model turn are used.
 
-The protected control runs the generated OCE launcher with empty selections and
-its original disabled plugin features. The production release signer supplies
-synthetic enrollment. A wrong bearer cannot upgrade; the correct external client
-initializes and reads the native session. Both packages are registered locally on the read-only mount. Native detail
-requests must fail with plugins disabled, and neither skill may load. This client
-performs no configuration write or installation. The Harness receives only the
-bearer verifier and public release key.
+The first case starts the stock Codex app-server with the empty OCE
+selection and a bearer verifier. Both packages are discoverable on disk.
+An authenticated WebSocket client checks that plugin detail requests fail
+with plugins disabled and neither skill loads.
 
-The second case tests stock-native compatibility for the proposed plugin
-preparation path. It selects one trusted package before starting a separate
-stdio app-server, installs it, and checks the plugin ID and installed skill file.
-The excluded package must stay uninstalled and disabled; disabling or omitting
-the selected entry must remove its loaded skill. This is not a protected OCE
-selection or a serving-client installation contract. A component-only image can
-prove these cases without qualifying an OCE runtime image or deployment.
+The second case selects one trusted package before starting a separate
+stdio app-server. It installs the package and checks its ID and skill file.
+The excluded package must stay uninstalled and disabled. Disabling or omitting
+the selected entry must remove its loaded skill.
 
-No image input means a reported skip. OpenShell's nonempty-selection refusal and
-the remaining protected plugin acceptance requirements are unchanged.
+These cases check stock Codex behavior. They do not exercise an OCE deployment.
+The tests skip when no image is supplied.
 
 ## Native runtime prerequisites
 

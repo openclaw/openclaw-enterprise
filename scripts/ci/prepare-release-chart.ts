@@ -21,6 +21,8 @@ import {
   shaPattern,
 } from "./container-release/metadata.ts";
 import type { Image } from "./container-release/metadata.ts";
+import { runQaTest } from "./direct-tests.ts";
+import { verifyReleaseSource } from "./release-source.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -210,9 +212,13 @@ export async function prepareReleaseChart(directory: string, env: NodeJS.Process
   const unified = isReleaseOce(env);
   if (unified) {
     match(env.GITHUB_WORKFLOW_SHA, shaPattern);
-    execFileSync("git", ["merge-base", "--is-ancestor", sourceSha, env.GITHUB_WORKFLOW_SHA], {
-      cwd: root,
-    });
+    if (env.RELEASE_PATCH_BASE) {
+      verifyReleaseSource(env);
+    } else {
+      execFileSync("git", ["merge-base", "--is-ancestor", sourceSha, env.GITHUB_WORKFLOW_SHA], {
+        cwd: root,
+      });
+    }
   } else {
     assert.equal(sourceSha, env.GITHUB_WORKFLOW_SHA);
   }
@@ -251,7 +257,7 @@ export async function prepareReleaseChart(directory: string, env: NodeJS.Process
       `${controller.destination}@${controller.digest}`,
       `${runtime.destination}@${runtime.digest}`,
     );
-    verifyPackagedMetadata(archive, env, receipt);
+    runQaTest("release-chart", () => verifyPackagedMetadata(archive, env, receipt));
     await writeFile(
       join(directory, "chart-preparation.json"),
       `${JSON.stringify(receipt, null, 2)}\n`,
@@ -266,8 +272,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const directory = process.argv[2];
   assert.ok(directory && process.env.GITHUB_OUTPUT);
   const receipt = await prepareReleaseChart(directory, process.env);
-  await appendFile(
-    process.env.GITHUB_OUTPUT,
-    `chart_sha256=${receipt.chartSha256}\nversion=${receipt.version}\n`,
-  );
+  const outputs = [
+    `chart_sha256=${receipt.chartSha256}`,
+    `version=${receipt.version}`,
+    `controller_image=${receipt.controller}`,
+    `runtime_image=${receipt.runtime}`,
+  ];
+  await appendFile(process.env.GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
 }

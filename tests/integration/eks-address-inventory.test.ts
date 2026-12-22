@@ -208,6 +208,7 @@ test("a saved EKS inventory must agree with the independent plan before any comm
     [{ ...plan, apiCidrs: inventory.apiCidrs }, inventory, /omit.*apiCidrs/iu],
     [{ ...plan, eks: inventory.eks }, inventory, /omit.*webhookCidrs/iu],
     [plan, { ...inventory, apiCidrs: ["10.0.0.0/24"] }, /apiCidrs/u],
+    [plan, { ...inventory, apiCidrs: undefined }, /apiCidrs/u],
     [plan, { ...inventory, eks: { clusterArn } }, /webhookCidrs/u],
     [plan, { ...inventory, checkedAt: "invalid" }, /checkedAt/u],
     [plan, null, /inventory/u],
@@ -223,14 +224,17 @@ test("a saved EKS inventory must agree with the independent plan before any comm
     await assert.rejects(readFile(calls), { code: "ENOENT" });
   }
   await writeFile(saved, "{private-incomplete-inventory");
-  const invalid = runPrerequisites(["--config", config, "--eks-inventory", saved], {
-    PATH: directory,
-  });
-  assert.equal(invalid.status, 2);
-  assert.equal(invalid.stdout, "");
-  assert.match(invalid.stderr, /readable --inventory-eks JSON/u);
-  assert.doesNotMatch(invalid.stderr, /private-incomplete-inventory/u);
-  await assert.rejects(readFile(calls), { code: "ENOENT" });
+  // Missing and malformed inventory files must fail before either client starts.
+  for (const path of [saved, join(directory, "missing-inventory")]) {
+    const invalid = runPrerequisites(["--config", config, "--eks-inventory", path], {
+      PATH: directory,
+    });
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stdout, "");
+    assert.match(invalid.stderr, /readable --inventory-eks JSON/u);
+    assert.doesNotMatch(invalid.stderr, /private-incomplete-inventory/u);
+    await assert.rejects(readFile(calls), { code: "ENOENT" });
+  }
 });
 
 test("required kuberc rejects invalid policy or a conflicting opt-out before any command runs", async (t) => {

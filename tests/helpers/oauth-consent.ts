@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import type { OAuthAccountRef } from "../../packages/contracts/src/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import {
   discoverMcpAuthorization,
   type OAuthTransportOptions,
@@ -19,7 +18,7 @@ export async function consentFixture(
   oauthIssuer: ReturnType<typeof oauthIssuerWithTransport>,
   options: {
     transport?: OAuthTransportOptions;
-    notifyRenewed?: (ref: OAuthAccountRef, version: string) => Promise<void>;
+    notifyRenewed?: ConstructorParameters<typeof RenewableAccessTokens>[4];
   } = {},
 ) {
   const secrets = createTestSecretDriver({ id: "endpoint-pg-secret" });
@@ -69,11 +68,13 @@ export async function consentFixture(
     clients.push(result.id);
     return result;
   }
-  async function save(input: object) {
+  async function save({ displayName, destinations, ...metadata }: Record<string, unknown>) {
     const template = await post("/connection-templates", {
-      ...input,
+      displayName,
+      destinations,
       namespaceId,
-      scopes: ["read"],
+      mode: "oauth",
+      oauthMetadata: { ...metadata, scopes: ["read"] },
     });
     templates.push(template.id);
     return template;
@@ -87,18 +88,18 @@ export async function consentFixture(
     return result.json().data;
   }
   async function start(
-    template: { id: string; current: { redirectUri: string; mode: string } },
+    template: { id: string; current: { oauthMetadata: { redirectUri: string; setup: string } } },
     oauthClientId: string,
   ) {
     const result = await post(connections, {
       connectionTemplateId: template.id,
       oauthClientId,
-      ...(template.current.mode === "mcp_discovery" && { selectedScopes: ["read"] }),
+      ...(template.current.oauthMetadata.setup === "mcp_discovery" && { selectedScopes: ["read"] }),
     });
     const params = new URL(result.authorizationUrl).searchParams;
-    assert.equal(params.get("redirect_uri"), template.current.redirectUri);
+    assert.equal(params.get("redirect_uri"), template.current.oauthMetadata.redirectUri);
     assert.equal(params.get("code_challenge_method"), "S256");
-    const callback = new URL(template.current.redirectUri);
+    const callback = new URL(template.current.oauthMetadata.redirectUri);
     callback.searchParams.set("state", params.get("state")!);
     callback.searchParams.set("code", randomUUID());
     return callback;
@@ -136,20 +137,20 @@ export async function consentFixture(
     await state.transact(({ oauthCredentials }) =>
       oauthCredentials.recordTokenSchedule(namespaceId, source, "due"),
     );
-    await owner.maintainOAuthSources(10);
+    await owner.maintainAccessTokenSources(10);
   }
   async function renewOnReplica(source: string) {
     // Share durable state and custody, but not the first API process's in-flight promises.
-    const replica = new OAuthAccountTokens(
+    const replica = new RenewableAccessTokens(
       state,
-      secrets.privateSecrets,
+      secrets,
       controller.resolveConnectionClient.bind(controller),
     );
     const custody = await state.read(({ oauthCredentials }) =>
       oauthCredentials.findTokenCustody(namespaceId, source),
     );
     assert.ok(custody);
-    return replica.refresh({ ...custody, kind: "oauth_refresh_token" }, t.signal);
+    return replica.refresh(custody, t.signal);
   }
   async function cleanup() {
     for (const path of [

@@ -2,15 +2,13 @@
 
 ## Repository access
 
-For native OpenShell Git, open the Agent draft's **Repositories** settings.
-Select its GitHub App Client, repositories, and **Read-only Git** or
-**Read/write Git** for each. Save the draft, then stop any active managed
+For OpenShell or managed stock Strands Box Git, open the Agent draft's **Repositories** settings.
+Select its GitHub App Client, repositories, and Git access level. For
+Console-managed accounts, one **Read-only Git** or **Read/write Git** choice
+applies to all selected repositories. Save the draft, then stop any active managed
 revision before deploying. OCC derives the Git rules from those choices.
-Clear the repository selections to withdraw running Git access.
-
-Use an Agent draft without a separate repository network policy. A manually
-saved list, including an empty list, conflicts with Source-backed Git.
-[GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+Clear the selections to withdraw managed Git access. Network policy may
+still allow public Git reads.
 
 ## Network denials
 
@@ -46,12 +44,19 @@ instead, and policy changes, including turning editing on, are refused. Policy r
    Its **On** or **Off** label states the current setting. Disabling editing preserves
    saved rules. **View rules** remains available with editing off. To change rules,
    enable editing and choose **Manage rules**. Search or page through five rules at
-   a time. Use **Add rule** or a row's menu to edit or remove a rule. These changes
-   stay local. The dialog footer offers **Review changes** when the draft changes;
-   **Done** closes without saving and retains the proposal on this page.
+   a time. Use **Add rule** or a row's menu to edit or remove a rule.
+   New rules default to **Whole Agent**. Every process in the Sandbox
+   can use the rule. On OpenShell, choose **Executable path or pattern**
+   to narrow access. Box rejects executable-specific rules. The draft stays
+   local. **Done** closes without saving and retains the proposal on this page.
 5. Select **Review changes** after editing a rule. A batch opens this review
-   directly. Check the rules to add, update, or remove. The preview shows field
-   errors without saving or applying. **Back to editing** retains the proposal.
+   directly. Review the policy against the draft Configuration and Sources
+   for the next deployment. Check the rules and any **Restricted ports**.
+   [Read permissions](../../reference/sandbox-policies.md#discovery-and-preview)
+   determine whether you can see the allowed requests.
+   For example, a model binding can restrict port 443 to one POST while
+   keeping 8443 open. Preview shows errors without saving or applying.
+   **Back to editing** retains the proposal.
 6. Choose **Save for later** to persist the policy without changing the current
    revision, or **Save and apply to current revision** to save the reviewed rules and queue
    their application together. Wait for **Applied** before retrying the original tool action.
@@ -87,16 +92,51 @@ access, re-enable editing if needed, remove the addition, and apply or deploy it
 
 If a read fails, retry that read. Manual policy editing remains available when
 logs or recommendations are unavailable. If saving reports a stale version,
-refresh and review the current additions. When the running or next version uses
-protected execution (the Credential Proxy), saving additions and deploying with them
-are refused with `SANDBOX_POLICY_PROTECTED_EXECUTION`, as is live application to a
-protected version; the editor says so and offers only removal of saved rules. With OpenShell Git, an Agent
-with a repository binding cannot add a grant for `github.com` or any name under it
-(any port or matching wildcard), or for an IP address, which may lead to GitHub:
-GitHub goes only through the Git route, so save, binding, deploy and apply refuse
-it and name the grant. After a timeout or unconfirmed
-application, refresh and inspect the recorded state before another explicit
-request; do not assume the provider rejected the change.
+refresh and review the current additions. After a timeout or unconfirmed
+application, refresh and inspect the recorded state before submitting another
+request.
+
+On OpenShell, wait for activation to finish before applying ordinary rules
+to a revision with managed credentials. Preview uses the draft. Apply also
+checks the running revision's credential restrictions. If the bindings differ,
+a rule can pass preview but fail to apply. Save for the next deployment instead.
+
+For Strands Box or repository access, deploy a new version. To remove access
+before deployment, stop the Agent and wait for Stop to complete.
+
+Deployment checks the rules against the Installation ceiling and the Sandbox
+Driver's policy. For native Git, the Credential Proxy also rejects any rule
+that overlaps an admitted Repository credential route.
+
+## Manage Installation network limits
+
+An Installation administrator can open **Settings → Network policy ceiling** to
+change which network additions Agents may request. The ceiling grants no access
+by itself. Saving it does not revoke access from running Agents; future Agent
+policy admission and pending applications use the saved limits.
+
+1. Read the current rules and version. Add, edit or remove a rule. Supply
+   the executable path, destination and ports. Use `/**` for the whole Agent.
+   A ceiling entry for `/usr/bin/curl` cannot authorize that scope.
+   To allow private DNS answers, specify the exact host and ports in
+   the ceiling. A [wildcard ceiling](../../reference/settings/installation-network-policy-ceiling.md)
+   delegates public addresses only, even when the Agent addition names one host.
+   On Strands Box, check who controls DNS for each exact name that can use
+   [a shared private address and port](../../reference/drivers/strands-box.md#private-addresses-on-shared-ports).
+2. Select **Review changes** and inspect the complete proposal. Removing rules or
+   clearing the ceiling reduces future delegation; check the warning before saving.
+3. Save and wait for the confirmed version. A later Agent policy change still
+   requires its usual permissions and explicit save, deploy, or application.
+
+If another administrator saved first, reload the current version and review your
+draft against it. Validation, permission, and network failures retain your draft.
+After an uncertain save, read the current ceiling before deciding whether another
+save is needed; do not automatically repeat the request. A permission denial needs
+an Installation administrator to restore access.
+
+Startup configuration supplies an initial seed only. Restarting with a different
+seed does not replace saved rules or disable this editor. See the
+[ceiling reference](../../reference/sandbox-policies.md#installation-ceiling).
 
 ## CLI
 
@@ -110,7 +150,8 @@ occ agent policy get AGENT_ID --facet networking -o json
 occ agent get AGENT_ID -o json
 ```
 
-To save a replacement and queue its application in one request, create
+On an eligible OpenShell revision, save and queue application in one request.
+Create
 `apply.json` as the [HTTP request body](../../reference/api.md#post-namespacesnamespaceidagentsagentidsandboxpolicyfacetapply).
 Set `revisionId` to the active running revision ID and `expectedVersion` to
 the current saved policy version. Include the complete desired `additions`
@@ -131,13 +172,26 @@ occ agent policy apply AGENT_ID --file apply.json
 
 To save a replacement for later, use `update` with `additions.json`
 containing the current `expectedVersion` and the complete `additions` array.
+For example, this rule grants every Sandbox process access to one destination
+because it omits `binary`. Replace the example version and host. Keep any
+existing additions that you still need.
+
+```json
+{
+  "expectedVersion": 3,
+  "additions": [
+    { "id": "catalog", "host": "catalog.example.com", "ports": [{ "from": 8080, "to": 8080 }] }
+  ]
+}
+```
 
 ```sh
 occ agent policy update AGENT_ID --file additions.json
+occ agent policy get AGENT_ID --facet networking -o json
 ```
 
-To apply a saved policy, read the current saved version again with
-`occ agent policy get AGENT_ID` and confirm the active revision. Pass that
+Confirm that the saved rule includes `binary: "/**"`. On Box, deploy a new version.
+For live application on OpenShell, confirm the active revision. Pass the saved
 version and revision ID together without `--file`.
 
 ```sh
@@ -168,9 +222,8 @@ for defaults and operator ceiling inputs.
 In **Create Agent → Repository access**, choose the registered GitHub App
 Client and the repositories the dedicated Codex Agent needs. Use **Read-only
 Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
-access. These grants cover Git transport.
+access. Review the [metadata GET and other API permissions](../../reference/repository-credentials/access-levels.md#public-repository-metadata) that accompany each selection.
 
-Choose **Save Agent draft**. Confirm the saved access before deploying. If the
-Console cannot confirm it, select **Recheck saved GitHub access** and review
-the draft again. Deployment rechecks current approval and refuses a stale
-policy version. [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+Choose **Save Agent draft**. Review the selections in **Repositories**, then
+deploy. OCC checks current approval at deployment.
+[GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)

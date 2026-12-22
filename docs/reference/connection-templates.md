@@ -1,21 +1,29 @@
 # Connection templates and OAuth clients
 
-Installation administrators can create a Connection Template for the Installation or one Namespace. A template defines allowed destinations for a static credential or settings for OAuth authentication. Open **Credentials → Connection templates** to create, view, edit, or delete either kind.
+Installation administrators manage Templates under **Credentials → Connection templates**.
 
-For OAuth, [save the Template](#create-a-template) to get the [callback URL](#register-the-callback).
-Register it with the provider, then register a compatible Client in OCC. The
-account owner selects both at consent. With OCC TokenService, a Namespace can
-use an Installation Client or one registered for that Namespace.
-If you selected the [OpenShell custody preview](credential-sources/openshell.md#oauth-accounts),
-check its Namespace registration and consent limits first.
+[Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+can offer multiple Installation-wide Templates: Static, manual OAuth or
+[Google workload identity](../guides/console/google-workload-identity.md).
+Each must approve the inference `POST`, not discovery’s `GET`.
+
+For browser OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
+and register a compatible Client. At sign-in, select an Installation or Namespace Client.
+
+Choose [JWT Bearer](credential-sources/jwt-bearer.md) to exchange a signed JWT for an access token without browser sign-in.
 
 ## Register a client
 
-In **Credentials → Credential clients → Register client**, select **OAuth 2.0**.
-Enter the availability, issuer, provider-issued client ID, authentication method
-and at least one allowed HTTPS token URL (`allowedTokenUrls` in the API). Check
-these URLs against the provider's instructions. OCC sends codes and refresh
-tokens only to an exact entry, including the path and query. Use the URL as the
+**Browser OAuth.** **Register client** copies the saved issuer and token URL, even for **Setup
+required**. Complete setup and register the callback before sign-in.
+
+Compatible browser Templates can share a Client. Registration does not edit the Template.
+
+Under **Credentials → Credential clients → Register client → OAuth 2.0**, enter
+availability, issuer, client ID, authentication method (`tokenEndpointAuthMethod`) and at least one allowed HTTPS token URL
+(`allowedTokenUrls` in the API). Check
+these URLs against the provider's instructions. OCC requires an exact match
+for exchange and renewal setup, including the path and query. Use the URL as the
 HTTP client sends it, with a lowercase host, no default port and no dot segments.
 Each entry permits one URL. To change the list, retire dependent grants, remove
 the Client and register it again. Secret rotation keeps the list.
@@ -23,13 +31,14 @@ the Client and register it again. Secret rotation keeps the list.
 For an MCP Template, use a method the issuer advertises. If metadata omits
 that list, use `client_secret_basic`.
 
-A public client uses `none`. For `client_secret_basic` or `client_secret_post`,
-enter the write-only secret. The selected TokenService keeps the private value.
-With OCC TokenService, an Installation administrator can register either Client kind for the Installation
-or one Namespace. In the Console, choose **Availability**. With
-`POST /credential-clients`, supply `kind: "oauth2"` or `kind: "github-app"` and the
-fields for that kind. Include `allowedTokenUrls` for OAuth. Include `namespaceId` for a Namespace Client. Omit it for
-Installation-wide use. The registration keeps that scope through rotation.
+A public Client uses `none`. Both TokenService Drivers allow it at Installation
+or Namespace scope. For `client_secret_basic` or `client_secret_post`, enter the
+write-only secret. OCC TokenService supports both scopes for confidential Clients.
+[OpenShell custody](credential-sources/openshell.md#oauth-clients) requires a
+Namespace and operator access for confidential Clients.
+
+Use `POST /credential-clients` with `kind: "oauth2"` and `allowedTokenUrls`.
+Set `namespaceId` for Namespace use or omit it for Installation-wide use. Rotation preserves scope.
 `GET /credential-clients` lists registered Clients.
 
 Use **Rotate OAuth client secret** or
@@ -61,100 +70,135 @@ removes the original store. Register again only after the reservation clears.
 ## Create a template
 
 Open **Credentials → Connection templates → Create connection template**.
-**Template availability** starts with the current readable Namespace. If there
-is none, choose availability. Choose **Installation-wide** to share across
-Namespaces. The authentication method (**Static Template** or **OAuth**) and
-availability are fixed after creation.
+The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
+Plugin examples are available only from
+[plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
 
-Select **Static Template** for a credential an operator supplies and replaces.
-Enter the **Template name** and add each allowed **Method**, **Host**, **Port**
-and **Path** under **API destinations**. A terminal `/**` includes the path
-subtree. Choose **Create template**. Use **Edit** and **Save changes** to
-rename the Template or change destinations. Static Templates need no Client.
+**Template availability** defaults to the current readable Namespace, if any.
+Choose **Installation-wide** to share across Namespaces.
+**Authentication method** sets `mode`: **Static Template** (`static`),
+**Google workload identity** (`gcp-workload-identity`) or **OAuth** (`oauth`).
+You cannot change availability or `mode` after creation.
 
-Each Installation starts with a **Google OAuth** starter and no registered Client.
-OCC does not contact Google during setup. Choose **Edit Google OAuth**, review the
-provider settings and expand **API destinations**. For example, Calendar and
-Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
-`/drive/**`. Save the full settings before connecting an account. Google
-connections request offline access for refresh after consent.
+Select **Static Template** for a key or **Google workload identity** for
+service account impersonation. Neither requires a Client.
+Under **API destinations**, enter each host, port and path once. Select the
+allowed HTTP methods. Enter other uppercase methods separated by commas.
+A terminal `/**` includes the subtree.
 
-In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Select allowed methods for direct API attachment, or leave all unchecked for Plugin-only templates; direct access needs methods on every destination. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
+New Installations have no Google Template. The
+[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
+provides setup links and a copyable scope list without changing existing Templates or connections.
 
-A new OAuth Template starts with **No template limit** (`scopes: []`).
-To restrict requests, select **Limit to allowed scopes** and enter the
-**Allowed OAuth scopes**. A manual Template requests every listed scope.
-For MCP, the account owner chooses from the list. Each request must include
-the scopes the MCP server requires, even without a Template limit.
+For manual browser OAuth, select methods under **API destinations**. Leaving a row
+unchecked allows every method the plugin declares for that path, including
+writes. Direct attachment requires methods on every row. The catalog shows
+the selected methods, **Plugin-only** when all rows omit methods, or
+**Not direct** when only some rows specify methods. For `github.com` or
+`api.github.com`, the editor recommends GitHub App Repository Access.
 
-There is no scope-count limit. The issuer can grant additional scopes.
-The Source records the actual grant. Refresh cannot add scopes.
+For manual browser OAuth, **Scope selection** controls each new connection.
 
-Create a Template with `POST /connection-templates`. Choose a setup method.
+- **Use fixed scopes** requests every entry in **Requested scopes**.
+  The account owner cannot change the list at sign-in.
+- **Choose when connecting** (default, `scopes: []`) lets the account owner enter
+  **Additional scopes**. A blank field omits `scope` and uses provider defaults.
 
-- With `mode: static`, supply 1 to 128 allowed HTTP destinations. Each row needs
-  an exact DNS host or private IPv4 address, port, absolute path and uppercase
-  method, such as `{"host":"service.example.test","port":443,"path":"/reports/**","method":"GET"}`.
-  A path cannot contain a query; each destination allows its method and path with
-  any query string, so approve a path only if every query on it is acceptable.
-  OCC rejects dot segments and wildcards other than a terminal `/**`. API callers must
-  use `static`; OCC rejects `static_bearer`.
-- With `mode: manual`, enter the **Issuer URL**, **Authorization URL**, **Token URL**
-  and optional **Revocation URL** from the provider. Verify each URL before
-  saving. OCC uses the URLs you supply, which can include private HTTPS endpoints.
-  Supply scopes and a nonempty `destinations` array. Each entry needs a host, port and path,
-  such as `{"host":"mail.example.test","port":443,"path":"/inbox/**"}`.
-  An optional `methods` list limits each destination to `GET`, `POST`, `PUT`,
-  `PATCH`, `DELETE` and `HEAD`; omitting `methods` keeps all methods allowed, and
-  an update replaces the full list. For [direct Agent attachment](credential-sources.md#bind-a-source-to-an-agent),
-  every destination needs a DNS hostname, port `443`, a canonical path and an
-  explicit method list; Templates without `methods` remain Plugin-only.
-  Only manual settings accept `useSharedCallback`. It defaults to `false`.
-  Check [the provider requirements](#register-the-callback) before enabling it.
-- With `mode: mcp_discovery`, preview metadata with
-  `POST /connection-templates/discover`. Send the MCP server URL. When the
-  resource advertises several issuers, select one and repeat discovery. Review
-  the protected resource, capabilities and scopes. Save the server URL,
-  selected issuer and allowed scopes. OCC repeats discovery, verifies the
-  issuer's endpoints and records the issuer, resource and exact server URL.
-  Register the Client separately even if discovery reports a registration endpoint.
+For one MCP server, **OAuth scope limit** can restrict choices to **Allowed
+OAuth scopes**. For a [shared Template](../guides/console/secrets.md#share-one-sign-in-across-mcp-servers),
+select scopes per URL under **MCP servers and scopes**. Include required scopes
+even with **No template limit**.
 
-OpenShell treats GET as also allowing HEAD. On OpenShell, a Static Template or a manual OAuth Template with `methods` that permits GET for a Plugin must also permit HEAD for the same host, port and path, or deployment is refused.
+There is no scope-count limit. The Source records the actual grant. Shared
+Templates require an exact scope match at sign-in. Refresh cannot add scopes.
 
-Use `GET /connection-templates` to list Templates and
-`GET /connection-templates/{connectionTemplateId}` to read one. Use
-`PATCH /connection-templates/{connectionTemplateId}` with the full settings
-to change them. A settings change creates an immutable version. Include
-`useSharedCallback: true` on each full manual update if you want to keep
-sharing. Sending only `displayName` renames the Template and preserves the
-version.
+Send `POST /connection-templates` with `displayName` and `mode`. Include
+`destinations` for static keys, Google workload identity and manual OAuth. OCC derives them for MCP.
+For example:
 
-To remove a Template, select its trash icon, check the name and availability,
+```json
+{
+  "displayName": "Reports",
+  "mode": "static",
+  "destinations": [
+    { "host": "reports.example.com", "port": 443, "path": "/reports", "methods": ["GET", "POST"] }
+  ]
+}
+```
+
+Choose `mode`:
+
+- `static` or `gcp-workload-identity`: Specify 1–128 requests across all destinations. Each destination
+  needs a DNS host or private IPv4 address, port, absolute path and nonempty
+  `methods` list. Each method counts as one request. OCC rejects dot segments,
+  query strings and wildcards other than a terminal `/**`. Approved paths allow
+  any query string.
+- `oauth`: Set `oauthMetadata.grantType` to `authorization_code` for browser sign-in.
+  **OAuth configuration** sets `oauthMetadata.setup` to `manual` or
+  `mcp_discovery`.
+
+For manual browser OAuth, set the issuer, authorization and token URLs, optional revocation URL
+and scopes under `oauthMetadata`. Verify these HTTPS endpoints, which can
+be private. Supply at least one destination. Port defaults to 443 and path
+to `/**`. Select from `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`.
+Omitting `methods` permits only Plugin-declared requests. [Direct attachment](credential-sources.md#bind-a-source-to-an-agent)
+requires explicit methods, a DNS host, port 443 and a canonical path on every row.
+Only manual settings accept `useSharedCallback`. It defaults to `false`.
+Check [the provider requirements](#register-the-callback) before enabling it.
+
+For `mcp_discovery`, send the server URL to `POST /connection-templates/discover`.
+For multiple issuers, select one and repeat discovery. Review the resource,
+capabilities and scopes. Discovery treats `https://id.example.org` and
+`https://id.example.org/` alike. Tenant paths must match exactly.
+The issuer cannot contain a query. OCC preserves queries on the MCP server URL,
+OAuth resource identifier and provider endpoints. Keep credentials out of URLs.
+Each destination permits every query on its approved path.
+Save `serverUrl`, `issuer` and `scopes` under `oauthMetadata`. OCC repeats
+discovery, checks the issuer and endpoints, and derives `destinations`.
+Register the Client separately.
+
+To share a grant, use `oauthMetadata.mcpServers` instead of `serverUrl` and `scopes`.
+Supply 2–16 `{ serverUrl, scopes }` entries with distinct host, port and path
+combinations. Select at least one scope per server. Each scope must appear in
+that server's challenge or resource metadata. The Installation administrator approves the recipients.
+OCC verifies each resource and requires matching issuer, OAuth endpoints,
+client authentication methods and callback behavior. Each recipient can use
+the token with all granted scopes.
+
+OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
+route, OCC adds an explicit HEAD denial and checks the effective policy. You can
+limit the Template to GET. A Template cannot add a method to the Plugin's
+reviewed requests.
+
+List Templates with `GET /connection-templates`. Use `GET` or `PATCH` on
+`/connection-templates/{connectionTemplateId}` to read or replace settings.
+Changes create immutable versions. When adding, updating or removing
+`oauthMetadata.mcpServers`, send `current.version` as `expectedVersion`. A stale version
+returns `409`. Repeat `oauthMetadata.useSharedCallback: true` to keep sharing on manual
+updates. Sending only `displayName` preserves the version.
+
+To remove a Template, select its trash icon, verify the name and availability,
 then choose **Delete connection template**. The API equivalent is
-`DELETE /connection-templates/{connectionTemplateId}`. Deleting a Template
-leaves its Clients registered. Template administration requires Installation
-administrator access.
+`DELETE /connection-templates/{connectionTemplateId}`. Clients stay registered.
 
-An OAuth Source keeps the Template version and Client selected at consent.
-New Agent deployments check the current destinations. To use a different issuer
-or switch between manual and MCP setup, connect again. An MCP grant remains tied
-to its consented server and protected resource.
+The Source keeps its original Template version, Client and MCP resources.
+New Agent deployments check current destinations. Reconnect to change issuers,
+switch between manual and MCP setup or add a server.
 
 See the [API reference](api.md#connections) for request and response fields.
 
 ## Register the callback
 
-Open the saved OAuth Template and copy its **Callback URL** (`current.redirectUri`).
+Open the saved OAuth Template and copy its **Callback URL** (`current.oauthMetadata.redirectUri`).
 Register that exact URL as an authorized redirect URI with the provider. Register
 each URL the Client uses. If the provider allows only one, use separate Clients.
 
 If the URL is missing, check the Template catalog.
 
 - **Setup required** means the current version needs provider settings
-  (`current.configured: false`). Review and save the full settings. This
-  applies to starters and Templates that predate callback configuration. A
-  rename alone leaves setup incomplete.
-- **Public origin required** means `current.configured` is true. Ask the
+  (`current.oauthMetadata.configured: false`). Review and save the full settings. A rename
+  alone leaves setup incomplete.
+- **Public origin required** means `current.oauthMetadata.configured` is true. Ask the
   Installation operator to set the [public origin](settings/production.md#required-production-controller-environment)
   (`OCC_AUTH_BASE_URL` in production), then reopen the Template.
 
@@ -164,10 +208,10 @@ response, including errors and denied requests. For MCP, OCC chooses automatical
 when saving. It uses the shared URL only when verified issuer metadata reports
 `authorization_response_iss_parameter_supported: true`.
 
-| Saved OAuth setting                | Callback path          | What OCC accepts                                                           |
-| ---------------------------------- | ---------------------- | -------------------------------------------------------------------------- |
-| `current.useSharedCallback: false` | `/oauth/callback/<id>` | The provider can omit `iss`. If present, it must match the issuer exactly. |
-| `current.useSharedCallback: true`  | `/oauth/callback`      | Every response must include the exact issuer in `iss`.                     |
+| Saved OAuth setting                              | Callback path          | What OCC accepts                                                           |
+| ------------------------------------------------ | ---------------------- | -------------------------------------------------------------------------- |
+| `current.oauthMetadata.useSharedCallback: false` | `/oauth/callback/<id>` | The provider can omit `iss`. If present, it must match the issuer exactly. |
+| `current.oauthMetadata.useSharedCallback: true`  | `/oauth/callback`      | Every response must include the exact issuer in `iss`.                     |
 
 OCC checks the callback origin and path against the URL used to start consent.
 It rejects a missing required issuer or any mismatch before code exchange.
@@ -185,9 +229,11 @@ URLs, authentication method and issuer reporting against fresh metadata.
 Renewal uses the original allowed token URL even if metadata becomes unavailable
 or the provider stops advertising it. Retire affected grants promptly if you stop trusting that URL.
 Reconnect accounts to use a new URL. For requests it sends, OCC verifies
-HTTPS, pins resolved addresses and rejects redirects. MCP requires every
-address to be public. In the [OpenShell preview](credential-sources/openshell.md#oauth-accounts),
-the Gateway sends renewal requests directly.
+HTTPS, pins resolved addresses and rejects redirects. For MCP, OCC requires public
+addresses for discovery, code exchange, its own renewals and authenticated tool listing.
+With [OpenShell custody](credential-sources/openshell.md#oauth-accounts), the Gateway
+sends renewals independently. Use trusted, direct endpoints that never redirect.
+Select OCC custody if each renewal must enforce these transport checks.
 
 ## Connect an account
 
@@ -196,43 +242,59 @@ Template, choose a compatible Client and sign in on the new tab. OCC lists
 Clients that match the issuer exactly, allow the Template's token URL and meet
 the availability, authentication and TokenService requirements.
 
+For shared MCP Templates, review the selected servers. Each can receive the
+same token with all granted scopes. A shared scope includes every server listing
+it. OCC requests each scope once and sends one `resource` per server at
+authorization, exchange and renewal. Multiple resources require OCC TokenService.
+If renewal removes a server's original scope, OCC blocks discovery for that
+server. Other servers with their original scopes remain available.
+
 During the callback, TokenService creates the OAuth Source and stores the grant.
 OCC generates the Source name. If setup stops, check for an [interrupted OpenShell enrollment](credential-sources/openshell.md#if-enrollment-stops).
 Eligible Plugin selections can use a ready Source at Agent admission. See
 [current support limits](credential-sources.md#implementation-status) for verified delivery paths.
 
-To connect through the API, follow these steps.
+Connect through the API in three steps.
 
-1. Use a signed-in browser session. List available templates at
-   `GET /namespaces/{namespaceId}/connection-templates`. OCC requires
-   `credential_source:create` for that Namespace. The list can include Static
-   Templates. For OAuth consent, select a template whose `current.mode`
-   is `manual` or `mcp_discovery`. Check that `current.configured` is true
-   and `current.redirectUri` is present.
+1. In a signed-in browser, call `GET /namespaces/{namespaceId}/connection-templates`
+   with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
+   supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
+   Unknown or ambiguous slots return no matches. A single parameter returns `400`.
+   The selected TokenService Driver lists the Source types it can register in
+   `sourceRegistrationTypes`. Without a TokenService, enrollment returns no choices.
+   Unfiltered results can include Static Templates. Only Installation administrators
+   using OCC TokenService see Google workload identity Templates here.
+   For OAuth, choose a Template with `current.oauthMetadata.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
-   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. A manual
+   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. Send `current.version` as
+   `expectedTemplateVersion` to use the settings you reviewed. OCC returns `409`
+   if the version changed or you omit it for a shared MCP Template.
+   Refresh the list and review the new settings. A manual
    Template with configured scopes uses the full list, so omit `selectedScopes`.
-   For MCP, send `selectedScopes` with every required scope and stay within
-   any configured list. If there are no required or configured scopes, omit
-   `selectedScopes` for provider defaults or specify your own. Open the returned
-   `authorizationUrl` in the same browser and approve the request. The initial
-   response has no Source ID. OCC begins enrollment during the callback.
+   For MCP, include each selected server's required scopes in `selectedScopes`.
+   With no required or configured scopes, omit `selectedScopes` for provider
+   defaults or specify your own. Open the returned
+   `authorizationUrl` in the same browser and approve the request. Enrollment
+   begins during the callback.
 3. After the redirect, find the OAuth Source with
-   `GET /namespaces/{namespaceId}/credential-sources`. The list requires Namespace read and includes only Sources the caller can read. Use its ID with `GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}` to inspect all nonsecret OAuth metadata with exact Source read. The Source records the original consent version, client, principal, and requested and granted scopes. TokenService keeps the tokens private and uses the original consent settings for renewal.
+   `GET /namespaces/{namespaceId}/credential-sources`. Namespace read lists only
+   Sources you can read. With exact Source read,
+   `GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`
+   returns the consent version, Client, principal, requested and granted scopes
+   and, for shared Templates, `consent.mcpServers`. TokenService renews with
+   the original settings.
 
 The native Namespace role API currently rejects `create` permissions. Installation
 administrators can connect with the built-in administrator role. See
 [Namespace role limits](../guides/topics/iam.md#let-a-person-run-an-existing-agent).
 
-A pending request expires after ten minutes. Restart consent if it expires,
-the provider denies it, or the browser session changes. The server handles each
-code once.
+Restart consent after ten minutes, provider denial or a browser session change.
+OCC consumes each code once.
 
-When OCC stores the grant, it automatically retries failures that occur before
-it can send the refresh token, such as DNS or TLS connection failures. If the
-provider rejects the Client secret, an administrator can correct it so renewal
-can resume.
+With OCC custody, renewal retries failures before dispatch, including DNS and
+TLS failures. If the provider rejects the Client secret, an administrator can
+correct it to resume renewal.
 
 Reconnect if the provider rejects the grant or OCC reports `refresh_outcome_unknown`.
 An unknown outcome means the provider may have rotated the token. OCC stops

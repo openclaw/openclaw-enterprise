@@ -10,7 +10,7 @@ import type {
   NamespaceWire,
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformAuditSink, RuntimeLogViewAdmission } from "../../packages/occ/src/index.ts";
-import { assertApiError } from "../helpers/api-error.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
@@ -24,18 +24,20 @@ interface RuntimeLogAuditRow {
 const authSecret = "runtime-logs-postgres-auth-secret-minimum-32-bytes";
 
 test(
-  "runtime log views and downloads persist audit rows before the read and fail closed without them",
+  "permitted runtime log reads and downloads survive writer failure without repeating the read",
   requiresPostgres,
   async (t) => {
     let failAuditAction = "";
+    const failures = new Set<string>();
     const { pool, state, computeDriver, principal, inject, deployAgent } =
       await createPostgresAgentApp(t, {
         label: "runtime-logs",
         authSecret,
-        // The real PostgreSQL audit sink; access must be durable before any output is read.
+        // Reject matching writes until the permitted response arrives.
         createAuditSink: (persisted: PlatformAuditSink): PlatformAuditSink => ({
           async append(event) {
             if (event.action === failAuditAction) {
+              failures.add(event.action);
               throw new Error("audit store unavailable");
             }
             await persisted.append(event);
@@ -63,17 +65,15 @@ test(
         [agent.id],
       );
 
-    // Audit failure: no row, no Driver read, no content.
     failAuditAction = "openclaw.agents.runtime_logs.view";
-    const refused = await inject("GET", logs);
-    assertApiError(refused, 503, "RUNTIME_LOGS_AUDIT_UNAVAILABLE");
-    assert.equal(refused.body.includes("first line"), false);
-    assert.equal(computeDriver.calls.filter(({ operation }) => operation === "read").length, 0);
-    assert.equal((await viewRows()).rowCount, 0);
-    failAuditAction = "";
-
     const first = await inject("GET", logs);
     assert.equal(first.statusCode, 200, first.body);
+    assert.match(first.body, /first line/);
+    await waitUntil("failed view audit", () => failures.has(failAuditAction));
+    assert.equal((await viewRows()).rowCount, 0);
+    failAuditAction = "";
+    await waitUntil("retried view record", async () => (await viewRows()).rows.length > 0);
+    assert.equal(computeDriver.calls.filter(({ operation }) => operation === "read").length, 1);
     const rows = await viewRows();
     assert.equal(rows.rowCount, 1);
     const [view] = rows.rows;
@@ -119,24 +119,7 @@ test(
          ORDER BY occurred_at`,
         [agent.id],
       );
-    // A refused download cannot read the Driver, persist a success row, or return log text.
-    const readsBeforeRefusedDownload = computeDriver.calls.filter(
-      ({ operation }) => operation === "read",
-    ).length;
     failAuditAction = "openclaw.agents.runtime_logs.download";
-    const refusedDownload = await inject("GET", `${logs}&tailLines=10&download=true`);
-    assertApiError(refusedDownload, 503, "RUNTIME_LOGS_AUDIT_UNAVAILABLE");
-    assert.equal(
-      computeDriver.calls.filter(({ operation }) => operation === "read").length,
-      readsBeforeRefusedDownload,
-    );
-    assert.equal((await downloadRows()).rowCount, 0);
-    assert.equal(
-      computeDriver.state.lines.some(({ raw }) => refusedDownload.body.includes(raw)),
-      false,
-    );
-    failAuditAction = "";
-
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const callsBeforeDownload = computeDriver.calls.length;
       const download = await inject("GET", `${logs}&tailLines=10&download=true`);
@@ -145,6 +128,12 @@ test(
       assert.ok(typeof contentType === "string");
       assert.match(contentType, /^text\/plain/);
       assert.match(download.body, /first line/);
+      if (attempt === 1) {
+        await waitUntil("failed download audit", () => failures.has(failAuditAction));
+        assert.equal((await downloadRows()).rowCount, 0);
+        failAuditAction = "";
+      }
+      await waitUntil("download record", async () => (await downloadRows()).rows.length >= attempt);
       assert.deepEqual(
         computeDriver.calls
           .slice(callsBeforeDownload)
@@ -196,6 +185,7 @@ test(
     assert.equal(restricted.statusCode, 403, restricted.body);
     assert.equal(restricted.body.includes("first line"), false);
     assert.equal(computeDriver.calls.filter(({ operation }) => operation === "read").length, reads);
+    await waitUntil("denied runtime log read", async () => (await viewRows()).rows.length >= 2);
     assert.deepEqual(
       (await viewRows()).rows.map(({ kind, outcome }) => [kind, outcome]),
       [
