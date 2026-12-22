@@ -1525,20 +1525,31 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
   const stockBox = isStockBox ? section(input, "stockBox", diagnostics) : undefined;
   let sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
   if (isStockBox) {
-    const { ConfigurationValidationError, parseSandboxNetworkPolicyDefaults } = createRequire(
-      import.meta.url,
-    )("../packages/contracts/src/index.ts") as typeof import("../packages/contracts/src/index.ts");
+    let rules: typeof import("../packages/contracts/src/index.ts") | undefined;
     try {
-      sandboxNetworkPolicyDefaults = parseSandboxNetworkPolicyDefaults(
-        input.sandboxNetworkPolicyDefaults,
-      );
+      rules = createRequire(import.meta.url)("../packages/contracts/src/index.ts");
     } catch (error) {
-      if (!(error instanceof ConfigurationValidationError)) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "MODULE_NOT_FOUND" && code !== "ERR_MODULE_NOT_FOUND") {
         throw error;
       }
       diagnostics.errors.push(
-        ...error.error.details.map(({ path, message }) => `${path}: ${message}`),
+        "Install dependencies with pnpm install to validate sandboxNetworkPolicyDefaults.",
       );
+    }
+    if (rules !== undefined) {
+      try {
+        sandboxNetworkPolicyDefaults = rules.parseSandboxNetworkPolicyDefaults(
+          input.sandboxNetworkPolicyDefaults,
+        );
+      } catch (error) {
+        if (!(error instanceof rules.ConfigurationValidationError)) {
+          throw error;
+        }
+        diagnostics.errors.push(
+          ...error.error.details.map(({ path, message }) => `${path}: ${message}`),
+        );
+      }
     }
   }
   const controlPlane = section(input, "controlPlane", diagnostics);

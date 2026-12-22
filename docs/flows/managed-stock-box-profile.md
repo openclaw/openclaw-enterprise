@@ -1,7 +1,7 @@
 ---
 created: "2026-12-22"
 updated: "2026-12-22"
-last_updated_session: "authoring-run/04c1febe-c997-49dc-bb2e-e1feb3268b8c"
+last_updated_session: "authoring-run/cd632b74-2adc-4288-a981-cfca0a5b42c5"
 ---
 
 # Render and bind a managed stock Box installation
@@ -50,6 +50,8 @@ paired Strands Box Credential Proxy and OCC TokenService. It emits
 `parseSandboxNetworkPolicyDefaults` validator. Omitted defaults, `[]` and
 `["github-public-git"]` remain distinct in the Installation. They need no
 GitHub enrollment and create no authenticated repository access.
+Missing contracts dependencies become failed-preflight diagnostics; unexpected
+loader errors propagate.
 
 ### 2. Verify the captured predecessor
 
@@ -98,5 +100,7 @@ remain separate installation proofs.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-22 22:15: Report missing validation dependencies without hiding loader faults. (authoring-run/cd632b74-2adc-4288-a981-cfca0a5b42c5 - 662042299a92b12be02f51e6be9e1cbd642d74f2)
 
 - 2026-12-22 21:34: Trace explicit managed profiles and transition checks. (authoring-run/04c1febe-c997-49dc-bb2e-e1feb3268b8c - 807e303c6a021e7f08022bc3b80d17068788cd17)

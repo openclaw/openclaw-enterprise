@@ -60,14 +60,15 @@ Never trace or print protected files.
 In [site JSON](installation-profiles.md), set `channels.managedEgress` to
 `false`. Keep the [cluster exclusions](../../reference/drivers/kubernetes-compute/configuration.md#network)
 in `channels.excludedCidrs`. Omit `codex`, `repository`, `publicGithubRead`,
-`runtime.codexSeccompProfile` and `runtime.modelProvider` fields. Set
-`runtime.nodeSelector` to `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
+`runtime.codexSeccompProfile` and `runtime.modelProvider`. The
+`runtime.nodeSelector` requires `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
 (`arm64` or `amd64`) and a `node-restriction.kubernetes.io/` pool key outside
 the RuntimeClass selector (reusing a selector key can block the wrong-pool probe
-before policy evaluation). Place Gateways separately. Add `stockBox`.
+before policy evaluation). Place Gateways separately.
 
 ```json
 {
+  "sandboxNetworkPolicyDefaults": [],
   "stockBox": {
     "phase": "bootstrap",
     "credentialDelivery": "managed",
@@ -77,6 +78,8 @@ before policy evaluation). Place Gateways separately. Add `stockBox`.
   }
 }
 ```
+
+Omission enables [public Git](../../reference/repository-credentials/public-git-reads.md#select-the-default); `[]` disables defaults.
 
 Unsupported Agents need [manual deletion](../../reference/agents.md#deletion),
 including revisions and workspace data. Use

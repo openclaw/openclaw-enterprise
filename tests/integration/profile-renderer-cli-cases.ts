@@ -33,6 +33,7 @@ import {
 } from "./profile-renderer-inputs.ts";
 import {
   repository,
+  checkoutWithoutDependencies,
   renderedProfileRouting,
   computeConfiguration,
   profileDriverConfiguration,
@@ -193,6 +194,38 @@ export function registerCliCases(): void {
       stockBox,
     };
   }
+
+  test("stock-box profiles report missing validation dependencies and propagate unexpected faults", async (t) => {
+    const root = checkoutWithoutDependencies();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const directory = temporaryDirectorySync(t, "oce-stock-missing-dependencies-");
+    const input = { ...stockInput(bootstrap), sandboxNetworkPolicyDefaults: [] };
+    // Invoke the actual CLI from copied sources with no installed workspace or
+    // third-party modules. Refusal must remain useful to an operator installing OCE.
+    const error = await renderError(() => renderCli("stock-box", input, directory, root));
+    assert.ok(existsSync(join(directory, "preflight.json")), profileFailure(error).output);
+    const preflight = readPreflight(directory);
+    assert.equal(preflight.ok, false);
+    assert.ok(
+      preflight.errors.includes(
+        "Install dependencies with pnpm install to validate sandboxNetworkPolicyDefaults.",
+      ),
+    );
+    assert.equal(existsSync(join(directory, "values.yaml")), false);
+    assert.equal(existsSync(join(directory, "installation.yaml")), false);
+
+    // A loader evaluation fault is not a missing-dependency diagnostic. Inject
+    // it only in this isolated source copy and require the real CLI to propagate it.
+    writeFileSync(
+      join(root, "packages/contracts/src/index.ts"),
+      'throw new Error("Synthetic contracts load failure");\n',
+    );
+    const unexpected = await renderError(() => renderCli("stock-box", input, directory, root));
+    assert.match(profileFailure(unexpected).output, /Synthetic contracts load failure/);
+    assert.equal(existsSync(join(directory, "preflight.json")), false);
+    assert.equal(existsSync(join(directory, "values.yaml")), false);
+    assert.equal(existsSync(join(directory, "installation.yaml")), false);
+  });
 
   test("stock-box profile and admission pin the same Kubernetes image reference", async () => {
     const companionImage = `registry.example.invalid/box:RC1@sha256:${"c".repeat(64)}`;
