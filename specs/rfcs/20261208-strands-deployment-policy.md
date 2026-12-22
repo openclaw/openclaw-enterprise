@@ -264,7 +264,10 @@ and credential versions without logging values.
 ## Delivery and verification
 
 This proposal can follow [Credential Design 1.0](20261124-credential-design-1-0/index.md).
-All runtime checks remain open. Plan three steps after review.
+[Guarded launch](https://github.com/openclaw/openclaw-enterprise/pull/8410)
+implements per-revision authorization under the
+[startup amendment](https://github.com/openclaw/openclaw-enterprise/pull/8572).
+MCP support and installed verification remain open.
 
 1. Remove OCC's single-Agent assumptions. Verify concurrent use, independent
    delivery and static replacement. Exercise Git separately.

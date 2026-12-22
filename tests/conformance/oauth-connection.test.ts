@@ -703,6 +703,8 @@ test("RenewableAccessTokens bounds non-cooperative Box renewalAuthorizer, fences
       namespace: k8sNamespace,
       labels: { "openclaw.dev/managed": "true" },
       client: k8sClient,
+      isStockNamespace: false,
+      verifyNamespace: async () => {},
     }),
     renewalPod: async (_ns: string, copy: { metadata?: { name?: string } }) =>
       copy.metadata?.name === "box-a" ? podA : podB,
