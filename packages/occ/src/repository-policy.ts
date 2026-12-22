@@ -34,6 +34,7 @@ import {
   type RepositoryNetworkGrant,
   type RepositoryPolicyDriver,
   type RepositoryRevisionState,
+  type RepositorySourceBinding,
   type SourceBackedRepositoryRevisionState,
   type RevisionHarnessDescriptor,
   type SandboxDriver,
@@ -259,6 +260,41 @@ function validRepositoryOption(value: unknown): value is RepositoryOption {
   );
 }
 
+const registeredSourceSelectionRefusal =
+  "Choose one repository and profile approved for this Namespace.";
+
+function validBoundRepositorySource(
+  source: RepositorySourceBinding,
+  binding: AdmittedRepositoryBinding,
+): boolean {
+  if (
+    !isNonEmptyString(source.sourceId) ||
+    hasControlCharacter(source.sourceId) ||
+    !isNonEmptyString(source.repository) ||
+    hasControlCharacter(source.repository) ||
+    !isDeepStrictEqual(source.grant, binding.grant) ||
+    (source.access !== "read" && source.access !== "write")
+  ) {
+    return false;
+  }
+  const segments = source.repository.split("/");
+  if (
+    segments.length !== 2 ||
+    segments.some(
+      (segment) => !segment || segment === "." || segment === ".." || /[%?\\#]/u.test(segment),
+    )
+  ) {
+    return false;
+  }
+  if (!isNonEmptyString(source.origin) || !URL.canParse(source.origin)) {
+    return false;
+  }
+  const url = new URL(source.origin);
+  return (
+    url.protocol === "https:" && url.origin === source.origin && !url.username && !url.password
+  );
+}
+
 function includesBinding(
   candidates: readonly RepositoryBindingSelection[] | undefined,
   expected: RepositoryBindingSelection,
@@ -318,7 +354,13 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     }
     if (repositoryAdmission !== undefined) {
       const backend = dependencies.backends.get(repositoryAdmission.backendId);
-      if (backend?.type !== "github" || backend.drivers.repo !== repositoryAdmission.policy.id) {
+      const { policy } = repositoryAdmission;
+      if (
+        !backend ||
+        !("repo" in backend.drivers) ||
+        backend.drivers.repo !== policy.id ||
+        (!policy.resolveGitBinding && backend.type !== "github")
+      ) {
         throw new DriverSelectionError("Repository admission must bind its exact owning Backend.");
       }
       if (
@@ -445,28 +487,30 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     if (!repositoryConfigured()) {
       return Object.freeze({ options: Object.freeze([]), notConfigured: true });
     }
-    let compute: ComputeDriver;
-    try {
-      compute = dependencies.selectedCompute();
-    } catch {
-      throw new RepositoryOptionsUnavailableError(
-        "The selected Compute Driver cannot support repository options.",
-      );
-    }
-    if (compute.validateRepositoryCredentialSupport === undefined) {
-      throw new RepositoryOptionsUnavailableError(
-        "The selected Compute Driver cannot support repository options.",
-      );
-    }
-    const sandboxDriverId = dependencies.sandboxDriver()?.id;
-    try {
-      compute.validateRepositoryCredentialSupport(sandboxDriverId);
-    } catch (error) {
-      throw new RepositoryOptionsUnavailableError(
-        error instanceof SandboxRepositoryRecipientUnverifiedError
-          ? error.message
-          : "The selected Compute Driver cannot support repository options with this composition.",
-      );
+    if (!installationRepositoryAdmission?.policy.resolveGitBinding) {
+      let compute: ComputeDriver;
+      try {
+        compute = dependencies.selectedCompute();
+      } catch {
+        throw new RepositoryOptionsUnavailableError(
+          "The selected Compute Driver cannot support repository options.",
+        );
+      }
+      if (compute.validateRepositoryCredentialSupport === undefined) {
+        throw new RepositoryOptionsUnavailableError(
+          "The selected Compute Driver cannot support repository options.",
+        );
+      }
+      const sandboxDriverId = dependencies.sandboxDriver()?.id;
+      try {
+        compute.validateRepositoryCredentialSupport(sandboxDriverId);
+      } catch (error) {
+        throw new RepositoryOptionsUnavailableError(
+          error instanceof SandboxRepositoryRecipientUnverifiedError
+            ? error.message
+            : "The selected Compute Driver cannot support repository options with this composition.",
+        );
+      }
     }
     if (usesLiveGitHubPolicy()) {
       if (namespace.status !== "ready") {
@@ -489,7 +533,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     let result: RepositoryOptions;
     try {
       const input = { namespaceId: namespace.id };
-      result = await (admission === undefined
+      result = await (admission === undefined || driver.resolveGitBinding
         ? driver.listOptions(input)
         : admission.policy.listCatalog(input));
     } catch {
@@ -722,14 +766,20 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     if (origin === "request" && resolved) {
       validateRepositoryDeliveryProfiles(resolved.resolution.bindings);
     }
+    if (resolved?.requiresRegisteredSource && access.githubAppClientId) {
+      throw origin === "request"
+        ? new RepositoryBindingSelectionError(registeredSourceSelectionRefusal)
+        : new SavedRepositorySelectionError();
+    }
     const sourceId = resolved?.resolution.credentialSourceId;
     const accessLevels = access.repositories.map(({ access: level }) => level);
     if (
-      (sourceId !== undefined && (access.githubAppClientId || accessLevels.includes(undefined))) ||
-      (sourceId === undefined &&
-        !access.githubAppClientId &&
-        (resolved?.resolution.nativeGit === "v1" ||
-          accessLevels.some((level) => level !== undefined)))
+      !resolved?.requiresRegisteredSource &&
+      ((sourceId !== undefined && (access.githubAppClientId || accessLevels.includes(undefined))) ||
+        (sourceId === undefined &&
+          !access.githubAppClientId &&
+          (resolved?.resolution.nativeGit === "v1" ||
+            accessLevels.some((level) => level !== undefined))))
     ) {
       throw origin === "request"
         ? new RepositoryBindingSelectionError(
@@ -762,6 +812,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     | {
         readonly driver: RepositoryPolicyDriver;
         readonly resolution: RepositoryPolicyResolution;
+        readonly requiresRegisteredSource: boolean;
         readonly unchanged: () => boolean;
       }
     | undefined {
@@ -790,14 +841,18 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     try {
       const input = immutableCopy({ namespaceId, bindings });
       resolution =
-        admission === undefined
+        admission === undefined || driver.resolveGitBinding
           ? driver.resolve(input)
           : (live?.policy ?? admission.policy).resolveBindings(input);
     } catch {
       // Every caller holds the Agent's or Namespace's grant, and the fixed text names no
       // repository or Driver reason, so it is a request or saved-state error, not a scope miss.
       throw origin === "request"
-        ? new RepositoryBindingSelectionError(RepositoryBindingSelectionError.notApproved)
+        ? new RepositoryBindingSelectionError(
+            driver.resolveGitBinding
+              ? registeredSourceSelectionRefusal
+              : RepositoryBindingSelectionError.notApproved,
+          )
         : new SavedRepositorySelectionError();
     }
     if (
@@ -842,7 +897,44 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     ) {
       throw new RepositoryBindingSelectionError();
     }
-    return { driver, resolution: immutableCopy(resolution), unchanged: owner.unchanged };
+    const requiresRegisteredSource = validateStaticSourceBinding(
+      driver,
+      namespaceId,
+      resolution.bindings,
+      origin,
+    );
+    return {
+      driver,
+      resolution: immutableCopy(resolution),
+      requiresRegisteredSource,
+      unchanged: owner.unchanged,
+    };
+  }
+
+  function validateStaticSourceBinding(
+    driver: RepositoryPolicyDriver,
+    namespaceId: string,
+    bindings: readonly AdmittedRepositoryBinding[],
+    origin: "request" | "saved",
+  ): boolean {
+    if (!driver.resolveGitBinding) {
+      return false;
+    }
+    const [binding] = bindings;
+    let source: RepositorySourceBinding | undefined;
+    if (binding && bindings.length === 1) {
+      try {
+        source = driver.resolveGitBinding(immutableCopy({ namespaceId, binding }));
+      } catch {
+        source = undefined;
+      }
+    }
+    if (!binding || !source || !validBoundRepositorySource(source, binding)) {
+      throw origin === "request"
+        ? new RepositoryBindingSelectionError(registeredSourceSelectionRefusal)
+        : new SavedRepositorySelectionError();
+    }
+    return true;
   }
 
   function supportsStagedRecipient(compute: ComputeDriver, harness: RevisionHarnessDescriptor) {
@@ -1070,6 +1162,11 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     );
     if (resolved === undefined) {
       return undefined;
+    }
+    if (resolved.requiresRegisteredSource) {
+      throw new ResourceStateConflictError(
+        "The selected repository requires a verified protected Git recipient for its registered Source.",
+      );
     }
     validateRepositoryDeliveryProfiles(resolved.resolution.bindings);
     let stagedAdmission: ReturnType<StagedRepositoryCredentialAdmission>;

@@ -7,25 +7,19 @@ specs/
   .archive/  Preserved historical specifications
 ```
 
-See the [specification process](../docs/contributing/specifications.md) for
-naming, companion files and review. [Plans](plans/) stand alone or link an
-RFC in `rfc` frontmatter. New RFCs use `yyyymmdd-title`. Numeric RFCs keep
-their names and links.
+See [specifications](../docs/contributing/specifications.md) for naming, companions, and review. [Plans](plans/) stand alone or link an RFC via `rfc` frontmatter. New RFCs use `yyyymmdd-title`; numeric RFCs keep their names.
 
 ## RFCs
 
-Rows show `implementation_status` and owner. `status` records the design decision.
+Rows show `implementation_status` and owner; `status` records the design decision.
 
-- ✅ **Implemented:** Agreed scope delivered. See notes for verification limits.
+- ✅ **Implemented:** Agreed scope delivered; see notes for limits.
 - 🟡 **Partially implemented:** See notes for remaining work.
 - ❌ **Not implemented:** Absent from `main`.
 
-The original audit covered [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
-on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
-The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
-records the removal of public Namespace Secrets and the remaining runtime checks.
+Initial audit: [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc) (2026-10-05); Credential 1.0/Plugins: [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a); public Secret removal: [Source consolidation](plans/20261126-credential-source-consolidation.md#public-secret-retirement).
 
-**✅ 47 implemented · 🟡 29 partially implemented · ❌ 15 not implemented.**
+**✅ 47 implemented · 🟡 30 partially implemented · ❌ 15 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
@@ -108,6 +102,7 @@ records the removal of public Namespace Secrets and the remaining runtime checks
 | [RFC-20261126-credential-source-consolidation: Use Credential Sources instead of Namespace Secrets](rfcs/20261126-credential-source-consolidation.md)    | ✅     | [Model bindings and public Secret removal](plans/20261126-credential-source-consolidation.md#public-secret-retirement) are implemented at [`82f59723`](https://github.com/openclaw/openclaw-enterprise/commit/82f59723b83928e4ee5d3fc8dcd50f570b7a1b75). Native delivery checks remain separate.                                                                                                                                                                                                      | [@stevenlee-oai](https://github.com/stevenlee-oai)       |
 | [RFC-20261126-native-github-pr-publication: Native GitHub pull request publication](rfcs/20261126-native-github-pr-publication.md)                       | ✅     | [#7480](https://github.com/openclaw/openclaw-enterprise/pull/7480) added [pull request creation](../docs/reference/repository-credentials/access-levels.md#pull-request-creation) through the approved `gh api` route. Dedicated Codex and OpenClaw each created a real pull request on separate builds.                                                                                                                                                                                              | [@stevenlee-oai](https://github.com/stevenlee-oai)       |
 | [RFC-20261130-box-managed-source: Per-Agent credential grants for Strands Box](rfcs/20261130-box-managed-source.md)                                      | ❌     | Proposes verified activation and per-Agent withdrawal. First profile uses a static OpenAI Source.                                                                                                                                                                                                                                                                                                                                                                                                     | [@freeqaz-openai](https://github.com/freeqaz-openai)     |
+| [RFC-20261130-gitea-repository-driver](rfcs/20261130-gitea-repository-driver.md) | 🟡 | [Selection Driver](plans/20261130-gitea-repository-driver.md); live identity and Git delivery await a qualified HTTPS sender. | [@ceckert](https://github.com/ceckert) |
 | [RFC-20261130-integration-test-strategy: QA Matrix and End2End for OpenClaw Enterprise](rfcs/20261130-integration-test-strategy/index.md) | 🟡 | [Three tiers](../docs/testing/ci.md) and [Merge QA](../docs/testing/ci.md#run-merge-qa). Rollout checks pending. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261201-oauth-client-token-urls: Configure allowed token URLs on OAuth Clients](rfcs/20261201-oauth-client-token-urls.md)                          | ✅     | [#7863](https://github.com/openclaw/openclaw-enterprise/pull/7863) checks URLs and callbacks. OpenShell preserves URLs on rotation ([#7866](https://github.com/openclaw/openclaw-enterprise/pull/7866)) and renews grants ([#7869](https://github.com/openclaw/openclaw-enterprise/pull/7869)). [#8204](https://github.com/openclaw/openclaw-enterprise/pull/8204) adds public Clients and MCP renewal with [Gateway limits](../docs/reference/credential-sources/openshell.md#oauth-accounts).       | [@stevenlee-oai](https://github.com/stevenlee-oai)       |
 | [RFC-20261201-openshell-managed-only: Use only OpenShell-managed Workspaces in the bundled Sandbox Driver](rfcs/20261201-openshell-managed-only.md)      | 🟡     | [#7824](https://github.com/openclaw/openclaw-enterprise/pull/7824) implements the managed-only cutover at `3cb2233486`. Exact validation of generated rules for repository-backed revisions is deferred. [TASK-0056](plans/0056-remove-openshell-legacy-integration.md#delivery-record) tracks qualification.                                                                                                                                                                                         | [@sjenning](https://github.com/sjenning)                 |

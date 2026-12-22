@@ -32,6 +32,8 @@ import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/str
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import type { NamespaceLifecycleBinding } from "@openclaw-enterprise/occ";
 import { githubRepositoryConfiguration } from "../drivers/repo/github/installation.ts";
+import { GiteaRepositoryDriver } from "../drivers/repo/gitea/index.ts";
+import { loadGiteaRepositoryPolicy } from "./repository-credentials/gitea.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverSelection,
@@ -315,6 +317,8 @@ export function installationControllerOptions(
     }),
     supportsStagedRepositoryRecipient: ({ compute, sandbox, proxy, harness }) => {
       if (
+        (installation?.repository !== undefined &&
+          installation.repository.implementation !== "github") ||
         !(compute instanceof KubernetesComputeDriver) ||
         !pair ||
         sandbox !== pair.sandbox ||
@@ -407,9 +411,10 @@ export interface InstallationRuntimeDrivers {
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[];
   readonly pluginDrivers?: readonly PluginDriver[];
   readonly repositoryPolicy?: RepositoryPolicyDriver;
-  readonly repositoryAdmission?: Awaited<
-    ReturnType<typeof loadRepositoryPolicy>
-  >["repositoryAdmission"] & {
+  readonly repositoryAdmission?: Omit<
+    NonNullable<Parameters<typeof OpenClawController.forInstallation>[2]>,
+    "live"
+  > & {
     readonly policyMode?: "built-in";
     readonly live?: ReturnType<typeof composeLiveRepositoryPolicy>["repositoryAdmission"]["live"];
   };
@@ -793,6 +798,15 @@ function installationRepositoryConfiguration(input: unknown) {
     return undefined;
   }
   const selection = object(input, "repository");
+  if (selection.implementation === "gitea") {
+    closed(selection, ["id", "implementation", "configuration"], "repository");
+    return {
+      implementation: "gitea" as const,
+      selection,
+      nativeSender: undefined,
+      prepared: undefined,
+    };
+  }
   if (Object.hasOwn(selection, "openShell")) {
     throw new Error(
       "repository.openShell is retired. Use an admitted TokenService Repository Source.",
@@ -814,7 +828,7 @@ function selectGitHubRepositoryDelivery(
   repository: ReturnType<typeof installationRepositoryConfiguration>,
   input: { sandbox: boolean; kubernetes: boolean; stagedTokenService: boolean },
 ): "native" | "token-service" | undefined {
-  if (!repository) {
+  if (!repository || ("implementation" in repository && repository.implementation === "gitea")) {
     return undefined;
   }
   if (repository.nativeSender) {
@@ -843,20 +857,28 @@ function backendConfiguration(
   if (serviceAccount !== undefined && !backends.some((backend) => backend.type === "chatgpt")) {
     throw new Error("drivers.service_account requires an owning backend entry with type chatgpt.");
   }
-  if (repoSelection !== undefined && !backends.some((backend) => backend.type === "github")) {
-    throw new Error("repository requires an owning backend entry with type github.");
+  if (
+    repoSelection !== undefined &&
+    !backends.some((backend) => backend.type === repoSelection.implementation)
+  ) {
+    throw new Error(
+      "repository requires an owning backend entry whose type matches the Repository Driver.",
+    );
   }
   for (const backend of backends) {
     if (backend.type === "openshell") {
       continue;
     }
-    if (backend.type === "github") {
+    if (backend.type === "github" || backend.type === "gitea") {
       if (repoSelection === undefined) {
         throw new Error(`backend[${backend.id}].drivers.repo requires repository.`);
       }
-      if (backend.drivers.repo !== repoSelection.id) {
+      if (
+        backend.type !== repoSelection.implementation ||
+        backend.drivers.repo !== repoSelection.id
+      ) {
         throw new Error(
-          `backend[${backend.id}].drivers.repo must match the selected repository.id.`,
+          `backend[${backend.id}].drivers.repo and type must match the selected Repository Driver.`,
         );
       }
       continue;
@@ -1229,13 +1251,17 @@ async function composeInstallationConfiguration(
     );
   }
   const repositoryConfiguration = installationRepositoryConfiguration(configuration.repository);
+  const repositoryImplementation =
+    repositoryConfiguration && "implementation" in repositoryConfiguration
+      ? repositoryConfiguration.implementation
+      : "github";
   const repoSelection =
     repositoryConfiguration &&
     (selected(
       repositoryConfiguration.selection,
       "repo",
-      "github",
-      GitHubRepositoryPolicy,
+      repositoryImplementation,
+      repositoryImplementation === "gitea" ? GiteaRepositoryDriver : GitHubRepositoryPolicy,
       "repository",
     ) as SelectedDriverConfiguration<Readonly<{ sessionDurationSeconds: number }>>);
   const nativeRepositorySelection = repositoryConfiguration?.nativeSender;
@@ -1897,6 +1923,11 @@ async function composeInstallationConfiguration(
       }
     }
   }
+  const giteaBackend = backends.find((backend) => backend.type === "gitea");
+  const giteaRepository =
+    repoSelection && giteaBackend
+      ? await loadGiteaRepositoryPolicy(giteaBackend, repoSelection)
+      : undefined;
   const credentialProxySelection =
     credentialProxy && credentialDeliveryRegistration
       ? ({
@@ -2139,9 +2170,10 @@ async function composeInstallationConfiguration(
     createIAMDriver,
     pluginDrivers: plugins.map(({ driver }) => driver),
     ...repositoryServices,
-    ...(repositoryRuntime && {
+    ...(giteaRepository && { repositoryOwner: giteaRepository.repositoryOwner }),
+    ...((repositoryRuntime || giteaRepository) && {
       repositoryAdmission: Object.freeze({
-        ...repositoryRuntime.repositoryAdmission,
+        ...(repositoryRuntime ?? giteaRepository!).repositoryAdmission,
         policyMode: "built-in" as const,
       }),
     }),

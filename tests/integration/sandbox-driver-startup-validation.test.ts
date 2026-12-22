@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -9,6 +11,7 @@ import {
   createStrandsCredentialProxyInstallationConfiguration,
 } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   assertStartupRefusal,
   makeStructuralRefusal as structuralRefusal,
@@ -653,4 +656,101 @@ test("startup requires the managed OpenShell workspace mount and write policy", 
     await rejectsAtStartup(t, change, refused);
   }
   await loadInstallationFile(t, sandboxInstallation());
+});
+
+test("startup selects a Gitea repository policy without authorizing an unqualified Git sender", async (t) => {
+  const directory = await temporaryDirectory(t, "gitea-installation-");
+  const registryPath = join(directory, "repositories.json");
+  const registry = {
+    version: 1,
+    backendId: "private-forge",
+    providerInstanceId: "fixture-forge",
+    origin: "https://git.example.test:8443",
+    repositories: [
+      {
+        repositoryRef: "private-app",
+        repositoryId: "42",
+        repository: "example/app",
+        namespaces: [{ namespaceId: "team", sourceId: "forge-source", maximumAccess: "write" }],
+      },
+    ],
+  };
+  const writeRegistry = (value: typeof registry) =>
+    writeFile(registryPath, JSON.stringify(value), { mode: 0o600 });
+  await writeRegistry(registry);
+  const configuration = {
+    ...createInstallationDriverConfiguration(),
+    repository: {
+      id: "private-repo",
+      implementation: "gitea",
+      configuration: { sessionDurationSeconds: 240 },
+    },
+    backend: [
+      {
+        id: "private-forge",
+        type: "gitea",
+        drivers: { repo: "private-repo" },
+        configuration: { registryPath },
+      },
+    ],
+    presets: { includeDefaults: false },
+  };
+  const installation = await loadInstallationFile(t, configuration);
+  assert.equal(installation?.installation.repository?.implementation, "gitea");
+  const admitted = installation?.repositoryAdmission;
+  assert.ok(admitted);
+  assert.equal(admitted.backendId, "private-forge");
+  assert.deepEqual(await admitted.policy.listOptions({ namespaceId: "team" }), {
+    options: [
+      {
+        repositoryRef: "private-app",
+        displayName: "example/app",
+        allowedProfiles: ["git-read", "git-write"],
+      },
+    ],
+  });
+  assert.deepEqual(await admitted.policy.listOptions({ namespaceId: "other" }), { options: [] });
+  assert.equal(installation?.nativeRepositorySender, undefined);
+
+  // The existing GitHub custody payload cannot qualify a Gitea repository for protected delivery.
+  await assert.rejects(
+    loadInstallationFile(t, {
+      ...configuration,
+      repository: { ...configuration.repository, preparedGitHub: {} },
+    }),
+    /unsupported option preparedGitHub/,
+  );
+
+  // A credential must never go to the default HTTPS port when the registry pins port zero.
+  await writeRegistry({ ...registry, origin: "https://git.example.test:0" });
+  await assert.rejects(loadInstallationFile(t, configuration), {
+    message: "The Gitea repository registry is invalid.",
+  });
+
+  // The options limit applies to the visible Namespace catalog, not the entire forge.
+  const repositories = Array.from({ length: 1002 }, (_, index) => ({
+    repositoryRef: `r${index}`,
+    repositoryId: String(index + 1),
+    repository: `example/r${index}`,
+    namespaces: [{ namespaceId: "team", sourceId: "forge-source", maximumAccess: "read" }],
+  }));
+  await writeRegistry({ ...registry, repositories });
+  await assert.rejects(loadInstallationFile(t, configuration), /1,001 repositories per Namespace/);
+
+  const [first, ...remaining] = repositories;
+  assert.ok(first);
+  await writeRegistry({
+    ...registry,
+    repositories: [
+      {
+        ...first,
+        namespaces: [{ namespaceId: "other", sourceId: "forge-source", maximumAccess: "read" }],
+      },
+      ...remaining,
+    ],
+  });
+  const accepted = await loadInstallationFile(t, configuration);
+  assert.ok(accepted?.repositoryAdmission);
+  const catalog = await accepted.repositoryAdmission.policy.listOptions({ namespaceId: "team" });
+  assert.equal(catalog.options.length, 1001);
 });

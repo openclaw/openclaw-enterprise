@@ -9,30 +9,36 @@ import type { GitHubRepositoryRegistry } from "../../drivers/repo/github/access/
 import { readPublicFile } from "./public-file.ts";
 
 /** ConfigMap projections may use symlinks; one opened regular file supplies the snapshot. */
-export async function loadGitHubRepositoryRegistry(
+export async function readPublicRepositoryRegistry(
   path: string,
-  expectedBackendId: string,
-  options: { readonly allowNameOnlyNativeRepositories?: boolean } = {},
-): Promise<GitHubRepositoryRegistry> {
+  maximumBytes: number,
+): Promise<unknown> {
   if (!isAbsolute(path) || resolve(path) !== path) {
     throw new Error("invalid-repository-registry");
   }
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    const bytes = await readPublicFile(
-      handle,
-      path,
-      GITHUB_REPOSITORY_REGISTRY_MAX_BYTES,
-      "invalid-repository-registry",
-    );
+    const bytes = await readPublicFile(handle, path, maximumBytes, "invalid-repository-registry");
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error("invalid-repository-registry");
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function loadGitHubRepositoryRegistry(
+  path: string,
+  expectedBackendId: string,
+  options: { readonly allowNameOnlyNativeRepositories?: boolean } = {},
+): Promise<GitHubRepositoryRegistry> {
+  try {
     return validateGitHubRepositoryRegistry(
-      JSON.parse(bytes.toString("utf8")),
+      await readPublicRepositoryRegistry(path, GITHUB_REPOSITORY_REGISTRY_MAX_BYTES),
       expectedBackendId,
       options,
     );
   } catch {
     throw new Error("invalid-repository-registry");
-  } finally {
-    await handle.close();
   }
 }

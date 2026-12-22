@@ -262,6 +262,7 @@ export type {
   RepositoryExecutionIdentity,
   RepositoryAccess,
   AdmittedRepositoryBinding,
+  RepositorySourceBinding,
   NativeRepositorySender,
   OpenRepositorySessionInput,
   OpenRepositorySessionResult,
@@ -310,6 +311,13 @@ export interface GitHubRepositoryCredentialBackendDefinition {
   readonly id: string;
   readonly type: "github";
   readonly configuration: { readonly registryPath?: string };
+  readonly drivers: { readonly repo: string };
+}
+
+export interface GiteaRepositoryCredentialBackendDefinition {
+  readonly id: string;
+  readonly type: "gitea";
+  readonly configuration: { readonly registryPath: string };
   readonly drivers: { readonly repo: string };
 }
 
@@ -374,6 +382,7 @@ export interface OpenShellBackendDefinition {
 export type BackendDefinition =
   | ChatGPTBackendDefinition
   | GitHubRepositoryCredentialBackendDefinition
+  | GiteaRepositoryCredentialBackendDefinition
   | OpenShellBackendDefinition;
 
 export interface BackendSummary {

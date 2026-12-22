@@ -10,7 +10,7 @@ last_updated_session: "authoring-run/e4981697-0a02-4859-aeab-a075fd407d49"
 
 OCC pins grants for OpenShell, Box and the [Prepared Git broker](#prepared-repository-sessions).
 Credential Design 1.0 excludes branch protection.
-[Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
+[Gitea policy](agent-repository-credentials/gitea-policy.md) · [Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
 
 ## Entry Points
 
