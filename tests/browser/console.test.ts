@@ -116,15 +116,14 @@ test("mounted theme brands sign-in, Agent navigation and mobile without losing s
   assert.equal(await page.title(), "Example Agents");
   assert.equal(await page.locator(".brand-name").textContent(), "Example Agents");
   assert.equal(await page.locator(".brand img").getAttribute("src"), "/console/theme/logo.png");
-  assert.equal(
-    await page.evaluate(() =>
-      globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-accent")
-        .trim(),
-    ),
-    "#2457C5",
-  );
+  const signInButton = page.getByRole("button", { name: "Sign in", exact: true });
+  const buttonFill = () =>
+    signInButton.evaluate((node) => globalThis.getComputedStyle(node).backgroundColor);
+  await page.emulateMedia({ colorScheme: "light" });
+  assert.equal(await buttonFill(), "rgb(36, 87, 197)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.equal(await buttonFill(), "rgb(155, 201, 255)");
+  await page.emulateMedia({ colorScheme: "light" });
   assert.deepEqual(
     await page
       .locator(".brand img")
@@ -180,9 +179,9 @@ const mobile = {
 };
 
 // Match the accent to the surface so an accent-colored label or underline disappears.
-for (const { name, accent, text, canvas } of [
-  { name: "pale", accent: "#F7F5F0", text: "#17212B", canvas: "rgb(247, 245, 240)" },
-  { name: "dark", accent: "#101820", text: "#F1F5F9", canvas: "rgb(16, 24, 32)" },
+for (const { name, accent, text, renderedAccent } of [
+  { name: "pale", accent: "#F7F5F0", text: "#17212B", renderedAccent: "rgb(247, 245, 240)" },
+  { name: "dark", accent: "#101820", text: "#F1F5F9", renderedAccent: "rgb(16, 24, 32)" },
 ]) {
   test(`mounted ${name} accent keeps keyboard selection readable at phone width`, async (t) => {
     const directory = await temporaryDirectory(t, "occ-browser-theme-");
@@ -198,7 +197,9 @@ for (const { name, accent, text, canvas } of [
     };
     await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
     const { fixture, namespace, agent } = await createThemeFixture(t, directory);
-    const { page } = await newPage(t, fixture, mobile);
+    const { page } = await newPage(t, fixture, {
+      context: { ...mobile.context, colorScheme: "light" },
+    });
     await login(
       page,
       fixture,
@@ -206,13 +207,14 @@ for (const { name, accent, text, canvas } of [
     );
     assert.deepEqual(
       await page.locator("html").evaluate((node) => {
-        const style = globalThis.getComputedStyle(node);
-        return {
-          accent: style.getPropertyValue("--color-accent").trim(),
-          canvas: style.backgroundColor,
-        };
+        const probe = globalThis.document.createElement("span");
+        probe.style.color = "var(--color-accent)";
+        globalThis.document.body.append(probe);
+        const accent = globalThis.getComputedStyle(probe).color;
+        probe.remove();
+        return { accent, canvas: globalThis.getComputedStyle(node).backgroundColor };
       }),
-      { accent, canvas },
+      { accent: renderedAccent, canvas: renderedAccent },
     );
     await checkSelectedNavigation(page, "phone");
   });
@@ -234,7 +236,9 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   };
   await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
   const { fixture, namespace, agent } = await createThemeFixture(t, directory);
-  const { page: browserPage } = await newPage(t, fixture, mobile);
+  const { page: browserPage } = await newPage(t, fixture, {
+    context: { ...mobile.context, colorScheme: "light" },
+  });
   await login(
     browserPage,
     fixture,
@@ -249,6 +253,17 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   const styles = await frame.evaluate((node) => {
     const before = globalThis.getComputedStyle(node, "::before");
     const after = globalThis.getComputedStyle(node, "::after");
+    // A color property resolves light-dark(); a custom property preserves its CSS text.
+    const probe = globalThis.document.createElement("span");
+    node.append(probe);
+    function renderedColor(value: string) {
+      probe.style.color = value;
+      return globalThis.getComputedStyle(probe).color;
+    }
+    const surface = renderedColor("var(--color-surface)");
+    const pageColor = renderedColor("var(--color-bg)");
+    const textColor = renderedColor("var(--color-text)");
+    probe.remove();
     return {
       moreBefore: node.hasAttribute("data-more-before"),
       moreAfter: node.hasAttribute("data-more-after"),
@@ -260,26 +275,21 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
       beforeRight: before.right,
       afterLeft: after.left,
       afterRight: after.right,
-      surface: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-surface")
-        .trim(),
-      pageColor: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-bg")
-        .trim(),
-      textColor: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-text")
-        .trim(),
+      surface,
+      pageColor,
+      textColor,
     };
   });
   assert.deepEqual(
     { page: styles.pageColor, surface: styles.surface },
-    { page, surface: page },
+    { page: "rgb(247, 245, 240)", surface: "rgb(247, 245, 240)" },
     "the theme makes the page and tab surface match",
   );
-  assert.notEqual(styles.textColor, page, "the tab text still differs from the matching surfaces");
+  assert.notEqual(
+    styles.textColor,
+    styles.pageColor,
+    "the tab text still differs from the matching surfaces",
+  );
   assert.deepEqual(
     {
       moreBefore: styles.moreBefore,

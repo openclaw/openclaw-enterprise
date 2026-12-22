@@ -3,6 +3,12 @@ import { story } from "./story.ts";
 export default { title: "Pages/Settings" };
 
 export const Settings = { ...story("settings"), name: "Account" };
+export const Appearance = story("settingsAppearance", { openInNewTab: true });
+export const AppearancePhone = story("settingsAppearance", {
+  name: "Appearance on a phone",
+  frameWidth: "390px",
+});
+export const AppearanceStorageUnavailable = story("settingsAppearanceStorageUnavailable");
 export const StrandsBoxCredentialProxy = {
   ...story("settingsStrandsProxy"),
   name: "Strands Box Credential Proxy",
