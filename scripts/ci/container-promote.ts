@@ -9,7 +9,8 @@ import {
   readStandalonePublicationWorkflow,
   releaseWorkflow,
 } from "./container-release/admission.ts";
-import { verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
+import { patchSelection, verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
+import { verifyPatchSource } from "./release-patch.ts";
 import {
   github,
   githubPages,
@@ -18,6 +19,7 @@ import {
   repository,
   skopeo,
   skopeoLogin,
+  validateContext,
   validatePreparedImage,
   verifyCi,
   verifyEnvironment,
@@ -164,16 +166,10 @@ export function validateHubRepository(repo: unknown, image: string | undefined) 
 }
 
 async function verifyProducer(env: NodeJS.ProcessEnv) {
-  await verifyMainSource(env, promoteWorkflow);
-  const comparison: unknown = await github(
-    `repos/${repository}/compare/${env.SOURCE_SHA}...${env.GITHUB_WORKFLOW_SHA}`,
-  );
-  assert.ok(
-    property(comparison, "status") === "ahead" || property(comparison, "status") === "identical",
-  );
-  await verifyEnvironment();
-  assert.match(env.PUBLICATION_RUN_ID ?? "", /^[1-9][0-9]*$/);
-  const runPath = `repos/${repository}/actions/runs/${env.PUBLICATION_RUN_ID}`;
+  const publicationId = env.PUBLICATION_RUN_ID;
+  assert.ok(publicationId && /^[1-9][0-9]*$/.test(publicationId));
+  assert.match(env.SOURCE_SHA ?? "", /^[a-f0-9]{40}$/);
+  const runPath = `repos/${repository}/actions/runs/${publicationId}`;
   const run = await github(runPath);
   const unified = property(run, "path") === releaseWorkflow;
   const headSha = property(run, "head_sha");
@@ -183,8 +179,24 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
     assert.equal(env.PUBLICATION_ATTEMPT, "1");
     const workflow = await github(`repos/${repository}/actions/workflows/release-oce.yml`);
     validatePublicationRun(run, workflow, env, releaseWorkflow, headSha);
-    // A release from an earlier main commit uses the workflow from its dispatch.
-    if (headSha !== env.SOURCE_SHA) {
+    jobs = await githubPages(`${runPath}/attempts/${env.PUBLICATION_ATTEMPT}/jobs`, "jobs");
+    requireSuccessfulJob(jobs, "Publish / Aliases / aliases", headSha);
+  } else {
+    const { path, definition } = await readStandalonePublicationWorkflow(run, env.SOURCE_SHA);
+    validatePublicationRun(run, definition, env, path, headSha);
+  }
+  // The release branch can be gone by promotion time. Its pinned commit must be
+  // the exact version bump on the base recorded by the successful full release.
+  const patch = unified ? patchSelection(jobs, headSha, env.SOURCE_SHA) : undefined;
+  if (patch) {
+    assert.equal(patch.imagesOnly, false, "Image-only releases cannot be promoted.");
+    requireSuccessfulJob(jobs, "Approve release", headSha);
+    requireSuccessfulJob(jobs, "Verify approval", headSha);
+    validateContext(env, await github(`repos/${repository}`), promoteWorkflow);
+    verifyPatchSource({ ...env, RELEASE_PATCH_BASE: patch.base });
+  } else {
+    await verifyMainSource(env, promoteWorkflow);
+    if (unified && headSha !== env.SOURCE_SHA) {
       const history = await github(`repos/${repository}/compare/${env.SOURCE_SHA}...${headSha}`);
       assert.equal(
         property(history, "status"),
@@ -192,12 +204,15 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
         "Source must precede the release workflow.",
       );
     }
-    jobs = await githubPages(`${runPath}/attempts/${env.PUBLICATION_ATTEMPT}/jobs`, "jobs");
-    requireSuccessfulJob(jobs, "Publish / Aliases / aliases", headSha);
-  } else {
-    const { path, definition } = await readStandalonePublicationWorkflow(run, env.SOURCE_SHA);
-    validatePublicationRun(run, definition, env, path, headSha);
   }
+  const comparison = await github(
+    `repos/${repository}/compare/${patch?.base ?? env.SOURCE_SHA}...${env.GITHUB_WORKFLOW_SHA}`,
+  );
+  assert.ok(
+    property(comparison, "status") === "ahead" || property(comparison, "status") === "identical",
+    "Publication base must precede or match the promotion workflow.",
+  );
+  await verifyEnvironment();
   const artifacts = await githubPages(`${runPath}/artifacts`, "artifacts");
   const matches = artifacts.filter(
     (artifact) =>
@@ -214,7 +229,7 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
   assert.equal(optionalProperty(property(artifact, "workflow_run"), "head_sha"), headSha);
   const id = property(artifact, "id");
   assert.ok(typeof id === "number" && Number.isSafeInteger(id) && id > 0, "Invalid artifact ID.");
-  return { artifactId: String(Number(id)), headSha, unified, jobs };
+  return { artifactId: String(Number(id)), headSha, unified, jobs, patch };
 }
 
 function requireSuccessfulJob(jobs: unknown[], name: string, headSha: string) {
@@ -276,6 +291,20 @@ async function verifyImages(receipt: unknown, env: NodeJS.ProcessEnv) {
     assert.ok(Array.isArray(receipt) && receipt.length === 2);
     const runId = property(receipt[0], "runId");
     assert.ok(typeof runId === "string" && /^[1-9][0-9]*$/.test(runId));
+    if (producer.patch) {
+      assert.equal(
+        runId,
+        producer.patch.producer,
+        "The receipt must identify the approved patch run.",
+      );
+      for (const image of receipt) {
+        assert.equal(
+          property(image, "aliasTag"),
+          producer.patch.alias,
+          "The release alias changed.",
+        );
+      }
+    }
     let workflowSha = producer.headSha;
     if (runId === env.PUBLICATION_RUN_ID) {
       requireSuccessfulJob(
@@ -285,7 +314,13 @@ async function verifyImages(receipt: unknown, env: NodeJS.ProcessEnv) {
       );
       requireSuccessfulJob(producer.jobs, "Record qualified release", workflowSha);
     } else {
-      workflowSha = await verifyReleasePreparation({ ...env, RECOVERY_RUN_ID: runId });
+      workflowSha = await verifyReleasePreparation({
+        ...env,
+        RECOVERY_RUN_ID: runId,
+        RELEASE_PATCH_BASE: producer.patch?.base,
+        IMAGE_TAG: producer.patch?.alias,
+        IMAGES_ONLY: "false",
+      });
     }
     validateImageReceipt(receipt, { ...env, PUBLICATION_RUN_ID: runId }, workflowSha, true);
     return receipt;

@@ -171,7 +171,9 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
   assert.equal(record(execute.with).lane, "${{ inputs.lane || '' }}");
   assert.equal(execute.secrets, "inherit");
   assert.deepEqual(execution.permissions, dispatcher.permissions);
-  assert.deepEqual(execution.env, dispatcher.env);
+  const { RELEASE_PATCH_BASE, ...sharedEnv } = record(execution.env);
+  assert.deepEqual(sharedEnv, dispatcher.env);
+  assert.equal(workflowCondition(RELEASE_PATCH_BASE, { inputs: { patch_base: "" } }), "");
   const preflightSteps = (workflow: ReturnType<typeof parseWorkflow>) =>
     present(present(workflow.jobs.preflight).steps);
   const selectStep = (workflow: ReturnType<typeof parseWorkflow>) =>
@@ -1418,8 +1420,10 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
   assert.deepEqual(Object.keys(record(end2end.on)), ["workflow_call"]);
   const call = record(record(end2end.on).workflow_call);
   assert.equal(call.secrets, undefined);
-  assert.deepEqual(Object.keys(record(call.inputs)).sort(), ["lane", "source_sha"]);
-  for (const input of Object.values(record(call.inputs))) {
+  const { patch_base, ...required } = record(call.inputs);
+  assert.equal(record(patch_base).default, "");
+  assert.deepEqual(Object.keys(required).sort(), ["lane", "source_sha"]);
+  for (const input of Object.values(required)) {
     assert.equal(record(input).type, "string");
     assert.equal(record(input).required, true);
   }
@@ -1443,7 +1447,7 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
   }
 
   // Reusable workflows see the original event. Only an approved release can
-  // switch from the workflow commit to the reviewed ancestor before setup.
+  // switch from the workflow commit to the verified release source.
   const workflowRef = (name: string) =>
     `${mainRun.GITHUB_REPOSITORY}/.github/workflows/${name}.yml@${mainRun.GITHUB_REF}`;
   const ancestor = "b".repeat(40);
@@ -1488,7 +1492,52 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
     assert.equal(workflowCondition(checkout.if, nested), release);
     if (release) {
       assert.equal(workflowCondition(record(checkout.with)["source-sha"], nested), ancestor);
-      // Image-only publication and recovery must not start a new installation.
+      // The workflow receives the original dispatch SHA. Test the version commit
+      // while preserving its approved parent for the checkout verifier.
+      const patch = {
+        ...context,
+        inputs: { ...context.inputs, source_sha: "c".repeat(40), patch_base: github.sha },
+      };
+      assert.equal(workflowCondition(record(workflow.env).RELEASE_PATCH_BASE, patch), github.sha);
+      const patchInputs = {
+        ...inputs,
+        source_sha: workflowCondition(record(caller.with).source_sha, patch),
+        patch_base: workflowCondition(record(caller.with).patch_base, patch),
+      };
+      const bump = {
+        ...dispatchInputs,
+        source_sha: github.sha,
+        bump_patch: "true",
+        publish: "true",
+      };
+      const patched = { github: { ...github, event: { inputs: bump } }, inputs: patchInputs };
+      assert.equal(workflowCondition(job.if, patched), true);
+      assert.equal(
+        workflowCondition(record(checkout.with)["source-sha"], patched),
+        patch.inputs.source_sha,
+      );
+      assert.equal(
+        workflowCondition(record(end2end.env).RELEASE_PATCH_BASE, patched),
+        patch.inputs.patch_base,
+      );
+      assert.equal(
+        workflowCondition(job.if, { ...patched, inputs: { ...patchInputs, patch_base: "" } }),
+        false,
+      );
+      const retry = {
+        ...dispatchInputs,
+        source_sha: patch.inputs.source_sha,
+        publish: "true",
+        recovery_run_id: "123",
+      };
+      assert.equal(
+        workflowCondition(job.if, {
+          github: { ...github, event: { inputs: retry } },
+          inputs: patchInputs,
+        }),
+        true,
+      );
+      // Image-only publication and partial publication recovery skip a fresh installation.
       for (const change of [{ images_only: "true" }, { recovery_run_id: "123" }]) {
         const event = { inputs: { ...dispatchInputs, ...change } };
         assert.equal(workflowCondition(job.if, { github: { ...github, event }, inputs }), false);

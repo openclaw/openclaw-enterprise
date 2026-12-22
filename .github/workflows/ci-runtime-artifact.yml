@@ -3,6 +3,10 @@ name: CI Runtime Artifact
 on:
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
+        type: string
+        default: ""
       source_sha:
         type: string
         default: ""
@@ -21,6 +25,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
 
 jobs:
   build:

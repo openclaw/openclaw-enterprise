@@ -712,9 +712,13 @@ test("release qualification runs and aggregates the selected ancestor after main
     exec("/bin/bash", ["--noprofile", "--norc", "-ec", command], exit, extra);
   bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: "" }, 1);
   bash(verify, { SELECTED_LANE: "docker-model", SELECTED_SOURCE: selected }, 1);
+  // A bump or retry without its approved parent must not use ordinary release admission.
+  bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: selected, BUMP_PATCH: "true" }, 1);
+  bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: selected, RECOVERY_RUN_ID: "123" }, 1);
   bash(verify, { SELECTED_LANE: "all", SELECTED_SOURCE: selected });
   assert.equal(await readFile(env.GITHUB_OUTPUT!, "utf8"), `sha=${selected}\n`);
-  const bind = text(present((await readLaneAction("select-integration-source"))[0]).run);
+  const checkout = await readLaneAction("select-integration-source");
+  const bind = text(present(checkout.find((step) => step.id === "select-source")).run);
   bash(bind, { TEST_SOURCE: dispatch, DISPATCH_SOURCE: selected }, 1);
   bash(bind, { TEST_SOURCE: selected, DISPATCH_SOURCE: selected });
   assert.equal(git("rev-parse", "HEAD"), selected);

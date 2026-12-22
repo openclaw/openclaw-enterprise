@@ -63,6 +63,10 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
+        type: string
+        default: ""
       source_sha:
         type: string
         default: ""
@@ -88,6 +92,7 @@ concurrency:
   queue: max
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   CI: "1"
   NODE_VERSION: "24.22.1"
 

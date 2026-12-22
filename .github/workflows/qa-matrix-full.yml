@@ -30,10 +30,14 @@ on:
         description: Successful full-suite result bound to its source SHA, run and attempt.
         value: ${{ jobs.full-aggregate.outputs.full_suite }}
     inputs:
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
+        type: string
+        default: ""
       source_sha:
         type: string
         default: ""
-        description: Reviewed ancestor to test for Release OCE.
+        description: Approved source to test for Release OCE.
       lane:
         type: string
         default: ""
@@ -44,6 +48,7 @@ permissions:
   deployments: read
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   CI: "1"
   NODE_VERSION: "24.22.1"
 
@@ -105,18 +110,26 @@ jobs:
         id: source
         env:
           SELECTED_SOURCE: ${{ inputs.source_sha }}
+          BUMP_PATCH: ${{ github.event.inputs.bump_patch }}
+          RECOVERY_RUN_ID: ${{ github.event.inputs.recovery_run_id }}
           SELECTED_LANE: ${{ steps.select.outputs.selected_lane }}
           DISPATCH_SOURCE: ${{ github.event.inputs.source_sha }}
         run: |
           source="$GITHUB_SHA"
           if [[ "$GITHUB_WORKFLOW_REF" == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF_PROTECTED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
-            [[ "$SELECTED_LANE" == all && "$SELECTED_SOURCE" =~ ^[0-9a-f]{40}$ && "$SELECTED_SOURCE" == "$DISPATCH_SOURCE" ]] || exit 1
+            [[ "$SELECTED_LANE" == all && "$SELECTED_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
             [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
-            git merge-base --is-ancestor "$SELECTED_SOURCE" "$GITHUB_SHA"
+            if [[ -n "$RELEASE_PATCH_BASE" ]]; then
+              SOURCE_SHA="$SELECTED_SOURCE" node scripts/ci/release-source.ts check
+            else
+              [[ "$BUMP_PATCH" != true && -z "$RECOVERY_RUN_ID" ]] || exit 1
+              test "$SELECTED_SOURCE" = "$DISPATCH_SOURCE"
+              git merge-base --is-ancestor "$SELECTED_SOURCE" "$GITHUB_SHA"
+            fi
             source="$SELECTED_SOURCE"
           else
-            [[ -z "$SELECTED_SOURCE" ]] || exit 1
+            [[ -z "$SELECTED_SOURCE" && -z "$RELEASE_PATCH_BASE" ]] || exit 1
           fi
           echo "sha=$source" >> "$GITHUB_OUTPUT"
       - name: Check automatic tiers before setup
@@ -238,6 +251,7 @@ jobs:
     uses: ./.github/workflows/ci-runtime-artifact.yml
     with:
       source_sha: ${{ inputs.source_sha }}
+      patch_base: ${{ inputs.patch_base }}
 
   image-lanes-same-sha:
     name: Same-SHA ${{ matrix.title }}
@@ -670,6 +684,7 @@ jobs:
     uses: ./.github/workflows/ci-image-cache.yml
     with:
       source_sha: ${{ inputs.source_sha }}
+      patch_base: ${{ inputs.patch_base }}
       require-export: true
       node-base-image: ${{ needs.openshell-build-inputs.outputs.node-base-image }}
 
@@ -872,6 +887,7 @@ jobs:
     with:
       lane: ${{ needs.preflight.outputs.selected_lane }}
       source_sha: ${{ inputs.source_sha }}
+      patch_base: ${{ inputs.patch_base }}
 
   full-aggregate:
     name: Full Integration Aggregate
@@ -968,8 +984,13 @@ jobs:
           test_root=.
           if [[ "$GITHUB_WORKFLOW_REF" == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' ]]; then
             [[ "$GITHUB_REF_PROTECTED" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
-            [[ "$TEST_SOURCE" =~ ^[0-9a-f]{40}$ && "$TEST_SOURCE" == "$DISPATCH_SOURCE" && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]] || exit 1
-            git merge-base --is-ancestor "$TEST_SOURCE" "$GITHUB_SHA"
+            [[ "$TEST_SOURCE" =~ ^[0-9a-f]{40}$ && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]] || exit 1
+            if [[ -n "$RELEASE_PATCH_BASE" ]]; then
+              SOURCE_SHA="$TEST_SOURCE" node scripts/ci/release-source.ts check
+            else
+              test "$TEST_SOURCE" = "$DISPATCH_SOURCE"
+              git merge-base --is-ancestor "$TEST_SOURCE" "$GITHUB_SHA"
+            fi
             test_root=$(mktemp -d "$RUNNER_TEMP/full-suite-source.XXXXXXXX")
             git worktree add --quiet --detach "$test_root" "$TEST_SOURCE"
             trap 'git worktree remove "$test_root"' EXIT
