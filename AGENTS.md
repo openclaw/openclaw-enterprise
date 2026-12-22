@@ -380,7 +380,9 @@ compatibility. Fail explicitly on unsupported state instead.
 
 A schema migration must not need stopped Agents. Convert the saved revisions
 and settings in the migration. If an old workload cannot stay, let the new
-Worker retire it at the next deployment of its Agent.
+Worker retire it at the next deployment of its Agent. Keep the reader and the
+cleanup path for that workload until a readiness guard proves that no Agent
+needs them.
 
 If neither is possible, stop and ask for human approval. Record the reason in
 the PR. Add a readiness guard that runs in read-only preflight, before OCC
