@@ -1,5 +1,4 @@
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
-import { isDeepStrictEqual } from "node:util";
 import type {
   Agent,
   AgentRevision,
@@ -23,6 +22,21 @@ export interface NativeAdminTarget {
   readonly host: string;
   readonly origin: string;
   readonly url: string;
+}
+
+function equivalentGitCoauthorMapping(value: unknown): boolean {
+  const mapping = asRecord(value);
+  if (!mapping) {
+    return false;
+  }
+  const expected = Object.entries(nativeAdminGitCoauthorMapping);
+  return (
+    Object.keys(mapping).length === expected.length &&
+    expected.every(([key, header]) => {
+      const actual = mapping[key];
+      return typeof actual === "string" && actual.toLowerCase() === header;
+    })
+  );
 }
 
 const SAFE_DOMAIN =
@@ -160,7 +174,7 @@ export function prepareNativeAdminConfiguration(
     (proxy.userHeader !== undefined && proxy.userHeader !== "x-occ-identity") ||
     (input.gitCoauthor &&
       proxy.gitCoauthor !== undefined &&
-      !isDeepStrictEqual(proxy.gitCoauthor, nativeAdminGitCoauthorMapping)) ||
+      !equivalentGitCoauthorMapping(proxy.gitCoauthor)) ||
     ui.dangerouslyDisableDeviceAuth === true ||
     ui.dangerouslyAllowHostHeaderOriginFallback === true;
   if (conflict) {
