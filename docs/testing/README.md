@@ -13,6 +13,9 @@ Choose [local tests](local.md) to check a change, or open the
 each result proves. Run commands from the repository root. This page links test
 suites and setup for dependencies such as databases, clusters, and providers.
 
+When you add a test, [choose its scenario](scenario-taxonomy.md) and
+[register it in CI](ci.md#register-a-test-under-a-scenario).
+
 | Test                  | Purpose                                               | Location                                                                    |
 | --------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------- |
 | Conformance           | Unit-style domain and Driver contract checks.         | [`tests/conformance`](../../tests/conformance)                              |
@@ -79,11 +82,11 @@ pnpm test:integration
 
 Choose the scope you need:
 
-| Scope                     | What it runs                                                                                                                            | Setup and commands                                                                                                 |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Local integration tests   | Component workflows in `tests/integration`; real-service cases skip unless configured.                                                  | `pnpm test:integration`; use the suite guides under [Further reading](#further-reading) for external dependencies. |
-| Full Integration workflow | Quarter-hour ticks check whether the full suite can start on `main`. Dispatch one lane or `all` on `main`, then complete team approval. | [Lane coverage and hosted dispatch](ci/full-integration.md#run-a-protected-integration-lane).                      |
-| QA matrix                 | Agent journeys across supported installations.                                                                                          | [Scenarios, credentials, and commands](ci/qa-advisory.md).                                                         |
+| Scope                   | What it runs                                                                                                                             | Setup and commands                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Local integration tests | Component workflows in `tests/integration`; real-service cases skip unless configured.                                                   | `pnpm test:integration`; use the suite guides under [Further reading](#further-reading) for external dependencies. |
+| Full Integration        | The Full tier runs every 12 hours on eligible `main` commits. Use QA Matrix Requests on `main` for one lane or `all` with team approval. | [Lane coverage and hosted dispatch](ci/full-integration.md#run-a-protected-integration-lane).                      |
+| QA Matrix Advisory      | Choose `lane=advisory` in QA Matrix Requests for Agent journeys across supported installations.                                          | [Scenarios, credentials, and commands](ci/qa-advisory.md).                                                         |
 
 For real-service cases, prepare the selected suite first. Some create remote
 resources or send messages. Use authorized disposable resources, scope selectors

@@ -311,12 +311,9 @@ export function checkResourceRequestLimits() {
       selected.requests[resource] = request;
       selected.limits[resource] = limit;
       if (accepted) {
-        assert.doesNotThrow(() => createKubernetesComputeDriver(configured));
+        assert.doesNotThrow(() => new KubernetesComputeDriver(configured));
       } else {
-        assert.throws(
-          () => createKubernetesComputeDriver(configured),
-          ConfigurationValidationError,
-        );
+        assert.throws(() => new KubernetesComputeDriver(configured), ConfigurationValidationError);
       }
     }
   }
@@ -415,12 +412,12 @@ export function checkGatewayStorageCapacity() {
       () => requireConfiguration(KubernetesComputeDriver, configured),
       ConfigurationValidationError,
     );
-    assert.throws(() => createKubernetesComputeDriver(configured), ConfigurationValidationError);
+    assert.throws(() => new KubernetesComputeDriver(configured), ConfigurationValidationError);
   }
   for (const gatewayStorageSizeGiB of [1, 65536]) {
     const configured = optionsWithRuntime({ gatewayStorageSizeGiB });
     requireConfiguration(KubernetesComputeDriver, configured);
-    assert.doesNotThrow(() => createKubernetesComputeDriver(configured));
+    assert.doesNotThrow(() => new KubernetesComputeDriver(configured));
   }
 }
 
@@ -442,7 +439,7 @@ export function checkGatewayStoragePlacement() {
     namespace: { name: namespace, plane: "execution" },
     images: "gateway:local",
     serviceAccountName: "gateway",
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: driver["gatewayConfiguration"](
@@ -563,7 +560,7 @@ export function checkGatewayAndHarnessStorage() {
       namespace,
       images: { runtime: "gateway:local", workspaceSetup },
       serviceAccountName: "gateway",
-      role: "gateway",
+      program: { kind: "gateway" },
       environment: {},
       loggingLevel: "info",
       configuration,
@@ -606,6 +603,7 @@ export function checkGatewayAndHarnessStorage() {
     if (embedded) {
       const replacement = storagePod(
         gatewayDeployment(true, {
+          extensions: [],
           name: "configuration-2",
           annotations: {},
           loggingLevel: "info",
@@ -644,15 +642,18 @@ export function checkGatewayAndHarnessStorage() {
     assert.equal(resourceRecord(gateway.spec?.strategy, "strategy").type, "Recreate");
   }
 
-  const harness = driver["deployment"]({
+  const harnessInput = {
     name: "agent",
-    ownership: { ...ownership, revisionId: "revision-render" },
     namespace,
     images: { runtime: "agent:local", workspaceSetup },
     serviceAccountName: "agent",
-    role: "agent",
     environment: {},
     loggingLevel: "info",
+  } as const;
+  const harness = driver["deployment"]({
+    ...harnessInput,
+    ownership: { ...ownership, revisionId: "revision-render" },
+    program: { kind: "codex-app-server" },
     harnessAuth: preparedAuth(driver, name, false),
   });
   const rendered = storagePod(harness);
@@ -683,17 +684,17 @@ export function checkGatewayAndHarnessStorage() {
     ),
   );
 
-  // Node credentials survive Pod and revision changes, isolated by Harness on the same claim.
-  const revision = routedRevision(driver, {
-    agentId,
-    id: "revision-node-state",
-    configuration: {},
-    harness: { id: "openclaw", mode: "dedicated" },
-  });
-  const withNode = (candidate: typeof revision) => {
-    const workload = structuredClone(harness);
-    const nodeName = driver["workspaceNodeName"](candidate);
-    driver["addWorkspaceNode"](workload, nodeName, undefined, candidate, false);
+  // A replacement Codex Pod reuses the same private node directory.
+  const withNode = (id: string) => {
+    const revision = routedRevision(driver, { agentId, id });
+    const nodeName = driver["workspaceNodeName"](revision);
+    const workload = driver["deployment"]({
+      ...harnessInput,
+      ownership: { ...ownership, revisionId: id },
+      program: { kind: "codex-app-server" },
+      harnessAuth: preparedAuth(driver, name, false),
+      node: driver["harnessNode"](revision, "codex-app-server", "kubernetes", { name: nodeName }),
+    });
     const { security, initialization, volumes, mounts } = storagePod(workload);
     assert.deepEqual(security, rendered.security);
     assert.match(initialization, /chmodSync\(path, 0o700\)/);
@@ -704,13 +705,8 @@ export function checkGatewayAndHarnessStorage() {
     const node = sandboxMounts.at(-1);
     assert.ok(node && node.mountPath === "/home/node/.openclaw-node");
     assert.equal(node.readOnly, false);
-    assert.ok(typeof node.subPath === "string" && !node.subPath.includes("/"));
-    return { mounts: sandboxMounts, node };
+    assert.equal(node.subPath, nodeName);
+    return sandboxMounts;
   };
-  const original = withNode(revision);
-  assert.deepEqual(withNode(revision), original);
-  assert.deepEqual(withNode({ ...revision, id: "replacement-node-state" }), original);
-  const other = withNode({ ...revision, harness: { ...revision.harness, id: "codex" } });
-  assert.notEqual(other.node.subPath, original.node.subPath);
-  assert.deepEqual(other.mounts.slice(0, -1), original.mounts.slice(0, -1));
+  assert.deepEqual(withNode("replacement-node-state"), withNode("revision-node-state"));
 }

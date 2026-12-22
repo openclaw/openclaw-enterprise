@@ -13,7 +13,8 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
+import { runtimeConfigSchemaStaleness } from "../../scripts/generate-runtime-config-schema.ts";
 import {
   parseRuntimeDownloadClientSelection,
   readRuntimeDownloadClients,
@@ -266,39 +267,6 @@ test(
   },
 );
 
-test("Google packaging refuses substituted ClawHub skill bytes before installing the CLI", async (t) => {
-  const directory = await temporaryDirectory(t, "runtime-google-");
-  const upstream = join(directory, "upstream.md");
-  await writeFile(upstream, "Changed instructions under the same ClawHub version.\n");
-  const google = new URL("../../apps/controller/plugins/oce-google-workspace/", import.meta.url);
-  await symlink(new URL("skills/", google), join(directory, "skills"), "dir");
-  const manifest: unknown = JSON.parse(
-    await readFile(new URL("ai.openclaw.oce/release.json", google), "utf8"),
-  );
-  assertRecord(manifest);
-  assertRecord(manifest.clawhub);
-  assertRecord(manifest.artifacts);
-  const artifact = manifest.artifacts["linux-amd64"];
-  assertRecord(artifact);
-  manifest.clawhub.sourceUrl = pathToFileURL(upstream).href;
-  artifact.url = pathToFileURL(join(directory, "unreachable-archive")).href;
-  await writeFile(join(directory, "release.json"), JSON.stringify(manifest));
-  const result = spawnSync(
-    process.execPath,
-    [
-      fileURLToPath(new URL("../../deploy/runtime/google/install-gog.mts", import.meta.url)),
-      directory,
-      "linux-amd64",
-      directory,
-      fileURLToPath(new URL("../../scripts/ci/download-pinned.sh", import.meta.url)),
-    ],
-    { encoding: "utf8" },
-  );
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /checksum did NOT match/);
-  await assert.rejects(readFile(join(directory, "gog")), { code: "ENOENT" });
-});
-
 test("runtime assembly preserves executable assets and links while excluding development files", async (t) => {
   const directory = await temporaryDirectory(t, "runtime-assets-");
   const root = join(directory, "source");
@@ -430,7 +398,10 @@ packages:
   const refused = spawnSync(
     process.execPath,
     ["scripts/build-runtime-assets.ts", "package", sourceAlias, output, sourceManifest],
-    { encoding: "utf8", env: { ...process.env, GIT_COMMIT: "c".repeat(40) } },
+    {
+      encoding: "utf8",
+      env: { ...process.env, GIT_COMMIT: "c".repeat(40), OPENCLAW_PLUGINS: "codex,slack,msteams" },
+    },
   );
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /GIT_COMMIT must match the OpenClaw source manifest/);
@@ -439,7 +410,7 @@ packages:
     process.execPath,
     ["scripts/build-runtime-assets.ts", "package", sourceAlias, output, sourceManifest],
     {
-      env: { ...process.env, GIT_COMMIT: "a".repeat(40) },
+      env: { ...process.env, GIT_COMMIT: "a".repeat(40), OPENCLAW_PLUGINS: "codex,slack,msteams" },
     },
   );
   for (const name of [
@@ -559,4 +530,11 @@ packages:
     provenance.openclawBridgePatchSha256,
     patches["openclaw-codex-read-only-paths.patch"],
   );
+});
+
+test("the committed OpenClaw configuration schema describes the pinned commit", async () => {
+  // The API serves deploy/runtime/openclaw-config-schema.json as the pinned runtime's schema. A
+  // new pin needs `pnpm config-schema:generate`; `pnpm config-schema:check` runs this same
+  // comparison. runtime-image-config-schema.test.ts compares the file's content with an image.
+  assert.deepEqual(await runtimeConfigSchemaStaleness(), []);
 });

@@ -567,6 +567,43 @@ test(
     assert.deepEqual(data(otherPrincipalRead), otherPrincipalData);
     assert.equal((await admin("DELETE", `/api/auth/service-keys/${policyKeyId}`)).statusCode, 200);
 
+    // Advance a real PostgreSQL key list after the key that marks the page boundary is revoked.
+    const keyList = "/api/auth/service-keys";
+    const keyScope = { servicePrincipalId: id(otherPrincipal), namespaceId: otherId };
+    const keyIds = new Set<string>();
+    try {
+      for (let index = 0; index < 51; index++) {
+        const issued = await admin("POST", keyList, { ...keyScope, name: `page-${index}` });
+        assert.equal(issued.statusCode, 201);
+        keyIds.add(id(issued));
+      }
+      const query = new URLSearchParams(keyScope);
+      const first = await admin("GET", `${keyList}?${query}`);
+      assert.equal(first.statusCode, 200);
+      const page = record(data(first));
+      assert.ok(Array.isArray(page.keys));
+      assert.equal(page.keys.length, 50);
+      const cursor = stringField(page, "nextCursor");
+      assert.equal(cursor, stringField(page.keys.at(-1), "id"));
+      assert.equal((await admin("DELETE", `${keyList}/${cursor}`)).statusCode, 200);
+      keyIds.delete(cursor);
+      query.set("cursor", cursor);
+      const next = await admin("GET", `${keyList}?${query}`);
+      assert.equal(next.statusCode, 200);
+      const last = record(data(next));
+      assert.ok(Array.isArray(last.keys));
+      const seen = new Set(page.keys.map((key) => stringField(key, "id")));
+      assert.deepEqual(
+        last.keys.map((key) => stringField(key, "id")),
+        [...keyIds].filter((keyId) => !seen.has(keyId)),
+      );
+      assert.equal(last.nextCursor, undefined);
+    } finally {
+      for (const keyId of keyIds) {
+        assert.equal((await admin("DELETE", `${keyList}/${keyId}`)).statusCode, 200);
+      }
+    }
+
     // The key route already issues Namespace keys; it now has a principal to target.
     const issued = await admin("POST", "/api/auth/service-keys", {
       servicePrincipalId: principalId,

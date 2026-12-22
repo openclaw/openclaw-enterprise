@@ -13,7 +13,6 @@ import { isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   AgentDeletingError,
   DependencyUnavailableError,
@@ -136,8 +135,15 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
           ),
         );
         const eligible = new Map<string, CredentialSourceReference>();
-        for (const { sourceRef } of deployment?.bindings ?? []) {
-          if (sourceRef.namespaceId === namespace.id && !withdrawn.has(sourceRef.id)) {
+        for (const { sourceRef, consumer } of deployment?.bindings ?? []) {
+          const usesRepositoryLoan =
+            consumer.kind === "repository" &&
+            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.sourceType === "static";
+          if (
+            !usesRepositoryLoan &&
+            sourceRef.namespaceId === namespace.id &&
+            !withdrawn.has(sourceRef.id)
+          ) {
             eligible.set(sourceRef.id, sourceRef);
           }
         }
@@ -165,7 +171,7 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
           );
           const source = await state.credentialSources.lockCredentialSource(namespace.id, id);
           if (
-            !isManagedTokenServiceSource(source) ||
+            source === undefined ||
             source.state !== "ready" ||
             !credentialSourceMatchesSnapshot(source, snapshot)
           ) {

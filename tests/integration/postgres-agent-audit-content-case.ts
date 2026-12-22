@@ -25,7 +25,7 @@ async function classifierGateway(
   t: TestContext,
   app: Fixture["app"],
   state: PostgresPlatformState,
-  revision: AgentRevision,
+  revision: Pick<AgentRevision, "namespaceId" | "agentId" | "id">,
 ) {
   const { post, endpoint, ca } = await startListener(t, app);
   const { token, grant } = credential(revision, "codex");
@@ -104,7 +104,10 @@ export async function checkHistoricalClassifierReads(
   );
   assert.equal(agent.rowCount, 1);
   const agentId = agent.rows[0]!.id;
-  const [revision] = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
+  // The historical schema predates current execution checks. Runtime audit grants need only the recorded revision identity.
+  const [revision] = await state.read((view) =>
+    view.revisions.listRevisionMetadata(namespaceId, agentId),
+  );
   assert.ok(revision);
   const app = Fastify();
   registerGatewayRuntimeAudit(app, state);

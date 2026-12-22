@@ -4,7 +4,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -109,7 +109,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),
@@ -343,7 +343,7 @@ test(
     const persisted = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    assert.ok(persisted?.ownerCapability === "token_service");
+    assert.ok(persisted !== undefined);
     assert.equal(persisted.tokenServiceInstanceId, instanceId);
     assert.equal(persisted.type, "static");
     const resolve = async () =>
@@ -593,10 +593,7 @@ test(
     const persistedBuiltin = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, builtin.id),
     );
-    assert.ok(
-      persistedBuiltin?.ownerCapability === "token_service" &&
-        persistedBuiltin.type === "oauth2-refresh-token",
-    );
+    assert.ok(persistedBuiltin?.type === "oauth2-refresh-token");
     assert.deepEqual(persistedBuiltin.consent, rawConsent);
     const exact = await inject("GET", `${base}/${builtin.id}`);
     assert.equal(exact.statusCode, 200, exact.body);
@@ -632,9 +629,13 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "OAuth authorization",
-      mode: "manual",
-      ...oauthEndpoints,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        ...oauthEndpoints,
+        scopes: [],
+      },
       destinations: [{ host: "api.example.test", port: 443, path: "/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
@@ -657,9 +658,9 @@ test(
     ) =>
       pool.query(
         `INSERT INTO occ.credential_sources
-           (id,namespace_id,name,type,config,state,created_at,owner_capability,token_service_instance_id,
+           (id,namespace_id,name,type,config,state,created_at,token_service_instance_id,
             connection_template_id,oauth_consent_version,oauth_client_id,oauth_provenance,oauth_account,oauth_owner_principal_id,oauth_requested_scopes,oauth_granted_scopes)
-         SELECT $2,namespace_id,$3,type,config,state,created_at,owner_capability,token_service_instance_id,
+         SELECT $2,namespace_id,$3,type,config,state,created_at,token_service_instance_id,
                 $4,$5,$6,oauth_provenance,$7::jsonb,oauth_owner_principal_id,oauth_requested_scopes,oauth_granted_scopes
          FROM occ.credential_sources WHERE id=$1`,
         [

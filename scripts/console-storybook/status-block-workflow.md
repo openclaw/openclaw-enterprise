@@ -91,11 +91,56 @@ at 390.
     **Deploy new version** focused, and no deployment is submitted. This is
     simulated UI evidence.
 
+21. Open **Pages / Agent detail / New version failed, invalid Gateway configuration**
+    (`pages-agent-detail--deployment-failed-gateway-configuration`). At 1440 and 390,
+    confirm the message shows `INVALID_GATEWAY_CONFIGURATION` and the
+    saved-Configuration remedy without appended generic logs advice, and that the
+    recovery block offers **Open v7 Logs** without **Deploy again**. Select
+    **Open v7 Logs** and confirm v7 stays selected with no deployment submitted.
+    This is simulated UI evidence.
+
+## Check Namespace provisioning on the Agents page
+
+1. Open **Pages / Agents / Empty, Namespace still provisioning** at 1440 and
+   390. Check that the progress icon spins and **Create Agent** is available
+   for drafts. With reduced motion enabled, the progress icon stays still.
+2. Open **About Namespace provisioning** by click, tap, or Enter. Check that
+   setup and draft limits fit in the help panel. Press Escape to close it and
+   return focus to the help button.
+3. Open **Pages / Agents / Namespace becomes ready**. Keep focus in
+   **Search Agents**. After about 20 seconds, the amber progress icon changes
+   to a green checkmark and the help button disappears. Search keeps its text
+   and focus. The story simulates API status updates.
+4. Open **Pages / Agents / Namespace becomes ready on return**. With focus
+   on the help button, switch away and return before the first poll. The
+   foreground recheck rebuilds the list and focuses **Search Agents**.
+
+## Check progress indicators
+
+1. Open **Pages / Namespaces / Namespace creation progress** at 1440 and 390.
+   Start a new Namespace named Support. Check the spinner on **Creating…**.
+   When creation is confirmed, select **Done** and check the new row's
+   **Provisioning** badge. Compare it with a **Ready** row.
+2. Open **Pages / Namespaces / Delete request pending** and check
+   **Deleting…** in the confirmation. Open **Delete outcome unknown** and
+   check that **Status unknown** has no spinner and the row offers
+   **Refresh status**.
+3. Open **Pages / Create Agent / Create pending** and **Pages / Agent detail /
+   Deployment in progress**. Check the spinner beside the request status.
+   In **New version in progress, then current**, check that the latest
+   deployment badge loses its spinner when it reads **Completed**.
+4. Open **Components / Stop Agent / Stop pending**. Check the spinner beside
+   **Stopping…**. Repeat a pending story with reduced motion enabled. The
+   indicator stays still and the text stays visible.
+
+These stories simulate requests and status changes.
+
 ## Check Console startup recovery
 
 At 1440 and 390, open `/console/index.html` on the built Storybook server
 directly. Block `/console/view-lifetime.mjs` for that navigation. Check that
-the startup status explains the failure and **Reload page** is beside it.
+the startup status stops spinning, explains the failure and shows **Reload
+page**.
 Unblock the request and activate **Reload page**. The entry module should
 load on the same URL and the recovery action should disappear. This static
 server does not exercise Controller sessions.

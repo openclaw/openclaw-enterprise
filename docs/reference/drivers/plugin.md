@@ -21,6 +21,7 @@ kind: reference/driver
 - [Methods](#methods)
   - [`validatePolicies`](#method-validate-policies)
   - [`listCatalog`](#method-list-catalog)
+  - [`revisionSelections`](#method-revision-selections)
   - [`discoveryAccount`](#method-discovery-account)
   - [`catalogForHarness`](#method-catalog-for-harness)
   - [`discoverCatalog`](#method-discover-catalog)
@@ -72,6 +73,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | ---------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <a id="method-validate-policies"></a>`validatePolicies`                      | Required    | Checks selections, default approvers and any imported releases. Rejects unsupported policy without installation or authenticated discovery.                                                                             |
 | <a id="method-list-catalog"></a>`listCatalog`                                | Required    | Lists entries for the supplied Agent, Namespace, Harness and Configuration. Accepts an abort signal. Hosted Codex needs its native reader for this call.                                                                |
+| <a id="method-revision-selections"></a>`revisionSelections`                  | Optional    | Omits draft-only settings before OCC grants credentials and records the revision. Without this method, the revision uses the saved selections.                                                                          |
 | <a id="method-discovery-account"></a>`discoveryAccount`                      | Optional    | Required for credentialed catalogs. OCC advertises discovery only when the Driver can qualify an account before token resolution.                                                                                       |
 | <a id="method-catalog-for-harness"></a>`catalogForHarness`                   | Optional    | Recognizes plugin IDs, checks authorized release summaries and reports policy controls for the Harness and mode. `undefined` means unsupported. Without this method, OCC uses the default Harness and policy controls.  |
 | <a id="method-discover-catalog"></a>`discoverCatalog`                        | Optional    | Searches the Driver's catalog. Imports-only listing skips this call.                                                                                                                                                    |
@@ -127,8 +129,13 @@ OCC passes only authorized Source metadata to slot operations that need it. Thes
 Optional `credentials.credentialRequests(pluginId, slotId)` declares the API requests for
 a manual OAuth slot. Return `undefined` for other slots. OCC offers a manual
 Template when its destinations permit at least one declared request. The same
-check applies to existing Sources. The Template defines the issuer, authorization
-URL and token URL.
+check applies to existing Sources. Read the issuer, authorization URL and token URL from
+`oauthMetadata`. Match the host, port, path and `methods` in
+[the Template](../connection-templates.md#create-a-template). A Bearer slot
+can accept a Google workload identity Source for a matching API request.
+For MCP, the Template must approve `POST` to that server. Check the approved
+methods on each discovery request and review the [MCP transport limits](credential-proxy.md#limits).
+If a manual OAuth destination omits `methods`, the Plugin declaration sets the limit.
 
 The optional `credentials` object has three required operations.
 

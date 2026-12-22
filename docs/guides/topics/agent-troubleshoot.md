@@ -46,16 +46,20 @@ Then refresh and confirm the Namespace is `ready`.
 
 ## Deployment is blocked or has no selected version
 
-`active` is the Agent lifecycle, not workload health. An Agent can be
-`active` without a selected version. If you did not retain the version ID,
-inspect the latest deployment you can read:
+If `400 INVALID_REQUEST` names a
+[Gateway setting](../../reference/drivers/compute-admission.md#gateway-tools-and-skills),
+fix it. If it says the
+[Gateway ConfigMap exceeds 1 MiB](../../reference/drivers/compute-admission.md#gateway-configmap-size),
+shorten the Configuration. In either case, OCC saves no new version. Deploy again.
+
+An `active` Agent can lack a selected version or healthy workload.
+Without a version ID, check the latest deployment you can read:
 
 ```bash
 occ --namespace NAMESPACE_ID agent deployment-status AGENT_ID --output json
 ```
 
-Inspect the deployment error before changing credentials. See the
-[deployment status reference](../../reference/agents.md#deployment-status).
+Check the [deployment error](../../reference/agents.md#deployment-status) before changing credentials.
 
 On Kubernetes, open the Agent's **Open draft** draft, then
 **Credentials**. Select **Reload authentication source**, then confirm under
@@ -79,22 +83,26 @@ GET /namespaces/:namespaceId/agents/:agentId/deployments/:revisionId
 | `failed`    | Follow the next step in `error.message`. If it names an administrator or operator, give them the error code and version ID.    |
 | `succeeded` | The requested work completed; this does not establish live model availability. Verify a model response separately.             |
 
-For Kubernetes workload problems, operators can use the
+For Kubernetes workload issues, see
 [Compute failure checks](../../reference/drivers/kubernetes-compute.md#failure-conditions).
-When a Kubernetes deployment fails with `DEPENDENCY_UNAVAILABLE` after its
-retries, the worker log's `worker.compute-prepare-failed` events for that
-version name the code, preparation step and reason. The log Collector exports
-the code but not the step or reason. `KUBERNETES_OWNERSHIP_CONFLICT` means the
+For `DEPENDENCY_UNAVAILABLE` or failed repair, check `worker.compute-prepare-failed`
+events (the Collector omits step and reason). For `KUBERNETES_CONFIGURATION_INVALID`
+at `gateway_config_map` naming 1 MiB, shorten the Configuration and redeploy
+(complete Stop first for active staged managed-credential revisions).
+
+`INVALID_GATEWAY_CONFIGURATION` fails a saved version without retries.
+When preparation fails, `worker.compute-prepare-failed` names the setting.
+Correct the Configuration and deploy again.
+
+`KUBERNETES_OWNERSHIP_CONFLICT` means the
 driver refused an object it does not own, such as a Deployment with the Agent's
 workload name but no OCE ownership labels. The driver never adopts it; delete
 it, then deploy again.
 
-`REVISION_SNAPSHOT_CONFLICT` means the version's immutable ConfigMap in the
-cluster differs from what the controller renders for it now, for example after
-`network.gatewayTrustedProxyCidrs` changed during the deployment. The worker
-fails the deployment without retrying. Deploy a new version. When preparation
-finds the conflict, that event has the same code and its `message` names the
-ConfigMap.
+`REVISION_SNAPSHOT_CONFLICT` means the immutable ConfigMap differs from the
+current rendering, for example after `network.gatewayTrustedProxyCidrs` changed.
+The worker fails without retrying. Deploy a new version. During preparation,
+`worker.compute-prepare-failed` reports that code and names the ConfigMap.
 
 For a dedicated Agent, a connected workspace node alone does not establish
 enrollment: OCC must record its device through setup handoff. If deployment

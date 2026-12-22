@@ -1,3 +1,4 @@
+import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   enterModelCredential,
   openAdvancedSettings,
@@ -357,7 +358,10 @@ test("Create Agent retires denied plugin choices until an explicit reload", asyn
   await button("Add Google Workspace").press("Enter");
   assert.deepEqual(JSON.parse(await pluginJson.inputValue()), {
     ...original,
-    "occ-plugin:google@1.1.2": { enabled: true },
+    "occ-plugin:google@2.0.0": {
+      enabled: true,
+      releaseSha256: managedRelease("occ-plugin:google@2.0.0")?.digest,
+    },
   });
 });
 
@@ -391,7 +395,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
       namespaceId: namespace.id,
       displayName: "Slack bearer",
       mode: "static",
-      destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      destinations: [{ methods: ["POST"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
     },
   });
   assert.equal(template.status, 201);
@@ -435,18 +439,22 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
     namespaceId: namespace.id,
     displayName: "Slack consent",
     current: {
-      mode: "mcp_discovery",
-      issuer: text(slot.issuers[0]),
-      configured: true,
-      useSharedCallback: true,
-      redirectUri: `${fixture.origin}/oauth/callback`,
-      observed: {
-        authorizationResponseIssParameterSupported: true,
-        tokenEndpointAuthMethods: ["none"],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        issuer: text(slot.issuers[0]),
+        configured: true,
+        useSharedCallback: true,
+        redirectUri: `${fixture.origin}/oauth/callback`,
+        observed: {
+          authorizationResponseIssParameterSupported: true,
+          tokenEndpointAuthMethods: ["none"],
+        },
+        tokenUrl,
+        mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
+        scopes: [],
       },
-      tokenUrl,
-      mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
-      scopes: [],
     },
   };
   const client = {
@@ -531,7 +539,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
   await dialog.getByText(/Account connected/).waitFor();
   const selection = record(record(JSON.parse(await pluginJson.inputValue()))[slack]);
   assert.deepEqual(record(selection.driverPolicy).servers, {
-    account: { sourceId: newId, toolNames: [] },
+    account: { sourceId: newId, tools: {} },
   });
 });
 

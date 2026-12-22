@@ -32,9 +32,9 @@ import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
  * @typedef {Pick<RevisionWork, "idempotencyKey"> & Partial<Pick<RevisionWork, "id">>} WorkLookup
  * @typedef {{
  *   harness?: RevisionHarnessDescriptor,
+ *   configuration?: AgentRevision["configuration"],
  *   sandboxDriverId?: string,
  *   sandboxPolicy?: AgentRevision["sandboxPolicy"],
- *   protectedRepositoryDriver?: { require(capability: "sandbox"): { id: string } },
  *   repositoryCredentials?: RepositoryRevisionState,
  *   actorId?: string,
  *   plugins?: AgentRevision["plugins"],
@@ -446,9 +446,9 @@ export function createWorkerRevisionFixtures(
       number,
       {
         harness,
+        configuration,
         sandboxDriverId,
         sandboxPolicy,
-        protectedRepositoryDriver,
         repositoryCredentials,
         actorId = actor.id,
         plugins,
@@ -474,11 +474,10 @@ export function createWorkerRevisionFixtures(
         revision: number,
         gatewayManagedMode: owner.gatewayManagedMode,
         backendId: owner.backendId,
-        configuration: { revision: String(number) },
+        configuration: configuration ?? { revision: String(number) },
         configurationId: owner.configurationId,
         configurationKind: "agent",
         configurationGeneration: 1,
-        executionAdmission: { version: 2, mode: "unprotected" },
         harness: { ...approvedHarness, overrides: {}, configuration: {} },
         compute: { ...admittedCompute },
         ...(sandboxDriverId === undefined ? {} : { sandboxDriverId }),
@@ -489,56 +488,6 @@ export function createWorkerRevisionFixtures(
         ...(repositoryCredentials === undefined ? {} : { repositoryCredentials }),
         createdAt: new Date(Date.now() + controllerSkewMs).toISOString(),
       };
-      let proxyAdmission;
-      if (protectedRepositoryDriver) {
-        const sandbox = protectedRepositoryDriver.require("sandbox");
-        const { agentCredentialAccess, egressAdmission } = controller.composition.credentials;
-        await state.transact(async (unit) => {
-          // Validate the stored binding and source before seeding the historical revision.
-          const sources = await agentCredentialAccess.admitCredentialSources(
-            unit,
-            actorId,
-            owner,
-            sandbox,
-            undefined,
-            candidate.harness,
-            compute,
-            [],
-          );
-          assert.deepEqual(sources.snapshots, []);
-          const configuration = { agents: { defaults: { model: "codex/fixture-model" } } };
-          proxyAdmission = await egressAdmission.admitProxyPlan(
-            unit,
-            owner,
-            candidate.id,
-            configuration,
-            sandbox.id,
-            repositoryCredentials,
-            candidate.harness.configuration,
-          );
-          const egressPlan = proxyAdmission.plan;
-          assert.equal(egressPlan.harnessCredentialSource, undefined);
-          assert.deepEqual(
-            egressPlan.routes,
-            [],
-            "no model route or credential was granted to Git",
-          );
-          Object.assign(candidate, {
-            configuration,
-            egressPlan,
-            executionAdmission: {
-              version:
-                egressPlan.repositoryGitAuthorization === "request-hook-observed"
-                  ? 6
-                  : egressPlan.repositoryGitAuthorization === "online-request"
-                    ? 5
-                    : 4,
-              mode: "protected",
-            },
-            sandboxDriverId: sandbox.id,
-          });
-        });
-      }
       const idempotencyKey = `agent_revision:${candidate.id}:reconcile`;
       let admitted;
       await state.transactWithQueue(async (unit, queue) => {
@@ -560,7 +509,6 @@ export function createWorkerRevisionFixtures(
         if (runtimeInputs !== undefined) {
           candidate.compute = { ...candidate.compute, runtimeInputs };
         }
-        proxyAdmission?.assertProvidersCurrent();
         admitted = await unit.revisions.createRevision(candidate);
         await unit.agents.transitionAgentDesiredRuntimeState(
           namespace.id,

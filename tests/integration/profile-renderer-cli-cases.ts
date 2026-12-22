@@ -187,7 +187,7 @@ export function registerCliCases(): void {
     return {
       ...input,
       runtime: { ...input.runtime, nodeSelector: pool },
-      channels: { managedEgress: false },
+      channels: { ...input.channels, managedEgress: false },
       stockBox,
     };
   }
@@ -279,8 +279,14 @@ export function registerCliCases(): void {
             },
           },
         },
-        policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+        policy: { networkPolicies: [] },
       });
+      // The Sandbox still needs Pod, Service and node exclusions without the channel fleet.
+      assert.deepEqual(
+        propertyAt(compute, "network", "excludedCidrs"),
+        baseInput().channels.excludedCidrs,
+      );
+      assert.equal(propertyAt(compute, "runtime", "channelEgress"), undefined);
       assert.deepEqual(compute.images, {
         gateway: baseInput().runtime.image,
         agent: stockCommon.companionImage,
@@ -571,7 +577,10 @@ export function registerCliCases(): void {
         assert.equal(result.status, 1, label);
         assert.equal(
           result.stderr,
-          "prepare-stock-box-transition: refused at " + refusalStage + ".\n",
+          `prepare-stock-box-transition: refused at ${refusalStage}.\n` +
+            (refusalStage === "controller image comparison"
+              ? "Verify the running release, then recapture Helm images.controller or correct controlPlane.controllerImage in a private copy of the bootstrap site.\n"
+              : ""),
           label,
         );
       }
@@ -788,6 +797,16 @@ export function registerCliCases(): void {
         saved,
       );
       const refused = join(root, "refused");
+      // Exercise bind and zero-Worker recovery with unchanged mounted bytes.
+      if (typeof count === "number") {
+        const otherRelease = structuredClone(values);
+        objectAt(otherRelease, "images").controller =
+          `registry.example.invalid/other@sha256:${"a".repeat(64)}`;
+        save("values.json", otherRelease);
+        invoke(refused, "controller image comparison", "different controller, same mounted bytes");
+        assert.equal(existsSync(refused), false);
+        save("values.json", values);
+      }
       if (binding && typeof count === "number") {
         // Atomic mkdir must refuse even a pre-existing empty directory.
         const preExistingEmpty = join(root, "empty-dir");
@@ -1072,6 +1091,17 @@ export function registerCliCases(): void {
         /stockBox must not target/,
       ],
       [{ ...good, channels: { managedEgress: true } }, /channels.managedEgress must be disabled/],
+      [{ ...good, channels: { managedEgress: false } }, /channels.excludedCidrs/],
+      ...[
+        [],
+        ["192.0.2.1/24"],
+        ["0.0.0.0/0"],
+        ["::ffff:ac10:0/108"],
+        ["10.0.0.0/8", "10.0.0.0/8"],
+      ].map((excludedCidrs): [unknown, RegExp] => [
+        { ...good, channels: { managedEgress: false, excludedCidrs } },
+        /channels.excludedCidrs/,
+      ]),
     ];
     for (const [input, expected] of invalid) {
       await assertPreflightFailure("stock-box", input, expected);

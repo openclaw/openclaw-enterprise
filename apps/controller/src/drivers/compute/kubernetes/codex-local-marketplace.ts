@@ -4,6 +4,7 @@ import type {
   InspectedPluginPackage,
   PluginReleaseMap,
   PluginDesiredState,
+  PluginSkillFiles,
 } from "@openclaw-enterprise/contracts";
 import { planCodexPluginDeployment } from "../../plugin/managed-catalog.ts";
 
@@ -14,8 +15,8 @@ export type CodexMarketplacePlan = ReturnType<typeof planCodexMarketplace>;
 /** Translate approved releases from any source format into a local Codex marketplace.
  * Only the descriptor is included in the Harness runtime manifest. */
 export function planCodexMarketplace(releases: PluginReleaseMap, selections: PluginDesiredState) {
-  return planCodexPluginDeployment(selections, releases, "deployment").plugins.map(
-    ({ id, digest, servers: bindings }) => {
+  return planCodexPluginDeployment(selections, releases, "deployment").map(
+    ({ release: { id, digest }, servers: bindings }) => {
       const name = "oce-" + digest.slice(0, 24);
       const selected = bindings
         .filter(({ toolNames }) => toolNames.length)
@@ -48,7 +49,7 @@ export function planCodexMarketplace(releases: PluginReleaseMap, selections: Plu
 
 // Claude permits a plain Markdown skill. Codex requires YAML and a nonblank description.
 // Match the importer's header boundary and keep the instruction body byte-for-byte.
-function claudeSkillForCodex(name: string, text: string): string {
+function skillInstructions(name: string, text: string): string {
   const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
   const fields = header ? parseDocument(header[1]!) : undefined;
   const description: unknown = fields?.get("description");
@@ -73,8 +74,9 @@ function claudeSkillForCodex(name: string, text: string): string {
 export function codexMarketplaceFiles(
   releases: Readonly<Record<string, InspectedPluginPackage>>,
   plans: CodexMarketplacePlan,
-): Readonly<Record<string, string>> {
+) {
   const files: Record<string, string> = {};
+  const gatewaySkills: PluginSkillFiles[] = [];
   const plugins = plans.map(({ id, descriptor: { name, version, servers }, selected }) => {
     const release = releases[id];
     const skills = release?.skills ?? [];
@@ -86,6 +88,9 @@ export function codexMarketplaceFiles(
       ...(servers.length && { mcpServers: "./.mcp.json" }),
     });
     for (const skill of skills) {
+      // Codex advertises plugin:skill. Gateway skills_read looks up that exact name.
+      const qualified = name + ":" + skill.name;
+      const gatewayFiles = [];
       for (const file of skill.files) {
         // Codex 0.164 reads this reserved file as active skill metadata. It can
         // declare commands and additional MCP endpoints outside the approved set.
@@ -96,9 +101,19 @@ export function codexMarketplaceFiles(
         const text = Buffer.from(file.contentBase64, "base64").toString("utf8");
         files[path] =
           release?.format === "claude" && file.path === "SKILL.md"
-            ? claudeSkillForCodex(skill.name, text)
+            ? skillInstructions(skill.name, text)
             : text;
+        if (file.path === "SKILL.md") {
+          const instructions = skillInstructions(qualified, files[path]);
+          gatewayFiles.push({
+            ...file,
+            contentBase64: Buffer.from(instructions).toString("base64"),
+          });
+        } else {
+          gatewayFiles.push(file);
+        }
       }
+      gatewaySkills.push({ name: qualified, files: gatewayFiles });
     }
     if (servers.length) {
       const mcpServers = Object.fromEntries(
@@ -127,5 +142,5 @@ export function codexMarketplaceFiles(
       plugins,
     });
   }
-  return files;
+  return { files, gatewaySkills };
 }

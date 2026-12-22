@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { chmod, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -10,6 +10,9 @@ import type {
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
+import { asRecord } from "../../packages/utils/src/index.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { createStrandsCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -53,7 +56,7 @@ const IDENTITY =
 const FILESYSTEM_PATH =
   "Use an absolute path that is not the filesystem root and has no .. segment.";
 
-test("guarded stock tenant admission refuses managed Source grants", async (t) => {
+test("guarded stock tenant admission composes managed Strands Box with full capabilities and preserves tenant safety invariants", async (t) => {
   const installation = createStrandsCredentialProxyInstallationConfiguration();
   const namespaceId = "ns_11111111-1111-4111-8111-111111111111";
   const namespaceName = kubernetesNamespaceName(namespaceId);
@@ -68,8 +71,6 @@ test("guarded stock tenant admission refuses managed Source grants", async (t) =
   });
   await assert.rejects(loadInstallationFile(t, old), /Review Agent and Source permissions/);
 
-  // The same managed Source installation remains valid outside the dedicated-key pilot.
-  await loadInstallationFile(t, installation);
   Object.assign(installation.drivers.compute.configuration, {
     stockTenantAdmission: {
       namespaceId,
@@ -78,9 +79,146 @@ test("guarded stock tenant admission refuses managed Source grants", async (t) =
       policyVersion: "v1.36",
     },
   });
+
+  // Managed Strands Box composes cleanly inside stockTenantAdmission with no extra env var,
+  // alongside GitHub repository delivery, publicGithubRead, deployment grants,
+  // and the occ TokenService.
+  const fullManaged = {
+    ...structuredClone(installation),
+    repository: {
+      id: "github-repo",
+      configuration: { sessionDurationSeconds: 600 },
+      policyMode: "built-in",
+    },
+    backend: [
+      {
+        id: "github-backend",
+        type: "github",
+        drivers: { repo: "github-repo" },
+        configuration: {},
+      },
+    ],
+  };
+  Object.assign(fullManaged.drivers.compute.configuration.network, {
+    publicGithubRead: {
+      namespace: "openclaw-system",
+      podLabels: { "app.kubernetes.io/component": "public-github-read" },
+      address: "10.96.0.55",
+    },
+  });
+
+  const drivers = await loadInstallationFile(t, fullManaged);
+  assert.ok(drivers?.sandboxDriver);
+  assert.equal(drivers.nativeCredentialDelivery?.kind, "strands-box");
+  assert.equal(drivers.sandboxDriver.networkPolicy?.wildcards, true);
+  const admitted = drivers.sandboxDriver.admitNetworkPolicy!(
+    [],
+    1,
+    {},
+    {
+      deploymentGrants: [
+        {
+          id: "actions-downloads",
+          binary: "/**",
+          bindingRef: "repository",
+          host: "*.blob.core.windows.net",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "GET", path: "/**" },
+        },
+      ],
+    },
+  );
+  assert.equal(admitted.deploymentGrants?.length, 1);
+
+  // Static GitHub repository registry with repositoryNetworkPolicyCeiling also composes cleanly.
+  const registryDir = await temporaryDirectory(t, "oce-guarded-repo-registry-");
+  const registryPath = join(registryDir, "github-registry.json");
+  await writeFile(
+    registryPath,
+    JSON.stringify({
+      version: 1,
+      backendId: "github-backend",
+      providerInstanceId: "github-com",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 900,
+      repositories: [
+        {
+          repositoryRef: "project",
+          repository: "octocat/demo",
+          repositoryId: "123",
+          namespaces: [
+            {
+              namespaceId,
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { contents: "read", metadata: "read" },
+            },
+          ],
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+  await chmod(registryPath, 0o600);
+  const withRepoCeiling = {
+    ...structuredClone(fullManaged),
+    backend: [
+      {
+        id: "github-backend",
+        type: "github",
+        drivers: { repo: "github-repo" },
+        configuration: { registryPath },
+      },
+    ],
+    repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
+  };
+  const ceilingDrivers = await loadInstallationFile(t, withRepoCeiling);
+  assert.ok(ceilingDrivers?.repositoryAdmission);
+
+  // Dedicated-key stockTenantAdmission remains supported when credential_proxy is omitted.
+  const dedicatedKey = structuredClone(installation);
+  Reflect.deleteProperty(dedicatedKey.drivers, "credential_proxy");
+  const dedicatedDrivers = await loadInstallationFile(t, dedicatedKey);
+  assert.ok(dedicatedDrivers?.sandboxDriver);
+  assert.equal(dedicatedDrivers.nativeCredentialDelivery, undefined);
+
+  // Existing tenant identity and cluster safety invariants remain enforced.
   await assert.rejects(
-    loadInstallationFile(t, installation),
-    /dedicated key without Credential Proxy/,
+    loadInstallationFile(t, installation, {
+      environment: {
+        OCC_PREPROVISIONED_NAMESPACE: `${namespaceId}:22222222-2222-4222-8222-222222222222`,
+      },
+    }),
+    /matching stock Box launcher namespace/,
+  );
+
+  const wrongLauncherNamespace = structuredClone(installation);
+  wrongLauncherNamespace.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace =
+    kubernetesNamespaceName("ns_33333333-3333-4333-8333-333333333333");
+  await assert.rejects(
+    loadInstallationFile(t, wrongLauncherNamespace),
+    /matching stock Box launcher namespace/,
+  );
+
+  const mismatchedAuth = structuredClone(installation);
+  Object.assign(mismatchedAuth.drivers.secret.configuration, {
+    authentication: {
+      mode: "kubeconfig",
+      kubeconfigPath: "/tmp/other-kubeconfig",
+      context: "other",
+    },
+  });
+  await assert.rejects(
+    loadInstallationFile(t, mismatchedAuth),
+    /matching stock Box launcher namespace/,
+  );
+
+  await assert.rejects(
+    loadInstallationFile(t, installation, {
+      environment: { OCC_INSTALLATION_SECRET_NAMESPACE: namespaceName },
+    }),
+    /Installation Secrets require a namespace outside the stock Box tenant\./,
   );
 });
 
@@ -204,12 +342,28 @@ test("startup refuses OpenShell Agent resources that are not objects", async (t)
   }
 });
 
-test("startup rejects OpenShell network policies without binary identities", (t) =>
-  rejectsAtStartup(
+test("OpenShell expands omitted binaries to the whole Agent and rejects empty or null selectors", async (t) => {
+  await rejectsAtStartup(
+    t,
+    (c) => Reflect.deleteProperty(c.drivers.compute.configuration.network, "excludedCidrs"),
+    /Pod, Service and node CIDRs/,
+  );
+  const installation = sandboxInstallation();
+  Reflect.deleteProperty(firstPolicyOf(installation), "binaries");
+  const loaded = await loadInstallationFile(t, installation);
+  const snapshot = loaded?.sandboxDriver?.admitNetworkPolicy?.([], 1);
+  assert.deepEqual(asRecord(snapshot?.defaults["model-egress"])?.binaries, [{ path: "/**" }]);
+  await rejectsAtStartup(
     t,
     (c) => (firstPolicyOf(c).binaries = []),
     structuralRefusal("/policy/networkPolicies/0/binaries", "minItems"),
-  ));
+  );
+  await rejectsAtStartup(
+    t,
+    (c) => Reflect.set(firstPolicyOf(c), "binaries", null),
+    structuralRefusal("/policy/networkPolicies/0/binaries", "type", "INVALID_TYPE"),
+  );
+});
 
 test("startup rejects duplicate OpenShell network policy names", async (t) => {
   for (const [name, expected] of [
@@ -269,7 +423,7 @@ test("shipped startup names a rejected OpenShell policy without logging its name
 
   function start(policies: NetworkPolicyInput[]) {
     const configuration = sandboxInstallation();
-    configuration.drivers.sandbox.configuration.policy.networkPolicies = policies;
+    sandboxOf(configuration).policy.networkPolicies = policies;
     const path = join(directory, "installation.yaml");
     return writeFile(path, JSON.stringify(configuration), "utf8").then(() =>
       spawnSync(process.execPath, ["apps/controller/src/server.mjs"], {
@@ -406,29 +560,7 @@ test("the OpenShell Backend names its gateway's namespace only from Service-shap
 });
 
 test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest", async (t) => {
-  const base = createStrandsCredentialProxyInstallationConfiguration();
-  const configuration = {
-    ...base,
-    drivers: {
-      ...base.drivers,
-      sandbox: {
-        ...base.drivers.sandbox,
-        configuration: {
-          ...base.drivers.sandbox.configuration,
-          policy: {
-            ...base.drivers.sandbox.configuration.policy,
-            network: {
-              ...base.drivers.sandbox.configuration.policy.network,
-              endpoints: [
-                { host: "api.openai.com", ports: [443] },
-                { host: "github.com", ports: [443] },
-              ],
-            },
-          },
-        },
-      },
-    },
-  };
+  const configuration = createStrandsCredentialProxyInstallationConfiguration();
   const omitted = await loadInstallationFile(t, configuration);
   const pinned = await loadInstallationFile(t, {
     ...configuration,
@@ -438,6 +570,15 @@ test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDr
     ...configuration,
     sandboxNetworkPolicyDefaults: [],
   });
+  // Recovery must not widen a frozen deployment after an operator removes an exclusion.
+  const narrower = structuredClone(configuration);
+  narrower.drivers.compute.configuration.network.excludedCidrs.push("192.168.57.200/32");
+  const protectedCluster = await loadInstallationFile(t, narrower);
+  assert.ok(protectedCluster?.sandboxRegistration);
+  assert.notEqual(
+    omitted?.sandboxRegistration?.ref.configurationId,
+    protectedCluster.sandboxRegistration.ref.configurationId,
+  );
   assert.ok(omitted?.sandboxRegistration);
   assert.ok(pinned?.sandboxRegistration);
   assert.ok(disabled?.sandboxRegistration);
@@ -449,4 +590,40 @@ test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDr
     omitted.sandboxRegistration.ref.configurationId,
     disabled.sandboxRegistration.ref.configurationId,
   );
+});
+
+test("stock Box refuses a projected service account token before deployment", async (t) => {
+  const harness = { id: "codex", version: "1.0.0", mode: "dedicated" } as const;
+  const values = createHarnessConfiguration("codex", "gpt-5");
+  const base = createStrandsCredentialProxyInstallationConfiguration();
+  const dedicated = structuredClone(base);
+  Reflect.deleteProperty(dedicated.drivers, "credential_proxy");
+  const direct = structuredClone(dedicated);
+  const k = direct.drivers.sandbox.configuration.kubernetes;
+  Reflect.deleteProperty(k, "stockLauncher");
+  Object.assign(k, { nodeSelector: { ...k.nodeSelector, "kubernetes.io/arch": "arm64" } });
+  const disabled = structuredClone(base);
+  Object.assign(disabled.drivers.compute.configuration, {
+    servicePrincipalCredentials: { mode: "disabled" },
+  });
+  for (const [config, auth, refused] of [
+    [base, { method: "planned" }, true],
+    [
+      dedicated,
+      { ...apiKeyAuth, startup: { delivery: "interceptor", loginMode: "api_key" } },
+      true,
+    ],
+    [direct, apiKeyAuth, false],
+    [disabled, { method: "planned" }, false],
+  ] as const) {
+    const runtime = await loadInstallationFile(t, config);
+    const compute = runtime?.computeDriver;
+    assert.ok(compute?.validateHarnessAuth);
+    const validate = compute.validateHarnessAuth.bind(compute, harness, auth, values, null);
+    if (refused) {
+      assert.throws(validate, /stock Strands Box.*servicePrincipalCredentials.mode to disabled/);
+    } else {
+      assert.doesNotThrow(validate);
+    }
+  }
 });

@@ -425,7 +425,7 @@ export function createAgentDeletion(
       retry ? "Request deletion again" : "Permanently delete Agent",
       () => void deleteAgent(dialog, cancel, confirm),
       {
-        className: "danger",
+        className: "danger progress-label",
       },
     );
     const description = element(

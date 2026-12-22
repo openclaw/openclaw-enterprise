@@ -4,8 +4,9 @@ import { availableParallelism, cpus } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { RequireJournal } from "./cleanup.ts";
+import { advisoryJournal, type RequireJournal } from "./cleanup.ts";
 import { sanitizeError } from "./failure-redaction.ts";
+import { runsFullIntegration } from "./full-integration-coverage.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { collectInstallationPhases } from "./openshell-installation-phase.ts";
@@ -38,6 +39,7 @@ import {
   parseArgs,
   repoRelativePath,
   resolveRepoPath,
+  scheduledFullLane,
   selectLane,
   sourceEvidence,
   startOrder,
@@ -73,6 +75,7 @@ import {
   type FileEvidence,
 } from "./runner-reporter-output.ts";
 import { preparationIdentity, readRuntimeProvenance } from "./runtime-provenance.ts";
+import { upgradeLane } from "./suite-selection.ts";
 
 const entryURL = new URL(import.meta.url);
 const repositoryRoot = resolve(fileURLToPath(new URL("../..", entryURL)));
@@ -124,6 +127,7 @@ function imageDigests(env: NodeJS.ProcessEnv) {
     prometheus: "OCC_TEST_OBSERVABILITY_PROMETHEUS_IMAGE",
     grafana: "OCC_TEST_OBSERVABILITY_GRAFANA_IMAGE",
     loki: "OCC_TEST_OBSERVABILITY_LOKI_IMAGE",
+    tempo: "OCC_TEST_OBSERVABILITY_TEMPO_IMAGE",
     pairController: "OCC_PROBE_CONTROLLER_IMAGE",
     pairBroker: "OCC_PROBE_BROKER_IMAGE",
     pairOldController: "OCC_PROBE_OLD_CONTROLLER_IMAGE",
@@ -373,6 +377,7 @@ async function runFile(
           relativePath,
           laneName: lane.name,
           expectedTests: file.expectedTests,
+          ownership: file.ownership,
           env,
           focused: testName !== undefined,
         },
@@ -597,7 +602,25 @@ async function runLane(
   requireJournal?: RequireJournal,
 ) {
   const source = sourceEvidence(root);
-  const { lane, issues } = selectLane(manifest, laneName, selectedFile, testName);
+  const { lane: definition, issues } = selectLane(manifest, laneName, selectedFile, testName);
+  const scheduledBaseline =
+    laneName === upgradeLane &&
+    process.env.GITHUB_EVENT_NAME === "schedule" &&
+    runsFullIntegration(process.env);
+  if (scheduledBaseline) {
+    if (
+      selectedFile !== undefined ||
+      process.env.GITHUB_JOB !== "pr-safe-same-sha" ||
+      process.env.GITHUB_REF !== "refs/heads/main" ||
+      process.env.GITHUB_RUN_ATTEMPT !== "1"
+    ) {
+      throw new Error("Expected the scheduled baseline job on main without a file override.");
+    }
+    if (process.env.OCC_TEST_OPENSHELL_PREDECESSOR_SHA !== undefined) {
+      throw new Error("Scheduled Full must use HEAD^1 without a predecessor override.");
+    }
+  }
+  const lane = scheduledBaseline && definition ? scheduledFullLane(definition) : definition;
   issues.push(...source.issues);
   const files: ScheduledFileResult[] = [];
   let preservedNodeExitCode = 0;
@@ -1014,6 +1037,15 @@ async function main() {
     if (!laneName || !options.state || !options.results) {
       throw new Error(`run requires <lane>, --state, and --results\n${usage()}`);
     }
+    const job = await advisoryJournal(laneName, options.state, options.results);
+    function requireAdvisoryJournal(present: boolean) {
+      if (!present) {
+        throw new Error("Missing Advisory journal");
+      }
+    }
+    if (job) {
+      requireAdvisoryJournal(job.present);
+    }
     return runLane(
       root,
       manifest,
@@ -1022,6 +1054,8 @@ async function main() {
       resolve(root, options.results),
       options.file,
       testName,
+      // Keep an empty journal through per-file cleanup for the final bound cleanup.
+      job ? requireAdvisoryJournal : undefined,
     );
   }
 

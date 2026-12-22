@@ -56,6 +56,8 @@ export async function standInChart(
   );
   const key = yqRaw(yqOr(optionalField(installation, "key"), "installation.yaml"));
   const image = yqRaw(optionalField(optionalField(values, "images"), "controller"));
+  const admissionIdentity =
+    optionalField(optionalField(values, "controlPlane"), "podIdentity") === "admission";
   const deployment = (component: "api" | "worker", placement: "containers" | "initContainers") => ({
     apiVersion: "apps/v1",
     kind: "Deployment",
@@ -80,6 +82,10 @@ export async function standInChart(
                   name: "OCC_CONFIG_PATH",
                   value: "/etc/openclaw/installation/installation.yaml",
                 },
+                // The successor chart shares this input with its Installation check.
+                ...(installationCheck
+                  ? [{ name: "OCC_CHART_OPENSHELL_OPERATOR_DIR", value: "" }]
+                  : []),
               ],
               volumeMounts: [
                 {
@@ -141,10 +147,10 @@ export async function standInChart(
                 }
               : {}),
             securityContext: {
-              runAsUser: 1000,
-              runAsGroup: 1000,
+              ...(!admissionIdentity && { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }),
               runAsNonRoot: true,
               seccompProfile: { type: "RuntimeDefault" },
+              fsGroupChangePolicy: "OnRootMismatch",
             },
             containers: [
               {
@@ -166,6 +172,7 @@ export async function standInChart(
                           name: "OCC_CONFIG_PATH",
                           value: "/etc/openclaw/installation/installation.yaml",
                         },
+                        { name: "OCC_CHART_OPENSHELL_OPERATOR_DIR", value: "" },
                       ],
                       volumeMounts: [
                         {

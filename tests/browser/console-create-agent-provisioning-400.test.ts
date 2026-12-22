@@ -83,7 +83,7 @@ import {
   pathRequests,
   revokeAdministratorGrant,
   revokeMemberGrant,
-  setSlackSelection,
+  setDirectorySelection,
   waitForEnabled,
   waitForInputValue,
 } from "./console-agents-browser-helpers.ts";
@@ -215,6 +215,7 @@ async function modelSourceFixture(
     gatewaySources = false,
     gatewayClient,
     selectedRuntimeCompute = false,
+    agentProvisioning = true,
     ...options
   }: ConsoleOptions & {
     compute?: ComputeOptions;
@@ -222,6 +223,7 @@ async function modelSourceFixture(
     gatewaySources?: boolean;
     gatewayClient?: Parameters<typeof loadSelectedOpenShellAgentInstallation>[1]["gatewayClient"];
     selectedRuntimeCompute?: boolean;
+    agentProvisioning?: boolean;
   } = {},
 ) {
   let runtime: Awaited<ReturnType<typeof loadSelectedOpenShellAgentInstallation>> | undefined;
@@ -255,6 +257,9 @@ async function modelSourceFixture(
   const computeDriver = selectedRuntimeCompute
     ? present(runtime).computeDriver
     : drivers.computeDriver;
+  if (!agentProvisioning) {
+    Object.assign(computeDriver, { agentProvisioning: undefined });
+  }
   if (selectedRuntimeCompute) {
     // Kubernetes transport is controlled, while the Installation's actual managed Harness profile remains selected.
     computeDriver.ensureNamespace = drivers.computeDriver.ensureNamespace;
@@ -616,7 +621,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   await page.getByRole("button", { name: "Configure Slack" }).click();
   const slack = page.getByRole("dialog", { name: "Configure Slack" });
   await slack.getByLabel("Direct-message policy").selectOption("disabled");
-  await setSlackSelection(
+  await setDirectorySelection(
     slack.getByRole("combobox", { name: "Channels", exact: true }),
     "CFORMS1",
   );
@@ -830,6 +835,7 @@ test("Create Agent submits a managed model Source to guided provisioning", async
 // and persistence, not a Worker rollout, Source material delivery, or Gateway execution.
 test("dedicated Codex Configuration binds and replaces a Gateway Credential Source", async (t) => {
   const { fixture } = await modelSourceFixture(t, {
+    agentProvisioning: false,
     compute: { gatewayRuntime: true },
     gatewaySources: true,
   });
@@ -1330,7 +1336,7 @@ test("Credential Sources lists and creates public metadata; an exact create deni
       displayName: "Reporting API",
       mode: "static",
       destinations: [
-        { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
+        { methods: ["GET"], host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
     },
   });
@@ -1575,17 +1581,21 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
     body: {
       namespaceId: namespace.id,
       displayName: "Support API",
-      mode: "manual",
-      issuer: issuer.issuer,
-      authorizationUrl: issuer.authorizationUrl,
-      tokenUrl: issuer.tokenUrl,
-      scopes: ["messages.read"],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer: issuer.issuer,
+        authorizationUrl: issuer.authorizationUrl,
+        tokenUrl: issuer.tokenUrl,
+        scopes: ["messages.read"],
+      },
       destinations: [{ host: "api.support.test", port: 443, path: "/messages/**" }],
     },
   });
   assert.equal(template.status, 201);
   const templateId = resourceId(template.data);
-  const redirectUri = object(object(template.data).current).redirectUri;
+  const redirectUri = object(object(object(template.data).current).oauthMetadata).redirectUri;
   assert.ok(typeof redirectUri === "string");
   const register = async (
     displayName: string,
@@ -1876,7 +1886,7 @@ test("a lost successful Source create reply blocks another create until Refresh 
 });
 
 test("Create Agent retries restricted Namespace capabilities before enrolling a model Source", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Retry model capabilities");
   const member = await fixture.createNamespaceMember("capability-retry-editor", namespace.id, [
     ...AGENT_READ,
@@ -1929,7 +1939,7 @@ test("Create Agent retries restricted Namespace capabilities before enrolling a 
 });
 
 test("Create Agent restores a known Source after discovery read is revoked", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Restored known Source");
   const sourceId = await enrollModelSource(fixture, namespace.id, "Known model Source");
   const label = "restored-source-editor";
@@ -1968,7 +1978,7 @@ test("Create Agent restores a known Source after discovery read is revoked", asy
 });
 
 test("Create Agent reuses API key and Codex PAT Sources without enrollment; replacement persists the exact Reference", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Existing model Source");
   const original = await enrollModelSource(fixture, namespace.id, "Research model");
   const patSource = await enrollModelSource(fixture, namespace.id, "Codex PAT", "codex-pat");
@@ -1978,7 +1988,7 @@ test("Create Agent reuses API key and Codex PAT Sources without enrollment; repl
       displayName: "Reports",
       mode: "static",
       destinations: [
-        { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
+        { methods: ["GET"], host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
     },
   });
@@ -2529,7 +2539,7 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
 });
 
 test("Source operate denial refuses Create before any credential or draft write", async (t) => {
-  const { fixture } = await modelSourceFixture(t);
+  const { fixture } = await modelSourceFixture(t, { agentProvisioning: false });
   const namespace = await readyNamespace(fixture, "Source operate denial");
   const sourceId = await enrollModelSource(fixture, namespace.id, "Model source");
   const label = "source-operate-denied";

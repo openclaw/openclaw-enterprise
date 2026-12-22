@@ -61,6 +61,13 @@ export type ProviderExchange =
         ResolvedOidcEnrollmentPolicy,
         "groupIds" | "createAccount" | "policyId"
       > & {
+        // Only for a policy with groupMappings: the Groups that the claim selects, and
+        // every Group that the rules name.
+        readonly groupMappings?: {
+          readonly issuedAt: number;
+          readonly matched: readonly string[];
+          readonly managed: readonly string[];
+        };
         readonly profile:
           | { readonly email: string; readonly name: string; readonly emailVerified: boolean }
           | undefined;

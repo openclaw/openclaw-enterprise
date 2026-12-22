@@ -9,6 +9,7 @@ import {
   gatewayServes,
   observeRetriedGateway,
   probeChannelConnect,
+  queuedGatewayWait,
 } from "../helpers/channel-egress-probe.ts";
 import { setEnvironment } from "../helpers/environment.ts";
 import {
@@ -159,6 +160,29 @@ function fakeKubectl({
   return { kubectl, calls };
 }
 
+test("the queued Gateway keeps its deployment time across separate scheduled retries", () => {
+  // The listener becomes available first. A later Gateway replacement can
+  // require another queue wait before the same revision completes activation.
+  const retry = queuedGatewayWait(0);
+  assert.equal(retry.expired(0, 248_000), false);
+  assert.equal(retry.expired(120_000, 248_000), false);
+  assert.equal(retry.expired(248_000, null), false);
+  assert.equal(retry.expired(275_000, 508_000), false);
+  assert.equal(retry.expired(488_000, 508_000), false);
+  assert.equal(retry.expired(508_000, null), false);
+
+  // Repeated polls grant no extra time. A new retry cannot erase time that
+  // the worker already spent outside the queue.
+  assert.equal(retry.expired(721_000, 750_000), true);
+  assert.equal(queuedGatewayWait(0).expired(240_000, null), true);
+
+  const stalled = queuedGatewayWait(0);
+  assert.equal(stalled.expired(0, 300_000), false);
+  assert.equal(stalled.expired(300_000, 600_000), false);
+  assert.equal(stalled.expired(600_000, 900_000), false);
+  assert.equal(stalled.expired(840_000, 900_000), true);
+});
+
 test("the retried Gateway must converge to one Ready Pod on the expected binding", () => {
   const pod = (uid: string, ready: boolean, deleting = false) => ({
     metadata: {
@@ -196,7 +220,7 @@ test("the retried Gateway must converge to one Ready Pod on the expected binding
   assert.throws(() => observe([pod("old", true, true)]), /Ambiguous/);
 });
 
-test("all serving Gateway endpoints must target the observed Pod", () => {
+function gatewayEndpoints() {
   const service = { namespace: "placement", name: "gateway", uid: "service" };
   const pod = { metadata: { name: "new", uid: "current" }, status: { podIP: "192.0.2.1" } };
   const metadata = {
@@ -218,6 +242,11 @@ test("all serving Gateway endpoints must target the observed Pod", () => {
     endpoints: null,
   };
   const serving = { ...empty, endpoints: [endpoint] };
+  return { service, pod, metadata, endpoint, empty, serving };
+}
+
+test("all serving Gateway endpoints must target the observed Pod", () => {
+  const { service, pod, metadata, endpoint, empty, serving } = gatewayEndpoints();
   assert.equal(gatewayServes([empty], service, pod), false);
   assert.throws(() => gatewayServes([{ metadata }], service, pod), /Missing Gateway endpoint list/);
   assert.equal(gatewayServes([], service, pod), false);
@@ -235,6 +264,84 @@ test("all serving Gateway endpoints must target the observed Pod", () => {
   }
   const stopped = { ...stale, conditions: { ready: false, serving: false, terminating: true } };
   assert.equal(gatewayServes([{ ...serving, endpoints: [stopped] }], service, pod), false);
+});
+
+test("a Ready endpoint rechecks a Gateway listed before IP assignment", async () => {
+  const { service, pod, endpoint, serving } = gatewayEndpoints();
+  const owner = {
+    controller: true,
+    kind: "ReplicaSet",
+    apiVersion: "apps/v1",
+    name: "rs",
+    uid: "rs",
+  };
+  const metadata = {
+    ...pod.metadata,
+    namespace: service.namespace,
+    labels: { "openclaw.dev/channel-egress-binding": syntheticSecret },
+    ownerReferences: [owner],
+  };
+  const pending = { metadata, status: { phase: "Pending" } };
+  const ready = {
+    metadata,
+    status: { ...pod.status, phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
+  };
+  const observe = (pods: Record<string, unknown>[]) => observeRetriedGateway(pods, syntheticSecret);
+  const first = observe([pending]);
+  let reads = 0;
+  const recheck = async () => {
+    reads++;
+    return observe([ready]);
+  };
+  assert.equal(await gatewayServes([serving], service, first.current, recheck), true);
+  assert.equal(first.target, undefined);
+  assert.equal(await gatewayServes([serving], service, observe([ready]).target, recheck), true);
+  assert.equal(await gatewayServes([], service, pending, recheck), false);
+  assert.throws(() => gatewayServes([serving], service, pending), /conflicting/);
+  const stale = { ...endpoint, targetRef: { ...endpoint.targetRef, uid: "old" } };
+  assert.throws(
+    () => gatewayServes([serving, { ...serving, endpoints: [stale] }], service, pending, recheck),
+    /conflicting/,
+  );
+  for (const current of [
+    undefined,
+    { metadata, status: { phase: "Running" } },
+    { metadata, status: { phase: "Pending", podIP: "192.0.2.2" } },
+    { metadata, status: { phase: "Pending", podIPs: [{ ip: "192.0.2.2" }] } },
+  ]) {
+    assert.throws(() => gatewayServes([serving], service, current, recheck), /conflicting/);
+  }
+  assert.equal(reads, 1);
+
+  const retiring = {
+    metadata: { ...metadata, name: "old", uid: "old", deletionTimestamp: "2026-01-01T00:00:00Z" },
+    status: { phase: "Failed", conditions: [{ type: "Ready", status: "False" }] },
+  };
+  const overlap = observe([retiring, ready]);
+  assert.equal(await gatewayServes([serving], service, pending, async () => overlap), true);
+  assert.equal(overlap.target, undefined);
+  assert.equal(observe([ready]).target, ready);
+
+  for (const changed of [
+    [
+      retiring,
+      { ...ready, status: { ...ready.status, conditions: [{ type: "Ready", status: "False" }] } },
+    ],
+    [],
+    [ready, ready],
+    [{ ...ready, metadata: { ...metadata, uid: "new" } }],
+    [{ ...ready, metadata: { ...metadata, name: "other" } }],
+    [{ ...ready, metadata: { ...metadata, namespace: "other" } }],
+    [{ ...ready, metadata: { ...metadata, labels: {} } }],
+    [{ ...ready, metadata: { ...metadata, ownerReferences: [{ ...owner, uid: "other" }] } }],
+    [{ ...ready, metadata: { ...metadata, ownerReferences: [{ ...owner, name: "other" }] } }],
+    [{ ...ready, status: { ...ready.status, podIP: "192.0.2.2" } }],
+  ]) {
+    await assert.rejects(
+      async () => gatewayServes([serving], service, pending, async () => observe(changed)),
+      /changed|conflicting|Ambiguous/,
+    );
+  }
 });
 
 test("a deleting Ready Pod still counts against the retried Gateway limit", () => {

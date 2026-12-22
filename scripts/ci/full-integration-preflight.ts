@@ -53,8 +53,10 @@ type PreflightInput = {
 
 const lanes = new Set<string | undefined>(fullIntegrationLanes);
 const repository = "openclaw/openclaw-enterprise";
-const approvalEnvironment = "integration-main-approval";
-const approvalEnvironmentId = 26285522718;
+const approvalPolicies = {
+  "integration-main-approval": { id: 26285522718, branch: "main" },
+  "integration-end2end-pr": { id: 31046782019, branch: "refs/pull/*/merge" },
+} as const;
 const approvedTeamId = 19674117;
 const credentialedLanes = new Set<FullIntegrationLane>([
   "qa-matrix",
@@ -86,10 +88,29 @@ export function assertSourceRef(ref: string | undefined) {
   }
 }
 
+function calledBy(env: NodeJS.ProcessEnv, workflow: string, file: string) {
+  return (
+    env.GITHUB_WORKFLOW === workflow &&
+    env.GITHUB_WORKFLOW_REF === `${repository}/.github/workflows/${file}.yml@${env.GITHUB_REF}`
+  );
+}
+
+export function isQaMatrixRequest(env: NodeJS.ProcessEnv) {
+  return calledBy(env, "QA Matrix Requests", "qa-advisory");
+}
+
 function assertRunContext(env: NodeJS.ProcessEnv) {
   assertSourceRef(env.GITHUB_REF);
   if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF_TYPE !== "branch") {
     throw new Error("Full integration requires this repository and the main branch.");
+  }
+  // Release and End2End also use this check for their main approval policy.
+  const policyOnly =
+    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+    env.INPUT_LANE === "all" &&
+    (calledBy(env, "Release OCE", "release-oce") || calledBy(env, "End2End", "end2end"));
+  if (!isQaMatrixRequest(env) && !policyOnly) {
+    throw new Error("Full integration requires an approved workflow on main.");
   }
   if (env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_RUN_ATTEMPT !== "1") {
     throw new Error("Manual integration reruns are refused; start a new approved dispatch.");
@@ -133,7 +154,12 @@ function array(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
 
-function assertMainOnlyPolicy(environmentName: string, environment: unknown, policies: unknown) {
+function assertBranchPolicy(
+  environmentName: string,
+  environment: unknown,
+  policies: unknown,
+  branch: string,
+) {
   if (field(environment, "can_admins_bypass") !== false) {
     throw new Error(`Protected environment ${environmentName} must disable administrator bypass.`);
   }
@@ -142,16 +168,20 @@ function assertMainOnlyPolicy(environmentName: string, environment: unknown, pol
     optionalField(policy, "custom_branch_policies") !== true ||
     optionalField(policy, "protected_branches") !== false
   ) {
-    throw new Error(`Protected environment ${environmentName} must use custom main-only policy.`);
+    throw new Error(
+      `Protected environment ${environmentName} must use custom ${branch}-only policy.`,
+    );
   }
   const branches = optionalField(policies, "branch_policies") ?? [];
   if (
     optionalField(policies, "total_count") !== 1 ||
     field(branches, "length") !== 1 ||
-    optionalField(field(branches, 0), "name") !== "main" ||
+    optionalField(field(branches, 0), "name") !== branch ||
     optionalField(field(branches, 0), "type") !== "branch"
   ) {
-    throw new Error(`Protected environment ${environmentName} must allow only the main branch.`);
+    throw new Error(
+      `Protected environment ${environmentName} must allow only the ${branch} branch.`,
+    );
   }
 }
 
@@ -168,7 +198,7 @@ export function validateEnvironmentPolicy(
   if (Number(field(optionalField(reviewers, "reviewers") ?? [], "length")) > 0) {
     throw new Error(`Protected environment ${environmentName} must not require reviewers.`);
   }
-  assertMainOnlyPolicy(environmentName, environment, policies);
+  assertBranchPolicy(environmentName, environment, policies, "main");
 }
 
 function positiveId(value: string | undefined) {
@@ -192,7 +222,12 @@ function hasApprovedTeam(rule: unknown) {
   );
 }
 
-async function validateManualApproval(env: NodeJS.ProcessEnv, github: GithubReader) {
+export async function validateTeamApproval(
+  env: NodeJS.ProcessEnv,
+  github: GithubReader,
+  approvalEnvironment: keyof typeof approvalPolicies,
+) {
+  const { id: approvalEnvironmentId, branch } = approvalPolicies[approvalEnvironment];
   if (
     !positiveId(env.GITHUB_ACTOR_ID) ||
     !positiveId(env.GITHUB_RUN_ID) ||
@@ -207,7 +242,7 @@ async function validateManualApproval(env: NodeJS.ProcessEnv, github: GithubRead
   const read = (path: string) => github({ repository, token: env.GITHUB_TOKEN, path });
   const environment = await read(`/environments/${approvalEnvironment}`);
   const policies = await read(`/environments/${approvalEnvironment}/deployment-branch-policies`);
-  assertMainOnlyPolicy(approvalEnvironment, environment, policies);
+  assertBranchPolicy(approvalEnvironment, environment, policies, branch);
   const protectionRules = field(environment, "protection_rules");
   if (protectionRules != null && !array(protectionRules)) {
     throw new TypeError("environment.protection_rules?.filter is not a function");
@@ -332,7 +367,9 @@ async function fetchGithubJson(
       ? response.status
       : "other";
     recordFailure(`http-${status}`);
-    throw new Error(`GitHub API ${path} returned ${response.status}.`);
+    throw Object.assign(new Error(`GitHub API ${path} returned ${response.status}.`), {
+      status: response.status,
+    });
   }
   const body = await response.text().catch((error: unknown) => {
     recordFailure("body");
@@ -341,6 +378,9 @@ async function fetchGithubJson(
     }
     throw error;
   });
+  // Repository history can replace a retired workflow index. Its response
+  // must not inherit the earlier HTTP failure in admission diagnostics.
+  delete progress.readFailure;
   try {
     return JSON.parse(body);
   } catch {
@@ -349,6 +389,9 @@ async function fetchGithubJson(
     return null;
   }
 }
+
+export const readIntegrationMetadata: GithubReader = (request) =>
+  fetchGithubJson(request, { stage: "approval" }, { available: false });
 
 export async function validateFullIntegrationPreflight(
   input: PreflightInput = {},
@@ -403,7 +446,7 @@ async function evaluatePreflight(
   }
   const required = environmentsForLane(selected);
   if (env.GITHUB_EVENT_NAME === "workflow_dispatch") {
-    await validateManualApproval(env, github);
+    await validateTeamApproval(env, github, "integration-main-approval");
   }
   for (const environmentName of required) {
     progress.stage = "environment-policy";
@@ -442,7 +485,6 @@ const scheduleSkipReasons = {
   "active-full": "Another run is still active and may be using the full suite.",
   cooldown: "The scheduler is waiting before it can start another full run.",
   "stale-event": "The scheduled commit is no longer the tip of main.",
-  "unchanged-main": "An earlier run exercised this commit. Check its results before relying on it.",
 } satisfies Record<ScheduleSkipReason, string>;
 
 function appendScheduleSkipSummary(reason: ScheduleSkipReason, cooldownEligibleAt?: number) {
@@ -469,7 +511,7 @@ function appendScheduleSkipSummary(reason: ScheduleSkipReason, cooldownEligibleA
     }
     lines.push(
       "",
-      `Open [Full Integration history](https://github.com/${repository}/actions/workflows/full-integration.yml). Check \`Execute / Full Integration Aggregate\` and the selected lane jobs.`,
+      `Open [QA Matrix Requests history](https://github.com/${repository}/actions/workflows/qa-advisory.yml). Check \`Execute / Full Integration Aggregate\` and the selected lane jobs.`,
       "",
     );
     appendFileSync(summary, lines.join("\n"));
@@ -479,6 +521,27 @@ function appendScheduleSkipSummary(reason: ScheduleSkipReason, cooldownEligibleA
 }
 
 async function main() {
+  if (process.env.GITHUB_EVENT_NAME === "pull_request") {
+    // The dispatcher verified the label and both merge parents. Recheck the team
+    // review in the execution workflow before selecting any credentialed job.
+    const { GITHUB_REF, GITHUB_OUTPUT, GITHUB_SHA } = process.env;
+    if (
+      process.env.GITHUB_REPOSITORY !== repository ||
+      process.env.GITHUB_RUN_ATTEMPT !== "1" ||
+      process.env.INPUT_LANE !== "all" ||
+      !GITHUB_REF ||
+      !/^refs\/pull\/[1-9]\d*\/merge$/.test(GITHUB_REF) ||
+      !isQaMatrixRequest(process.env) ||
+      !GITHUB_SHA ||
+      process.env.GITHUB_WORKFLOW_SHA !== GITHUB_SHA ||
+      !GITHUB_OUTPUT
+    ) {
+      throw new Error("Full Integration on a PR requires the approved merge and all lanes.");
+    }
+    await validateTeamApproval(process.env, readIntegrationMetadata, "integration-end2end-pr");
+    appendFileSync(GITHUB_OUTPUT, "selected_lane=all\nrun_all=true\npr_rehearsal=true\n");
+    return;
+  }
   const progress: Progress = { stage: "unknown" };
   const result = await evaluatePreflight({}, progress).catch((error: unknown) => {
     if (process.env.GITHUB_EVENT_NAME === "schedule" && process.env.GITHUB_OUTPUT) {
@@ -514,7 +577,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   main().catch((error: unknown) => {
     console.error(field(error, "message"));
     process.exit(1);

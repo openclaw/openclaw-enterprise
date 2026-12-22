@@ -297,8 +297,7 @@ Credential Proxy delivery, then [register and bind a Source](deploy-first-agent.
 See [credential implementation status](../../reference/credential-sources.md#implementation-status).
 
 The bundled OpenShell Gateway uses mutual TLS. An [external Gateway](external-openshell-gateway.md) uses OIDC client credentials over TLS.
-Static-inference enforcement is separate and off by default; it is not required
-for model access or protected Git. The Compose-backed profile still permits
+The Compose-backed profile still permits
 unauthenticated Gateway users inside its disposable, loopback-owned cluster.
 Do not carry that setting into a shared cluster or container network.
 

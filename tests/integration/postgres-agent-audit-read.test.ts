@@ -303,6 +303,13 @@ test(
     const peerDeployment = await inject("POST", `${peerPath}/deploy`, { development: true });
     assert.equal(peerDeployment.statusCode, 202, peerDeployment.body);
     assert.equal((await inject("GET", `${peerPath}/audit-events`)).statusCode, 403);
+    await waitUntil("peer audit denial delivery", async () => {
+      const result = await pool.query(
+        "SELECT 1 FROM occ.audit_events WHERE kind = 'authorization_denial' AND resource_id = $1",
+        [peerAgent.id],
+      );
+      return (result.rowCount ?? 0) > 0;
+    });
 
     const workKey = `agent_revision:${deploymentId}:reconcile`;
     const peerWorkKey = `agent_revision:${peerDeployment.json().data.id}:reconcile`;
@@ -330,6 +337,10 @@ test(
     } finally {
       await worker.stop();
     }
+    await waitUntil(
+      "API audit delivery before reading lifecycle history",
+      () => state.auditDelivery.health().queuedEvents === 0,
+    );
 
     const response = await inject("GET", auditPath);
     assert.equal(response.statusCode, 200, response.body);
@@ -652,8 +663,8 @@ test(
     const proxy = await commitAckProxy(databaseUrl, {
       transactionStatement: `INSERT INTO occ.agent_revisions
            (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
-            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13)
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development, platform)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13, $14::jsonb)
            RETURNING admitted_at`,
     });
     const fixture = await createPostgresAgentApp(t, {

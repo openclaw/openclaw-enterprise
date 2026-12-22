@@ -112,6 +112,7 @@ if (scenario.clipboard === "unavailable") {
 // Focus the isolated preview before the console registers its focus-refresh handler.
 // Otherwise the first interaction can reset a preselected Preset before it becomes a form.
 window.focus();
+await import("/console/appearance.mjs");
 if (scenario.component === "plugins") {
   // Isolated previews pass fixture catalogs and capabilities to the real component.
   const { createPluginFields } = await import("/console/agents/plugin-fields.mjs");

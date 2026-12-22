@@ -14,7 +14,7 @@ import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 
@@ -28,11 +28,15 @@ let installation: Installation;
 const inventedValue = () => "private-test-value-" + randomUUID();
 const manual = {
   displayName: "Private registration",
-  mode: "manual",
-  issuer: "https://accounts.example.test",
-  authorizationUrl: "https://accounts.example.test/authorize",
-  tokenUrl: "https://accounts.example.test/token",
-  scopes: ["mail.read"],
+  mode: "oauth",
+  oauthMetadata: {
+    grantType: "authorization_code",
+    setup: "manual",
+    issuer: "https://accounts.example.test",
+    authorizationUrl: "https://accounts.example.test/authorize",
+    tokenUrl: "https://accounts.example.test/token",
+    scopes: ["mail.read"],
+  },
   destinations: [{ host: "mail.example.test", path: "/v1/**" }],
 };
 const authOptions = (id: string) => ({
@@ -96,7 +100,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const state = new PostgresPlatformState(transport);
   const controller = new OpenClawController(installation, {
     state,
-    oauthIssuer: fixtureOAuthIssuer(manual),
+    oauthIssuer: fixtureOAuthIssuer(manual.oauthMetadata),
   });
   const iam = new NativeIAMDriver(state);
   controller.registerDriver(iam);
@@ -179,9 +183,9 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const input = () => ({
     kind: "oauth2",
     displayName: "Private client",
-    issuer: manual.issuer,
+    issuer: manual.oauthMetadata.issuer,
     clientId: randomUUID(),
-    allowedTokenUrls: [manual.tokenUrl],
+    allowedTokenUrls: [manual.oauthMetadata.tokenUrl],
     tokenEndpointAuthMethod: "client_secret_basic" as const,
     clientSecret: inventedValue(),
   });
@@ -226,6 +230,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
         .data.some((x) => x.clientId === clientId),
       false,
     );
+    await waitUntil("audit delivery", () => state.auditDelivery.health().queuedEvents === 0);
     const audit = await pool.query("SELECT details FROM occ.audit_events");
     assert.equal(JSON.stringify(audit.rows).includes(value), false);
   };
