@@ -16,19 +16,20 @@ their names and links.
 
 Rows show `implementation_status` and owner. `status` records the design decision.
 
-- ✅ **Implemented:** Agreed scope delivered. See notes for verification limits.
-- 🟡 **Partially implemented:** See notes for remaining work.
+- ✅ **Implemented:** Agreed scope delivered. Notes give verification limits.
+- 🟡 **Partially implemented:** Notes give remaining work.
 - ❌ **Not implemented:** Absent from `main`.
 
 The original audit covered [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
 on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
-records the removal of public Namespace Secrets and the remaining runtime checks.
+records the removal of public Namespace Secrets and remaining runtime checks.
 
-**✅ 47 implemented · 🟡 29 partially implemented · ❌ 15 not implemented.**
+**✅ 47 implemented · 🟡 29 partially implemented · ❌ 16 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261221-restart-agent-workload](rfcs/20261221-restart-agent-workload.md) | ❌ | Proposed. | [@EmilienM](https://github.com/EmilienM) |
 | [RFC-20261219-resolved-agent-configuration: Resolved Agent configuration](rfcs/20261219-resolved-agent-configuration.md) | ❌ | Review policies before deployment. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ✅ | [Google service account credentials](../docs/reference/credential-sources.md#register-a-source) for models, direct APIs and Plugins in [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913). [Verification limits](plans/20261218-gcp-workload-identity.md#verification). | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261217-gateway-extensions](rfcs/20261217-gateway-extensions.md) | ✅ | [Verification](plans/20261217-gateway-extensions.md#verification-record) at `347b4bbbc`. Kerberos excluded. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
