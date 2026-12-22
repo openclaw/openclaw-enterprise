@@ -75,3 +75,86 @@ not put credentials in these files. Use a
 
 For automation, the [workspace file API](../../reference/agents.md#workspace-files)
 documents the paths, limits, and errors.
+
+## Check pending files before an upgrade
+
+A stopped Agent can have initial files waiting for its first deployment.
+The Console saves the defaults ID with those files. A release with different
+defaults can refuse setup even when its database checks pass and a new Agent
+starts successfully.
+
+Before switching controllers, pause new Agent creation and provisioning
+requests, retries and other writes to workspace inputs. Let provisioning
+settle. Take a fresh [database dump](../deploy/upgrade-baseline.md#record-the-database)
+in a separate protected directory and restore it to an empty, isolated
+database. The earlier rehearsal can miss later requests. Keep these writes
+paused through cutover. After any corrective work or other relevant change,
+repeat the pause, dump, restore and check.
+
+Use Bash and the required Node.js version from the root of the **target**
+release checkout. Set `INSTALLATION_ID` to the expected Installation ID.
+Point `psql` at the isolated copy as `occ_app` using the rehearsal's protected
+connection settings. Keep tracing off. The query reports counts only.
+
+```bash
+(
+  set -euo pipefail
+  defaults=$(node --input-type=module -e '
+    import { WORKSPACE_DEFAULTS_ID } from "./packages/contracts/src/workspace-defaults.ts";
+    console.log(WORKSPACE_DEFAULTS_ID)') || exit 1
+  [[ $defaults =~ ^[0-9a-f]{64}$ ]] || exit 1
+  result=$(psql -XqAt -F '|' -v ON_ERROR_STOP=1 -v wanted="$defaults" \
+    -v expected="${INSTALLATION_ID:?}" <<'SQL'
+BEGIN READ ONLY;
+WITH requests AS (
+  SELECT work_id, actor_id, status FROM occ.agent_provisioning_work
+  WHERE agent_id IS NULL AND completed_phase = 'admitted'
+    AND status IN ('queued', 'running', 'failed')
+    AND plan->>'workspaceDefaultsId' <> :'wanted'
+    AND jsonb_typeof(plan->'initialWorkspaceFiles') = 'object'
+    AND plan->'initialWorkspaceFiles' <> '{}'::jsonb
+)
+SELECT (SELECT count(*) FROM occ.workspace_setups
+        WHERE NOT completed AND defaults_id <> :'wanted'),
+       count(*) FILTER (WHERE status IN ('queued', 'running')),
+       count(*) FILTER (WHERE status = 'failed')
+FROM requests
+HAVING (SELECT count(*) = 1 AND min(id) = :'expected' FROM occ.installation);
+ROLLBACK;
+SQL
+  ) || exit 1
+  [[ $result =~ ^[0-9]+\|[0-9]+\|[0-9]+$ ]] || exit 1
+  printf 'Pending setups|queued or running requests|failed requests: %s\n' "$result"
+  [[ $result == '0|0|'* ]] || exit 1
+  [[ $result == '0|0|0' ]] || exit 2
+)
+```
+
+The counts cover mismatched defaults IDs. An absent ID does not count.
+Keep the original release available if the check fails.
+
+- **Exit 0 (`0|0|0`)** clears this check. It cannot prove that the runtime
+  matches the controller or that earlier writes left the workspace intact.
+- **Exit 1** stops the upgrade. Check the connection, Installation and schema
+  if counts are missing. Resolve pending setups and queued or running requests
+  before checking again.
+- **Exit 2 (`0|0|N`, where `N` is positive)** requires a decision for each
+  failed request. Only the initiating actor can retry it. On the same restore,
+  privately list `work_id` and `actor_id` using the same request filters with
+  `status = 'failed'`. Record the decision for each work ID in the
+  private upgrade record. Proceed only if every actor declines retry.
+  Hold for any planned retry or unknown decision. Leave stored plans unchanged.
+
+For a planned retry, keep the upgrade on hold until the initiating actor
+resolves the request on the original release. A request that failed before
+Agent creation has no Agent to stop or recreate.
+
+For a pending setup, reconcile previous attempts first. A matching completion
+marker can prevent replay after a lost acknowledgment. Preserve the files,
+marker and saved ID.
+
+Where authorized, finish the first deployment with the original release
+and verify the files before upgrading. Otherwise keep the change on hold
+until the owner can recover the original inputs and decide whether to
+[recreate the Agent](#set-files-when-creating-an-agent). Stopping an Agent
+does not update its staged files.
