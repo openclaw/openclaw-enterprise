@@ -1,11 +1,11 @@
-name: Run CI lane
-description: Set up tools, run one CI lane, clean up owned resources, and upload results.
+name: Run QA Matrix lane
+description: Resolve the selected job, prepare its tools, run its tests, clean up and upload results.
 inputs:
   lane:
     description: Lane name passed to the CI runner.
     required: true
   qa-request:
-    description: QA Matrix request from ordinary CI, QA Advisory or the observability demo.
+    description: QA Matrix request from ordinary CI, QA Advisory, Full Integration or the observability demo.
     required: false
     default: ""
   test-file:
@@ -16,8 +16,12 @@ inputs:
     description: Resolved QA Advisory scenarios to check against the completed lane and its cleanup.
     required: false
     default: ""
-  advisory-index:
-    description: Zero-based index in the caller's job matrix. The browser has one job.
+  ci-impact:
+    description: Selected rows and scope from CI Impact. Only ordinary CI supplies this input.
+    required: false
+    default: ""
+  qa-index:
+    description: Zero-based position in the selected CI or Advisory matrix. Single jobs use zero.
     required: false
     default: "0"
   suite-view:
@@ -131,10 +135,11 @@ runs:
       shell: bash
       env:
         CI_QA_REQUEST: ${{ inputs.qa-request }}
+        CI_QA_IMPACT: ${{ inputs.ci-impact }}
         CI_SELECTED_LANE: ${{ inputs.lane }}
         CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
         CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
-        CI_ADVISORY_INDEX: ${{ inputs.advisory-index }}
+        CI_QA_INDEX: ${{ inputs.qa-index }}
         CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
       run: node scripts/ci/qa-matrix-jobs.mjs
     - name: Validate focused test selection
@@ -432,7 +437,7 @@ runs:
       id: prepare-lane
       shell: bash
       env:
-        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.advisory-index) || '' }}
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.qa-index) || '' }}
         # Image builds keep a few minutes of it for the lane's tests (prepare.ts).
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
         OCC_CI_IMAGE_CACHE: ${{ steps['image-cache'].outcome == 'success' && '1' || '' }}
@@ -441,13 +446,13 @@ runs:
         ACTIONS_RUNTIME_TOKEN: ${{ steps.image-cache.outputs.token }}
         ACTIONS_RESULTS_URL: ${{ steps.image-cache.outputs.url }}
         OCC_CI_SUITE_VIEW: ${{ inputs.suite-view }}
-        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_SELECTED_TEST_FILE: ${{ steps.qa-matrix-job.outputs.file || inputs.test-file }}
         OCC_CI_RUNTIME_ARTIFACT_DIRECTORY: ${{ inputs.runtime-artifact-id != '' && format('{0}/runtime-artifact', runner.temp) || '' }}
         OCC_CI_RUNTIME_ARTIFACT_SHA256: ${{ inputs.runtime-artifact-sha256 }}
         OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: ${{ inputs.runtime-artifact-source-sha }}
         OCC_CI_RUNTIME_ARTIFACT_RUN_ID: ${{ inputs.runtime-artifact-run-id }}
         OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: ${{ inputs.runtime-artifact-attempt }}
-        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_LANE: ${{ steps.qa-matrix-job.outputs.lane || inputs.lane }}
         STARTUP_ENTRY_UPTIME: ${{ steps.deadline.outputs.startup-entry-uptime }}
       run: |
         if [[ -n "$STARTUP_ENTRY_UPTIME" ]] && { read -r uptime _ </proc/uptime; } 2>/dev/null; then
@@ -457,7 +462,7 @@ runs:
         if [[ -n "$CI_SELECTED_TEST_FILE" ]]; then
           selection=(--selected-file "$CI_SELECTED_TEST_FILE")
         fi
-        node scripts/ci/prepare.ts --lane "${{ inputs.lane }}" --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --github-env "$GITHUB_ENV" "${selection[@]}"
+        node scripts/ci/prepare.ts --lane "$CI_SELECTED_LANE" --state "$RUNNER_TEMP/state/$CI_SELECTED_LANE.json" --github-env "$GITHUB_ENV" "${selection[@]}"
     - name: Mark OpenShell preparation end
       id: openshell-prepare-end
       if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers') && steps.openshell-prepare-start.outputs.uptime != ''
@@ -500,7 +505,7 @@ runs:
       id: run-lane
       shell: bash
       env:
-        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.advisory-index) || '' }}
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.qa-index) || '' }}
         # Each file's timeout is CI_RUNNER_TEST_TIMEOUT_MS (60 minutes when unset), cut to what
         # is left before the lane deadline.
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
@@ -518,7 +523,8 @@ runs:
         # container.
         NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
         OCC_CI_SUITE_VIEW: ${{ inputs.suite-view }}
-        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_SELECTED_LANE: ${{ steps.qa-matrix-job.outputs.lane || inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ steps.qa-matrix-job.outputs.file || inputs.test-file }}
       run: |
         launch=()
         selection=()
@@ -543,7 +549,7 @@ runs:
           # runner receive it directly so it can stop its detached test processes.
           launch=(exec)
         fi
-        "${launch[@]}" node scripts/ci/run-tests.ts run "${{ inputs.lane }}" --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --results "$RUNNER_TEMP/results/${{ inputs.lane }}.json" "${selection[@]}"
+        "${launch[@]}" node scripts/ci/run-tests.ts run "$CI_SELECTED_LANE" --state "$RUNNER_TEMP/state/$CI_SELECTED_LANE.json" --results "$RUNNER_TEMP/results/$CI_SELECTED_LANE.json" "${selection[@]}"
     - name: Show last memory samples
       if: (failure() || cancelled()) && inputs.lane == 'k3d-fixture-configuration'
       continue-on-error: true
@@ -566,7 +572,7 @@ runs:
       if: always()
       shell: bash
       env:
-        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.advisory-index) || '' }}
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.qa-index) || '' }}
       run: node scripts/ci/cleanup.ts --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --results "$RUNNER_TEMP/results/${{ inputs.lane }}.json"
     - name: Stop memory sampling
       if: always() && steps.memory-sampler.outputs.pid != ''
@@ -726,7 +732,7 @@ runs:
         CI_SELECTED_LANE: ${{ inputs.lane }}
         CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
         CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
-        CI_ADVISORY_INDEX: ${{ inputs.advisory-index }}
+        CI_QA_INDEX: ${{ inputs.qa-index }}
         CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
       run: node scripts/ci/qa-advisory-results.ts
     - name: Summarize QA phase timing
@@ -743,7 +749,7 @@ runs:
         QA_CLEANUP_OUTCOME: ${{ steps.cleanup-lane.outcome }}
         QA_SETUP_OUTCOME: ${{ steps.qa-run-start.outputs.setup }}
         QA_LANE: ${{ inputs.lane }}
-        QA_JOB_INDEX: ${{ inputs.advisory-index }}
+        QA_JOB_INDEX: ${{ inputs.qa-index }}
         QA_VERIFY_OUTCOME: ${{ steps.verify-advisory.outcome }}
         QA_ACTION_OUTCOME: ${{ github.action_status }}
         QA_SELECTION: ${{ inputs.advisory-paths != '' && 'advisory' || inputs.test-file == '' && 'full' || 'focused' }}
@@ -753,7 +759,7 @@ runs:
       if: always() && inputs.advisory-paths != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: qa-timing-${{ github.job }}-${{ inputs.advisory-index }}-attempt-${{ github.run_attempt }}
+        name: qa-timing-${{ github.job }}-${{ inputs.qa-index }}-attempt-${{ github.run_attempt }}
         path: ${{ runner.temp }}/qa-phase-timing.json
         if-no-files-found: error
         retention-days: 7

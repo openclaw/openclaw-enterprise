@@ -7,6 +7,9 @@ also authorize [pull request creation](#pull-request-creation) within Source
 coverage. Branch protection and the prepared broker are outside Credential
 Design 1.0.
 
+A [configured token Source](../../guides/repository-credentials/repository-token.md)
+supports Git fetch and push within its grants. Its Provider has Git routes only.
+
 ## Public Git reads
 
 [Public Git reads](public-git-reads.md) are independent of these access levels
@@ -17,7 +20,9 @@ and unaffected by a `none` repository limit.
 Without a [configured registry](../backends.md#github-repository-credentials),
 an Installation administrator approves GitHub installations per Client and grants
 each Namespace **Read** or **Write**. Listing accounts or repositories grants
-no access. Changes leave other Clients and Namespaces alone.
+no access. For a new Namespace grant, the Console preselects **Write** when
+permitted and **No grant** otherwise. Saved grants keep their access and limits
+unless edited. Changes leave other Clients and Namespaces alone.
 
 <a id="issue-creation" class="anchor-alias"></a>
 With OCC TokenService on OpenShell or Box, any Sandbox process can file issues

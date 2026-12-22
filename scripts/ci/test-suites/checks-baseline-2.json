@@ -162,7 +162,8 @@
     "tests/integration/staged-signin-proof.test.ts",
     "tests/integration/shared-session-cookie.test.ts",
     "tests/integration/workspace-gateway-host-route.test.ts",
-    "tests/integration/install-script.test.ts"
+    "tests/integration/install-script.test.ts",
+    "tests/integration/openshell-predecessor-upgrade.test.ts"
   ],
   "serialFiles": {
     "tests/conformance/postgres-auth-binding.test.ts": "tsc --build of a fixture project that references packages/occ; if that output is stale, it rebuilds workspace output that other files read",
@@ -401,6 +402,7 @@
           "QA HTTP chat records the first failed SSE check in the serialized fixture outcome": "agent/chat",
           "QA HTTP chat records a service failure after a valid incremental human response": "agent/chat",
           "QA HTTP chat completes both incremental responses without a failure receipt": "agent/chat",
+          "QA HTTP chat reports session continuity on a phrase miss without disclosing turn data": "agent/chat",
           "QA HTTP chat preserves valid coalesced delivery as unmeasured": "agent/chat",
           "QA HTTP chat observes a complete CRLF event before DONE at the same clock tick": "agent/chat",
           "QA HTTP chat requires a complete event ahead of the terminal read": "agent/chat",
@@ -1290,6 +1292,8 @@
           "a workspace-node Gateway keeps owner Codex tool excludes, pins the codex provider, and refuses malformed settings": "drivers/plugin/use-tool",
           "Gateway launch binds the enrolled node without expanding owner writes or changing its snapshot": "drivers/compute/reconnect",
           "a Dedicated Codex Gateway marks a retained projection's catalog for native routing before startup": "drivers/plugin/use-tool",
+          "Gateway extensions require the active staged plugins and the enrolled workspace node": "drivers/platform/customize-gateway",
+          "Gateway extensions preserve an empty allowlist and reject launch conflicts": "drivers/platform/customize-gateway",
           "a running Gateway hot-applies its workspace node under plugins.* and acks only OpenClaw's reload": "drivers/compute/reconnect",
           "a Gateway reports why OpenClaw has not applied its workspace node and clears it on success": "drivers/compute/reconnect",
           "a Gateway that refuses its local probe as unauthorized reports it at once; other refusals keep waiting": "drivers/compute/reconnect",
@@ -1828,6 +1832,7 @@
       "ownership": {
         "cases": {
           "Git network grants require the canonical repository and exact Namespace contents rights": "drivers/repo/git-access",
+          "a configured repository token pins one Git-only Source across the selected repositories": "drivers/repo/git-access",
           "native API limits are strict, canonical and bound to credential authority": "drivers/repo/write",
           "canonical registry fingerprints bind exact authority and the selected Namespace policy": "drivers/repo/git-access",
           "Git-only registry policy binds its transport and exact ref before opening a session": "drivers/repo/git-access",
@@ -2348,6 +2353,16 @@
           "404 or non-tag redirect on /releases/latest reports a friendly no-published-release error": "delivery/verify-artifact",
           "PATH hint safely escapes metacharacters and loopback redirects never leave loopback": "delivery/verify-artifact"
         }
+      }
+    },
+    {
+      "path": "tests/integration/openshell-predecessor-upgrade.test.ts",
+      "optionalEnv": ["OCC_TEST_OPENSHELL_PREDECESSOR_SHA"],
+      "expectedTests": [
+        "a predecessor OpenShell Installation can upgrade through the production commands"
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
       }
     }
   ]

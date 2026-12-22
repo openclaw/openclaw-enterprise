@@ -82,7 +82,10 @@ export const NetworkProxySourceError = {
 export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
-export const LimitedAgentOperator = story("limitedAgentOperator");
+export const LimitedAgentOperator = {
+  ...story("limitedAgentOperator"),
+  name: "Chat without operations or version access",
+};
 export const RuntimeStatusOnly = story("agentRuntimeStatusOnly");
 export const HeaderActions = story("agentHeaderActions");
 export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
@@ -145,6 +148,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const ReportsPluginAccount = story("reportsPluginAccount");
 export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
@@ -414,13 +418,20 @@ export const RevisionCredentialsMissing = {
   name: "New version missing credentials",
 };
 
-export const Sharing = { ...story("agentSharing") };
-export const SharingRequiredFields = { ...story("agentSharingRequiredFields") };
+export const Sharing = { ...story("agentSharing"), name: "Share an Agent" };
+export const SharingRequiredFields = {
+  ...story("agentSharingRequiredFields"),
+  name: "Share Agent required fields",
+};
 export const PluginsRequiredFields = { ...story("agentPluginsRequiredFields") };
 export const AuthenticationRequiredFields = { ...story("agentAuthenticationRequiredFields") };
 export const AgentProviderMethod = story("agentProviderMethod");
 export const WorkspaceRequiredFields = { ...story("agentWorkspaceRequiredFields") };
 export const SharingGranted = { ...story("agentSharingGranted") };
+export const SharingAdministration = {
+  ...story("agentSharingAdministration"),
+  name: "Share native administration",
+};
 export const SharingReadFailed = story("agentSharingReadFailed");
 export const DirectGrantRoster = story("agentDirectGrantRoster");
 export const DirectGrantNamesDenied = story("agentDirectGrantNamesDenied");

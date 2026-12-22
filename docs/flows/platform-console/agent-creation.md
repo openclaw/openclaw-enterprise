@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/7e913446-3610-477f-aff5-98deffc6bc52
+last_updated_session: authoring-run/c96d95a6-ef87-4bc9-9b1a-6cab6cce10d7
 ---
 
 # Console Agent creation
@@ -77,11 +77,11 @@ Credential or Harness changes clear incompatible choices and pending discovery.
 
 Create Agent and the credential editor offer saved providers only when
 `installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
-Proxy delivery alone is insufficient.
 
 `create.mts:addModelProvider` opens the editor for Installation administrators.
-After save, `namedProviderChoices` reloads the Namespace catalog and selects
-the provider if a compatible Harness exists.
+`model-providers.mts:applyVertexPreset` previews the [Vertex AI endpoint](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
+and matching Templates. After save, `namedProviderChoices` reloads the Namespace
+catalog and selects the provider if compatible.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -93,10 +93,9 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 [Changing Sources](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
 [`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
 checks access and destination before and after TokenService resolves the credential.
-OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
-and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
-If `applyDiscoveredModels` fails, JSON and Undo history survive.
-Correct the draft and select **Retry model discovery**.
+OCC filters [models](../../../apps/controller/src/connections/model-discovery.ts)
+by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+If `applyDiscoveredModels` fails, JSON and Undo survive. Fix the draft and **Retry model discovery**.
 
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
@@ -114,17 +113,13 @@ strings or remove the field. A refusal preserves the last applied model, provide
 Harness, and execution mode. Authentication can still change, clearing the prior
 credential and showing the new method's fields without changing the model or JSON.
 
-`canMergeModelCatalog` checks the provider model list before merging a selection.
-If malformed, the form keeps the typed JSON, opens **Configuration**,
-focuses **Configuration JSON**, and names `models.providers.<provider>.models` in
-the warning. It sends no write request. [Correct the list and retry](../../reference/console/create-and-deploy.md#create-an-agent).
+`canMergeModelCatalog` rejects malformed `models.providers.<provider>.models` before merging selections.
+`readModelConfiguration` rejects infinite values like `1e400` before serialization replaces them with `null`.
+Both preserve the draft, focus **Configuration JSON** and prevent writes.
+[Correct the indicated field and retry](../../reference/console/create-and-deploy.md#create-an-agent).
 
-Before a rewrite or save, `readModelConfiguration` rejects infinite values such as
-`1e400` that serialization would replace with `null`. The form keeps the draft
-and focuses **Configuration JSON**. Enter a finite value and retry.
-
-Submission still matches the primary Configuration model to `model.value` and
-uses the normal server validation.
+On submit, `applyDiscoveredContextWindows` fills missing OpenClaw context windows by endpoint model ID.
+The Console checks the primary against the selected provider and model. Server validation still applies.
 
 `configurationTemplate` enables Control UI with loopback origins on port 18789.
 Compute supplies gateway authentication; Presets replace the starter unchanged.
@@ -164,7 +159,8 @@ unchecked and applies to that deployment. **Retry provisioning request** calls
 `/retry` or resends the request with the original ID and development choice.
 Retrying after a failed job returns `409` uses a new ID.
 
-Preflight and save send `modelProviderId`. [OCC resolves the models and endpoint at admission](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
+Preflight and save send `modelProviderId`. [OCC resolves models and endpoint](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
+Provider limits [override saved windows](../../../packages/occ/src/configured-harness.ts).
 
 For a saved provider, **Model credential** lists readable, ready Namespace
 Sources from any of its approved Templates. Only **Add new credential…**
@@ -265,6 +261,8 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 19:07: Trace discovered context windows. (authoring-run/c96d95a6-ef87-4bc9-9b1a-6cab6cce10d7 - 06c49030fdd42d2549ff092d72e1b504aa42d230)
+- 2026-12-18 18:19: Trace the Vertex AI preset. (authoring-run/51ab5de0-be2b-4c0c-ad50-16dae15a0847 - bf76f022b3232e8466f68cae2fb2b82603a7cf05)
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)

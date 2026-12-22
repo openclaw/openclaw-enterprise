@@ -1,5 +1,5 @@
 import { readTestVaultConfiguration } from "./vault-configuration.ts";
-import { inferenceKeyDestination } from "../../packages/contracts/src/index.ts";
+import { inferenceTemplateDestination } from "../../packages/contracts/src/index.ts";
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { runOpenShellStage } from "./openshell-stage.ts";
@@ -1336,12 +1336,13 @@ async function prepareProductionInstallation(
   const logWorkerEvent = createOpenShellWorkerLogEmitter(
     createOccLogger({ component: "openshell-test-worker", destination: "stderr" }),
   );
-  const startWorker = async (diagnosticWorkerDrivers) => {
+  const startWorker = async (diagnosticWorkerDrivers, convergenceTimeoutMs) => {
     workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
     worker = createControllerWorker({
       mode: "production",
       pool: workerPool,
       drivers: diagnosticWorkerDrivers,
+      convergenceTimeoutMs,
       githubAppIssuerOptions,
       pollIntervalMs: 50,
       leaseDurationMs: 60_000,
@@ -1363,10 +1364,10 @@ async function prepareProductionInstallation(
     worker = undefined;
     workerPool = undefined;
   };
-  const resumeWorker = async () => {
+  const resumeWorker = async (convergenceTimeoutMs) => {
     // A new worker owns a new composition, including its process-local token registrations.
     const { diagnosticWorkerDrivers } = await loadWorkerDrivers();
-    await startWorker(diagnosticWorkerDrivers);
+    await startWorker(diagnosticWorkerDrivers, convergenceTimeoutMs);
   };
   await startWorker(initialWorkerDrivers.diagnosticWorkerDrivers);
 
@@ -1468,7 +1469,9 @@ async function prepareProductionInstallation(
       namespaceId,
       displayName: "Upstream test model",
       mode: "static",
-      destinations: templateUrls.map((url) => inferenceKeyDestination(url, "openai-responses")),
+      destinations: templateUrls.map((url) =>
+        inferenceTemplateDestination(url, "openai-responses"),
+      ),
     });
     assert.equal(template.status, 201, JSON.stringify(template.error));
     modelSourceInput = {
@@ -4811,10 +4814,9 @@ async function connectPrivateModel(account, { request, privateModel, namespaceId
   const client = await post("/credential-clients", { ...account.client, namespaceId });
   const protocol = selectedHarness === "codex" ? "openai-responses" : "openai-completions";
   const baseUrl = privateModel.serviceUrl;
-  const { method, ...destination } = inferenceKeyDestination(baseUrl, protocol);
   const template = await post("/connection-templates", {
     ...account.template,
-    destinations: [{ ...destination, methods: [method] }],
+    destinations: [inferenceTemplateDestination(baseUrl, protocol)],
   });
   const provider = await post("/model-providers", {
     displayName: "Private model",
@@ -4827,7 +4829,10 @@ async function connectPrivateModel(account, { request, privateModel, namespaceId
     connectionTemplateId: template.id,
     oauthClientId: client.id,
   });
-  const callback = account.authorize(start.authorizationUrl, template.current.redirectUri);
+  const callback = account.authorize(
+    start.authorizationUrl,
+    template.current.oauthMetadata.redirectUri,
+  );
   const result = await request("GET", callback.pathname + callback.search);
   assert.equal(result.status, 303);
   const sources = await request("GET", `${base}/credential-sources`);
@@ -5911,7 +5916,38 @@ export async function deployPlatformOpenShell(context, platform) {
     platform,
   });
   await requestGatewayTurns(context, topology, "codex");
-  return topology;
+  return {
+    ...topology,
+    async stopAndDetach(afterStop) {
+      const { agent, agentPath, gatewayPlacement, harnessNamespace } = topology;
+      await stopOpenShellTestAgent(topology, { path: agentPath, agent });
+      const snapshot = topology.gatewayPod.spec.volumes.find(
+        (volume) => volume.name === "openclaw-configuration",
+      ).configMap.name;
+      await waitFor("retirement of the extension and its snapshot", async () => {
+        const pod = await fixture.maybeResource(
+          "pod",
+          topology.gatewayPod.metadata.name,
+          gatewayPlacement,
+        );
+        const copy = await fixture.maybeResource("configmap", snapshot, gatewayPlacement);
+        return (!pod && !copy) || undefined;
+      });
+      await afterStop();
+
+      const detached = await topology.request("PATCH", agentPath, { platformDrivers: [] });
+      assert.equal(detached.status, 200, JSON.stringify(detached.error));
+      const replacement = await redeployOpenShellReplacement(topology, false, (response) =>
+        waitForReplacementActivation(topology, response, context),
+      );
+      assert.deepEqual(replacement.data.platformDrivers, []);
+      const harness = await waitForManagedHarnessPod(harnessNamespace, replacement.data);
+      assert.notEqual(harness.metadata.uid, topology.harnessPod.metadata.uid);
+      const gateway = await resource("pod", await currentGatewayPod(topology), gatewayPlacement);
+      assert.equal(gateway.metadata.labels["openclaw.dev/revision"], replacement.data.id);
+      return { gateway, harness };
+    },
+  };
 }
 
 export function registerProviderLifecycleTest(workflow) {

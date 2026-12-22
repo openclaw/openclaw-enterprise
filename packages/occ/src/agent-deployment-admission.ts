@@ -38,7 +38,6 @@ import {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type Agent,
   type AgentRevision,
-  type AuditEvent,
   type BackendRef,
   type ComputeDriver,
   type Configuration,
@@ -71,8 +70,7 @@ import {
   type SecretBindings,
   type SourceProviderPresetId,
   type TokenServiceDriver,
-  type GitHubAppInstallationCredentialSource,
-  type StaticKeyTemplateValues,
+  type HttpRequestDestination,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { canonicalProvisioningJson, validExecutionMode } from "./agent-provisioning.ts";
@@ -84,6 +82,7 @@ import {
   authorizeFirstDeploymentReceipt,
   requireExpectedPlatformDrivers,
   type AuthorizedAgentDeployment,
+  type DeploymentAudit,
   type FirstDeploymentIntent,
   type NormalizedDeploymentInput,
 } from "./deployment-authorization.ts";
@@ -177,7 +176,7 @@ export type ModelCredentialPresetInput = (
 export interface ModelCredentialPreset {
   readonly providerId: string;
   readonly provider?: Pick<ModelProviderSettings, "baseUrl" | "protocol">;
-  readonly destinations: readonly (StaticKeyTemplateValues["destinations"][number] & {
+  readonly destinations: readonly (HttpRequestDestination & {
     readonly presentation: CredentialPresentation;
   })[];
   /** Required only when a hosted Plugin sends requests on this model account. */
@@ -965,7 +964,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     snapshot: NetworkAdditions,
     ceiling: readonly SandboxNetworkGrant[],
     repository?: {
-      readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+      readonly source: StagedRepositorySelection["source"];
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicRepositoryMetadataRequests: readonly DeploymentRequestMatch[];
       readonly deploymentNetworkGrants?: readonly SandboxDeploymentNetworkGrant[];
@@ -1421,20 +1420,20 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     principalId: string,
     input: NormalizedDeploymentInput,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<AuthorizedAgentDeployment>>;
   async function admitAgentDeployment(
     principalId: string,
     input: NormalizedDeploymentInput,
     resolveHarness: HarnessResolver,
-    auditEvent: ((result: Readonly<AuthorizedAgentDeployment>) => AuditEvent) | undefined,
+    auditEvent: DeploymentAudit | undefined,
     first: FirstDeploymentGuard,
   ): Promise<Readonly<AuthorizedAgentDeployment> | Readonly<FirstDeploymentReceipt>>;
   async function admitAgentDeployment(
     principalId: string,
     input: NormalizedDeploymentInput,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
     first?: FirstDeploymentGuard,
   ): Promise<Readonly<AuthorizedAgentDeployment> | Readonly<FirstDeploymentReceipt>> {
     if (!isNonEmptyString(input.agentId)) {
@@ -1496,8 +1495,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return dependencies.transactions.read(async (state) => {
       const candidate = await state.agents.findAgent(input.namespaceId, input.agentId);
       if (
-        !candidate?.repositoryAccess?.githubAppClientId ||
-        !candidate.repositoryAccess.repositories.length
+        !candidate?.repositoryAccess?.repositories.length ||
+        (!candidate.repositoryAccess.githubAppClientId &&
+          !candidate.repositoryAccess.repositories.some(({ access }) => access !== undefined))
       ) {
         return undefined;
       }
@@ -1560,6 +1560,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         dependencies.sandboxDriver(),
         candidate,
         input.development,
+        candidate.repositoryAccess.githubAppClientId === undefined &&
+          dependencies.repositoryPolicy.prepareRepositorySource(candidate) !== undefined,
       );
       dependencies.ownedTokenServiceDriver(model.tokenServiceInstanceId);
       return candidate;
@@ -1591,13 +1593,28 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (!registration) {
       return undefined;
     }
+    if ("sourceId" in registration) {
+      return {
+        access,
+        resolveGrants: registration.resolveGrants,
+        sourceId: registration.sourceId,
+        kind: "existing" as const,
+        live: undefined,
+      };
+    }
     const sourceId = await dependencies.prepareGitHubAppSource(principalId, agent.namespaceId, {
       credentialClientId: access.githubAppClientId!,
       scope: registration.scope,
       ...(live && { policyVersion: live.version }),
       matches: (source) => registration.resolveGrants(source) !== undefined,
     });
-    return { access, resolveGrants: registration.resolveGrants, sourceId, live };
+    return {
+      access,
+      resolveGrants: registration.resolveGrants,
+      sourceId,
+      live,
+      kind: "github-app" as const,
+    };
   }
 
   function platformInputs(ids: readonly string[]) {
@@ -1676,7 +1693,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     repository: Awaited<ReturnType<typeof prepareGitHubRepository>>;
     hosted: Awaited<ReturnType<typeof dependencies.prepareHostedAccountRequests>>;
     first: FirstDeploymentGuard | undefined;
-    auditEvent: ((result: Readonly<AuthorizedAgentDeployment>) => AuditEvent) | undefined;
+    auditEvent: DeploymentAudit | undefined;
   };
 
   function admitPreparedDeployment({
@@ -1799,8 +1816,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       const policy = await state.sandboxPolicies.find(namespace.id, lockedAgent.id);
       const desiredRepository =
-        lockedAgent.repositoryAccess?.githubAppClientId &&
-        lockedAgent.repositoryAccess.repositories.length !== 0
+        lockedAgent.repositoryAccess?.repositories.length &&
+        (lockedAgent.repositoryAccess.githubAppClientId ||
+          lockedAgent.repositoryAccess.repositories.some(({ access }) => access !== undefined))
           ? lockedAgent.repositoryAccess
           : undefined;
       if (!isDeepStrictEqual(repository?.access, desiredRepository)) {
@@ -1888,6 +1906,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         sandbox,
         lockedAgent,
         input.development,
+        repository?.kind === "existing",
       );
       const driver =
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
@@ -1930,7 +1949,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       await dependencies.credentialAccess.grantDeployedAgentSources(
         state,
         principalId,
-        credentialAgent,
+        repository?.kind === "existing" ? lockedAgent : credentialAgent,
         storedSecretBindings(metadata.secretBindings),
         selectedPlugins,
       );
@@ -1982,6 +2001,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         releases,
         modelSource,
         stagedModel?.authority.kind === "template" ? stagedModel.authority.template : undefined,
+        repository?.kind === "existing" ? repository.sourceId : undefined,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, gatewayTokenServiceInstanceId } = await admitConfigurationSecrets(
@@ -2075,7 +2095,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         admittedSources.descriptions.size > 0 ||
         admittedSources.directBindings.length > 0;
       const repositorySources = credentialSources.filter(
-        ({ sourceType }) => sourceType === "github-app-installation",
+        ({ sourceId, sourceType }) =>
+          sourceType === "github-app-installation" ||
+          (repository?.kind === "existing" && sourceId === repository.sourceId),
       );
       let repositorySelection: StagedRepositorySelection | undefined;
       if (repository) {
@@ -2088,7 +2110,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           repositorySources[0]?.sourceId !== repository.sourceId ||
           !stagedModel ||
           source === undefined ||
-          source.type !== "github-app-installation" ||
+          (source.type !== "static" && source.type !== "github-app-installation") ||
           source.state !== "ready" ||
           source.tokenServiceInstanceId !== stagedModel.source.tokenServiceInstanceId
         ) {
@@ -2096,7 +2118,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             "GitHub repository access requires a ready Source owned by the Agent's TokenService.",
           );
         }
-        const grants = repository.resolveGrants(source);
+        const grants =
+          source.type === "static"
+            ? repository.kind === "existing"
+              ? repository.resolveGrants(source)
+              : undefined
+            : repository.kind === "github-app"
+              ? repository.resolveGrants(source)
+              : undefined;
         if (!grants?.length) {
           throw new ResourceStateConflictError(
             "The approved GitHub installation does not cover the saved repository access. Review the selected App and repositories.",
@@ -2507,7 +2536,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       });
       const result = Object.freeze({ revision, authorization });
       if (auditEvent) {
-        await state.audit.append(auditEvent(result));
+        const events = auditEvent(result);
+        for (const event of "kind" in events ? [events] : events) {
+          await state.audit.append(event);
+        }
       }
       return result;
     };

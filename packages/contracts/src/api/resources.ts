@@ -117,7 +117,14 @@ export const AgentDeviceAuthorizationResponse = Type.Object(
 export const AgentModelListResponse = Type.Object(
   {
     data: Type.Array(
-      Type.Object({ id: Type.String(), name: Type.String() }, { additionalProperties: false }),
+      Type.Object(
+        {
+          id: Type.String(),
+          name: Type.String(),
+          contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
+        },
+        { additionalProperties: false },
+      ),
     ),
     meta: Meta,
   },
@@ -1060,13 +1067,26 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   },
 );
 
-export const CredentialSourceSchema = Type.Union([
-  StaticCredentialSourceSchema,
-  OAuthCredentialSourceSchema,
-  Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
-    additionalProperties: false,
-  }),
-]);
+export const CredentialSourceSchema = Type.Union(
+  [
+    StaticCredentialSourceSchema,
+    Type.Object(
+      {
+        ...CredentialSourceCommon,
+        type: Type.Literal("gcp-workload-identity"),
+        directCapable: DirectCapable,
+        serviceAccountEmail: Type.String(),
+        connectionTemplateId: ConnectionTemplateId,
+      },
+      { additionalProperties: false },
+    ),
+    OAuthCredentialSourceSchema,
+    Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
+      additionalProperties: false,
+    }),
+  ],
+  { title: "Credential Source" },
+);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
   {
@@ -1128,6 +1148,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
         deploy: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        interact: Type.Boolean({
+          description:
+            "Whether the caller has Agent interact for native and HTTP chat. Credentials, runtime state and later checks still apply. Agent administer separately permits native administration.",
         }),
         operate: Type.Boolean({
           description:

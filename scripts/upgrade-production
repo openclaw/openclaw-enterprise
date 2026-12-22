@@ -610,6 +610,8 @@ VALUES_CHANGES = {
 }
 RETIRED_COOKIE = "sharedCookieDomain"
 PLUGIN = ("drivers", "plugin")
+COMPUTE = ("drivers", "compute", "configuration")
+EXCLUSIONS = "excludedCidrs"
 
 
 def protected_values(values):
@@ -625,7 +627,23 @@ def protected_values(values):
     return projected
 
 
+def without_added_exclusions(before, candidate):
+    # The first release that accepts network.excludedCidrs also requires it, so only
+    # the upgrade can add it. Existing exclusions, including the channel egress list
+    # that OpenShell falls back to, stay protected.
+    network = setting(before, *COMPUTE, "network")
+    selected = setting(candidate, *COMPUTE, "network")
+    if (not isinstance(network, dict) or EXCLUSIONS in network
+            or setting(before, *COMPUTE, "runtime", "channelEgress", EXCLUSIONS) is not None
+            or not isinstance(selected, dict) or EXCLUSIONS not in selected):
+        return candidate
+    candidate = deepcopy(candidate)
+    del setting(candidate, *COMPUTE, "network")[EXCLUSIONS]
+    return candidate
+
+
 def installation_candidate_allowed(before, candidate):
+    candidate = without_added_exclusions(before, candidate)
     if settings_equal(before, candidate):
         return True
     normalized = deepcopy(before)
@@ -747,8 +765,18 @@ def validate_candidate_inputs(parser, before_values, values, before_installation
                 "candidate Installation contains retired stockLauncher.agentGrants. "
                 "Correct the candidate and run plan again."
             )
+    policy = "unchanged"
+    if "iam" in before_installation or "iam" in installation:
+        try:
+            compare = runpy.run_path("scripts/upgrade-evidence.py")["agent_chat_policy"]
+            policy = compare(before_installation, installation)
+        except ValueError as error:
+            parser.error(str(error))
+        if policy == "converted":
+            before_installation = {**before_installation, "iam": installation["iam"]}
     if not installation_candidate_allowed(before_installation, installation):
         parser.error("candidate Installation changes a protected setting; use the chart-owned upgrade procedure")
+    return policy
 
 
 def preview_target(parser, profile, resolve_path):
@@ -815,7 +843,14 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
     before_installation = mappings["baseline Installation"]
     installation = mappings.get("candidate Installation", before_installation)
     if operation not in ("resume", "migration-apply"):
-        validate_candidate_inputs(parser, before_values, values, before_installation, installation, profile)
+        policy = validate_candidate_inputs(parser, before_values, values, before_installation, installation, profile)
+        if policy == "converted":
+            if COMPATIBILITY_RECEIPT not in paths:
+                parser.error("The Agent chat conversion requires --controller-compatibility-results.")
+            effects.append("Apply can add agent:interact only while the Agent chat migration is pending.")
+        elif policy == "omitted":
+            effects.append("If the Agent chat migration is pending, append agent:interact to every Role "
+                           "that grants agent:operate and supply --controller-compatibility-results.")
         if "runtime" in profile.get("images", {}) and separate_stock_box_images(before_installation):
             parser.error(
                 "The local stock Strands Box baseline has separate Gateway and Agent images. "
@@ -853,7 +888,9 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
             effects.append(f"Candidate Installation Secret: {secret}")
     installation_changes = changed_categories(before_installation, installation, {
         PLUGIN: "Plugin Driver registration",
+        ("iam",): "Agent chat permissions",
         ("drivers", "compute", "configuration", "gatewayRouting"): "remove Compute Gateway routing",
+        (*COMPUTE, "network", EXCLUSIONS): "Kubernetes Compute cluster exclusions",
     })
     effects.extend(f"Installation change: {name}" for name in sorted(installation_changes))
     if installation_changes or "runtime" in profile.get("images", {}) or "Installation Secret reference" in values_changes:

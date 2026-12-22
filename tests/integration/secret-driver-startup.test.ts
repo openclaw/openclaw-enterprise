@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   ConfigurationValidationError,
   type CredentialProxyDriver,
+  type JwtBearerClientSecretInstance,
 } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
@@ -48,7 +49,11 @@ import {
   startGitHubFixture,
   type GitHubFixture,
 } from "../fixtures/repository-credentials/github.ts";
-import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
+import { loopbackOAuthIssuer, verifiedJwtClaims } from "../helpers/oauth-issuer.ts";
+import {
+  sharedRsaKeyPair,
+  sharedRsaPrivateKeyPem,
+} from "../fixtures/repository-credentials/shared-keys.ts";
 
 test("secret-driver-startup constructs the bundled KubernetesSecretDriver from Installation YAML", async (t) => {
   const drivers = await loadInstallationFile(t, installation());
@@ -219,6 +224,7 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
     "oauth2-public": ["installation", "namespace"],
     oauth2: ["installation", "namespace"],
     "github-app": ["installation", "namespace"],
+    "oauth2-signing": ["installation", "namespace"],
   });
   const client = {
     kind: "oauth2" as const,
@@ -339,18 +345,18 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
   await assert.rejects(start("secret-b", "worker"), SecretOwnershipError);
 });
 
-async function githubOwner(gh: GitHubFixture) {
+async function signingOwner(gh?: GitHubFixture) {
   const state = new InMemoryPlatformState();
   const installation = {
     id: `ins_${randomUUID()}`,
-    name: "GitHub App",
+    name: "Signing Client",
     createdAt: new Date().toISOString(),
   };
   await state.transact((unit) => unit.installations.createInstallation(installation));
   const controller = new OpenClawController(installation, { state });
   const { core, driver } = useInstallationSecretDriver(controller);
   const instanceId = await controller.activateTokenServiceInstance("occ", randomUUID());
-  const options = { apiOrigin: gh.origin, ca: gh.tls.ca };
+  const options = gh ? { apiOrigin: gh.origin, ca: gh.tls.ca } : {};
   const owner = new OCCTokenServiceDriver(
     "occ",
     installation.id,
@@ -364,9 +370,187 @@ async function githubOwner(gh: GitHubFixture) {
   return { owner, core, controller, instanceId, options };
 }
 
+test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoint", async (t) => {
+  const { owner, core, instanceId } = await signingOwner();
+  const provider = await loopbackOAuthIssuer(t);
+  let { publicKey } = sharedRsaKeyPair("reporting");
+  const privateKey = sharedRsaPrivateKeyPem("reporting").toString();
+  const template = {
+    templateId: randomUUID(),
+    version: 2,
+    createdAt: new Date().toISOString(),
+    mode: "oauth",
+    oauthMetadata: {
+      setup: "manual",
+      grantType: "jwt_bearer",
+      scopePlacement: "form",
+      subjectMode: "client",
+      tokenUrl: provider.tokenUrl,
+      audience: "urn:example:accounts",
+      scopes: ["reports.read", "reports.write"],
+    },
+    destinations: [
+      { host: "reports.example.test", port: 443, path: "/reports", methods: ["POST"] },
+    ],
+  } satisfies JwtBearerClientSecretInstance["template"];
+  const client = {
+    id: randomUUID(),
+    kind: "oauth2-signing",
+    tokenServiceInstanceId: instanceId,
+    template,
+    namespaceId: randomUUID(),
+    issuer: "issuer-1",
+    subject: "service-2",
+    keyId: "key-3",
+    connectionTemplateId: template.templateId,
+    connectionTemplateVersion: template.version,
+  } satisfies JwtBearerClientSecretInstance;
+  const { oauthMetadata } = template;
+  const registration = { ...client, allowedTokenUrls: [provider.tokenUrl] };
+  await assert.rejects(
+    owner.registerClientSecret({ ...registration, allowedTokenUrls: [] }, privateKey, t.signal),
+    ScopeViolationError,
+  );
+  await assert.rejects(
+    owner.registerClientSecret(registration, "invalid-key", t.signal),
+    /signing key/,
+  );
+  assert.equal(core.secrets.size, 0);
+  await owner.registerClientSecret(registration, privateKey, t.signal);
+  const issue = () => owner.issueJwtBearerToken(client, t.signal);
+  // Neither a new Template version nor a changed audience can use the stored key.
+  for (const changed of [
+    { version: 3 },
+    { oauthMetadata: { ...oauthMetadata, audience: "urn:other" } },
+    { oauthMetadata: { ...oauthMetadata, scopePlacement: "jwt" as const } },
+    { oauthMetadata: { ...oauthMetadata, subjectMode: "omit" as const } },
+    { oauthMetadata: { ...oauthMetadata, tokenUrl: provider.tokenUrl + "/other" } },
+    { oauthMetadata: { ...oauthMetadata, scopes: ["admin"] } },
+    { destinations: [{ ...template.destinations[0]!, host: "other.example.test" }] },
+  ]) {
+    const unapproved = { ...client, template: { ...template, ...changed } };
+    await assert.rejects(
+      owner.issueJwtBearerToken(unapproved, t.signal),
+      SecretBackendUnavailableError,
+    );
+    await assert.rejects(
+      owner.updateClientSecret(unapproved, privateKey, t.signal),
+      SecretBackendUnavailableError,
+    );
+  }
+  await assert.rejects(
+    Reflect.apply(owner.resolveClientSecret, owner, [client, t.signal]),
+    ScopeViolationError,
+  );
+  assert.equal(provider.requests.length, 0);
+
+  const tokens = {
+    access_token: randomUUID(),
+    expires_in: 600,
+    token_type: "Bearer",
+    refresh_token: randomUUID(),
+  };
+  provider.setTokenHandler(({ parameters }) =>
+    verifiedJwtClaims(parameters, publicKey)
+      ? Response.json(tokens)
+      : Response.json({ error: "invalid_grant" }, { status: 400 }),
+  );
+  const first = await issue();
+  const next = await issue();
+  assert.deepEqual(next.grantedScopes, oauthMetadata.scopes);
+  assert.equal(first.accessToken, tokens.access_token);
+  assert.equal("refreshToken" in first, false);
+  const jwtIds = new Set<string>();
+  for (const { authorization, url, parameters } of provider.requests) {
+    assert.equal(url, provider.tokenUrl);
+    assert.equal(authorization, undefined);
+    assert.equal(parameters.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+    assert.equal(parameters.get("scope"), "reports.read reports.write");
+    assert.deepEqual([...parameters.keys()].sort(), ["assertion", "grant_type", "scope"]);
+    const [header, payload, signature] = parameters.get("assertion")!.split(".");
+    assert.ok(header && payload && signature);
+    assert.deepEqual(JSON.parse(Buffer.from(header, "base64url").toString()), {
+      alg: "RS256",
+      typ: "JWT",
+      kid: "key-3",
+    });
+    const { iat, exp, jti, ...claims } = JSON.parse(Buffer.from(payload, "base64url").toString());
+    assert.deepEqual(claims, { iss: "issuer-1", sub: "service-2", aud: "urn:example:accounts" });
+    assert.equal(exp - iat, 300);
+    jwtIds.add(jti);
+  }
+  assert.equal(jwtIds.size, 2);
+  // A well-formed key that the issuer rejects must not replace the working key.
+  const otherKey = sharedRsaPrivateKeyPem("replacement").toString();
+  await assert.rejects(owner.updateClientSecret(client, otherKey, t.signal), {
+    code: "grant_refused",
+  });
+  assert.equal((await issue()).accessToken, tokens.access_token);
+  publicKey = sharedRsaKeyPair("replacement").publicKey;
+  await owner.updateClientSecret(client, otherKey, t.signal);
+  assert.equal((await issue()).accessToken, tokens.access_token);
+
+  provider.setTokenHandler(() => Response.json({ ...tokens, scope: "reports.read admin" }));
+  await assert.rejects(issue(), { code: "grant_scope_mismatch" });
+  await assert.rejects(owner.updateClientSecret(client, otherKey, t.signal), {
+    code: "grant_scope_mismatch",
+  });
+  provider.setTokenHandler(() => Response.json({ ...tokens, expires_in: undefined }));
+  await assert.rejects(issue(), { code: "invalid_access_token" });
+  provider.setTokenHandler(() => Response.redirect(provider.tokenUrl + "/redirect", 307));
+  await assert.rejects(issue(), /unsupported OAuth response/);
+  assert.ok(provider.requests.every(({ url }) => url === provider.tokenUrl));
+
+  await owner.removeClientSecret(client, t.signal);
+  assert.equal(core.secrets.size, 0);
+  await assert.rejects(issue(), SecretBackendUnavailableError);
+
+  // A different service can use the same claim settings as Google at its own HTTPS URL.
+  const { subject: _subject, keyId: _keyId, namespaceId, ...signer } = client;
+  const service = {
+    ...signer,
+    id: randomUUID(),
+    connectionTemplateVersion: 3,
+    template: {
+      ...template,
+      version: 3,
+      oauthMetadata: {
+        ...oauthMetadata,
+        subjectMode: "omit" as const,
+        scopePlacement: "jwt" as const,
+      },
+    },
+  };
+  const serviceRegistration = { ...service, allowedTokenUrls: [provider.tokenUrl] };
+  await assert.rejects(
+    owner.registerClientSecret(
+      { ...serviceRegistration, subject: "unexpected" },
+      privateKey,
+      t.signal,
+    ),
+    /Template approval/,
+  );
+  await owner.registerClientSecret(serviceRegistration, privateKey, t.signal);
+  // Installation custody cannot be reinterpreted as a Namespace registration.
+  await assert.rejects(
+    owner.issueJwtBearerToken({ ...service, namespaceId }, t.signal),
+    SecretBackendUnavailableError,
+  );
+  provider.setTokenHandler(() => Response.json(tokens));
+  await owner.issueJwtBearerToken(service, t.signal);
+  const form = provider.requests.at(-1)!.parameters;
+  assert.equal(form.has("scope"), false);
+  const claims = verifiedJwtClaims(form, sharedRsaKeyPair("reporting").publicKey);
+  assert.ok(claims);
+  assert.equal(claims.scope, "reports.read reports.write");
+  assert.equal(claims.aud, oauthMetadata.audience);
+  assert.equal("sub" in claims, false);
+  await owner.removeClientSecret(service, t.signal);
+});
+
 test("OCC verifies the configured GitHub App before storing or rotating the Client key", async (t) => {
   const gh = await startGitHubFixture(t, { clock: createSystemClock() });
-  const { owner, core, controller, instanceId, options } = await githubOwner(gh);
+  const { owner, core, controller, instanceId, options } = await signingOwner(gh);
   const admin = createBootstrapAdministratorSeed(
     controller.installation.id,
     "https://identity.example.org",
@@ -480,7 +664,7 @@ test("OCC verifies the configured GitHub App before storing or rotating the Clie
 });
 
 async function githubDiscovery(gh: GitHubFixture) {
-  const { owner, core, instanceId, options } = await githubOwner(gh);
+  const { owner, core, instanceId, options } = await signingOwner(gh);
   const discovery = createGitHubDiscovery(
     createGitHubAppSourceIssuer(options),
     owner.signClientAssertion.bind(owner),

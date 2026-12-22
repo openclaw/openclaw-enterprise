@@ -4072,19 +4072,22 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
           : undefined;
       });
       assert.equal(topology.gatewayPod.metadata.uid, previousUid);
-      // SIGKILL prevents a shutdown marker. A direct Codex chat has no native
-      // channel shell receipt from which to recover the requester's sign-in.
-      const isMissingRequester = (message) =>
-        message.customType === "run-failed-before-reply" &&
-        messageText(message).includes(
-          "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved",
-        );
-      await waitFor("the Gateway to refuse recovery without a saved requester", async () => {
+      // This direct chat has no requester saved at admission or in a channel
+      // shell receipt. SIGKILL prevents the Gateway from saving one at shutdown.
+      const isRunFailure = (message) => message.customType === "run-failed-before-reply";
+      await waitFor("the Gateway to report the interrupted run's failure", async () => {
         const history = await readAvailableGatewayHistory(topology, interrupted.sessionKey, 100);
-        return history?.messages.some(isMissingRequester);
+        return history?.messages.some(isRunFailure);
       });
       const refused = await assertRefusedWork(replacement, interrupted);
-      assert.equal(refused.messages.filter(isMissingRequester).length, 1);
+      const failures = refused.messages.filter(isRunFailure);
+      assert.equal(failures.length, 1, "a crash must produce exactly one refusal");
+      assert.ok(
+        messageText(failures[0]).includes(
+          "did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        ),
+        "the Gateway must refuse recovery because it cannot verify the original requester",
+      );
       assert.equal(
         countMessages(refused, "user", interrupted.prompt),
         1,

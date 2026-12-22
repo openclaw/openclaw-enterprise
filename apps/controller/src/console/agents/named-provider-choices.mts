@@ -146,7 +146,7 @@ export function namedProviderChoices(
       retry.hidden = false;
       if (code === "MODEL_DISCOVERY_UNAVAILABLE") {
         manual = provider.discovery === "all";
-        catalog = manual ? [] : provider.models;
+        catalog = manual ? [] : provider.models.map(({ id, name }) => ({ id, name: name ?? id }));
         message.textContent = manual
           ? "Model discovery is unavailable. Enter a model ID or retry."
           : "Model discovery is unavailable. Showing the configured models without checking access.";

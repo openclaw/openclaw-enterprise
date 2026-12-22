@@ -1,10 +1,10 @@
 # Database entities cheat sheet
 
-Tables use the `occ` schema, including `occ."user"`. See the
+Tables use the `occ` schema. See the
 [database schema](../../../packages/occ/src/state/postgres-schema.ts),
 [repository credentials](../../../migrations/0025_repository_credentials.sql)
 and [platform repositories](../platform-repositories.md).
-For Drizzle's separate `drizzle.__drizzle_migrations` table, see
+For `drizzle.__drizzle_migrations`, see
 [migration history](../settings/operations.md#migration-history).
 
 ## Platform resources
@@ -14,6 +14,7 @@ For Drizzle's separate `drizzle.__drizzle_migrations` table, see
 Stores the single OCC Installation record.
 
 - `github_policy_version` guards concurrent GitHub approval changes.
+- `agent_interact_pending` requires [startup verification](../authorization/default-users.md#how-occ-applies-the-configuration) after migration.
 - `id`
 - `name`
 - `created_at`
@@ -165,7 +166,7 @@ Stores the scope, authentication method, and current version of each Connection 
 - `id`
 - `namespace_id`
 - `display_name`
-- `current_version`, `static_key`
+- `current_version`, `mode`
 - `installation_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
@@ -185,18 +186,19 @@ Lists the Installation Connection Templates that each Model Provider accepts.
 
 ### `static_key_template_versions`
 
-Stores each immutable Static Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
+Stores each immutable Static or Google workload identity Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
 - `template_id`, `version`, `destinations`, `created_at`
 
 ### `oauth_connection_template_versions`
 
-Pins the saved OAuth configuration and the HTTPS destinations that can receive the credential. A discovered version also retains the MCP metadata observed when the administrator saved it.
+Stores the OAuth grant settings, approved HTTPS destinations and any MCP metadata observed at save time.
 
-- `template_id`, `version`, `mode`
+- `template_id`, `version`, `mode`, `grant_type`
+- `audience`, `subject_mode`, `scope_placement`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
 - `scopes`, `authorization_parameters`, `observed_metadata`
-- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured version)
+- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured or JWT Bearer version)
 - `destinations` (exact host, port, and path for each allowed HTTPS destination)
 - `created_at`
 
@@ -232,7 +234,7 @@ Client and GitHub installation.
 
 ### `connection_token_custody`
 
-Tracks the Token Service secret reference, the published access token version and the next refresh time.
+Stores the TokenService Secret reference, published access token version and next refresh.
 
 - `namespace_id`
 - `credential_source_id`
@@ -248,7 +250,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth and GitHub App installation Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores static, OAuth, Google workload identity and GitHub App installation Sources with their TokenService instance. Google workload identity `config` pins the service account email. OAuth fields record consent and revocation.
 
 - `id`
 - `namespace_id`
@@ -266,6 +268,15 @@ Stores static, OAuth and GitHub App installation Sources. Each Source identifies
 - `state`
 - `created_at`
 
+### `repository_source_copies`
+
+Stores [per-revision token delivery and retirement](../../guides/repository-credentials/repository-token.md).
+
+- `revision_id`, `namespace_id`, `agent_id`, `credential_source_id`, `token_service_instance_id`
+- `recorded_at`, `provider_name`, `source_version`, `installed_at`
+- `confirmed_source_version`, `confirmed_at`, `unknown_write_version`, `unknown_write_at`
+- `retirement_blocked`, `retirement_attempted_at`, `retired_at`
+
 ### `egress_installations`
 
 Retains the authenticated sender, Sandbox and enforcement fingerprint for a
@@ -277,8 +288,7 @@ Retains the authenticated sender, Sandbox and enforcement fingerprint for a
 
 ### `credential_deliveries`
 
-Tracks delivery custody for the exact Namespace, Agent and revision. See the
-[repository flow](../../flows/agent-repository-credentials.md).
+Tracks [credential delivery](../../flows/agent-repository-credentials.md) by Namespace, Agent and revision.
 
 - `revision_id`, `live_revision_id`, `binding_id`, `namespace_id`, `agent_id`, `target`
 - `fence`, `operation_fence`, `settlement`, `worker_instance`, `adopted_at`, `updated_at`

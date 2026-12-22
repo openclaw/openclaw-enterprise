@@ -34,6 +34,7 @@ import {
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   resolveGitHubRepositoryBinding,
+  requireGitHubApp,
   validateGitHubRepositoryRegistry,
   type GitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -1389,11 +1390,11 @@ async function verifyMcpDelivery(
     description,
     account,
     {
-      mode: "static",
       templateId: "ct_mcp",
       version: 1,
       createdAt: "2026-01-01T00:00:00.000Z",
-      destinations: [{ ...endpoint, port: 443, method: "POST" }],
+      mode: "static",
+      destinations: [{ ...endpoint, port: 443, methods: ["POST"] }],
     },
     codex ? binaries : undefined,
   );
@@ -5348,8 +5349,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     type: "github-app-installation",
     credentialClientId: clientId,
     scope: {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
+      ...requireGitHubApp(registry),
       repositories,
       permissions: sourcePermissions,
     },
@@ -8696,7 +8696,7 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
       bindings: [binding],
       ceiling,
     });
-    assert.ok(prepared, scenario.name);
+    assert.ok(prepared && "scope" in prepared, scenario.name);
     assert.deepEqual(prepared.scope.permissions, scenario.expectedTokenPerms, scenario.name);
 
     const source = makeSource(prepared.scope.permissions);

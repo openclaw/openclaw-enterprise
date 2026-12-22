@@ -68,7 +68,7 @@ the paths.
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `error` | `object` | Yes | — |
-| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
+| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_ISSUANCE_FAILED" or "CREDENTIAL_TOKEN_UNSETTLED" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
 | `error.details` | `array<object>` | No | max items: 32 |
 | `error.details[].code` | `"REQUIRED" or "UNKNOWN_FIELD" or "INVALID_TYPE" or "INVALID_FORMAT" or "INVALID_VALUE" or "TOO_LONG" or "TOO_DEEP" or "INVALID_RANGE" or "OUTSIDE_CEILING"` | Yes | — |
 | `error.details[].message` | `string` | No | max length: 512 |
@@ -2810,56 +2810,77 @@ List all Installation-wide and Namespace-scoped connection templates
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or JWT Bearer template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
 | `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
-| `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp` | `object` | No | — |
-| `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers` | `array<object>` | No | — |
-| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data[].current.observed` | `object` | No | — |
-| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuers` | `array<string>` | Yes | — |
-| `data[].current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.resourceScopes` | `array<string>` | No | — |
-| `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.supportedScopes` | `array<string>` | No | — |
-| `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.mode` | `"oauth"` | Yes | — |
+| `data[].current.oauthMetadata` | `object` | Yes | — |
+| `data[].current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data[].current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data[].current.oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `data[].current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp` | `object` | No | — |
+| `data[].current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data[].current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed` | `object` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data[].current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data[].current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
-| **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data[].current`: JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data[].current.createdAt` | `string` | Yes | — |
+| `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data[].current.destinations[].path` | `string` | Yes | — |
+| `data[].current.destinations[].port` | `integer` | Yes | — |
+| `data[].current.mode` | `"oauth"` | Yes | — |
+| `data[].current.oauthMetadata` | `object` | Yes | — |
+| `data[].current.oauthMetadata.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data[].current.oauthMetadata.grantType` | `"jwt_bearer"` | Yes | — |
+| `data[].current.oauthMetadata.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data[].current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true |
+| `data[].current.oauthMetadata.setup` | `"manual"` | Yes | — |
+| `data[].current.oauthMetadata.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data[].current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data[].current.version` | `integer` | Yes | minimum: 1 |
+| **`data[].current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data[].current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data[].current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static"` | Yes | — |
+| `data[].current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2885,9 +2906,6 @@ Example response
     {
       "createdAt": "2026-10-01T12:00:00.000Z",
       "current": {
-        "authorizationParameters": {},
-        "authorizationUrl": "https://accounts.example.com/authorize",
-        "configured": true,
         "createdAt": "2026-10-01T12:00:00.000Z",
         "destinations": [
           {
@@ -2896,15 +2914,22 @@ Example response
             "port": 443
           }
         ],
-        "issuer": "https://accounts.example.com",
-        "mode": "manual",
-        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-        "scopes": [
-          "profile.read"
-        ],
+        "mode": "oauth",
+        "oauthMetadata": {
+          "authorizationParameters": {},
+          "authorizationUrl": "https://accounts.example.com/authorize",
+          "configured": true,
+          "grantType": "authorization_code",
+          "issuer": "https://accounts.example.com",
+          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+          "scopes": [
+            "profile.read"
+          ],
+          "setup": "manual",
+          "tokenUrl": "https://accounts.example.com/token",
+          "useSharedCallback": false
+        },
         "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-        "tokenUrl": "https://accounts.example.com/token",
-        "useSharedCallback": false,
         "version": 2
       },
       "displayName": "Example account",
@@ -2938,68 +2963,97 @@ Create an Installation-wide or Namespace-scoped connection template
 
 **Content type:** `application/json`
 
-**`mode: "static"`**
+**Static key or Google workload identity (required fields: `displayName`, `mode`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `mode` | `"static"` | Yes | — |
+| `mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
-**`mode: "manual"`**
+**Manual OAuth (required fields: `displayName`, `mode`, `oauthMetadata`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
-| `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"manual"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.setup` | `"manual"` | Yes | — |
+| `oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
-**`mode: "mcp_discovery"`**
+**JWT Bearer (required fields: `displayName`, `mode`, `oauthMetadata`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `destinations` | `array<object>` | Yes | min items: 1 |
+| `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
+| `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `oauthMetadata.grantType` | `"jwt_bearer"` | Yes | — |
+| `oauthMetadata.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true |
+| `oauthMetadata.setup` | `"manual"` | Yes | — |
+| `oauthMetadata.subjectMode` | `"client" or "omit"` | Yes | — |
+| `oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
-**`mode: "mcp_discovery"`**
+**OAuth via MCP discovery (required fields: `displayName`, `mode`, `oauthMetadata`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
-| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
+
+**OAuth with multiple MCP servers (required fields: `displayName`, `mode`, `oauthMetadata`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `mode` | `"oauth"` | Yes | — |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
+| `oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
 
 Example request
 ```json
 {
-  "authorizationUrl": "https://accounts.example.com/authorize",
   "destinations": [
     {
       "host": "api.example.com",
@@ -3008,13 +3062,18 @@ Example request
     }
   ],
   "displayName": "Example account",
-  "issuer": "https://accounts.example.com",
-  "mode": "manual",
+  "mode": "oauth",
   "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-  "scopes": [
-    "profile.read"
-  ],
-  "tokenUrl": "https://accounts.example.com/token"
+  "oauthMetadata": {
+    "authorizationUrl": "https://accounts.example.com/authorize",
+    "grantType": "authorization_code",
+    "issuer": "https://accounts.example.com",
+    "scopes": [
+      "profile.read"
+    ],
+    "setup": "manual",
+    "tokenUrl": "https://accounts.example.com/token"
+  }
 }
 ```
 
@@ -3039,56 +3098,77 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or JWT Bearer template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
-| `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp` | `object` | No | — |
-| `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers` | `array<object>` | No | — |
-| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data.current.observed` | `object` | No | — |
-| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuers` | `array<string>` | Yes | — |
-| `data.current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data.current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.resourceScopes` | `array<string>` | No | — |
-| `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.supportedScopes` | `array<string>` | No | — |
-| `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data.current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data.current.oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `data.current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp` | `object` | No | — |
+| `data.current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data.current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed` | `object` | No | — |
+| `data.current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data.current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data.current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data.current.destinations[].path` | `string` | Yes | — |
+| `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data.current.oauthMetadata.grantType` | `"jwt_bearer"` | Yes | — |
+| `data.current.oauthMetadata.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true |
+| `data.current.oauthMetadata.setup` | `"manual"` | Yes | — |
+| `data.current.oauthMetadata.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3103,9 +3183,6 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
-      "authorizationParameters": {},
-      "authorizationUrl": "https://accounts.example.com/authorize",
-      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -3114,15 +3191,22 @@ Example response
           "port": 443
         }
       ],
-      "issuer": "https://accounts.example.com",
-      "mode": "manual",
-      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-      "scopes": [
-        "profile.read"
-      ],
+      "mode": "oauth",
+      "oauthMetadata": {
+        "authorizationParameters": {},
+        "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
+        "grantType": "authorization_code",
+        "issuer": "https://accounts.example.com",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+        "scopes": [
+          "profile.read"
+        ],
+        "setup": "manual",
+        "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false
+      },
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-      "tokenUrl": "https://accounts.example.com/token",
-      "useSharedCallback": false,
       "version": 1
     },
     "displayName": "Example account",
@@ -3302,56 +3386,77 @@ Get one connection template
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or JWT Bearer template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
-| `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp` | `object` | No | — |
-| `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers` | `array<object>` | No | — |
-| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data.current.observed` | `object` | No | — |
-| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuers` | `array<string>` | Yes | — |
-| `data.current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data.current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.resourceScopes` | `array<string>` | No | — |
-| `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.supportedScopes` | `array<string>` | No | — |
-| `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data.current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data.current.oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `data.current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp` | `object` | No | — |
+| `data.current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data.current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed` | `object` | No | — |
+| `data.current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data.current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data.current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data.current.destinations[].path` | `string` | Yes | — |
+| `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data.current.oauthMetadata.grantType` | `"jwt_bearer"` | Yes | — |
+| `data.current.oauthMetadata.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true |
+| `data.current.oauthMetadata.setup` | `"manual"` | Yes | — |
+| `data.current.oauthMetadata.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3366,9 +3471,6 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
-      "authorizationParameters": {},
-      "authorizationUrl": "https://accounts.example.com/authorize",
-      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -3377,15 +3479,22 @@ Example response
           "port": 443
         }
       ],
-      "issuer": "https://accounts.example.com",
-      "mode": "manual",
-      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-      "scopes": [
-        "profile.read"
-      ],
+      "mode": "oauth",
+      "oauthMetadata": {
+        "authorizationParameters": {},
+        "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
+        "grantType": "authorization_code",
+        "issuer": "https://accounts.example.com",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+        "scopes": [
+          "profile.read"
+        ],
+        "setup": "manual",
+        "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false
+      },
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-      "tokenUrl": "https://accounts.example.com/token",
-      "useSharedCallback": false,
       "version": 2
     },
     "displayName": "Example account",
@@ -3424,30 +3533,28 @@ Rename a connection template or create a version with updated settings
 
 **Content type:** `application/json`
 
-**Required fields: `displayName`**
+**Rename only (required fields: `displayName`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 
-**`mode: "static"`**
+**Static key or Google workload identity (required fields: `mode`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
-| `mode` | `"static"` | Yes | — |
+| `mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 
-**`mode: "manual"`**
+**Manual OAuth (required fields: `mode`, `oauthMetadata`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
-| `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
@@ -3455,37 +3562,69 @@ Rename a connection template or create a version with updated settings
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | No | minimum: 1 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"manual"` | Yes | — |
-| `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
+| `mode` | `"oauth"` | Yes | — |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.setup` | `"manual"` | Yes | — |
+| `oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
-**`mode: "mcp_discovery"`**
+**JWT Bearer (required fields: `mode`, `oauthMetadata`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `destinations` | `array<object>` | Yes | min items: 1 |
+| `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
+| `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | No | minimum: 1 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mode` | `"oauth"` | Yes | — |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `oauthMetadata.grantType` | `"jwt_bearer"` | Yes | — |
+| `oauthMetadata.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true |
+| `oauthMetadata.setup` | `"manual"` | Yes | — |
+| `oauthMetadata.subjectMode` | `"client" or "omit"` | Yes | — |
+| `oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
-**`mode: "mcp_discovery"`**
+**OAuth via MCP discovery (required fields: `mode`, `oauthMetadata`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | No | minimum: 1 |
+| `mode` | `"oauth"` | Yes | — |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
+
+**OAuth with multiple MCP servers (required fields: `mode`, `oauthMetadata`, `expectedVersion`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | Yes | minimum: 1 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
-| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
+| `oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
 
 Example request
 ```json
@@ -3515,56 +3654,77 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or JWT Bearer template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
-| `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp` | `object` | No | — |
-| `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers` | `array<object>` | No | — |
-| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data.current.observed` | `object` | No | — |
-| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuers` | `array<string>` | Yes | — |
-| `data.current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data.current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.resourceScopes` | `array<string>` | No | — |
-| `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.supportedScopes` | `array<string>` | No | — |
-| `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data.current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data.current.oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `data.current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp` | `object` | No | — |
+| `data.current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data.current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed` | `object` | No | — |
+| `data.current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data.current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data.current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data.current.destinations[].path` | `string` | Yes | — |
+| `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data.current.oauthMetadata.grantType` | `"jwt_bearer"` | Yes | — |
+| `data.current.oauthMetadata.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true |
+| `data.current.oauthMetadata.setup` | `"manual"` | Yes | — |
+| `data.current.oauthMetadata.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3579,9 +3739,6 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
-      "authorizationParameters": {},
-      "authorizationUrl": "https://accounts.example.com/authorize",
-      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -3590,15 +3747,22 @@ Example response
           "port": 443
         }
       ],
-      "issuer": "https://accounts.example.com",
-      "mode": "manual",
-      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-      "scopes": [
-        "profile.read"
-      ],
+      "mode": "oauth",
+      "oauthMetadata": {
+        "authorizationParameters": {},
+        "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
+        "grantType": "authorization_code",
+        "issuer": "https://accounts.example.com",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+        "scopes": [
+          "profile.read"
+        ],
+        "setup": "manual",
+        "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false
+      },
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-      "tokenUrl": "https://accounts.example.com/token",
-      "useSharedCallback": false,
       "version": 2
     },
     "displayName": "Engineering account",
@@ -4501,56 +4665,77 @@ List connection templates available in this Namespace
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or JWT Bearer template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
 | `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
-| `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp` | `object` | No | — |
-| `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers` | `array<object>` | No | — |
-| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data[].current.observed` | `object` | No | — |
-| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuers` | `array<string>` | Yes | — |
-| `data[].current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.resourceScopes` | `array<string>` | No | — |
-| `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.supportedScopes` | `array<string>` | No | — |
-| `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.mode` | `"oauth"` | Yes | — |
+| `data[].current.oauthMetadata` | `object` | Yes | — |
+| `data[].current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data[].current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data[].current.oauthMetadata.grantType` | `"authorization_code"` | Yes | — |
+| `data[].current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp` | `object` | No | — |
+| `data[].current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data[].current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed` | `object` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data[].current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data[].current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
-| **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data[].current`: JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data[].current.createdAt` | `string` | Yes | — |
+| `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data[].current.destinations[].path` | `string` | Yes | — |
+| `data[].current.destinations[].port` | `integer` | Yes | — |
+| `data[].current.mode` | `"oauth"` | Yes | — |
+| `data[].current.oauthMetadata` | `object` | Yes | — |
+| `data[].current.oauthMetadata.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data[].current.oauthMetadata.grantType` | `"jwt_bearer"` | Yes | — |
+| `data[].current.oauthMetadata.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data[].current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true |
+| `data[].current.oauthMetadata.setup` | `"manual"` | Yes | — |
+| `data[].current.oauthMetadata.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data[].current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data[].current.version` | `integer` | Yes | minimum: 1 |
+| **`data[].current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data[].current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data[].current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static"` | Yes | — |
+| `data[].current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -4576,9 +4761,6 @@ Example response
     {
       "createdAt": "2026-10-01T12:00:00.000Z",
       "current": {
-        "authorizationParameters": {},
-        "authorizationUrl": "https://accounts.example.com/authorize",
-        "configured": true,
         "createdAt": "2026-10-01T12:00:00.000Z",
         "destinations": [
           {
@@ -4587,15 +4769,22 @@ Example response
             "port": 443
           }
         ],
-        "issuer": "https://accounts.example.com",
-        "mode": "manual",
-        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-        "scopes": [
-          "profile.read"
-        ],
+        "mode": "oauth",
+        "oauthMetadata": {
+          "authorizationParameters": {},
+          "authorizationUrl": "https://accounts.example.com/authorize",
+          "configured": true,
+          "grantType": "authorization_code",
+          "issuer": "https://accounts.example.com",
+          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+          "scopes": [
+            "profile.read"
+          ],
+          "setup": "manual",
+          "tokenUrl": "https://accounts.example.com/token",
+          "useSharedCallback": false
+        },
         "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-        "tokenUrl": "https://accounts.example.com/token",
-        "useSharedCallback": false,
         "version": 2
       },
       "displayName": "Example account",
@@ -8359,11 +8548,11 @@ Submit an Agent turn and receive native JSON or SSE
 
 **Operation ID:** `chatWithAgent`
 
-**Permissions:** Requires operate permission on the requested Agent.
+**Permissions:** Requires interact permission on the requested Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
-| `operate` | `agent` | `requested` |
+| `interact` | `agent` | `requested` |
 
 ##### Parameters
 
@@ -8583,7 +8772,7 @@ Create a Namespace-owned Agent
 | `initialWorkspaceFiles.USER.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
 | `modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `nativeAdmin` | `boolean` | No | Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent operate; full administration requires Agent administer. |
+| `nativeAdmin` | `boolean` | No | Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent interact; full administration requires Agent administer. |
 | `networkProxy` | `object` | No | — |
 | `networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
@@ -9089,6 +9278,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | — |
+| `data[].contextWindow` | `integer` | No | minimum: 1 |
 | `data[].id` | `string` | Yes | — |
 | `data[].name` | `string` | Yes | — |
 | `meta` | `object` | Yes | — |
@@ -12191,11 +12381,11 @@ Resolve native admin UI launch availability for one Agent
 
 **Operation ID:** `getAgentNativeAdmin`
 
-**Permissions:** Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.
+**Permissions:** Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
-| `operate` | `agent` | `requested` (chat access) |
+| `interact` | `agent` | `requested` (chat access) |
 | `administer` | `agent` | `requested` (full native administration, instead of `operate`) |
 
 ##### Parameters
@@ -12251,11 +12441,11 @@ Confirm a native Agent browser challenge
 
 **Operation ID:** `confirmAgentNativeAdmin`
 
-**Permissions:** Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.
+**Permissions:** Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
-| `operate` | `agent` | `requested` (chat access) |
+| `interact` | `agent` | `requested` (chat access) |
 | `administer` | `agent` | `requested` (full native administration, instead of `operate`) |
 
 ##### Parameters
@@ -12335,11 +12525,11 @@ Create a browser-bound native Agent launch
 
 **Operation ID:** `launchAgentNativeAdmin`
 
-**Permissions:** Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.
+**Permissions:** Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
-| `operate` | `agent` | `requested` (chat access) |
+| `interact` | `agent` | `requested` (chat access) |
 | `administer` | `agent` | `requested` (full native administration, instead of `operate`) |
 
 ##### Parameters
@@ -12452,6 +12642,7 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | `data.delete` | `boolean` | Yes | Whether the selected IAM Driver allows Agent delete now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.deploy` | `boolean` | Yes | Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.deployGrantsSources` | `boolean` | Yes | True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission. |
+| `data.interact` | `boolean` | Yes | Whether the caller has Agent interact for native and HTTP chat. Credentials, runtime state and later checks still apply. Agent administer separately permits native administration. |
 | `data.modelDelivery` | `object` | No | Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization. |
 | `data.modelDelivery.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.modelDelivery.deviceAuthorization` | `true` | No | — |
@@ -12482,6 +12673,7 @@ Example response
     "delete": true,
     "deploy": true,
     "deployGrantsSources": true,
+    "interact": true,
     "operate": true,
     "readLogs": true,
     "sandboxPolicyRead": true,
@@ -14535,11 +14727,11 @@ Resolve an authorized Agent from a copied native chat link
 
 **Operation ID:** `resolveAgentNativeAdminReturn`
 
-**Permissions:** Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.
+**Permissions:** Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
-| `operate` | `agent` | `requested` (chat access) |
+| `interact` | `agent` | `requested` (chat access) |
 | `administer` | `agent` | `requested` (full native administration, instead of `operate`) |
 
 ##### Parameters
@@ -15870,7 +16062,7 @@ Example response
 | [`DELETE /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#delete-namespacesnamespaceidcredentialsourcescredentialsourceid) | Remove an unreferenced credential source |
 | [`GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#get-namespacesnamespaceidcredentialsourcescredentialsourceid) | Get one readable credential source and its available status |
 | [`PATCH /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#patch-namespacesnamespaceidcredentialsourcescredentialsourceid) | Update a Source through its recorded owner |
-| [`POST /namespaces/{namespaceId}/credential-sources/{credentialSourceId}/rotate`](#post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate) | Renew an OAuth or GitHub App installation credential source |
+| [`POST /namespaces/{namespaceId}/credential-sources/{credentialSourceId}/rotate`](#post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate) | Renew an OAuth, Google workload identity or GitHub App installation credential source |
 
 #### `GET /namespaces/{namespaceId}/credential-sources`
 
@@ -15909,7 +16101,7 @@ List readable credential sources without revealing credential values
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object or object or object>` | Yes | — |
+| `data` | `array<Credential Source>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16018,11 +16210,22 @@ Register a managed static Source. If you supply connectionTemplateId, OCC valida
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat. |
+| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries. |
 | `connectionTemplateId` | `string` | No | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `secret` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
 | `type` | `"static"` | Yes | — |
+
+**RegisterGcpWorkloadIdentitySourceBody (required fields: `name`, `type`, `connectionTemplateId`, `serviceAccountEmail`)**
+
+An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `serviceAccountEmail` | `string` | Yes | max length: 254; pattern: `^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$` |
+| `type` | `"gcp-workload-identity"` | Yes | — |
 
 **RegisterGitHubAppTokenServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
 
@@ -16068,7 +16271,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16169,7 +16372,7 @@ Get one readable credential source and its available status
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16247,7 +16450,7 @@ Update a Source through its recorded owner
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat. |
+| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries. |
 | `secret` | `string` | No | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
 
 Example request
@@ -16276,7 +16479,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16309,7 +16512,7 @@ Example response
 
 <span id="post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate"></span>
 
-Renew an OAuth or GitHub App installation credential source
+Renew an OAuth, Google workload identity or GitHub App installation credential source
 
 **Operation ID:** `rotateCredentialSource`
 
@@ -16343,7 +16546,7 @@ Renew an OAuth or GitHub App installation credential source
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16715,7 +16918,7 @@ List Namespace IAM Roles, optionally filtered by ID
 | `data[].name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `data[].permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -16783,7 +16986,7 @@ Create an immutable Namespace IAM Role
 | --- | --- | --- | --- |
 | `name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `permissions[].resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "service_account"` | Yes | — |
 
 Example request
@@ -16823,7 +17026,7 @@ Example request
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -16926,7 +17129,7 @@ Get an exact Namespace IAM Role
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "interact" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
 | `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -18326,6 +18529,7 @@ Reusable schema names are referenced by operation request and response tables.
 | --- | --- |
 | `PushAgentCredentialsBody` | `object` |
 | `PushAgentCredentialsResponse` | `object` |
+| `RegisterGcpWorkloadIdentitySourceBody` | `object` |
 | `RegisterGitHubAppTokenServiceSourceBody` | `object` |
 | `RegisterTokenServiceSourceBody` | `object` |
 | `ScimAdministrationError` | `object` |
@@ -18337,8 +18541,9 @@ Reusable schema names are referenced by operation request and response tables.
 | `AgentRuntimeCredentialResponse` | `object` |
 | `CredentialSourceResponse` | `object` |
 | `OAuth connection template version` | `object` |
+| `JWT Bearer template version` | `object` |
 | `Connection template` | `object` |
-| `Static-key connection template version` | `object` |
+| `Template version (static key or Google workload identity)` | `object` |
 | `Model offered by this provider` | `object` |
 | `Model Provider` | `object` |
 | `PluginApprovers` | `array<object>` |

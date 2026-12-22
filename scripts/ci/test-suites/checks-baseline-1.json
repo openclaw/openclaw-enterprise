@@ -318,7 +318,7 @@
           "inference URLs preserve canonical private IPv4 destinations and reject unsafe aliases": "agent/switch-model",
           "Static Templates canonicalize and version every approved HTTP destination": "credentials/manage-template",
           "direct credential environment validation enforces format and strict reserved-name denylist": "drivers/credential-proxy/authorize",
-          "manual OAuth connection templates validate optional methods, canonical paths, and version bumps": "credentials/manage-template",
+          "manual OAuth templates validate optional methods and narrow Plugin requests": "credentials/manage-template",
           "a provider request must match a static template's approved method and destination": "drivers/credential-proxy/authorize",
           "network delegation covers every requested host label and port without broadening executables": "network/enforce-egress",
           "the Driver contract exposes the supported platform capabilities": "installation/initialize",
@@ -511,6 +511,7 @@
       "path": "tests/conformance/kubernetes-compute.test.mjs",
       "ownership": {
         "cases": {
+          "dedicated Gateway pins inline Platform modules through admission, projection and repair": "drivers/platform/customize-gateway",
           "Kubernetes peer Pod selectors and node selectors reject labels the API refuses before provisioning": "installation/initialize",
           "repository capability admits only configured Compute-owned native topologies": "drivers/repo/git-access",
           "gateway readiness waits for the updated replica to replace the old ready pod": "agent/deploy",
@@ -934,6 +935,7 @@
       "path": "tests/conformance/k3d-failure-diagnostics.test.ts",
       "ownership": {
         "cases": {
+          "the queued Gateway keeps its deployment time across separate scheduled retries": "drivers/channel/change-proxy",
           "the retried Gateway must converge to one Ready Pod on the expected binding": "drivers/channel/change-proxy",
           "all serving Gateway endpoints must target the observed Pod": "drivers/channel/change-proxy",
           "a Ready endpoint rechecks a Gateway listed before IP assignment": "network/enforce-egress",
@@ -1951,6 +1953,7 @@
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
         "closed Installation limits Compute and Configuration to its operator-bound Namespace",
+        "Installation startup enables traces only with an approved private receiver",
         "Vault Secret Driver startup selects private custody and redacts authentication"
       ],
       "ownership": {
@@ -1959,6 +1962,7 @@
           "Vault Secret Driver startup selects private custody and redacts authentication": "drivers/secret/rotate",
           "startup pairs the native Credential Proxy and refuses legacy proxy configuration": "drivers/credential-proxy/authorize",
           "Installation startup validates the optional external observability URL": "observability/dashboard",
+          "Installation startup enables traces only with an approved private receiver": "observability/trace-turn",
           "Installation startup declares native worker support only as a custom runtime image": "delivery/start-images",
           "repository startup constructs the same local resolver without a private socket or App key": "drivers/repo/git-access",
           "the worker refuses a repository App key that cannot sign before it reports ready": "drivers/repo/git-access",
@@ -2055,7 +2059,7 @@
           "Console hides foreign Repository delegation": "drivers/repo/git-access",
           "Channel deployment guards the bound Source across authorization denial and receipt replay": "drivers/channel/deliver",
           "public Agent revisions return the selected binding without private credential resolution metadata": "credentials/manage-source",
-          "native browser access accepts operate while administer answers remain exact": "agent/open-native-admin",
+          "native browser access and permission advice distinguish interact, operate and administer": "agent/open-native-admin",
           "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access",
           "the Agent configuration schema describes the pinned OpenClaw runtime and needs Namespace read": "drivers/configuration/apply"
         }
@@ -2493,6 +2497,7 @@
         "cases": {
           "secret-driver-startup constructs the bundled KubernetesSecretDriver from Installation YAML": "drivers/secret/rotate",
           "secret-driver-startup requires storage for OCC and validates the selected SecretDriver": "drivers/secret/rotate",
+          "JWT Bearer signs a new grant for each exchange at the approved TLS endpoint": "drivers/token-service/renew",
           "TokenService startup checks the identity marker in the selected Secret Driver": "drivers/token-service/renew",
           "OCC verifies the configured GitHub App before storing or rotating the Client key": "credentials/register-client",
           "GitHub discovery pages with the stored OCC key and distinguishes lost access from an incomplete listing": "drivers/repo/git-access",
@@ -2980,7 +2985,7 @@
           "Docker Compute reports absent HTTP capability before the Agent is deployed": "agent/chat",
           "SSH Compute reports absent HTTP capability for an undeployed embedded Agent": "agent/chat",
           "HTTP chat conceals and audits an Agent outside a service key's Namespace": "agent/chat",
-          "an audit outage permits authorized HTTP chat and still denies a signed-in reader": "agent/chat",
+          "HTTP chat fails closed on an IAM outage and preserves access rules on an audit outage": "agent/chat",
           "HTTP chat records the reason for interruption during the final permission check": "agent/chat",
           "HTTP chat interrupts a retiring Gateway before its replacement becomes active": "agent/chat",
           "HTTP chat streaming distinguishes SSE error frames from truncated streams": "agent/chat",

@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
@@ -19,13 +19,13 @@ the service account for that team.
 
 The operator grants the OpenClaw Control Plane (OCC) API Pod's Kubernetes
 ServiceAccount `roles/iam.workloadIdentityUser` on each approved Google service
-account. Each target account needs its own Vertex AI permissions. Neither
+account. Grant each target account access to the APIs it needs. Neither
 the Worker nor the Agent needs impersonation grants.
 
 OCC TokenService uses [Google's authentication library](https://docs.cloud.google.com/nodejs/docs/reference/google-auth-library/latest).
-Before issuing or renewing a token, it must verify that Application Default
-Credentials use the Installation's configured federation source. If the source
-is missing or does not match, fail without using node or other credentials.
+For each issuance and renewal, OCC selects the Installation’s configured
+federation source. It does not search for Application Default Credentials.
+If the source fails, OCC must not fall back to another identity.
 
 - **[Google Kubernetes Engine (GKE)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity):**
   The GKE metadata server exchanges the API Pod's Kubernetes identity for
@@ -50,11 +50,9 @@ is missing or does not match, fail without using node or other credentials.
 
   The [chart](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml)
   projects a Kubernetes ServiceAccount JWT into the API Pod with audience
-  `https://iam.googleapis.com/<provider>`. It mounts a Google external-account
-  configuration that points to the JWT file and sets
-  `GOOGLE_APPLICATION_CREDENTIALS` to the configuration file's path.
-  Kubernetes issues and rotates the JWT. Google's library exchanges it at
-  the default Security Token Service endpoint. OCC never persists the JWT.
+  `https://iam.googleapis.com/<provider>`. OCC configures the SDK directly
+  with the provider name, projected token path and Google Security Token
+  Service endpoint. Kubernetes rotates the JWT. OCC never persists it.
 
 ## Interface changes
 
@@ -64,9 +62,8 @@ Extend the [Connection Template](../../packages/contracts/src/connection-templat
 and [Credential Source](../../docs/reference/credential-sources.md) APIs:
 
 ```ts
-interface GcpWorkloadIdentityTemplate {
+interface GcpWorkloadIdentityTemplateSettings extends TemplateBase {
   mode: "gcp-workload-identity";
-  destinations: StaticKeyDestination[];
 }
 
 interface GcpWorkloadIdentitySource {
@@ -82,8 +79,8 @@ private key, client secret, refresh token or interactive consent is required.
 
 Extend the [saved provider workflow](https://github.com/openclaw/openclaw-enterprise/pull/8908):
 
-1. An administrator selects an Installation WIF Template that approves the
-   inference POST. The Model Provider derives `credentialType` from the Template.
+1. An administrator links a WIF Template that approves the inference POST
+   to the Model Provider. The provider lists the accepted `connectionTemplateIds`.
 2. The administrator creates a Source in each team's Namespace with that
    Template and the team's service account email.
 3. In **Create Agent**, the user selects the provider and an authorized,
@@ -101,8 +98,8 @@ account. Existing `credential_source:operate` checks govern use of each Source.
 
 ### Database entities
 
-Store the new Template mode and Source type. The Source's target email and
-Template reference are immutable. Keep tokens in TokenService custody, not
+Store the immutable authentication mode on the Template and version its
+destinations. The Source fixes the target email and Template reference. Keep tokens in TokenService custody, not
 in Source metadata or Agent revisions.
 
 ### Driver contracts
@@ -118,6 +115,46 @@ The API renews before expiry and uses [existing delivery and withdrawal](../../d
 Retry failed delivery with the committed token. If renewal fails, retry
 without switching identities. Do not serve expired credentials. No Google
 configuration belongs on the Model Provider, Compute or Harness.
+
+### Amendment: declare which Sources a TokenService can register
+
+Each TokenService Driver lists the Source types it can register in
+`sourceRegistrationTypes`, using the types from `SourceRegistrationInput`.
+OCC uses that list when it offers enrollment and checks a registration.
+The Driver still validates the request. The list does not grant permission
+or guarantee that the issuer is available.
+
+For example, an Installation administrator can register a Google service
+account with OCC TokenService but not with OpenShell TokenService. Selecting
+OpenShell as the Credential Proxy does not change that choice. Agent editors
+can still use an existing Source with permission to operate it.
+
+### Amendment: use WIF for API requests and Plugins
+
+A team that calls a reports API as a Google service account should not need
+a Model Provider. WIF determines how TokenService gets the token, not which
+Agent feature can use it. The administrator enrolls the Source once. The
+Agent editor selects an existing Source, not a new sign-in.
+
+- **Direct API:** The editor names a placeholder environment variable.
+  OCC grants the requests on the selected Template. For example, a Template
+  with only `GET /reports` does not authorize `POST /reports`. Use separate
+  Templates when different callers need different access.
+- **Plugin:** A Plugin Driver can offer a WIF Source for a Bearer token slot.
+  OCC admits only requests that both the Plugin and the Template allow.
+  For MCP, check the approved server and method before each discovery request.
+  At runtime, the [MCP transport limits](../../docs/reference/drivers/credential-proxy.md#limits) apply.
+  WIF cannot stand in for a user's OAuth consent.
+- **Model:** Keep the exact inference request. Do not grant the Template's
+  other requests to the model binding.
+
+The same Source permissions and Agent access checks apply. OCC records
+the selected Template version, network rules and injection rules in the
+revision. The Sandbox and Credential Proxy must support the binding and
+enforce each credential version's expiry, renewal and withdrawal. Reuse
+OpenShell delivery and Strands Box's renewable direct API path. Reject
+unsupported combinations rather than treating a token as a static key.
+Repository credentials and built-in sign-in flows do not change.
 
 ## Simplifications
 
@@ -142,9 +179,23 @@ identity access, verify issuance, then retire the API identity's grants.
 - **AC-3:** Verify the Harness has neither the workload JWT nor the access
   token. Confirm an unapproved path receives no credential. Withdraw the
   binding and verify further inference fails without restarting the Agent.
+- **AC-4:** Deploy a direct API binding without a Model Provider for that
+  credential. Verify its approved requests and replacement token. Reject
+  a missing grant and exclude a method removed in a later Template version.
+- **AC-5:** Select a WIF Source for a compatible Plugin. Verify the approved
+  request intersection, reject an unapproved MCP destination before any
+  credential leaves OCC, and keep OAuth-only sign-in separate.
 
 ## Delivery and verification
 
-The implementation plan should cover OCC TokenService, Helm and the saved
-provider workflow together. All three criteria need live verification on
-both cluster types with test identities and a real Google project.
+[The provider API](https://github.com/openclaw/openclaw-enterprise/pull/8917)
+now uses `connectionTemplateIds` instead of a provider-wide `credentialType`.
+The selected Source determines the authentication method. The
+[Template amendment](20261124-credential-design-1-0/template-destinations.md#next-mode-google-workload-identity-federation)
+groups explicit `methods` on each destination for both WIF and static keys.
+
+[#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913) implements
+[Source registration](../../docs/reference/credential-sources.md#register-a-source)
+and verifies the configured federation source before issuance and renewal.
+Agents can use that Source for model, direct API or compatible Plugin bindings.
+See the [verification limits](../plans/20261218-gcp-workload-identity.md#verification).

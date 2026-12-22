@@ -215,6 +215,14 @@ export class ClientRegistrationRefusedError extends DependencyUnavailableError {
   }
 }
 
+/** Only for initial issuance failures before any Source or credential write. */
+export class CredentialIssuanceFailedError extends DependencyUnavailableError {
+  constructor() {
+    super("Could not obtain the initial access token. No Credential Source was created.");
+    this.name = "CredentialIssuanceFailedError";
+  }
+}
+
 /** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
 export class CredentialDeliveryFailedError extends DependencyUnavailableError {
   readonly credentialUpdated: boolean;
@@ -416,7 +424,12 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
 }
 
 export type TokenServiceSourceInputReason =
-  "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
+  | "line_break_not_allowed"
+  | "client_secret_invalid"
+  | "client_endpoints_invalid"
+  | "repository_token_invalid"
+  | "repository_source_unsupported"
+  | "jwt_bearer_unsupported";
 
 /** A submitted source field failed validation by the selected TokenService. */
 export class TokenServiceSourceInputError extends ScopeViolationError {

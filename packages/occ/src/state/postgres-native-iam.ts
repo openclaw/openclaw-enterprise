@@ -1,3 +1,4 @@
+import { isKnownPermissionAction } from "@openclaw-enterprise/contracts";
 import type {
   AccessBinding,
   Group,
@@ -17,7 +18,6 @@ import {
 import { isConfiguredScimGroup, scimGroupPrefix } from "../iam-policy-operations.ts";
 import {
   IAM_CONFIGURATION_LOCK_KEY,
-  PERMISSION_ACTIONS,
   permissions,
   RESOURCE_KINDS,
   restrictionFromRow,
@@ -453,7 +453,7 @@ export function validateIAMState(state: PersistedNativeIAMState, requireComplete
     if (
       restrictionIds.has(restriction.id) ||
       restriction.effect !== "deny" ||
-      !PERMISSION_ACTIONS.has(restriction.action) ||
+      !isKnownPermissionAction(restriction.action, restriction.resourceKind) ||
       !RESOURCE_KINDS.has(restriction.resourceKind) ||
       (restriction.namespaceId !== undefined &&
         restriction.resourceKind === "namespace" &&

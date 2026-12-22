@@ -16,10 +16,11 @@ kind: reference/driver
 
 ## Overview
 
-Use a Platform Driver to add a daemon, setup step or read-only files
-to an Agent's Kubernetes Gateway Pod. The Agent must have a
-dedicated Harness. Kubernetes Compute owns the Gateway even when OpenShell
-owns the Harness. No Platform input reaches the Harness Pod.
+Use a Platform Driver to add a daemon, setup step, read-only files or
+an inline OpenClaw plugin to an Agent's Kubernetes Gateway Pod. The Agent
+must have a dedicated Harness. Kubernetes Compute owns the Gateway even
+when OpenShell owns the Harness. The Harness receives no plugin code or
+Platform mounts. A Gateway plugin can send files through File Transfer.
 
 ## Interface
 
@@ -89,7 +90,14 @@ Audit records include `platformDrivers` in draft order when an editor selects
 Drivers on create or update. Detach records `[]`. Both deployment paths
 record IDs in Installation order. The cleanup event identifies the revision
 and its registration IDs. Retiring historical revisions again adds no event.
-Audit records exclude manifests and credentials.
+For inline extensions, `gatewayExtensions` records each registration ID,
+plugin ID and source SHA-256. When the list is too large for the deployment
+event, that event records `gatewayExtensionCount`. Match its ID to
+`deploymentEventId` on `openclaw.agents.platform.extensions` events.
+Use `batchIndex` and `batchCount` to check that all batches arrived.
+If the deployment event has `platformDriverCount`, find `platformDrivers`
+in batch zero. The deployment event retains the authorization evidence.
+Audit records exclude manifests, module code and credentials.
 
 ## Configuration
 
@@ -131,6 +139,69 @@ from the Gateway. A revision reports IDs in Installation order.
 For `deploy-first`, send `expectedPlatformDrivers` in draft order. Supply
 the same list as a JSON query parameter for receipt recovery.
 
+### Install a Gateway extension
+
+Only trusted Installation operators should be able to write a Platform
+manifest or its ConfigMap. An extension runs with the authority of the
+Gateway process. It can read Gateway data and make privileged calls.
+The source digest identifies the code in a revision. It provides no isolation.
+
+Keep [Gateway managed mode](../agents/gateway-managed-mode.md) enabled.
+A native edit could redirect the workspace to another node. Keep the generated
+`gateway.auth.password` environment reference. The launcher uses it to read
+the live plugin registry. Compute checks both settings before handoff.
+
+Add `extensions` under `gateway` in the registered manifest. This example
+registers a startup hook. It requires no sidecar or volume.
+
+```yaml
+version: 1
+gateway:
+  extensions:
+    - id: example-start
+      inline: |
+        export default function register(api) {
+          if (api.registrationMode !== "full") return
+          api.on("gateway_start", () => api.logger.info("Example extension active"))
+        }
+```
+
+Each entry requires a unique Platform name and a nonempty inline JavaScript
+module. Use a self-contained ES module. File paths, URLs and operator-supplied
+digests are invalid as source fields. Keep the entire manifest within 256 KiB.
+The API and Worker pin the exact decoded UTF-8 bytes, including any final
+newline. Reload both processes and deploy a new revision to change the code.
+
+Compute reserves bundled plugin IDs and their aliases. It rejects conflicts
+with configured, disabled or denied plugins. Remove custom `plugins.load.paths`
+before selecting an extension. A plugin's directory name can differ from
+its manifest ID, so Compute cannot verify the IDs in those paths. OCE can
+still load its audit and MCP policy plugins.
+
+The API and Worker check the [combined Gateway ConfigMap size](compute-admission.md#gateway-configmap-size)
+before replacement. If the Installation requires tracing, enable plugins,
+enable `diagnostics-otel` and remove it from `plugins.deny`.
+
+On startup, verify that the plugin is active in the current Gateway registry.
+Check the module's output separately. A plugin can be active before a
+workspace node connects.
+
+#### Send a file to a dedicated Harness
+
+Read `plugins.entries["file-transfer"].config.workspaces.main` from the
+current runtime configuration. Wait for the node with that exact `nodeId`
+to connect. Use `api.runtime.nodes.invoke` to send `file.write` under
+`remoteRoot`. The [working example](../../../specs/rfcs/20261217-gateway-extensions.md#write-a-file-through-the-paired-node)
+checks the path, size and digest in the receipt. It sends new content
+and resends on reconnect. File Transfer enforces the paired node's command
+and path permissions.
+
+The workspace retains files after Stop or detach. Overwrites can happen
+in place. The application must coordinate readers, expiry and deletion.
+Any tool that can read a ticket can copy it. Delivering a usable credential
+requires [development mode](../agents/deployment.md#development-mode),
+including on OpenShell. Keep the broker token and keytab in the sidecar.
+
 ### Processes and access
 
 - List digest-pinned images in `platformPolicy.images`. Each process needs a
@@ -167,7 +238,7 @@ The Gateway ServiceAccount stays stable for the Agent. Automatic token
 mounting stays off. The broker must verify the token and check its bound
 Pod UID to distinguish revisions. Keep private broker responses in a
 sidecar-only memory volume. Publish only approved output to the Gateway.
-OCE provides no import or Gateway-to-Harness file transfer.
+OCE does not import the broker's keytab.
 
 ## Limits
 
@@ -175,7 +246,7 @@ Embedded execution is unsupported. Existing
 [development mode](../agents/deployment.md#development-mode) rules apply.
 Unsandboxed Kubernetes Agents require explicit opt-in, including for
 data-only mounts. An otherwise eligible sandboxed Agent needs no extra
-opt-in. A copied credential can remain valid after withdrawal.
+opt-in for a non-credential file. A copied credential can remain valid after withdrawal.
 
 ### Deployment authority and recovery
 

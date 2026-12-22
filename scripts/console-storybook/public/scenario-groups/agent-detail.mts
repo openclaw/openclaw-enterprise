@@ -23,6 +23,7 @@ import { click } from "../create-agent-form-data.mts";
 import {
   previewChannelProxyCredential,
   previewModelSources,
+  previewReportsReader,
   previewResearchAccount,
   previewTemplateSource,
 } from "./credential-sources.mts";
@@ -176,7 +177,7 @@ export function createAgentDetailScenarios({
   const rosterAgentId = "agt_00000000-0000-4000-8000-000000000001";
   const rosterRoles = [
     { name: "Research support", actions: ["read"] },
-    { name: "Research chat", actions: ["read", "operate"] },
+    { name: "Research chat", actions: ["read", "interact"] },
     { name: "Agent native administration", actions: ["read", "administer"] },
     { name: "Research editing", actions: ["read", "update"] },
   ] as const;
@@ -346,7 +347,11 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
-  function manualAccount(plugin: typeof microsoftGraph, label: string) {
+  function manualAccount(
+    plugin: typeof microsoftGraph,
+    label: string,
+    sources: { id: string; name: string }[] = [],
+  ) {
     return {
       ...slackMcpBase,
       credentialSources: [],
@@ -361,7 +366,7 @@ export function createAgentDetailScenarios({
             id: "account",
             label,
             recipient: { mode: "manual" },
-            sources: [],
+            sources,
           },
         ],
       },
@@ -444,7 +449,6 @@ export function createAgentDetailScenarios({
 
   const shareExistingPerson = [
     { selector: "#share-principal-id", value: "prn_person-demo" },
-    { selector: ".agent-access-consent input", click: true },
     click("Share Agent"),
   ] satisfies StoryAction[];
   const savedChatGPTPluginCatalog = {
@@ -1028,6 +1032,7 @@ export function createAgentDetailScenarios({
               update: true,
               deploy: false,
               operate: true,
+              interact: true,
               delete: true,
               administer: true,
               configurationUpdate: true,
@@ -1142,12 +1147,12 @@ export function createAgentDetailScenarios({
         name: "Share an Agent",
         path: `${draft}&tab=access`,
         description:
-          "Grant an existing person access to this Agent's full native Gateway. Other Agents and OCE administration remain separate.",
+          "Share Chat with one person. Native administration needs a separate choice and confirmation.",
         steps: [
           "With no direct grants, check that the form is ready and there is no Retry button.",
           "Enter prn_person-demo as the existing Principal ID.",
-          "Review the native-access disclosure and acknowledge it.",
-          "Tab to Share Agent, press Enter once, and confirm focus remains on Share Agent when Agent access is shared.",
+          "Keep Chat selected. Read the warning about shared history, workspace files and tools.",
+          "Tab to Share Agent, press Enter once, and check that the Principal row shows Chat access · interact.",
           "Expand the Principal row. Open the binding’s Actions menu and select Remove binding. Confirm the removal and check that Namespace discovery remains.",
         ],
       },
@@ -1222,7 +1227,22 @@ export function createAgentDetailScenarios({
         path: `${draft}&tab=access`,
         actions: shareExistingPerson,
         description:
-          "The sharing acknowledgment explains that removing the Agent grant leaves the separate Namespace discovery grant in place. Other grants may still provide access.",
+          "Expand the Principal row. Agent chat grants agent:read and agent:interact. The recipient has no direct permission to stop the Agent.",
+      },
+      agentSharingAdministration: {
+        group: "Pages/Agent detail",
+        name: "Share native administration",
+        path: `${draft}&tab=access`,
+        actions: [
+          { selector: "#share-principal-id", value: "prn_person-demo" },
+          { selector: "#share-access-level", value: "administer" },
+        ],
+        description:
+          "Read the administration warning. Confirm the grant and share. Expand the Principal row to check agent:read and agent:administer.",
+        steps: [
+          "Choose Chat and check that the confirmation disappears. Select Native administration again and check that the box is empty.",
+          "Check the box, then select Share Agent. Confirm that the row shows Open Agent UI · administer.",
+        ],
       },
       agentSharingHoldsNavigation: {
         group: "Pages/Agent detail",
@@ -1366,16 +1386,16 @@ export function createAgentDetailScenarios({
         description:
           "A failed mutation response leaves the outcome uncertain. Retry checks the policy without repeating the write.",
         steps: [
-          "Tab to the Principal ID, the acknowledgement and Share Agent. Each takes focus and looks unavailable, described by the alert that asks for Retry; typing, Enter, Space or a click changes nothing.",
+          "Tab to the Principal ID, Access level and Share Agent. Each takes focus and explains why you must retry. Typing, Enter, Space and clicks leave the form unchanged.",
         ],
       },
       agentSharingRequiredFields: {
         group: "Pages/Agent detail",
         name: "Share Agent required fields",
         path: `${draft}&tab=access`,
-        actions: [click("Share Agent")],
+        actions: [{ selector: "#share-access-level", value: "administer" }, click("Share Agent")],
         description:
-          "Share Agent with no Principal ID and no acknowledgement: both fields show their errors and focus moves to the Principal ID, with no browser bubble.",
+          "Native administration requires a Principal ID and confirmation. Both controls show their errors and focus moves to the Principal ID.",
       },
       agentPluginsRequiredFields: {
         group: "Pages/Agent detail",
@@ -1977,6 +1997,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: false,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: true,
@@ -2170,6 +2191,28 @@ export function createAgentDetailScenarios({
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
       },
+      reportsPluginAccount: {
+        ...manualAccount(
+          {
+            id: "occ-plugin:reports@1.0.0",
+            releaseSha256: "a".repeat(64),
+            name: "Reports",
+            description: "Read reports using the team's Google service account.",
+            tools: [],
+          },
+          "Reports account",
+          [{ id: previewReportsReader.id, name: previewReportsReader.name }],
+        ),
+        name: "Use a Google service account for a Plugin",
+        initialCredentialSources: [previewReportsReader],
+        description:
+          "The Reports Plugin offers a compatible Google workload identity Source. Select it without starting an OAuth sign-in.",
+        steps: [
+          "Choose Reports reader under Reports account. No sign-in dialog should open.",
+          "Choose Create connection template. Only OAuth is available here. Cancel and confirm that Reports reader is still selected.",
+        ],
+        gap: "The Plugin and compatible Sources are simulated. This story does not contact Google or verify credential delivery.",
+      },
       microsoftGraphTemplates: {
         ...manualAccount(microsoftGraph, "Microsoft account"),
         name: "Choose a Microsoft Graph template",
@@ -2190,7 +2233,7 @@ export function createAgentDetailScenarios({
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
         steps: [
           "Review the selected Template, eligible OAuth Client, and preselected scopes.",
-          "Choose Discover from MCP under Create from plugin. Check the server URL and run discovery.",
+          "Choose Discover from MCP under Create from plugin. Only OAuth is available for sign-in. Check the server URL and run discovery.",
         ],
         gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
@@ -2767,7 +2810,7 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         description:
-          "A worker holds the v7 deployment claim while v6 remains selected. The API does not expose finer runtime stages.",
+          "The In progress badge for v7 shows a spinner while v6 remains selected. A worker holds the v7 deployment claim.",
         steps: [
           'Selected for service reads v6. v7\'s Configuration tab notice reads "Deploying version · read-only admitted snapshot."',
           "Open draft and select the text “v7 was in progress at the last check.” beside the enabled Deploy new version button. Leave it selected through a status poll (about 5 s) and check that the selection stays. Repeat at desktop and phone widths.",
@@ -3250,6 +3293,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: false,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: false,
@@ -3282,6 +3326,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: true,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: true,
@@ -3422,6 +3467,7 @@ export function createAgentDetailScenarios({
           update: false,
           deploy: true,
           operate: false,
+          interact: false,
           readLogs: false,
           delete: false,
           administer: false,
@@ -3451,6 +3497,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: false,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: true,
@@ -3653,6 +3700,7 @@ export function createAgentDetailScenarios({
           update: false,
           deploy: true,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: false,
@@ -4673,6 +4721,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: true,
           operate: true,
+          interact: true,
           delete: true,
           administer: true,
           configurationUpdate: true,
@@ -4709,6 +4758,7 @@ export function createAgentDetailScenarios({
               update: true,
               deploy: true,
               operate: true,
+              interact: true,
               delete: true,
               administer: true,
               configurationUpdate: true,
@@ -4741,7 +4791,7 @@ export function createAgentDetailScenarios({
         ],
         actions: [click("Deploy new version")],
         description:
-          "One “Deploying…” status covers the whole request and appears only if it outlasts 250 ms. It holds keyboard focus while the request runs.",
+          "One “Deploying…” status with a spinner covers the request and appears after 250 ms. Focus stays on the status while the request runs.",
       },
       deployHoldsNavigation: {
         group: "Pages/Agent detail",
@@ -5033,6 +5083,7 @@ export function createAgentDetailScenarios({
           update: false,
           deploy: false,
           operate: true,
+          interact: true,
           delete: false,
           administer: false,
           configurationRead: true,

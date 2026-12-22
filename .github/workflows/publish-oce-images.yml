@@ -18,6 +18,9 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved main SHA for a patch release
+        type: string
       phase:
         description: Trusted caller's publication phase
         type: string
@@ -39,6 +42,7 @@ on:
 permissions: {}
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   IMAGE_TAG: ${{ inputs.image_tag }}
   NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
@@ -173,14 +177,20 @@ jobs:
     steps:
       - name: Match the protected dispatch before checking out release code
         env:
-          DISPATCH_SOURCE: ${{ github.event.inputs.source_sha }}
+          EXPECTED_SOURCE: ${{ github.event.inputs.source_sha }}
           DISPATCH_TAG: ${{ github.event.inputs.image_tag }}
           DISPATCH_PUBLISH: ${{ github.event.inputs.publish }}
         run: |
-          test "$SOURCE_SHA" = "$DISPATCH_SOURCE"
+          if jq -e '.inputs.bump_patch == "true"' "$GITHUB_EVENT_PATH" >/dev/null; then
+            test "$RELEASE_PATCH_BASE" = "$EXPECTED_SOURCE"
+          else
+            test "$SOURCE_SHA" = "$EXPECTED_SOURCE"
+          fi
           test "$IMAGE_TAG" = "$DISPATCH_TAG"
-          recovery_run_id="$(jq -r '.inputs.recovery_run_id // ""' "$GITHUB_EVENT_PATH")"
-          test "$PRODUCER_RUN_ID" = "${recovery_run_id:-$GITHUB_RUN_ID}"
+          if [[ -z "$RELEASE_PATCH_BASE" || "$PRODUCER_RUN_ID" != "$GITHUB_RUN_ID" ]]; then
+            recovery_run_id="$(jq -r '.inputs.recovery_run_id // ""' "$GITHUB_EVENT_PATH")"
+            test "$PRODUCER_RUN_ID" = "${recovery_run_id:-$GITHUB_RUN_ID}"
+          fi
           test "$PRODUCER_ATTEMPT" = 1
           test "$DISPATCH_PUBLISH" = true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

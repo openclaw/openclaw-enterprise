@@ -5,7 +5,9 @@ import type { CredentialSourceManagementMetadata } from "./credential-source-met
 import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
+  CreateConnectionTemplateInput,
   DiscoverAgentModelsBody,
+  UpdateConnectionTemplateInput,
   GitHubAppInstallation,
   TokenServiceDriver,
   PluginReleaseDetailsQuery,
@@ -27,11 +29,7 @@ import type {
 } from "./agent-credential-retry.ts";
 import { type CreateNamespaceInput } from "./namespace-operations.ts";
 import type { PluginReleaseInput, PluginReleasePublication } from "./plugin-releases.ts";
-import {
-  type CreateConnectionTemplateInput,
-  type DiscoverMcp,
-  type UpdateConnectionTemplateInput,
-} from "./connection-administration.ts";
+import type { DiscoverMcp } from "./connection-administration.ts";
 import type {
   CreateCredentialClientInput,
   RotateCredentialClientInput,
@@ -136,6 +134,7 @@ import type { ClaimedWork } from "./controller-work.ts";
 import { type AgentRevisionListPage, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
 import type {
   AuthorizedAgentDeployment,
+  DeploymentAudit,
   DeployAgentInput,
   FirstDeploymentIntent,
 } from "./deployment-authorization.ts";
@@ -2142,7 +2141,7 @@ export class OpenClawController {
     input: DeployAgentInput,
     intent: FirstDeploymentIntent,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<FirstDeploymentReceipt>> {
     return this.composition.deploymentRequests.deployAgentFirst(
       principalId,
@@ -2165,7 +2164,7 @@ export class OpenClawController {
     principalId: string,
     input: DeployAgentInput,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     return this.composition.deploymentRequests.deployAgentWithAuthorization(
       principalId,

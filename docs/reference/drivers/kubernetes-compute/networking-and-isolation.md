@@ -329,6 +329,19 @@ deployments, a projected ServiceAccount token is short-lived, audience-scoped
 evidence from the issuing cluster. OCC does not accept it to
 [authenticate Agent requests](../../authorization.md#principals).
 
+### Limit Worker Namespace writes
+
+By default, the Worker can create, patch and delete Namespaces. After bootstrap,
+set the Helm value `namespaceWorker.tenantNamespace` to the Kubernetes name of
+one tenant Namespace (`oce-` and 15 hexadecimal digits). The Worker can then
+patch and delete only that Namespace and cannot create Namespaces. To provision
+another OCE Namespace, clear the value and upgrade the release.
+
+Keep the value in every Helm upgrade. Do not edit the live ClusterRole: a later
+upgrade restores the chart's rules or stops with a field ownership conflict.
+Helm rejects the value with `preprovisionedNamespace` or an execution cluster.
+The Kubernetes-only OpenShell launcher saves it for its bootstrap Namespace.
+
 ## Related
 
 - [Driver configuration and troubleshooting](../kubernetes-compute.md)

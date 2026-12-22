@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
   bindingUsesHeader,
+  revisionCredentialSourceSnapshot,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   hostPatternsMayOverlap,
   isApprovedDestinationHost,
@@ -102,10 +103,25 @@ export function openShellProjectedCredentialProviderName(sourceId: string, envir
   return `${openShellProviderName(sourceId)}-${sha256Hex(environment, 24)}`;
 }
 
+export function openShellRepositoryTokenProviderName(sourceId: string, revisionId: string): string {
+  return `oce-github-token-${sha256Hex(JSON.stringify([sourceId, revisionId]), 24)}`;
+}
+
 export function openShellBindingProviderName(
   binding: DeploymentCredentialBinding,
   nativeSourceOwner: boolean,
+  revision?: Readonly<AgentRevision>,
 ): string {
+  if (
+    revision &&
+    binding.consumer.kind === "repository" &&
+    revisionCredentialSourceSnapshot(revision, binding.sourceRef.id)?.sourceType === "static"
+  ) {
+    if (nativeSourceOwner) {
+      credentialPolicyFailure();
+    }
+    return openShellRepositoryTokenProviderName(binding.sourceRef.id, revision.id);
+  }
   return nativeSourceOwner
     ? openShellProviderName(binding.sourceRef.id)
     : openShellCredentialProviderName(binding);
@@ -416,7 +432,13 @@ export function compileOpenShellCredentialPolicy(
     }
     bindingRefs.add(binding.bindingRef);
     environments.add(environment);
-    const provider = openShellBindingProviderName(binding, nativeSourceOwner);
+    const provider = openShellBindingProviderName(binding, nativeSourceOwner, revision);
+    if (
+      provider.startsWith("oce-github-token-") &&
+      requests.some(({ host }) => host !== "github.com")
+    ) {
+      credentialPolicyFailure();
+    }
     const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
     let install: ReturnType<typeof managedMcpSettings> | undefined;
     const codex =

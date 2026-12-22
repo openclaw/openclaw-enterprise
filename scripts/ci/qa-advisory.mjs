@@ -100,23 +100,44 @@ function owners(value) {
 
 // Match whole segments. An overlapping topic and scenario select one case with
 // one set of requested outcomes, even when its caller also checks other features.
-function request(input) {
+function request(input, merge) {
   assert.ok(typeof input === "string" && input, "Expected a topic or scenario");
-  const requested = input.split(",").map((item) => item.trim());
-  assert.ok(requested.every(Boolean), "Empty Advisory path");
-  const matches = (path, part) => input === "all" || path === part || path.startsWith(part + "/");
-  const select = (path) => requested.some((part) => matches(path, part));
+  const requested = input.split(",").map((item) => {
+    const value = item.trim();
+    assert.ok(value, "Empty Advisory path");
+    if (!merge) {
+      return { part: value };
+    }
+    const [part, configuration, ...extra] = value.split("@");
+    assert.ok(part && part !== "all" && configuration && !extra.length, "Invalid Merge QA pair");
+    return { part, configuration };
+  });
+  const matches = ({ part, configuration }, placement, path) =>
+    (!merge || configuration === placement) &&
+    (input === "all" || path === part || path.startsWith(part + "/"));
+  const select = (placement) => (path) => requested.some((pair) => matches(pair, placement, path));
   function resolved(jobs) {
-    const paths = [
-      ...new Set(jobs.flatMap((job) => job.cases.flatMap((item) => item.paths))),
-    ].sort();
+    // Validate each pair against the final jobs. A path in a different
+    // configuration cannot satisfy a missing or unauthorized selection.
+    const outcomes = jobs.flatMap(({ lane, file, matrix, podman, cases }) => {
+      const placement = matrix
+        ? matrixConfiguration(matrix, podman).join("/")
+        : fileConfiguration(lane, file);
+      return cases.flatMap((item) => item.paths.map((path) => ({ placement, path })));
+    });
     assert.ok(
-      requested.every((part) => paths.some((path) => matches(path, part))),
+      requested.every((pair) =>
+        outcomes.some(({ placement, path }) => matches(pair, placement, path)),
+      ),
       "Unknown or unavailable Advisory path",
     );
-    return paths;
+    return [...new Set(outcomes.map(({ path }) => path))].sort();
   }
   return { select, resolved };
+}
+
+function fileConfiguration(lane, file) {
+  return lane === "openshell" || lane === "dev-up-k3d" ? file : lane;
 }
 
 function fileCases(entry, entries, select) {
@@ -227,7 +248,7 @@ function matrixInvocations(entry, select, labels, testFile) {
           Boolean(selector.scenario) !== Boolean(selector.outcomes),
         `Invalid Advisory owner for ${name}`,
       );
-      const paths = owners(selector.scenario ?? selector.outcomes).filter(select);
+      const paths = owners(selector.scenario ?? selector.outcomes).filter(select(placement));
       if (paths.length) {
         cases.push({ file: path, name, kind: "selector", paths });
       }
@@ -250,11 +271,16 @@ const labelFiles = new Map([
 
 export function planAdvisory({
   paths,
+  merge = false,
   testFile = "",
   labels = undefined,
   eventName = "workflow_dispatch",
 }) {
-  const { select, resolved } = request(paths);
+  assert.ok(
+    ["pull_request", "schedule", "workflow_dispatch"].includes(eventName),
+    "Unsupported Advisory event",
+  );
+  const { select, resolved } = request(paths, merge);
   const invocations = [];
   const seen = new Set();
   const matrix = files("qa-matrix");
@@ -287,9 +313,6 @@ export function planAdvisory({
     }
   }
   for (const [lane, entries] of lanes) {
-    if (lane === "dev-up-k3d" && eventName === "push") {
-      continue;
-    }
     if (lane === "openshell" && eventName === "schedule") {
       // Preserve the first largest shard's early slot and every other relative slot.
       const first = entries.reduce((a, b) =>
@@ -305,7 +328,7 @@ export function planAdvisory({
       if ((labels && !focusedFiles.delete(entry.path)) || (testFile && testFile !== entry.path)) {
         continue;
       }
-      const cases = fileCases(entry, entries, select);
+      const cases = fileCases(entry, entries, select(fileConfiguration(lane, entry.path)));
       if (cases.length) {
         selected.push({ file: entry.path, cases });
       }
@@ -331,16 +354,88 @@ export function planAdvisory({
   return { paths: resolved(invocations), invocations };
 }
 
+// Full Integration uses the same dispatcher. A legacy dispatch can omit lane,
+// and a local plan has no cron field. Never reinterpret a different request.
+export function checkAdvisoryRequest(event, eventName) {
+  if (eventName === "schedule" && event.schedule !== undefined) {
+    assert.equal(event.schedule, "17 */6 * * *", "Unexpected Advisory schedule");
+  }
+  if (eventName === "workflow_dispatch") {
+    const inputs = event.inputs;
+    assert.ok(
+      inputs === undefined || (inputs && typeof inputs === "object" && !Array.isArray(inputs)),
+      "Invalid Advisory inputs",
+    );
+    assert.ok(inputs?.lane === undefined || inputs.lane === "advisory", "Unexpected Advisory lane");
+    const { test_file: file = "", paths = "" } = inputs ?? {};
+    assert.ok(typeof file === "string" && typeof paths === "string", "Invalid Advisory filters");
+    assert.ok(!file || !paths, "Choose one of paths and test_file.");
+  }
+  if (eventName === "pull_request" && (event.action === "labeled" || event.label !== undefined)) {
+    const label = event.label?.name?.toLowerCase();
+    assert.ok(
+      label === "full-qa" || label === "qa-openclaw-model-ui" || labelFiles.has(label),
+      "Unexpected Advisory label",
+    );
+  }
+}
+
+const mergeWorkflow = "openclaw/openclaw-enterprise/.github/workflows/qa-merge.yml@refs/heads/main";
+
+function planMerge(event, env) {
+  assert.ok(
+    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      env.GITHUB_WORKFLOW === "Merge QA" &&
+      env.GITHUB_WORKFLOW_REF === mergeWorkflow &&
+      env.GITHUB_REPOSITORY === "openclaw/openclaw-enterprise" &&
+      env.GITHUB_REF === "refs/heads/main" &&
+      env.GITHUB_REF_PROTECTED === "true" &&
+      env.GITHUB_RUN_ATTEMPT === "1",
+    "Invalid Merge QA caller",
+  );
+  const actor = env.GITHUB_ACTOR;
+  assert.ok(
+    actor?.trim() &&
+      actor.toLowerCase() !== "dependabot[bot]" &&
+      actor === env.GITHUB_TRIGGERING_ACTOR &&
+      actor === event.sender?.login &&
+      event.sender.type === "User",
+    "Invalid Merge QA actor",
+  );
+  const { merge_sha: sha, paths } = event.inputs ?? {};
+  assert.ok(
+    typeof sha === "string" &&
+      /^[a-f0-9]{40}$/.test(sha) &&
+      sha === env.GITHUB_SHA &&
+      sha === env.GITHUB_WORKFLOW_SHA,
+    "Invalid Merge QA source",
+  );
+  assert.ok(
+    typeof paths === "string" && paths.trim() && Object.keys(event.inputs).length === 2,
+    "Invalid Merge QA inputs",
+  );
+  return { ...planAdvisory({ paths, merge: true }), focused: false, testFile: "" };
+}
+
 // Only main dispatch can supply filters. A PR label selects its fixed callers
 // and never grants a new configuration to a path or to another event.
 export function planEvent(event, env) {
-  const eventName = env.GITHUB_EVENT_NAME;
+  // A missing event must not take the default for a local preview.
+  const eventName = env.GITHUB_EVENT_NAME ?? "";
+  // Never let a malformed merge request fall through to the manual "all" default.
+  if (
+    env.GITHUB_WORKFLOW === "Merge QA" ||
+    env.GITHUB_WORKFLOW_REF === mergeWorkflow ||
+    Object.hasOwn(event.inputs ?? {}, "merge_sha")
+  ) {
+    return planMerge(event, env);
+  }
+  checkAdvisoryRequest(event, eventName);
   const labels = new Set((event.pull_request?.labels ?? []).map(({ name }) => name.toLowerCase()));
   const focused = eventName === "pull_request" && !labels.has("full-qa");
   const inputs = eventName === "workflow_dispatch" ? event.inputs : undefined;
   const file = inputs?.test_file ?? "";
   const requested = inputs?.paths ?? "";
-  assert.ok(!file || !requested, "Choose one of paths and test_file.");
   if (eventName === "workflow_dispatch") {
     assert.equal(env.GITHUB_REF, "refs/heads/main", "Manual selection requires refs/heads/main.");
   }

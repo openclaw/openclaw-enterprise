@@ -215,6 +215,10 @@
                     "label": "Manage Credentials"
                   },
                   {
+                    "page": "guides/console/google-workload-identity",
+                    "label": "Vertex AI Workload Identity"
+                  },
+                  {
                     "page": "guides/console/agent-sharing",
                     "label": "Share Agents"
                   },
@@ -319,6 +323,10 @@
                   {
                     "page": "reference/credential-sources/managed-static",
                     "label": "Managed Static Sources"
+                  },
+                  {
+                    "page": "reference/credential-sources/jwt-bearer",
+                    "label": "JWT Bearer Grants"
                   },
                   {
                     "page": "reference/credential-sources/openshell",
@@ -608,6 +616,10 @@
                         "label": "Setup"
                       },
                       {
+                        "page": "guides/repository-credentials/repository-token",
+                        "label": "GitHub Repository Tokens"
+                      },
+                      {
                         "page": "guides/repository-credentials/installation",
                         "label": "Installation"
                       },
@@ -836,6 +848,10 @@
                   {
                     "page": "guides/observability/metrics",
                     "label": "Metrics Scraping"
+                  },
+                  {
+                    "page": "guides/observability/agent-tracing",
+                    "label": "Agent Tracing"
                   },
                   {
                     "page": "guides/observability/demo",
@@ -1407,6 +1423,7 @@
               "flows/docker-compose-development/agent-execution",
               "flows/local-k3d-launcher",
               "flows/common-logging",
+              "flows/agent-turn-tracing",
               "flows/audit-ledger",
               "flows/audit-otlp-export",
               "flows/controller-worker",

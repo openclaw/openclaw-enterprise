@@ -26,6 +26,7 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
+import { CredentialSourceRegistrationSchemas } from "./token-service-sources.ts";
 import {
   AgentAuditContentResponse,
   AgentAuditDeletionResponse,
@@ -403,7 +404,7 @@ export const occApiRoutes = [
     method: "POST",
     path: "/agents/:agentId/chat",
     action: "openclaw.agents.chat",
-    iamAction: "operate",
+    iamAction: "interact",
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary: "Submit an Agent turn and receive native JSON or SSE",
@@ -1702,10 +1703,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
-      body: Type.Union([
-        Type.Ref("RegisterTokenServiceSourceBody"),
-        Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
-      ]),
+      body: Type.Union(Object.keys(CredentialSourceRegistrationSchemas).map((id) => Type.Ref(id))),
       response: { 201: CredentialSourceResponseRef, ...createErrors, 501: ErrorResponseRef },
     },
   },
@@ -1766,7 +1764,8 @@ export const occApiRoutes = [
     iamAction: "update",
     resourceKind: "credential_source",
     authorizationTarget: "credential_source",
-    summary: "Renew an OAuth or GitHub App installation credential source",
+    summary:
+      "Renew an OAuth, Google workload identity or GitHub App installation credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,

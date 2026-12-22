@@ -922,11 +922,11 @@ const authoredScenarios = {
     group: "Pages/Agents",
     name: "No search matches",
     actions: [{ selector: 'input[type="search"]', value: "no-such-agent", focus: true }],
-    description: "Clear a search, browse Agent names and open a match with the keyboard.",
+    description: "Clear the Agent search and browse or open matches with the keyboard.",
     steps: [
-      "Press Enter. Stay on No matching Agents. Press Escape to restore the list.",
+      "Press Enter. Stay on No matching Agents. Tab to Clear search and press Enter. Check that the list returns and Search Agents has focus.",
       "Press Down twice to focus the second name, then Up to focus the first. Escape returns to search.",
-      "Type Research and press Enter to open Research assistant. Use browser Back. The query remains and the focused Agent name is visible.",
+      "Type Research and press Enter to open Research assistant. Use browser Back. The query and Clear search return, and the focused Agent name is visible.",
     ],
   } satisfies LocalScenario,
   agentsSearchRetry: {
@@ -1631,7 +1631,7 @@ const authoredScenarios = {
   ...agentDetailScenarios.saveAccess,
   limitedAgentOperator: {
     group: "Pages/Agent detail",
-    name: "Operator without configuration or version access",
+    name: "Chat without operations or version access",
     path: `${revision}&tab=policy`,
     deployed: true,
     hideAgentRevisions: true,
@@ -1643,7 +1643,8 @@ const authoredScenarios = {
     agentPermissionSummary: {
       update: false,
       deploy: false,
-      operate: true,
+      operate: false,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: false,
@@ -1656,10 +1657,10 @@ const authoredScenarios = {
       readLogs: false,
     },
     description:
-      "An operator can open chat and use the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
+      "A Chat recipient can open chat and read the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
     steps: [
-      "Check for the Operator access badge and the Open chat link.",
-      "Open IDENTITY.md and return to AGENTS.md. The live workspace stays available with no draft or version controls.",
+      "Check for the Chat access badge and the Open chat link.",
+      "Open IDENTITY.md and return to AGENTS.md. The workspace is read-only. Stop Agent and draft controls stay hidden.",
       "Open chat and confirm the simulated native page opens in a new tab.",
     ],
     gap: "Simulated permissions, workspace files, and chat route.",
@@ -1675,6 +1676,7 @@ const authoredScenarios = {
       update: false,
       deploy: false,
       operate: true,
+      interact: false,
       delete: false,
       administer: false,
       configurationRead: true,
@@ -1686,7 +1688,8 @@ const authoredScenarios = {
       sandboxPolicyRead: false,
       readLogs: false,
     },
-    description: "An operator can see Pod status. The Runtime tab omits the log viewer.",
+    description:
+      "An operator can see Pod status. The Runtime tab omits the log viewer. There is no Open chat link.",
     steps: [
       "Check that Runtime is selected and the Pod status is visible.",
       "Switch to Configuration and back to Runtime. Check that no log action appears.",
@@ -1709,6 +1712,7 @@ const authoredScenarios = {
       update: false,
       deploy: false,
       operate: true,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: true,
@@ -1804,6 +1808,7 @@ const authoredScenarios = {
       update: false,
       deploy: true,
       operate: true,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: true,

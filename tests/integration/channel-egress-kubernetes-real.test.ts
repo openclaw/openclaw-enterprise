@@ -18,6 +18,7 @@ import {
   gatewayServes,
   observeRetriedGateway,
   probeChannelConnect,
+  queuedGatewayWait,
 } from "../helpers/channel-egress-probe.ts";
 import { createControlledChannelProxy } from "../helpers/channel-upstream-proxy.ts";
 import { verifySlackChannelAccess } from "../helpers/slack-delivery.ts";
@@ -143,13 +144,8 @@ async function waitForDeployment(
   revisionId: string,
   phase?: "Agent A's replacement" | "the queued candidate's retry",
 ) {
-  // The two deliberate refusals can leave the candidate in PostgreSQL backoff
-  // even after a listener is free. Allow at most one queue backoff in total.
-  const queuedCandidate = phase === "the queued candidate's retry";
-  const deploymentMs = 240_000;
-  const maxBackoffMs = 300_000;
-  const startedAt = Date.now();
-  let backoffMs = 0;
+  const retry =
+    phase === "the queued candidate's retry" ? queuedGatewayWait(Date.now()) : undefined;
   let description = "Gateway deployment to finish";
   await waitFor(
     () => description,
@@ -158,20 +154,16 @@ async function waitForDeployment(
       if (phase) {
         description = `${phase} to finish (last Gateway deployment status was ${status})`;
       }
-      if (queuedCandidate && status !== "succeeded") {
+      if (retry && status !== "succeeded") {
         const now = Date.now();
         if (nextAttemptAt !== null && nextAttemptAt > now) {
-          backoffMs = Math.max(backoffMs, Math.min(nextAttemptAt - now, maxBackoffMs));
           description += `, next attempt at ${new Date(nextAttemptAt).toISOString()}`;
         }
-        assert.ok(
-          now - startedAt < deploymentMs + backoffMs,
-          `Timed out waiting for ${description}.`,
-        );
+        assert.ok(!retry.expired(now, nextAttemptAt), `Timed out waiting for ${description}.`);
       }
       return status === "succeeded";
     },
-    queuedCandidate ? deploymentMs + maxBackoffMs : undefined,
+    retry?.timeoutMs,
   );
 }
 
@@ -2369,14 +2361,19 @@ test(
           protectedValues.some((value) => logs.includes(value)),
           false,
         );
-        const failures = jsonLines(logs, { lenient: true }).filter(
+        const events = jsonLines(logs, { lenient: true }).filter(
           (event) =>
-            event.event === "worker.compute-prepare-failed" &&
+            (event.event === "worker.compute-prepare-failed" ||
+              event.event === "worker.completed") &&
             event.service === "occ-worker" &&
             event.workId === `agent_revision:${refusedId}:reconcile` &&
             event.namespaceId === namespaceId &&
             event.agentId === agentId &&
             event.revisionId === refusedId,
+        );
+        const failures = events.filter((event) => event.event === "worker.compute-prepare-failed");
+        const attempts = failures.map(({ attempt }) =>
+          attempt === 1 || attempt === 2 ? attempt : "unknown",
         );
         const expected = {
           step: "gateway_channel_network_policy",
@@ -2385,13 +2382,13 @@ test(
           message:
             "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
         };
-        for (const event of failures) {
+        for (const [index, event] of failures.entries()) {
           const mismatches = Object.entries(expected)
             .filter(([field, value]) => event[field] !== value)
             .map(([field]) => field);
           if (mismatches.length > 0) {
             // Never include arbitrary Worker fields or error text in the CI report.
-            const attempt = event.attempt === 1 || event.attempt === 2 ? event.attempt : "unknown";
+            const attempt = attempts[index];
             const code = [
               expected.code,
               "KUBERNETES_API_REJECTED",
@@ -2415,18 +2412,50 @@ test(
               "harness_auth",
               "gateway_secret_environment",
             ].find((known) => known === event.step);
+            // A socket failure can have the same code as an HTTP response. The
+            // Worker class does not identify which endpoint disconnected.
+            const errorClass = [
+              expected.errorClass,
+              "KubernetesApiError",
+              "KubernetesApiUnavailableError",
+            ].find((known) => known === event.errorClass);
+            const status =
+              errorClass === "KubernetesApiError" &&
+              typeof event.status === "number" &&
+              Number.isInteger(event.status) &&
+              event.status >= 100 &&
+              event.status <= 599
+                ? event.status
+                : "unknown";
+            const reached = event.candidatePreparationReached;
+            // A deferred pass can reuse an attempt number. Only the next matching
+            // completion can show that the predecessor Harness stopped in this pass.
+            const next = events[events.indexOf(event) + 1];
+            let stopRecorded: boolean | "unknown" = "unknown";
+            if (
+              next?.event === "worker.completed" &&
+              attempt !== "unknown" &&
+              next.attempt === attempt
+            ) {
+              const ms = next.predecessorHarnessStopMs;
+              if (ms === undefined) {
+                stopRecorded = false;
+              } else if (typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0) {
+                stopRecorded = true;
+              }
+            }
             assert.fail(
-              `Unexpected proxy refusal on attempt ${attempt} at ${step ?? "another step"} (${code ?? "other failure"}). Mismatched fields: ${mismatches.join(", ")}.`,
+              `Unexpected proxy refusal on attempt ${attempt} at ${step ?? "another step"} (${code ?? "other failure"}). Mismatched fields: ${mismatches.join(", ")}. ` +
+                `candidatePreparationReached=${typeof reached === "boolean" ? reached : "unknown"}, ` +
+                `predecessorHarnessStopRecorded=${stopRecorded}, errorClass=${errorClass ?? "unknown"}, ` +
+                `status=${status}, attempts=${attempts.slice(0, 3).join(",")}${attempts.length > 3 ? ",..." : ""}.`,
             );
           }
         }
         if (failures.length < 2) {
           return false;
         }
-        assert.deepEqual(
-          failures.map((event) => event.attempt),
-          [1, 2],
-        );
+        assert.deepEqual(attempts, [1, 2]);
         return true;
       },
       15_000,

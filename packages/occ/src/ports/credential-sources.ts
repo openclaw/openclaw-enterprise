@@ -5,7 +5,21 @@ export const GIT_SOURCE_GRACE_MS = 5 * 60_000;
 
 export type StoredCredentialWithdrawal = CredentialWithdrawal;
 
+export type RepositoryTokenCopyRef = {
+  readonly namespaceId: string;
+  readonly credentialSourceId: string;
+  readonly agentId: string;
+  readonly revisionId: string;
+};
+
 export interface CredentialSourceReadRepository {
+  repositoryTokenCopyCanWrite(ref: RepositoryTokenCopyRef): Promise<boolean>;
+  listInactiveRepositoryTokenCopies(limit: number): Promise<readonly RepositoryTokenCopyRef[]>;
+  findRepositoryTokenCopy(
+    namespaceId: string,
+    sourceId: string,
+    onlyUnsettled: boolean,
+  ): Promise<RepositoryTokenCopyRef | undefined>;
   findCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
@@ -33,6 +47,15 @@ export interface CredentialSourceReadRepository {
 export type CredentialSourceBlockingReference = "reference" | "withdrawal_work";
 
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
+  beginRepositoryTokenWrite(ref: RepositoryTokenCopyRef, version: string): Promise<boolean>;
+  settleRepositoryTokenWrite(
+    ref: RepositoryTokenCopyRef,
+    version: string,
+    provider?: string,
+  ): Promise<boolean>;
+  confirmRepositoryTokenCopy(ref: RepositoryTokenCopyRef, version: string): Promise<boolean>;
+  deferRepositoryTokenRetirement(ref: RepositoryTokenCopyRef): Promise<void>;
+  retireRepositoryTokenCopy(ref: RepositoryTokenCopyRef): Promise<boolean>;
   requestOAuthRevocation(namespaceId: string, sourceId: string, principalId: string): Promise<void>;
   confirmOAuthRevocation(namespaceId: string, sourceId: string, at: string): Promise<void>;
   lockCredentialSource(

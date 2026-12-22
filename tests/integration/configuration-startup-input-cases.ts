@@ -141,7 +141,7 @@ export async function checkExternalObservabilityUrl(
   const queryBackslash = await loadWith({
     url: "https://grafana.example.test/d/operations?var-pattern=\\d+",
   });
-  assert.ok(queryBackslash?.installation.observability);
+  assert.ok(queryBackslash?.installation.observability?.url);
   assert.equal(
     new URL(queryBackslash.installation.observability.url).hostname,
     "grafana.example.test",

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-10 10:45"
-last_updated_session: "authoring-run/51acafe2-9b55-4507-887c-98bc9363716a"
+updated: "2026-12-17 17:19"
+last_updated_session: "authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab"
 ---
 
 # CI resource preparation
@@ -91,22 +91,22 @@ and one cleanup record for the temporary tag. A missing named image, a timeout
 or a second failure stops preparation. Cleanup removes the tag after success
 or failure.
 
-`openshell-build-inputs` resolves the `integration-main` controller base.
-`scripts/ci/warm-image-cache.ts` validates it before Buildx setup and builds
-both images concurrently. Required export errors propagate after both builds settle.
-Standalone exports are best effort. OpenShell admission requires a retained runtime
-tag and successful cleanup at the same SHA. Queued writes can run out of order.
-`imageCacheObservation` counts distinct steps and imports. Imports alone cannot
+`scripts/ci/warm-image-cache.ts` validates the `openshell-build-inputs` base
+before Buildx. Both parallel builds finish before error reporting.
+Standalone exports are optional. OpenShell requires both exports and cleanup
+at the same SHA. Only `main` retains a runtime tag. PRs write only to their
+merge ref and remove both tags. Queued writes can finish out of order.
+`imageCacheObservation` counts distinct steps and imports. Imports cannot
 prove hits. Loads may reuse probes.
 
 Images, First Agent Smoke, Docker Model Runtime, Gateway Routing, [selected
 Advisory jobs](../../testing/ci.md#measure-qa-advisory-time) and Production TUI
 fetch artifacts by repository/run/artifact ID with `actions: read`. Docker Model
-Runtime requires an ID on producer success. Otherwise it builds locally. Local
-import, Gateway Routing and default Production TUI reserve three minutes before
-the lane deadline. Full and focused runs wait for the producer before controller
-preparation and runtime import. `integration-main` snapshots the Gateway/Agent
-pair. Consumers reject incomplete modes, pairs or artifact IDs before setup.
+Runtime requires an ID on producer success. Otherwise it builds locally.
+Local import, Gateway Routing and default Production TUI reserve three minutes.
+Runs await the producer before controller preparation and runtime import.
+`integration-main` or `integration-qa-pr` supplies the Gateway/Agent pair.
+Consumers reject incomplete modes, pairs or artifact IDs before setup.
 Focused explicit pairs skip the producer. Artifacts conflict with Gateway inputs
 and TUI upgrade candidates before allocation.
 
@@ -229,7 +229,7 @@ SHA-256 config digest to inspect the engine. A failed reuse probe falls back to
 the build. In CI, both share the remaining `CI_RUNNER_DEADLINE_MS` budget,
 reserving three minutes for preparation and tests. Exhaustion reports `Image
 build out of lane time`, starts no further build, and leaves owned-tag removal to
-job cleanup. Local runs and main's cache warmer have no lane deadline. The warmer
+job cleanup. Local runs and cache warmers have no lane deadline. The warmer
 gives each image one shared 20-minute build budget, including any first stage.
 Each cache export has a separate 20-minute limit within the 45-minute job.
 These are cancellation limits, not expected durations.
@@ -292,6 +292,8 @@ See [lane verification](../../testing/ci/run-lanes.md).
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-17 17:19: Isolate PR exports. (authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab - f58e00fbe26d6541a3de35e1b15d242c9c243fc5)
 
 - 2026-12-10 10:45: Identify Advisory image consumers and journal owners. (authoring-run/51acafe2-9b55-4507-887c-98bc9363716a - 820656fa18a7298bec00a72a115567d50ee2995e)
 

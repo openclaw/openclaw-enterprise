@@ -10,7 +10,7 @@ trust; starters supply no token and reference only the generated
 `OPENCLAW_GATEWAY_PASSWORD`. Do not expose the gateway publicly.
 Select **Enable browser chat** (initially unchecked) after
 [installation setup](../../guides/deploy/native-admin.md), for ordinary creation
-or supported guided provisioning. After deployment, `operate` permits **Open chat**;
+or supported guided provisioning. After deployment, `interact` permits **Open chat** and
 `administer` permits **Open Agent UI**.
 See [creation-time preparation](../agent-native-admin.md#enable-during-creation)
 for the exact Agent HTTPS origin, trusted-proxy settings, and refused conflicts.
@@ -36,7 +36,9 @@ as the reason Dedicated OpenClaw is disabled.
 
    Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Where direct delivery is enabled, Embedded accepts only static Sources, including static Template Sources.
 
-   On OpenShell, Installation administrators can **Add model provider** on **Basics**. For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers), choose a Dedicated Harness and a matching Namespace key or OAuth account. Switching credentials refreshes discovery. Select a new **Default** before removing the previous one.
+   On OpenShell, Installation administrators can **Add model provider** on **Basics**. For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers), choose a Dedicated Harness and a matching key, OAuth account or Google workload identity. Switching credentials refreshes discovery if enabled. Choose another **Default** before removing one.
+
+   For [Vertex AI](../drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions), keep the full model ID that the endpoint expects.
 
    No matches? Check the credential and provider list. On outage, **Retry model discovery**, enter IDs for **All discovered models**, or use the configured **Specific models**. On denial, check access or switch credentials.
 

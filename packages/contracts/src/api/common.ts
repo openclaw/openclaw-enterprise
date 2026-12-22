@@ -610,6 +610,7 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("delete"),
   Type.Literal("deploy"),
   Type.Literal("operate"),
+  Type.Literal("interact"),
   Type.Literal("administer"),
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
@@ -823,7 +824,7 @@ export const CreateAgentBody = Type.Object(
     nativeAdmin: Type.Optional(
       Type.Boolean({
         description:
-          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent operate; full administration requires Agent administer.",
+          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent interact; full administration requires Agent administer.",
       }),
     ),
     expectedConfigurationGeneration: Type.Optional(ConfigurationGeneration),
@@ -1112,6 +1113,7 @@ export const ERROR_CODES = Object.freeze([
   "DEPENDENCY_UNAVAILABLE",
   "AUDIT_CAPACITY_EXCEEDED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
+  "CREDENTIAL_ISSUANCE_FAILED",
   "CREDENTIAL_TOKEN_UNSETTLED",
   "REPOSITORY_GIT_SENDER_UNQUALIFIED",
   "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
@@ -1195,6 +1197,10 @@ export const ErrorResponse = Type.Object(
           Type.Literal("CREDENTIAL_WITHDRAWAL_IN_PROGRESS", {
             description:
               "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
+          }),
+          Type.Literal("CREDENTIAL_ISSUANCE_FAILED", {
+            description:
+              "Initial token issuance failed before any Credential Source was saved. Correct the configuration and retry registration.",
           }),
           Type.Literal("CREDENTIAL_TOKEN_UNSETTLED", {
             description:

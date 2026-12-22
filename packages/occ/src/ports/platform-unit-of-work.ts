@@ -79,6 +79,7 @@ export function bindPlatformUnitOfWork(
       "holdPrincipalAccount",
       "holdAuthenticationSession",
       "holdIAMConfiguration",
+      "consumeAgentInteractCheck",
       "holdCredentialProxyAdmission",
     ]),
     modelProviders: bindRepository(repositories.modelProviders, lifetime, [
@@ -166,6 +167,11 @@ export function bindPlatformUnitOfWork(
     ]),
     credentialSources: bindRepository(repositories.credentialSources, lifetime, [
       ...platformReadMethods.credentialSources,
+      "beginRepositoryTokenWrite",
+      "settleRepositoryTokenWrite",
+      "confirmRepositoryTokenCopy",
+      "deferRepositoryTokenRetirement",
+      "retireRepositoryTokenCopy",
       "requestOAuthRevocation",
       "confirmOAuthRevocation",
       "lockCredentialSource",

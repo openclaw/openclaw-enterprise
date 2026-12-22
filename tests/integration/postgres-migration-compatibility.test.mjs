@@ -1028,6 +1028,9 @@ async function runHistoryCommand(
         typeof result.history === "string",
       "The supported migration command must report its successful outcome.",
     );
+    if (flag === "--check-for-installation" && result.history === "preAgentInteract") {
+      assert.ok("agentInteractPending" in result && result.agentInteractPending === true);
+    }
     return { ok: true, history: result.history };
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
@@ -1076,6 +1079,7 @@ async function runHistoryCommand(
       "MIGRATION_LEGACY_PROXY_REFERENCES",
       "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
       "MIGRATION_LEGACY_HARNESS_BINDINGS",
+      "MIGRATION_AGENT_INTERACT_INVALID",
       "MIGRATION_NAMESPACE_SECRETS_REMAIN",
       "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
       "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
@@ -1750,7 +1754,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
-    installation: ["github_policy_version"],
+    installation: ["github_policy_version", "agent_interact_pending"],
     namespaces: ["participants_ran", "cleanup_owner"],
   };
   const hasPresets =
@@ -1932,6 +1936,10 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3992,6 +4000,10 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4034,6 +4046,187 @@ test(
       );
       subtests.push(subtest);
     }
+    subtests.push(
+      context.test(
+        "Agent chat preserves grants, Owner bindings and scoped denies once",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "agent_chat", { prefix: 160 });
+          const namespaceId = await seedCanonicalData(db, {
+            computeAdmission: true,
+            harnessSettings: true,
+          });
+          const {
+            rows: [agent],
+          } = await db.app.query("SELECT id FROM occ.agents");
+          const {
+            rows: [installation],
+          } = await db.app.query("SELECT id FROM occ.installation");
+          const operate = { resourceKind: "agent", action: "operate" };
+          const interact = { resourceKind: "agent", action: "interact" };
+          const read = { resourceKind: "agent", action: "read" };
+          const source = { resourceKind: "credential_source", action: "operate" };
+          const role = async (id, namespace, grants) =>
+            db.app.query(
+              "INSERT INTO occ.iam_roles(id, namespace_id, name, permissions) VALUES ($1,$2,$1,$3)",
+              [id, namespace, JSON.stringify(grants)],
+            );
+          await role("role_config_owner", null, [operate, read]);
+          await role("operators", namespaceId, [source, operate]);
+          await role("unbound", namespaceId, [operate]);
+          await role("already_paired", null, [interact, operate]);
+          // The Agent resource and operate action belong to different permissions here.
+          await role("reader", namespaceId, [read, source]);
+          await db.app.query(`
+          INSERT INTO occ.iam_identities(id,kind,issuer,subject)
+            VALUES ('creator','principal','fixture','creator'),('member','principal','fixture','member');
+          INSERT INTO occ.iam_groups(id,name) VALUES ('group_config_ops','Ops');
+          INSERT INTO occ.iam_group_memberships(group_id,principal_id) VALUES ('group_config_ops','member')`);
+          await db.app.query(
+            `INSERT INTO occ.iam_access_bindings(id,namespace_id,identity_subject_id,group_subject_id,role_id,resource_kind,resource_id)
+             VALUES ($1,$2,'creator',NULL,'role_config_owner','agent',$3),
+                    ('ops',$2,NULL,'group_config_ops','operators',NULL,NULL)`,
+            [`binding_owner_${agent.id}`, namespaceId, agent.id],
+          );
+          await db.migrator.query(
+            `INSERT INTO occ.iam_restrictions(id,namespace_id,resource_id,resource_kind,action)
+             VALUES ('global',NULL,NULL,'agent','operate'), ('namespace',$1,NULL,'agent','operate'),
+                    ('exact',$1,$2,'agent','operate'), ('resource',NULL,$2,'agent','operate'),
+                    ('overlap',$1,$2,'agent','operate'), ('source',NULL,NULL,'credential_source','operate')`,
+            [namespaceId, agent.id],
+          );
+          const before = await canonicalData(db);
+          const beforeSchema = await historySnapshot(db);
+          // An imported chat-only grant would silently expand access at cutover.
+          // Reject it and duplicate permissions without modifying the prior policy.
+          for (const invalid of [[operate, operate], [interact]]) {
+            await role("invalid", null, invalid);
+            assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+              ok: false,
+              code: "MIGRATION_AGENT_INTERACT_INVALID",
+            });
+            assert.deepEqual(await runHistoryMigration(db), {
+              ok: false,
+              code: "MIGRATION_FAILED",
+            });
+            await db.migrator.query("DELETE FROM occ.iam_roles WHERE id='invalid'");
+            assert.deepEqual(await historySnapshot(db), beforeSchema);
+            assert.deepEqual(await canonicalData(db), before);
+          }
+
+          // A collision when copying a deny must roll back the preceding grants and DDL.
+          const denyId = (sourceId) =>
+            `restriction_interact_${createHash("sha256").update(sourceId).digest("hex")}`;
+          await db.migrator.query(
+            "INSERT INTO occ.iam_restrictions(id,resource_kind,action) VALUES ($1,'agent','read')",
+            [denyId("exact")],
+          );
+          assert.deepEqual(await runHistoryMigration(db), { ok: false, code: "MIGRATION_FAILED" });
+          await db.migrator.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [
+            denyId("exact"),
+          ]);
+          assert.deepEqual(await historySnapshot(db), beforeSchema);
+          assert.deepEqual(await canonicalData(db), before);
+
+          const pending = { ok: true, history: "preAgentInteract" };
+          assert.deepEqual(
+            await runHistoryCommand(
+              db,
+              "production",
+              "--check-for-installation",
+              undefined,
+              installation.id,
+            ),
+            pending,
+          );
+          assert.deepEqual(
+            await runHistoryCommand(
+              db,
+              "production",
+              "--apply-for-installation",
+              undefined,
+              installation.id,
+            ),
+            pending,
+          );
+          const after = await canonicalData(db);
+          assert.deepEqual(after.iam_access_bindings, before.iam_access_bindings);
+          assert.deepEqual(after.iam_group_memberships, before.iam_group_memberships);
+          assert.deepEqual(
+            Object.fromEntries(after.iam_roles.map(({ value }) => [value.id, value.permissions])),
+            {
+              role_config_owner: [operate, read, interact],
+              operators: [source, operate, interact],
+              unbound: [operate, interact],
+              already_paired: [interact, operate],
+              reader: [read, source],
+            },
+          );
+          const originals = before.iam_restrictions.map(({ value }) => value);
+          const copies = originals
+            .filter(({ resource_kind }) => resource_kind === "agent")
+            .map((deny) => ({ ...deny, id: denyId(deny.id), action: "interact" }));
+          assert.deepEqual(
+            new Set(after.iam_restrictions.map(({ value }) => value)),
+            new Set([...originals, ...copies]),
+          );
+          await assert.rejects(
+            db.migrator.query(
+              "INSERT INTO occ.iam_restrictions(id,resource_kind,action) VALUES ('bad','credential_source','interact')",
+            ),
+            { code: "23514", constraint: "iam_restrictions_action_valid" },
+          );
+
+          // A migrated deny wins for both the direct Owner and the Group. Later edits to
+          // either side of the split must survive a second migration run.
+          const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
+            import("../../packages/iam/src/index.ts"),
+            import("../../packages/occ/src/state/postgres-state.ts"),
+          ]);
+          await withPool(db.applicationUrl, async (pool) => {
+            const iam = new NativeIAMDriver(new PostgresPlatformState(pool));
+            const allowed = async (principalId, action) =>
+              (
+                await iam.authorize({
+                  principalId,
+                  action,
+                  resource: { kind: "agent", namespaceId, id: agent.id },
+                })
+              ).allowed;
+            assert.equal(await allowed("creator", "interact"), false);
+            assert.equal(await allowed("member", "interact"), false);
+            await db.migrator.query("DELETE FROM occ.iam_restrictions WHERE action='interact'");
+            assert.equal(await allowed("creator", "interact"), true);
+            assert.equal(await allowed("member", "interact"), true);
+            assert.equal(await allowed("creator", "operate"), false);
+            assert.equal(
+              (
+                await db.app.query(
+                  "UPDATE occ.installation SET agent_interact_pending=false WHERE agent_interact_pending",
+                )
+              ).rowCount,
+              1,
+            );
+            await db.app.query(
+              "UPDATE occ.iam_roles SET permissions=$1 WHERE id='role_config_owner'",
+              [JSON.stringify([operate, read])],
+            );
+            await role("chat_only", namespaceId, [interact]);
+            assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
+              ok: true,
+              history: "completed",
+            });
+            assert.deepEqual(await runHistoryMigration(db), { ok: true, history: "completed" });
+            assert.equal(await allowed("creator", "interact"), false);
+            assert.equal(await allowed("member", "interact"), true);
+            assert.equal(
+              (await db.app.query("SELECT agent_interact_pending FROM occ.installation")).rows[0]
+                .agent_interact_pending,
+              false,
+            );
+          });
+        },
+      ),
+    );
     subtests.push(
       context.test(
         "Namespace publication upgrades only unmodified administrator Roles",
@@ -4091,11 +4284,13 @@ test(
           assert.deepEqual(roles.get(standardId), [
             ...permissions.filter((item) => item.resourceKind !== "secret"),
             { resourceKind: "namespace", action: "publish_plugins" },
+            { resourceKind: "agent", action: "interact" },
           ]);
-          assert.deepEqual(
-            roles.get(customId),
-            custom.filter((item) => item.resourceKind !== "secret"),
-          );
+          // Unlike the publication grant, the chat split applies to customized Roles too.
+          assert.deepEqual(roles.get(customId), [
+            ...custom.filter((item) => item.resourceKind !== "secret"),
+            { resourceKind: "agent", action: "interact" },
+          ]);
         },
       ),
     );
@@ -4362,6 +4557,16 @@ test(
             [JSON.stringify(legacySelections), namespaceId],
           );
         }
+        const configuredAccess = { defaultProfile: "git-read", repositories: legacySelections };
+        const configuredAgent =
+          history === "preRepositoryTokenSources"
+            ? (
+                await db.app.query(
+                  "UPDATE occ.agents SET repository_access=$1::jsonb WHERE namespace_id=$2 RETURNING id",
+                  [JSON.stringify(configuredAccess), namespaceId],
+                )
+              ).rows[0]
+            : undefined;
         const receipts = await historyReceipts(db.migrator);
         const beforeTemplates = history === "preDirectTemplateCredentialSources";
         const beforeNetwork = history === "preSharedSandboxNetworkPolicy";
@@ -4391,11 +4596,26 @@ test(
               },
             ]);
           }
-          await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
+          const selectedRepositories =
+            prefix === 94 || history === "preRepositoryTokenSources" ? 1 : 0;
+          await assertCompletedHistory(db, receipts, selectedRepositories, policyVersion);
           // The network policy fixture contains several historical revisions.
           // It probes the runtime filter separately after the upgrade.
           if (!beforeNetwork) {
             await assertUpgradedRevisionReadable(db);
+          }
+          if (history === "preRepositoryTokenSources") {
+            assert.ok(configuredAgent);
+            // An Agent saved before PAT support must still expose its configured Git selections.
+            const { PostgresPlatformState } =
+              await import("../../packages/occ/src/state/postgres-state.ts");
+            await withPool(db.applicationUrl, async (pool) => {
+              const state = new PostgresPlatformState(pool);
+              const saved = await state.read(({ agents }) =>
+                agents.findAgent(namespaceId, configuredAgent.id),
+              );
+              assert.deepEqual(saved?.repositoryAccess, configuredAccess);
+            });
           }
           assert.deepEqual(
             await canonicalData(db),
@@ -4425,7 +4645,7 @@ test(
           history === "preOAuthModelProviders" ||
           history === "preModelProviderTemplates"
         ) {
-          // Moving the Template reference must preserve the catalog and its exact credential link.
+          // The provider must keep the same Template, and existing keys must stay static.
           const providerId = `mpr_${randomUUID()}`;
           const before = await db.app.query(
             `WITH template AS (
@@ -4444,11 +4664,21 @@ test(
           );
           await upgrade();
           const after = await db.app.query(
-            `SELECT p.*, t.connection_template_id FROM occ.model_providers p
-             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id WHERE p.id = $1`,
+            `SELECT p.*, t.connection_template_id, c.mode FROM occ.model_providers p
+             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id
+             JOIN occ.connection_templates c ON c.id = t.connection_template_id
+             WHERE p.id = $1 AND c.current_static_version = 1`,
             [providerId],
           );
-          assert.deepEqual(after.rows, before.rows);
+          assert.deepEqual(after.rows, [{ ...before.rows[0], mode: "static" }]);
+          // Sharing a destination format must not permit changing how a key is issued.
+          await assert.rejects(
+            db.migrator.query(
+              "UPDATE occ.connection_templates SET mode='gcp-workload-identity' WHERE id=$1",
+              [before.rows[0].connection_template_id],
+            ),
+            { code: "23514" },
+          );
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -5019,9 +5249,10 @@ test(
     });
     const starter = (
       await db.app.query(
-        "SELECT t.id,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
+        "SELECT t.id,t.mode,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
       )
     ).rows[0];
+    assert.equal(starter.mode, "oauth");
     assert.equal(starter.callback_path, null);
     const matches = async (version) =>
       (
@@ -6832,6 +7063,10 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7083,6 +7318,10 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7937,16 +8176,21 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
+      [159, "preRepositoryTokenSources"],
+      [160, "preAgentInteract"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
           // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
-          // Compare the original columns, excluding the generated Installation Template ID.
+          // Compare the same Template and active version across the authentication-mode migration.
           const templates = async () =>
             (
               await db.app.query(
-                "SELECT to_jsonb(t) - 'installation_template_id' AS value FROM occ.connection_templates t",
+                `SELECT id, namespace_id, display_name, created_at, current_version,
+                        current_oauth_version, current_static_version FROM occ.connection_templates`,
               )
             ).rows;
           const existing = await templates();
@@ -8016,6 +8260,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [160, "GRANT"],
+                [159, "CREATE FUNCTION"],
+                [157, "ALTER TABLE"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],
@@ -8107,6 +8354,14 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preRepositoryTokenSources") {
+          // Reject the final guard replacement after the copy table and grants exist.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.guard_sandbox_repository_policy_revision()'::regprocedure
+          ) THEN RETURN; END IF;`;
         } else if (history === "prePlatformDrivers") {
           failAt =
             "IF to_regprocedure('occ.platform_ids_valid(text[])') IS NULL THEN RETURN; END IF;";
@@ -8139,7 +8394,8 @@ test(
           history === "preModelProviderBasePaths" ||
           history === "preModelProviderDiscovery" ||
           history === "preRetireSavedRepositoryPolicy" ||
-          history === "preModelProviderTemplates"
+          history === "preModelProviderTemplates" ||
+          history === "preJwtBearerTemplates"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
@@ -8177,6 +8433,9 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preAgentInteract") {
+          // Abort at the new column grant. The deny constraint must roll back too.
+          failAt = "";
         } else if (history === "preSharedSandboxNetworkPolicy") {
           // Abort after replacing the validators. The prior selector format must be restored.
           failAt =
@@ -8189,6 +8448,11 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preGcpWorkloadIdentity") {
+          // Fail after the Source constraint to roll back the Template conversion too.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_workload_identity_valid') THEN RETURN; END IF;";
         } else if (history === "preOAuthModelProviders") {
           // Fail before the new FK is installed. Rollback must restore the static-only reference.
           failAt =
@@ -8918,10 +9182,11 @@ test(
     const group = `migration-group-${suffix}`;
     const role = `migration-role-${suffix}`;
     await db.app.query("INSERT INTO occ.iam_groups(id,name) VALUES($1,$2)", [group, group]);
-    await db.app.query("INSERT INTO occ.iam_roles(id,name,permissions) VALUES($1,$2,'[]')", [
-      role,
-      role,
-    ]);
+    // Use a valid persisted Role so the upgrade reaches the hardened access-binding trigger.
+    await db.app.query(
+      `INSERT INTO occ.iam_roles(id,name,permissions) VALUES($1,$1,'[{"resourceKind":"agent","action":"read"}]')`,
+      [role],
+    );
     async function exercise(phase, vulnerable) {
       const principal = `migration-principal-${phase}-${suffix}`;
       await db.app.query(

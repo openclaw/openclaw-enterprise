@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-12-08"
-last_updated_session: "authoring-run/a5d8ca00-2bdb-4799-9c34-fa6e7efff059"
+updated: "2026-12-18"
+last_updated_session: "authoring-run/983f4ad4-7aa0-4713-b70b-d95ff2c66c5a"
 ---
 
 # Container publication flow
@@ -91,18 +91,20 @@ repository base. BuildKit sets `SOURCE_DATE_EPOCH` from the OCE commit to
 normalize image and filesystem timestamps, including cold-cache rebuilds.
 It exports OCI directories without registry credentials.
 
-`scripts/lib/openclaw-source.ts` reads the commit, archive checksum, and timestamp
-from `deploy/runtime/openclaw-source.json`. The Dockerfile verifies build arguments
-against the manifest before downloading source. Manifest changes invalidate runtime
-build caches independently of credential-service targets.
+`scripts/lib/openclaw-source.ts` reads the commit, checksum and timestamp from
+`deploy/runtime/openclaw-source.json`. Pin changes invalidate runtime caches
+independently of credential-service builds. The `openclaw-source` stage checks
+the arguments before download, then verifies and patches the archive.
+`scripts/build-runtime-assets.ts:writeDependencyInputs` selects required plugins,
+Codex, Slack and Teams for the frozen install. The Codex CLI uses the plugin's installation.
 
-The `openclaw-source` stage verifies and patches the archive. Then
-`scripts/build-runtime-assets.ts inputs` copies preparation manifests and lists
-required bundled plugins, Codex, and Slack for the frozen production install.
-The standalone Codex command uses the plugin's installation. Build stages use full Bookworm; final images use separately
+`deploy/runtime/Dockerfile:openclaw-runtime-assets` copies the built
+`@openclaw/ai` workspace package into `node_modules`.
+This pins Google tool signature replay to the same source.
+
+Build stages use full Bookworm; final images use separately
 pinned slim bases. The controller and runtime require stock Node 24.22.1+
-within the 24 series. The runtime uses the executable from each selected base
-without compiling Node or applying a Node patch. The repository-credential
+within the 24 series. The runtime uses the base image's Node executable unchanged. The repository-credential
 service retains its original base.
 Both bases apply updates from mutable Debian repositories, even with pinned image digests.
 Every index refresh uses
@@ -307,6 +309,7 @@ owns package-write access and coordination.
 
 ## Changelog
 
+- 2026-12-18 08:25: Trace model adapter packaging. (authoring-run/983f4ad4-7aa0-4713-b70b-d95ff2c66c5a - d34106e374bead748d7afc2f0b09d0c41699e1eb)
 - 2026-12-08 20:19: Keep Debian package steps in the Debian base stages and let build arguments select other bases. (authoring-run/a5d8ca00-2bdb-4799-9c34-fa6e7efff059 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-04 22:37: Keep the pinned GitHub CLI download in the Agent runtime only. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
