@@ -57,7 +57,7 @@ versions unchanged.
    `version` and `appVersion`. Pass the base and release SHAs to the checks.
    Create one branch per target version. Stop on a competing bump. Never
    rebase, merge in `main`, force-push or write directly to `main`.
-3. **Pin the source.** Use `release/patch-<version>` to reserve the patch
+3. **Pin the source.** Use `release-patch-<version>` to reserve the patch
    number. Require R as the branch head and A as its sole parent. Rebuild
    the expected tree and compare it to R. Check that A is still in main
    history and that the version on main has not changed. Allow changes to
@@ -124,6 +124,8 @@ merging it does not publish again.
 
 ## Changelog
 
+- 2026-12-22 01:29 UTC — Avoid the existing `release` branch when creating a patch branch
+  (`01a299dc-cd26-79c2-8971-4e873a38258c`, `183b4c3b4c2e315fec8dd026a79c3b6f7a82b914`).
 - 2026-12-22 01:27 UTC — Link the shared workflows that verify patch releases.
   (authoring-run/241a2eab-0bec-4a6f-add5-9ca5baa5fab9 - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 - 2026-12-22 01:10 UTC — Open the version PR with OpenClaw Barnacle so CI starts automatically

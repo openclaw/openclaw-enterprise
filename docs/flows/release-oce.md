@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 17:24"
-last_updated_session: "authoring-run/30882af4-c2ad-4360-be56-6e7699bf5271"
+updated: "2026-12-21 17:29"
+last_updated_session: "authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c"
 ---
 
 # OpenClaw Enterprise release flow
@@ -66,7 +66,7 @@ checks the dispatcher against the approval history of the release run.
 ### 2. Pin the release source
 
 After approval, `scripts/ci/release-patch-git.ts:createPatch` creates
-`release/patch-<version>` with one commit on the approved base. It changes
+`release-patch-<version>` with one commit on the approved base. It changes
 only the root package version and the chart's `version` and `appVersion`.
 An existing branch for that version stops a new bump.
 
@@ -197,6 +197,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 17:29: Use a flat patch branch name so the existing `release` branch can stay in place. (authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 
 - 2026-12-21 17:24: Trace the selected release commit and patch base through CI. (authoring-run/30882af4-c2ad-4360-be56-6e7699bf5271 - 40c336e49fdcdb545a9cddfb1e29c1f07d941454)
 
