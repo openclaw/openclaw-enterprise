@@ -23,6 +23,7 @@ import {
 import {
   GITHUB_CLI,
   githubRepositoryGitRequests,
+  githubRepositoryMetadataRequest,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
@@ -177,8 +178,14 @@ export function narrowOpenShellRepositoryRoutes(
           ),
         ),
   );
-  const api = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
-  const expected = canonicalizeRepositoryRequests([...git, ...api]);
+  // A retained revision can have the public GET without the credential binding.
+  const metadata = grants
+    .filter(({ apiLimits }) => apiLimits?.default !== "none")
+    .map(({ repository }) => githubRepositoryMetadataRequest(repository))
+    .filter((request) => admitted.some((allowed) => isDeepStrictEqual(request, allowed)));
+  const otherApi = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
+  const api = [...metadata, ...otherApi];
+  const expected = canonicalizeRepositoryRequests([...metadata, ...git, ...otherApi]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
@@ -257,6 +264,7 @@ export function openShellRepositoryDeploymentPolicy(
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
+  readonly metadataFallbacks: ReadonlyMap<string, unknown>;
   readonly repositoryPublicRuleNames: ReadonlySet<string>;
   readonly deploymentRuleBindings: ReadonlyMap<string, string>;
 } {
@@ -272,6 +280,7 @@ export function openShellRepositoryDeploymentPolicy(
     ordinary,
     credentialRoutes,
     admitted: generic,
+    metadataRuleNames,
     repositoryPublicRuleNames,
     deploymentRuleBindings,
   } = stagedCredentialPolicies(baseline, revision, snapshot, activeBindingRefs, nativeSourceOwner);
@@ -305,9 +314,17 @@ export function openShellRepositoryDeploymentPolicy(
     throw new Error("The admitted Sandbox network policy is unavailable.");
   }
   const networks = { ...genericNetworks };
+  const metadataFallbacks = new Map<string, unknown>();
   for (const route of repositoryRoutes) {
-    const name = `${OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host, route.port, route.path, route.provider]), 16)}`;
-    if (Object.hasOwn(networks, name)) {
+    // Replace the staged anonymous GET in place. Two matching rules can bypass injection.
+    const metadataName =
+      route.host === "api.github.com" ? metadataRuleNames.get(route.path) : undefined;
+    const name =
+      metadataName ??
+      `${OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host, route.port, route.path, route.provider]), 16)}`;
+    if (metadataName) {
+      metadataFallbacks.set(name, networks[name]);
+    } else if (Object.hasOwn(networks, name)) {
       throw new Error("The Repository credential rule collides with another policy rule.");
     }
     networks[name] = {
@@ -331,6 +348,7 @@ export function openShellRepositoryDeploymentPolicy(
     idle,
     generic,
     combined: { ...generic, network_policies: networks },
+    metadataFallbacks,
     repositoryPublicRuleNames,
     deploymentRuleBindings,
   };

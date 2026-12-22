@@ -2,7 +2,7 @@
 
 For Credential Design 1.0, choose repository **Read** or **Read/write**.
 TokenService supplies credentials for admitted Git operations. Both levels
-permit [public repository metadata](#public-repository-metadata). Read/write can
+permit [repository metadata reads](#public-repository-metadata). Read/write can
 also authorize [pull request creation](#pull-request-creation) within Source
 coverage. Branch protection and the prepared broker are outside Credential
 Design 1.0.
@@ -241,17 +241,28 @@ downgrading Read/write to Read-only, or changing the GitHub App Client
 replacing its model credential. [Git token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
 can continue for other Agents sharing the Source.
 
-### Public repository metadata
+<a id="public-repository-metadata"></a>
+
+### Repository metadata
 
 Each **Read** or **Read/write** grant on OpenShell or managed stock Box lets
 every Sandbox process (`binary: "/**"`) send `GET /repos/{owner}/{repo}` to
 `api.github.com:443`. The rule covers only the selected repository's exact
-path. It excludes `HEAD`, subpaths and other methods. OCC injects no credential.
-GitHub decides what anonymous callers can read and returns its full response.
+path. It excludes `HEAD`, subpaths and other methods.
+
+The managed GitHub App credential can authenticate this request if the
+Source and the Namespace permit metadata reads for the verified repository
+and the Agent and Namespace API limits allow reads. For example, run
+`gh api repos/OWNER/REPO --jq .default_branch` with the managed credential.
+GitHub returns the full repository response. The `permissions` field describes
+the GitHub credential. OCE checks the Agent's grants separately.
+
+A configured static Git token or an API limit of `default: none` leaves the
+metadata request anonymous. Redeploy the Agent to apply a new binding.
 
 The grant needs no `sandboxNetworkPolicyCeiling` entry, even with public Git
 disabled. It authorizes no Agent addition. Remove conflicting rules before
-deployment. The revision keeps this rule after Git withdrawal if the Sandbox
+deployment. The revision keeps only the anonymous rule after Git withdrawal if the Sandbox
 continues to run. To remove it, deploy a revision without the grant.
 
 ### GitHub Actions download egress

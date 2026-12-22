@@ -632,7 +632,7 @@ export function githubRepositoryGitRequests(
   );
 }
 
-/** Public metadata is independent of the Git credential and survives its withdrawal. */
+/** The public network rule and optional GitHub App binding share this exact GET. */
 export function githubRepositoryMetadataRequest(repository: string) {
   return {
     binary: ANY_EXECUTABLE,
@@ -775,9 +775,21 @@ export function isGitHubCheckStatusReadRequest(request: DeploymentRequestMatch):
   }).some((expected) => isDeepStrictEqual(request, expected));
 }
 
-/** Credentialed GitHub API reads: issues and pull requests, checks and statuses, Actions. */
+/** Only the exact metadata GET for a canonical repository slug, never a subtree. */
+export function isGitHubRepositoryMetadataRequest(request: DeploymentRequestMatch): boolean {
+  const path = request.requestPolicy?.type === "http" ? request.requestPolicy.path : "";
+  const slug = path.slice("/repos/".length);
+  return (
+    canonicalRepositoryPattern.test(slug) &&
+    !slug.endsWith(".git") &&
+    isDeepStrictEqual(request, githubRepositoryMetadataRequest(slug))
+  );
+}
+
+/** Credentialed GitHub API reads: metadata, issues and pull requests, checks and statuses, Actions. */
 export function isGitHubApiReadRequest(request: DeploymentRequestMatch): boolean {
   return (
+    isGitHubRepositoryMetadataRequest(request) ||
     isGitHubRepositoryReadRequest(request) ||
     isGitHubCheckStatusReadRequest(request) ||
     isGitHubActionsReadRequest(request)

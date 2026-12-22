@@ -1476,7 +1476,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       })),
       [
         { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
-        { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+        {
+          bindingRef: "repository",
+          allowedRequests: (gitOnly ? repository : [metadata, ...repository]).map(authenticated),
+        },
         ...(directBinding
           ? [
               {
@@ -2579,11 +2582,25 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               `/repos/${fixtureRepository}`,
               `/repositories/${fixtureRepositoryId}`,
             ];
+            // Box collapses nested credential destinations. Cedar still checks each method and path.
+            assert.ok(
+              inputs["box.toml"]!.includes(`"api.github.com:443/repos/${fixtureRepository}"`),
+            );
+            assert.ok(
+              inputs["policy.dw"]!.includes(`context.input.path == "/repos/${fixtureRepository}"`),
+            );
+            assert.ok(
+              !inputs["policy.dw"]!.includes(
+                `context.input.path like "/repos/${fixtureRepository}/*"`,
+              ),
+            );
             for (const prefix of checkPrefixes) {
               for (const resource of ["commits", "check-runs", "check-suites"] as const) {
                 const basePath = `${prefix}/${resource}`;
                 assert.ok(
-                  inputs["box.toml"]!.includes(`"api.github.com:443${basePath}"`),
+                  inputs["box.toml"]!.includes(
+                    `"api.github.com:443${prefix.startsWith("/repos/") ? prefix : basePath}"`,
+                  ),
                   basePath,
                 );
                 assert.ok(

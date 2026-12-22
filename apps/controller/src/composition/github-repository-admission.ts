@@ -360,6 +360,7 @@ function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
+      readonly metadataRepositories: readonly string[];
       readonly checksRepositories: readonly string[];
       readonly statusesRepositories: readonly string[];
       readonly actionsRepositories: readonly string[];
@@ -385,7 +386,7 @@ function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  const eligibleApiRepositories = (permission: "actions" | "checks" | "statuses") => {
+  const eligibleApiRepositories = (permission: "metadata" | "actions" | "checks" | "statuses") => {
     const sourceLevel = source.scope.permissions[permission];
     const scopeLevel = scope.permissions[permission];
     if (
@@ -467,6 +468,7 @@ function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
+    metadataRepositories: eligibleApiRepositories("metadata"),
     checksRepositories,
     statusesRepositories,
     actionsRepositories,
@@ -539,6 +541,8 @@ export function admitGitHubRepositoryCredentials(
       eligibility.reads.length > 0 &&
       eligibility.pullRequestRepositories.length === input.grants.length;
     const credentialRequests = [
+      // The metadata GET is already first in the network policy. Bind only its verified slug.
+      ...eligibility.metadataRepositories.map(githubRepositoryMetadataRequest),
       ...githubRepositoryGitRequests(input.grants),
       ...eligibility.pullRequestRepositories.flatMap((repository) => [
         githubPullRequestCreationRequest(repository),

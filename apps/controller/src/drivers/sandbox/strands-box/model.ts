@@ -34,6 +34,7 @@ import {
 import {
   githubRepositoryMetadataRequest,
   isGitHubApiReadRequest,
+  isGitHubRepositoryMetadataRequest,
   isGitHubIssueCreationRequest,
   isGitHubRepositoryWriteRequest,
 } from "../../repo/github/access/registry.ts";
@@ -183,7 +184,7 @@ function isValidRepositoryMetadataMatch(
   requests: readonly CredentialInjectionRule[],
   grants: readonly RepositoryNetworkGrant[] | undefined,
 ): boolean {
-  // Only the reviewed repository binding can authorize anonymous metadata.
+  // Metadata must name the same repository as an admitted Git discovery route.
   return requests.some(({ host, requestPolicy }) => {
     if (host !== "github.com" || requestPolicy?.method !== "GET") {
       return false;
@@ -291,6 +292,9 @@ export function supportsStockPolicy(
   const repository = repositories[0];
   if (repository) {
     const repoRequests = repository.injectionPolicy?.allowedRequests;
+    const apiGrants = capabilities.repositoryGrants?.filter(
+      ({ apiLimits }) => apiLimits?.default !== "none",
+    );
     if (
       repository.bindingRef !== "repository" ||
       repository.projection.environment !== "GITHUB_TOKEN" ||
@@ -298,7 +302,15 @@ export function supportsStockPolicy(
       usedEnvironments.has(repository.projection.environment) ||
       !repoRequests?.length ||
       !repoRequests.some((m) => m.host === "github.com") ||
-      !repoRequests.every((m) => isAgentHttpMatch(m) && isValidRepositoryMatch(m))
+      !repoRequests.every((m) => {
+        const match = injectionRequestMatch(m);
+        return (
+          isAgentHttpMatch(m) &&
+          isValidRepositoryMatch(m) &&
+          (!isGitHubRepositoryMetadataRequest(match) ||
+            isValidRepositoryMetadataMatch(match, repoRequests, apiGrants))
+        );
+      })
     ) {
       return false;
     }

@@ -1696,12 +1696,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
     const request = openShellWithdrawalRequest(target.sandbox);
     const current = await client.getPolicyStatus(request, context.signal);
-    const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
-      context,
-      target.sandbox,
-      current.policy,
-      routes,
-    );
+    const {
+      combined: admitted,
+      deploymentRuleBindings,
+      metadataFallbacks,
+    } = this.repositoryPolicies(context, target.sandbox, current.policy, routes);
     const admittedNetworks = asRecord(admitted.network_policies);
     const currentNetworks = asRecord(asRecord(current.policy)?.network_policies);
     if (
@@ -1718,6 +1717,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       routes,
       bindingRef,
       deploymentRuleBindings,
+      metadataFallbacks,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!target.sandbox.resourceVersion) {

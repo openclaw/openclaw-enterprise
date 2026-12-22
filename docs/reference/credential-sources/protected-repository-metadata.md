@@ -5,9 +5,9 @@
 The legacy credential-egress Driver and its `credential-free-repository-metadata`
 Source are retired. The Credential Sources API no longer accepts this type.
 
-Use [public repository metadata](../repository-credentials/access-levels.md#public-repository-metadata)
+Use [repository metadata](../repository-credentials/access-levels.md#public-repository-metadata)
 with an admitted repository grant. The Sandbox allows the exact GET.
-OCC supplies no credential. GitHub returns its full response.
+An eligible GitHub App can authenticate the GET. GitHub returns its full response.
 
 <a id="register-a-source"></a>
 <a id="read-and-list-sources"></a>
