@@ -218,6 +218,98 @@ for (const { name, accent, text, canvas } of [
   });
 }
 
+test("matching page and surface colors keep the Agent tab overflow cue visible at phone width", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-browser-theme-");
+  const page = "#F7F5F0";
+  const text = "#17212B";
+  const colors = {
+    bg: page,
+    surface: page,
+    surface2: page,
+    surfaceHover: page,
+    accent: page,
+    onAccent: text,
+    text,
+    focus: text,
+  };
+  await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
+  const { fixture, namespace, agent } = await createThemeFixture(t, directory);
+  const { page: browserPage } = await newPage(t, fixture, mobile);
+  await login(
+    browserPage,
+    fixture,
+    `/console/agents/${agent.id}?namespace=${namespace.id}&tab=logs`,
+  );
+  const frame = browserPage.locator(".agent-tabs-frame");
+  await frame.waitFor();
+  await frame.locator(".agent-tabs").evaluate((node) => {
+    node.scrollLeft = Math.floor((node.scrollWidth - node.clientWidth) / 2);
+  });
+  await nextFrames(browserPage);
+  const styles = await frame.evaluate((node) => {
+    const before = globalThis.getComputedStyle(node, "::before");
+    const after = globalThis.getComputedStyle(node, "::after");
+    return {
+      moreBefore: node.hasAttribute("data-more-before"),
+      moreAfter: node.hasAttribute("data-more-after"),
+      beforeOpacity: before.opacity,
+      afterOpacity: after.opacity,
+      beforeBackground: before.backgroundImage,
+      afterBackground: after.backgroundImage,
+      beforeLeft: before.left,
+      beforeRight: before.right,
+      afterLeft: after.left,
+      afterRight: after.right,
+      surface: globalThis
+        .getComputedStyle(globalThis.document.documentElement)
+        .getPropertyValue("--color-surface")
+        .trim(),
+      pageColor: globalThis
+        .getComputedStyle(globalThis.document.documentElement)
+        .getPropertyValue("--color-bg")
+        .trim(),
+      textColor: globalThis
+        .getComputedStyle(globalThis.document.documentElement)
+        .getPropertyValue("--color-text")
+        .trim(),
+    };
+  });
+  assert.deepEqual(
+    { page: styles.pageColor, surface: styles.surface },
+    { page, surface: page },
+    "the theme makes the page and tab surface match",
+  );
+  assert.notEqual(styles.textColor, page, "the tab text still differs from the matching surfaces");
+  assert.deepEqual(
+    {
+      moreBefore: styles.moreBefore,
+      moreAfter: styles.moreAfter,
+      beforeOpacity: styles.beforeOpacity,
+      afterOpacity: styles.afterOpacity,
+    },
+    {
+      moreBefore: true,
+      moreAfter: true,
+      beforeOpacity: "1",
+      afterOpacity: "1",
+    },
+    "both overflow cues stay active",
+  );
+  assert.notEqual(styles.beforeBackground, "none");
+  assert.notEqual(styles.afterBackground, "none");
+  assert.deepEqual(
+    {
+      beforeLeft: styles.beforeLeft,
+      afterRight: styles.afterRight,
+    },
+    {
+      beforeLeft: "0px",
+      afterRight: "0px",
+    },
+    "each cue anchors to its own edge",
+  );
+});
+
 async function checkSelectedNavigation(page: Page, layout: "desktop" | "phone") {
   const textColor = await page
     .locator("html")
