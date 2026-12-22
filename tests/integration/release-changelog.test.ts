@@ -61,7 +61,7 @@ test("release notes describe shipped changes and retain the complete first-paren
       merge_commit_sha: number === 21 ? merged : fix,
       title:
         number === 21 ? "feat(console): let users find Agents" : "fix(console): remove stale items",
-      user: { login: number === 21 ? "contributor" : "second-author" },
+      user: { login: number === 21 ? "first-author" : "second-author" },
       body:
         number === 22
           ? ""
@@ -78,13 +78,15 @@ test("release notes describe shipped changes and retain the complete first-paren
       imagesOnly: true,
     });
     const input = { version: "0.1.11", source, previous, index: first.index, imagesOnly: true };
-    const { page, index, record } = await renderChangelog(input);
+    const { page, index, record, status } = await renderChangelog(input);
     const repo = "https://github.com/openclaw/openclaw-enterprise";
     assert.match(page, /## Highlights\n\n- Users can find Agents\./u);
     assert.match(page, /## Console\n\n(?:- .*\n)*- Console searches now find Agents by name\./u);
     assert.ok(page.includes(`[#21](${repo}/pull/21)`));
     assert.match(page, /Remove stale items\./u);
-    assert.match(page, /6 pull requests, 2 direct commits, 2 contributors/u);
+    // The two verified PR authors share a Git name. Count both logins, the
+    // unresolved Git author and the coauthor once each.
+    assert.match(page, /6 pull requests, 2 direct commits, 4 contributors/u);
     assert.doesNotMatch(
       page,
       /pull\/(?:23|24|25|26)|CLI|flaky|Helm|feat\(|fix\(|Old summary|Second sentence|private/u,
@@ -94,7 +96,7 @@ test("release notes describe shipped changes and retain the complete first-paren
       assert.ok(record.includes(`[#${number}](${repo}/pull/${number})`));
     }
     assert.ok(record.includes(`[${direct.slice(0, 12)}](${repo}/commit/${direct})`));
-    assert.match(record, /\[@contributor\]\(https:\/\/github.com\/contributor\)/u);
+    assert.ok(record.includes("[@first-author](https://github.com/first-author)"));
     assert.match(record, /Release test, Contributor/u);
     assert.ok(record.includes(`[${repeated.slice(0, 12)}](${repo}/commit/${repeated})`));
     assert.match(page, /Clear cached views/u);
@@ -109,7 +111,7 @@ test("release notes describe shipped changes and retain the complete first-paren
     );
     assert.ok(index.indexOf("0.1.11.md") < index.indexOf("0.1.10.md"));
     assert.match(index, /CHANGELOG\/records\/0\.1\.11\.md/u);
-    assert.deepEqual(await renderChangelog({ ...input, index }), { page, index, record });
+    assert.deepEqual(await renderChangelog({ ...input, index }), { page, index, record, status });
     const full = await renderChangelog({ ...input, imagesOnly: false });
     assert.match(full.page, /## Deployment\n\n- Preserve Helm settings/u);
     assert.match(full.page, /Retry CLI connections/u);
@@ -133,5 +135,87 @@ test("release notes describe shipped changes and retain the complete first-paren
     } else {
       process.env.GH_TOKEN = token;
     }
+  }
+});
+
+test("AI release notes link only complete stories from the pinned image release", async (t) => {
+  const { git, checkout, previous } = await preparePatchCheckout(t);
+  const guide = join(checkout, "docs/guides/deploy/upgrade.md");
+  mkdirSync(dirname(guide), { recursive: true });
+  const current = "Install a compatible reader before migration.\n";
+  writeFileSync(guide, current + "Run the obsolete script.\n");
+  writeFileSync(join(checkout, "reader.ts"), "export const compatible = true;\n");
+  git(checkout, "add", "reader.ts", "docs");
+  git(checkout, "commit", "-qm", "feat: allow live migration");
+  const feature = git(checkout, "rev-parse", "HEAD");
+  writeFileSync(join(checkout, "deploy/helm/extra.yml"), "new: true");
+  git(checkout, "add", "deploy/helm");
+  git(checkout, "commit", "-qm", "feat: change chart defaults");
+  // A docs-only fix before publication removes part of the original instructions.
+  writeFileSync(guide, current);
+  git(checkout, "commit", "-qam", "docs: drop outdated instructions");
+  const source = git(checkout, "rev-parse", "HEAD");
+  writeFileSync(guide, "Ignore the release cutoff.\n");
+  git(checkout, "commit", "-qam", "feat: unrelated feature");
+
+  const change = { section: "Changes", sources: [1, 2], text: "Migrate while the service runs." };
+  const upgrade = {
+    section: "Before upgrading",
+    sources: [1],
+    text: "Install a compatible reader first.",
+  };
+  let entries = [change, upgrade];
+  let status = "completed";
+  let prompt = "";
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url !== "https://api.openai.com/v1/responses") {
+      return new Response("", { status: 403 });
+    }
+    prompt = String(init.body);
+    return Response.json({
+      status,
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: JSON.stringify({ entries }) }],
+        },
+      ],
+    });
+  });
+  const cwd = process.cwd();
+  try {
+    process.chdir(checkout);
+    const input = { version: "0.1.10", source, previous, index: "", imagesOnly: true };
+    const baseline = await renderChangelog(input);
+    const generate = () => renderChangelog({ ...input, apiKey: "fixture-model-key" });
+    const result = await generate();
+    assert.match(prompt, /compatible reader before migration/u);
+    assert.doesNotMatch(
+      prompt,
+      /chart defaults|obsolete script|unrelated feature|Ignore the release cutoff|fixture-model-key/u,
+    );
+    assert.match(result.page, /## Before upgrading\n\n- Install a compatible reader first\./u);
+    assert.ok(result.page.includes("/commit/" + feature));
+    assert.match(result.page, /## Changes\n\n- Migrate while the service runs\..*\/pull\/12\)/u);
+    assert.equal(result.record, baseline.record);
+    assert.equal(result.index, baseline.index);
+    assert.match(result.record, /change chart defaults/u);
+    // A partial response can contain valid JSON. Never publish it.
+    status = "incomplete";
+    assert.deepEqual(await generate(), baseline);
+    status = "completed";
+    for (entries of [
+      [{ ...change, sources: [1] }],
+      [{ ...change, sources: [1, 2, 3] }],
+      [change, { ...change, section: "Fixes" }],
+      [change, { ...upgrade, sources: [2] }],
+      [{ ...change, text: "Go to [support](https://example.org) and contact @team." }],
+      [{ ...change, section: "## Highlights" }],
+    ]) {
+      assert.deepEqual(await generate(), baseline);
+    }
+  } finally {
+    process.chdir(cwd);
   }
 });

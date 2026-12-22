@@ -1,7 +1,13 @@
 import { github } from "./container-release/admission.ts";
 import { field, integerPattern, repository, shaPattern } from "./container-release/metadata.ts";
 
-type PullContext = { sha: string; title: string; impact: string; author: string };
+type PullContext = {
+  sha: string;
+  title: string;
+  impact: string;
+  description: string;
+  author: string;
+};
 
 // Only take prose from an explicit release section. Keep emphasis and inline code
 // as text, and leave links, mentions, HTML and other active markup out.
@@ -28,9 +34,9 @@ function sentence(paragraph: string) {
   return text;
 }
 
-function impact(body: unknown) {
+function summaries(body: unknown) {
   if (typeof body !== "string" || body.length > 65_536) {
-    return "";
+    return { impact: "", description: "" };
   }
   const prose: string[] = [];
   let fence = "";
@@ -48,22 +54,25 @@ function impact(body: unknown) {
     }
   }
 
+  let release = "";
   let fallback = "";
+  const details: string[] = [];
   for (const section of prose.join("\n").split(/(?=^#{1,6}[ \t])/mu)) {
     const heading = /^##[ \t]+(release notes|user impact)[ \t]*\n/iu.exec(section);
     if (!heading) {
       continue;
     }
+    details.push(section.trim());
     const paragraphs = section
       .slice(heading[0].length)
       .split(/\n[ \t]*\n|\n(?=(?:[-+*]|\d+[.)])\s)/u);
     const first = paragraphs.map(sentence).find(Boolean);
     if (first && heading[1]!.toLowerCase() === "release notes") {
-      return first;
+      release ||= first;
     }
     fallback ||= first ?? "";
   }
-  return fallback;
+  return { impact: release || fallback, description: details.join("\n").slice(0, 2000) };
 }
 
 export async function pullContexts(numbers: Set<string>) {
@@ -110,7 +119,7 @@ export async function pullContexts(numbers: Set<string>) {
         contexts.set(pr, {
           sha,
           title: typeof title === "string" ? title.trim() : "",
-          impact: impact(field(pull, "body")),
+          ...summaries(field(pull, "body")),
           author,
         });
       } catch {

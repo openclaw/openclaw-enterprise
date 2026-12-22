@@ -369,6 +369,9 @@ jobs:
 
   closeout:
     name: Open the published version PR
+    environment:
+      name: integration-main
+      deployment: false
     needs: [source, publish, publish-images]
     if: >-
       !cancelled() && inputs.publish && needs.source.result == 'success' && needs.source.outputs.patch_base != '' &&
@@ -406,6 +409,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_TOKEN: ${{ steps.barnacle.outputs.token }}
+          CHANGELOG_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
           RELEASE_PATCH_BASE: ${{ needs.source.outputs.patch_base }}
         run: node scripts/ci/release-patch.ts closeout

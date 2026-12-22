@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-22 10:31"
-last_updated_session: "authoring-run/e60678e1-90ef-4253-aa37-ea54c63d7fa4"
+updated: "2026-12-22 10:53"
+last_updated_session: "authoring-run/0f94b0cb-db19-4249-85a4-40b650fa349a"
 ---
 
 # OpenClaw Enterprise release flow
@@ -141,24 +141,32 @@ uses the previous successful **Release OCE** publication as the starting point.
 It reads the [source selection job or image receipt](../release/receipts.md#patch-release-source)
 and follows first-parent Git history after that release through the pinned SHA.
 
-`scripts/ci/release-changelog.ts:renderChangelog` groups operator changes by
-area. A PR must match the repository and exact merge SHA to supply its title,
-author and a sentence from **Release Notes** or **User Impact**. If GitHub
-is unavailable, the workflow uses Git titles and authors. It keeps internal
-changes in the record and omits chart-only and CLI-only changes from image notes.
+`scripts/ci/release-changelog.ts:renderChangelog` selects changes that affect
+operators. Image-only notes exclude chart-only and CLI-only changes. A PR
+must match the repository and merge SHA. If GitHub is unavailable, the
+workflow uses Git titles and authors.
 
-`scripts/ci/release-patch-git.ts:createCloseout` adds one commit to
-`release-closeout-<version>` at the release SHA.
+`scripts/ci/release-changelog-llm.ts:draftNarrative` makes at most one
+OpenAI Responses API request to `gpt-5.4-mini` with `store: false` and no tools.
+It sends public commit or PR titles, verified PR summaries and short excerpts
+from guide additions still present at the release SHA. The model drafts **Highlights**,
+**Changes** and **Fixes**. It includes **Before upgrading** only when the
+cited guide excerpts mention upgrades, migration or breaking changes.
 
-- `CHANGELOG.md` indexes the releases.
-- `CHANGELOG/<version>.md` highlights changes for operators and groups them by area.
-- `CHANGELOG/records/<version>.md` includes internal changes, counts, contributors
-  and PR or commit links.
+The workflow rejects unsafe text, unknown source IDs and incomplete coverage.
+A missing key, an oversized input or an incomplete response, an API error, a timeout
+or a validation failure triggers rule-based grouping by area. The PR and
+job summary flag this fallback. The workflow generates all links, counts
+and contributor credits in either case.
+
+`scripts/ci/release-patch-git.ts:createCloseout` adds the index (`CHANGELOG.md`),
+operator notes (`CHANGELOG/<version>.md`) and complete record
+(`CHANGELOG/records/<version>.md`) in one commit on `release-closeout-<version>`.
+The record retains internal changes. The release SHA stays pinned.
 
 [OpenClaw Barnacle](../release/configuration.md#overview) opens one PR to `main`.
-Maintainers can refine the notes in that PR. The release branch stays pinned.
-On failure, [recover the PR](../release/README.md#recover-a-missing-changelog-pr)
-without publishing again.
+Maintainers verify claims and upgrade steps before merging. If the PR is missing,
+[recover it](../release/README.md#recover-a-missing-changelog-pr) without publishing again.
 
 ### 6. Retry or recover a release
 
@@ -212,6 +220,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 10:53: Describe the model request, source checks and fallback for release notes. (authoring-run/0f94b0cb-db19-4249-85a4-40b650fa349a - 16796d92e39931ffa392c073eeeb55aa75b94ccb)
 
 - 2026-12-22 10:31: Describe operator highlights and the complete change record in the version PR. (authoring-run/e60678e1-90ef-4253-aa37-ea54c63d7fa4 - fa1c14ff8935e546bbe9e6d102fcfb1551fadb75)
 

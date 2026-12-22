@@ -82,7 +82,9 @@ async function closeout(env: NodeJS.ProcessEnv) {
     previous,
     imagesOnly,
     index: readChangelogIndex(source),
+    apiKey: env.CHANGELOG_OPENAI_API_KEY,
   });
+  appendFileSync(summary, notes.status + "\n");
   verifyPatchSource(env);
   const { branch, head } = createCloseout(source, patch.next, notes);
   appendFileSync(
@@ -101,7 +103,8 @@ async function closeout(env: NodeJS.ProcessEnv) {
       `This updates the package and chart versions on main to ${patch.next} and adds [release notes](${repoUrl}/blob/${head}/CHANGELOG/${patch.next}.md) and the [contribution record](${repoUrl}/blob/${head}/CHANGELOG/records/${patch.next}.md). Merging does not publish again.`,
       "## Why This Change Was Made",
       "The release branch kept later changes on main out of the published artifacts.",
-      "Review the generated notes for user impact and upgrade instructions. Check the contribution record against the published range.",
+      notes.status,
+      "Check the contribution record against the published range.",
       "## Evidence",
       `[Release checks and receipts](${run}) cover the version change on base \`${base}\`.`,
     ].join("\n\n"),

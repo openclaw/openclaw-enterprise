@@ -26,6 +26,14 @@ branch. After publication, the `closeout` job uses `GITHUB_TOKEN` with
 check merged PR descriptions and `contents: write` to create the changelog
 branch. Only Barnacle opens the PR.
 
+For both patch modes, `closeout` uses the existing
+[`integration-main` environment](../testing/ci/configuration.md#environments),
+which allows only `main`. Within this job, only the `version-pr` step receives
+the `OPENAI_API_KEY` secret as `CHANGELOG_OPENAI_API_KEY` to draft release
+notes. No new secret, dispatch or approval is required. If the key is missing,
+the workflow uses the
+[rule-based notes](../flows/release-oce.md#5-prepare-the-changelog-and-open-the-pr).
+
 Create a separate `container-publish` environment with no required reviewers or
 wait timer, administrator bypass disabled, and exactly one deployment rule:
 branch `main`. The validator checks the name, bypass, and branch policy.

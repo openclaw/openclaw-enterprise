@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
 import { repository, shaPattern } from "./container-release/metadata.ts";
+import { draftNarrative, type EditorialChange } from "./release-changelog-llm.ts";
 import { pullContexts } from "./release-pr-context.ts";
 
 const repo = `https://github.com/${repository}`;
@@ -151,18 +152,56 @@ function count(n: number, unit: string) {
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
+function fallbackNotes(changes: EditorialChange[]) {
+  const page: string[] = [];
+  const highlights: string[] = [];
+  const areas = new Map<string, Map<string, string[]>>();
+  for (const { title, link, impact, summary, type } of changes) {
+    const outcome = impact || summary;
+    const group = area(title) ?? area(outcome) ?? "Other changes";
+    const stories = areas.get(group) ?? new Map<string, string[]>();
+    areas.set(group, stories);
+    const line = sentence(outcome);
+    const links = stories.get(line) ?? [];
+    links.push(link);
+    stories.set(line, links);
+    if (
+      type === "feat" &&
+      impact &&
+      highlights.length < 5 &&
+      links.length === 1 &&
+      sentence(summary) !== line
+    ) {
+      highlights.push(`- ${sentence(summary)}`);
+    }
+  }
+
+  if (highlights.length) {
+    page.push("## Highlights", highlights.join("\n"));
+  }
+  for (const [heading, stories] of areas) {
+    page.push(
+      `## ${heading}`,
+      [...stories].map(([line, links]) => `- ${line} ${links.join(", ")}`).join("\n"),
+    );
+  }
+  return page;
+}
+
 export async function renderChangelog({
   version,
   source,
   previous,
   index,
   imagesOnly,
+  apiKey,
 }: {
   version: string;
   source: string;
   previous: string;
   index: string;
   imagesOnly: boolean;
+  apiKey?: string | undefined;
 }) {
   assert.match(version, /^\d+\.\d+\.\d+$/u);
   assert.match(source, shaPattern);
@@ -171,8 +210,7 @@ export async function renderChangelog({
   const candidates = productChanges(previous, source, imagesOnly);
   const authors = new Set<string>();
   const rows: string[] = [];
-  const highlights: string[] = [];
-  const areas = new Map<string, Map<string, string[]>>();
+  const editorial: EditorialChange[] = [];
   for (const { sha, title: subject, author, coauthors, link, context } of changes) {
     const names = new Set([author, ...coauthors]);
     const credits: string[] = [];
@@ -181,8 +219,8 @@ export async function renderChangelog({
       if (!login && (!name || name.includes("@"))) {
         continue;
       }
-      if (!name.endsWith("[bot]")) {
-        authors.add(name.toLowerCase());
+      if (login || !name.endsWith("[bot]")) {
+        authors.add((login || name).toLowerCase());
       }
       credits.push(login ? `[@${login}](https://github.com/${login})` : plainText(name));
     }
@@ -202,23 +240,15 @@ export async function renderChangelog({
     if (!summary) {
       continue;
     }
-    const outcome = context?.impact || summary;
-    const group = area(title) ?? area(outcome) ?? "Other changes";
-    const stories = areas.get(group) ?? new Map<string, string[]>();
-    areas.set(group, stories);
-    const line = sentence(outcome);
-    const links = stories.get(line) ?? [];
-    links.push(link);
-    stories.set(line, links);
-    if (
-      type === "feat" &&
-      context?.impact &&
-      highlights.length < 5 &&
-      links.length === 1 &&
-      sentence(summary) !== line
-    ) {
-      highlights.push(`- ${sentence(summary)}`);
-    }
+    editorial.push({
+      sha,
+      title,
+      link,
+      description: context?.description ?? "",
+      type,
+      summary,
+      impact: context?.impact || "",
+    });
   }
 
   const pulls = changes.filter((change) => change.pr).length;
@@ -232,16 +262,21 @@ export async function renderChangelog({
     `${imagesOnly ? "Images only" : "Full release"} · ${commitLink(source)} · [Contribution record](records/${version}.md)`,
     scale + ".",
   ];
-  if (highlights.length) {
-    page.push("## Highlights", highlights.join("\n"));
-  }
-  for (const [heading, stories] of areas) {
-    page.push(
-      `## ${heading}`,
-      [...stories].map(([line, links]) => `- ${line} ${links.join(", ")}`).join("\n"),
-    );
-  }
-  if (!areas.size) {
+  const narrative = await draftNarrative(
+    editorial,
+    { version, imagesOnly, previous, source },
+    apiKey,
+  );
+  const status = narrative
+    ? "AI-assisted release notes. Verify claims and upgrade guidance."
+    : editorial.length
+      ? "Used the rule-based fallback for release notes. Check upgrade guidance."
+      : "No product changes qualified for a narrative.";
+  if (narrative) {
+    page.push(...narrative);
+  } else if (editorial.length) {
+    page.push(...fallbackNotes(editorial));
+  } else {
     page.push(
       changes.length
         ? "See the contribution record for changes in this release."
@@ -262,6 +297,7 @@ export async function renderChangelog({
   const existing = entries.split("\n").find((line) => line.startsWith(label));
   assert.ok(!existing || existing === row, "This version already records another release source.");
   return {
+    status,
     page: page.join("\n\n") + "\n",
     record: record.join("\n\n") + "\n",
     index: existing ? index : [heading, "", row, ...(entries ? [entries] : []), ""].join("\n"),
