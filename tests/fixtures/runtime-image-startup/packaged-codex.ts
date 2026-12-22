@@ -83,7 +83,7 @@ export async function probePackagedCodex(
         }
       : {
           "openclaw-codex-provider-sandbox.patch":
-            "c786fc4075eeaa13cc7ed365fe9911c9d6085cb23b6ba9647a48f37562ea0d04",
+            "6a9fe55dad822e48a092c156e1cd522d8fa7ebcb420cfe8a72acfdd4d6e27dc8",
         }),
     ...(historicalCodex
       ? {

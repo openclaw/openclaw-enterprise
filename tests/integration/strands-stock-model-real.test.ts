@@ -266,7 +266,8 @@ test(
       await request(filePath, { content: beforeFile.content }, "PUT");
     });
     await chat(
-      `Use your shell tool to append one newline and the exact comment ${markerLine} to USER.md in your workspace. Preserve all existing contents. Report completion only after the shell succeeds.`,
+      `Use your native shell tool to run this exact command in your workspace: printf '\\n%s\\n' '${markerLine}' >> USER.md
+Preserve both the leading and trailing newline. Report completion only after the shell succeeds.`,
     );
     const { data: afterFile } = await request(filePath);
     assert.ok(afterFile.content === expectedFile, "Expected only the fresh workspace comment.");
