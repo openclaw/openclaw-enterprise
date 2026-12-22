@@ -8,7 +8,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-12-10
+- **Last updated:** 2026-12-22
 - **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106), [Managed extension #8402](https://github.com/openclaw/openclaw-enterprise/pull/8402), [Managed simplification #8572](https://github.com/openclaw/openclaw-enterprise/pull/8572)
 - **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721), [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228), [Managed guarded Box #8410 (proposed)](https://github.com/openclaw/openclaw-enterprise/pull/8410)
 - **Implementation plan:** [Strands Box](../plans/20261118-strands-box.md) ([#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505))
@@ -27,8 +27,9 @@ with one exception. Only the trusted Box launcher may start with an unmasked
 Users get chat access. Every Agent process may use the approved inference
 route. None may read the dedicated OpenAI key.
 
-The dedicated-key pilot below remains supported as-is. For managed credentials
-in the same guarded Namespace, see
+The dedicated-key sections below record the original pilot. The
+[managed-only target](https://github.com/openclaw/openclaw-enterprise/pull/9021)
+does not require preserving the pilot or receiver. For managed credentials, see
 [Managed Strands Box in a guarded Namespace](#managed-strands-box-in-a-guarded-namespace).
 
 ## Motivation
@@ -260,6 +261,10 @@ Restricted. Record production upgrades and additional node images separately.
 
 ## Managed Strands Box in a guarded Namespace
 
+**Decision pending.** Security and platform maintainers must review the startup
+trust choice before #8410 can merge. This proposal does not approve a managed
+guarded launch. Installed qualification remains pending.
+
 Under this proposal,
 [drivers.compute.configuration.stockTenantAdmission](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
 protects the Namespace independently of credential delivery. The EKS guard
@@ -280,17 +285,21 @@ retains independent renewal, Stop and withdrawal.
 
 ### Startup authority and recovery
 
-For guarded Strands Box, this amendment supersedes two requirements in the
+For guarded Strands Box, this amendment proposes replacing two requirements in the
 [deployment RFC](20261208-strands-deployment-policy.md#at-startup) and
 [step 2 of its plan](../plans/20261208-strands-deployment-policy.md#2-keep-launch-approval-and-credential-selection-separate).
-OCC requires no independent startup SHA-256 digest. AC-4 no longer requires
-rejection of an older startup file solely because of its age.
+Under this proposal, OCC requires no independent startup SHA-256 digest, and
+AC-4 does not require rejection of a startup file solely because of its age.
 
 Use Kubernetes role-based access control to limit writes to the startup
 Secret to authorized control plane operators. An operator can restore an
-older, compatible Secret without OCC detecting the rollback. Operators
-accept this risk and must verify the intended configuration before each
-rollout or restore.
+older, compatible Secret without OCC detecting the rollback. Accepting this
+proposal accepts that risk. Before rollout or restore, compare the Secret UID,
+contents, tenant binding and recorded Driver selections with the reviewed
+configuration and live release. Keep both guards and the independent writer
+fence active. Follow [guarded recovery](../../docs/guides/deploy/strands-box-installation.md#6-retire-or-recover):
+use immutable startup Secrets, verify the API with zero Workers, then recheck
+guards, mounts, queues and recoverable work before starting the Worker.
 
 Reject mismatched cluster or tenant bindings and Installation Secrets in the
 tenant Namespace. Keep the Pod admission guard, node profiles and restrictions
@@ -299,18 +308,19 @@ and its listener receipt. Keep the configuration and policy hashes in each
 launch approval. Reject stale receipts and approvals for another execution.
 Recheck grants and withdrawal before each delivery, including renewal.
 
-On a fresh Installation, omit `drivers.credential_proxy` for the dedicated-key
-pilot. A Helm change cannot convert saved revisions or bypass retirement
-checks. Stop retires executions but leaves their history. Follow the
+Managed stock Box requires the paired Credential Proxy. A Helm change cannot
+convert saved revisions or bypass retirement checks. Stop leaves revision
+history. Follow the
 [Installation change procedure](../../docs/guides/deploy/production-installation-changes.md)
 before replacing or removing the Proxy. If a retained revision still needs
 it, API and Worker startup must fail with `CREDENTIAL_PROXY_SELECTION_CONFLICT`,
-even after every Agent stops. Restore the recorded Driver registrations in
-the startup Secret and restart both processes. Never fall back to direct delivery.
+even after every Agent stops. Recover the recorded registrations through the
+guarded procedure above. Unsupported Box state requires manual deletion;
+do not add compatibility paths or fall back to direct delivery.
 
 ### Write-time Namespace checks
 
-Whenever `stockTenantAdmission` is configured (dedicated-key or managed),
+Whenever `stockTenantAdmission` is configured,
 Strands Box verifies the pinned stock Namespace ID, Kubernetes name, live UID,
 Gateway membership, and Pod Security labels before every sensitive Kubernetes
 write in that tenant (`provision`, `-listener`, `-material`, `-release`,
@@ -320,17 +330,23 @@ the Installation continue using Restricted enforcement unaffected.
 
 ### Acceptance criteria
 
-- Run two authorized Agents in a guarded Namespace with OpenAI inference,
-  GitHub App Git, and `-refresh` renewal with no extra env flag; verify
-  independent release approval and stop/withdrawal.
+- On a live cluster, run two authorized Agents in one guarded Namespace with
+  inference alone and independent approvals. After Stop or withdrawal on one,
+  require a fresh authenticated request from its unchanged peer.
+  Qualify Git and `-refresh` renewal separately.
 - Deny unauthorized startup Secret writes. Have an authorized operator
-  restore an older, compatible Secret and verify startup without a digest.
+  detect a stale Secret before enabling writers. Under the proposed RBAC choice,
+  verify startup without a digest only after reviewing the intended configuration.
   Refuse an incompatible tenant binding and another Box's launch approval.
 - After both Stops, retain the managed revisions and remove the Proxy from
   startup configuration. Verify OCC refuses startup. Restore the recorded
-  registrations and verify startup with the same retained data.
+  registrations and verify API, then Worker startup with the same supported revisions.
+  Refuse unsupported Box state without replay or automatic conversion.
 - Confirm Namespace UID or Pod Security label drift fails closed across every
   sensitive write (`provision`, `-listener`, `-material`, `-release`, `-refresh`,
   `NetworkPolicy`, diagnostic `Service`, and launcher nudge).
-- Preserve dedicated-key guarded tenants and unbound defaults, and verify a
-  multi-Agent OpenAI, Git, and withdrawal flow on a live cluster.
+- Require [held launch](20261118-strands-box/strands-box-held-launch.md#authorization-at-send).
+  Delay material, release and spawn across Stop and withdrawal. If retirement
+  is admitted first, prevent delivery and spawn, including late writes already
+  sent. Keep replacement blocked on uncertain cleanup. Issued tokens can remain
+  usable until expiry or revocation. Separate simulated checks from installed proof.
