@@ -11,23 +11,23 @@ author: kevinlin-openai
 
 ## Summary
 
-Use the released Strands Box launcher, its Credential Proxy and the OpenClaw Control Plane (OCC) TokenService for every new bundled Box deployment. After qualification on Amazon EKS, remove the experimental receiver and dedicated-key interceptor. A dedicated Codex Agent can still use just a model.
+Support only managed stock Strands Box with the paired Credential Proxy and OpenClaw Control Plane (OCC) TokenService. **Unsupported Box versions are invalid and require manual deletion.** This includes the receiver, the dedicated-key interceptor and any managed version that fails the target release’s [validation checks](../plans/20261222-managed-stock-box.md#2-reject-unsupported-box-versions). There is no backward compatibility.
 
-OCC decides who can use each Source and which requests can carry its credential. The Sandbox and Credential Proxy pair decides whether it can enforce that policy. Admission, renewal, chat and recovery use the pair’s declared behavior.
+OCC decides who can use each Source and which requests can carry its credential. The Sandbox and Credential Proxy pair decides whether it can enforce that policy. Shared admission, renewal, chat and recovery use the pair’s declared behavior without checking its name.
 
 ## Motivation
 
-[One Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) currently selects three paths. Omitting `stockLauncher` selects the receiver. Configuring the launcher without the Proxy selects the interceptor. The [guarded EKS installer](../../docs/guides/deploy/strands-box-installation.md) uses that second path. Today [Installation startup](../../apps/controller/src/composition/installation-config.ts) rejects managed delivery with `stockTenantAdmission`. Removing both paths now would leave this installer without a working deployment.
+Today the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) selects the receiver when `stockLauncher` is absent. With the launcher configured, omitting the Proxy selects the interceptor. The [guarded EKS installer](../../docs/guides/deploy/strands-box-installation.md) uses the interceptor. [Startup](../../apps/controller/src/composition/installation-config.ts) rejects managed delivery with `stockTenantAdmission`. The managed-only release must qualify the guarded replacement on Amazon EKS.
 
-This decision changes the [launcher choices](20261125-stock-box-launch.md) and retains the [guarded delivery and recovery requirements](20261208-strands-deployment-policy.md#delivery-and-verification).
+This proposal supersedes the earlier [launcher choices](20261125-stock-box-launch.md) and [direct receiver qualification](20261208-strands-deployment-policy.md#delivery-and-verification). Guarded delivery and recovery still require proof.
 
 ### What changes for operators
 
-| Current path                                                                                            | Effect of this proposal                                                                                                                                                                                                                                                                                                                   |
-| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Receiver with direct delivery](../../docs/reference/drivers/strands-box.md#default-container-receiver) | Retire the experimental ARM64 build that preserves masked `/proc`. Box loses Agent-readable development keys, custom test endpoints and projected Agent identity tokens. Managed Box also excludes imported Codex personal access tokens, which direct login can recognize. End-to-end Plugin support on the receiver remains unverified. |
-| [Stock interceptor](../../docs/reference/drivers/strands-box.md#stock-launcher-preview)                 | Retire the dedicated-key pilot and its support for a separately administered namespace. Every Box needs the Proxy and an OpenAI preset Source, even without repository access.                                                                                                                                                            |
-| [Managed stock Box](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)            | Keep Linux ARM64 and AMD64, one isolated Box per Agent revision, shared Sources, managed GitHub grants and supported direct API Sources. Sites that cannot admit the trusted launcher cannot use Box.                                                                                                                                     |
+| Current path                                                                                 | Effect of this proposal                                                                                                                                                                                |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Receiver](../../docs/reference/drivers/strands-box.md#default-container-receiver)           | Remove the ARM64 receiver with masked `/proc`, Agent-readable development keys, custom test endpoints and projected Agent identity tokens. Managed Box excludes imported Codex personal access tokens. |
+| [Stock interceptor](../../docs/reference/drivers/strands-box.md#stock-launcher-preview)      | Remove the dedicated-key pilot and separately administered namespace option. Even model-only sites need the Proxy and an OpenAI preset Source.                                                         |
+| [Managed stock Box](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source) | Keep Linux ARM64 and AMD64, one isolated Box per Agent revision, shared Sources, managed GitHub grants and supported direct API Sources. Sites that cannot admit the trusted launcher cannot use Box.  |
 
 ## Proposal
 
@@ -74,14 +74,14 @@ flowchart TB
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
-1. **Install the pair.** Require `strands-box-sandbox`, `kubernetes.stockLauncher`, a bundled Proxy with the same configured ID and `occ` TokenService. Keep the managed registration ID `strands-box-sandbox-stock-model-source-v1`. Refuse missing or mismatched components at startup. Allow several Agents in one OCE-managed Namespace on the same cluster. Keep Gateway routing, readiness, protected address exclusions and the [launcher admission controls](../../docs/flows/strands-box-companion.md#stock-launcher).
+1. **Install the pair.** Require `strands-box-sandbox`, `kubernetes.stockLauncher`, the matching Proxy and `occ` TokenService. Validate the managed registration, pinned companion and current configuration at startup. Allow multiple Agents in one OCE-managed Namespace. Keep Gateway routing, readiness, protected address exclusions and [launcher admission controls](../../docs/flows/strands-box-companion.md#stock-launcher).
 2. **Admit an Agent.** The deployer selects a ready static OpenAI preset Source in `harnessAuth` and `credentialSources`. Compute resolves the model route. OCC checks both principals’ permissions, verifies that route against the Source and compiles [network and injection policy](../../docs/design/credential-proxy-architecture.md) separately. The Box pair requires dedicated Codex, the bound Namespace and one whole-Agent model grant for `POST https://api.openai.com/v1/responses`. Reject a missing model, a Connection Template on the model Source, extra model routes, executable-only selectors, Plugins and Gateway channel proxies. Direct API Sources still require their own Connection Templates. A Driver can refuse a grant. It cannot add one.
 3. **Launch.** Save the approved policy with the revision. On each attempt the Worker rechecks ownership, current authority and the saved policy. The pair must still support that policy without expanding it from new defaults. Bind the listener and staged material to the original Pod UID. Require separate authorization for material and release. Verify the launcher's receipt over pinned TLS before release. The Harness receives a placeholder. Box still substitutes the credential on matching HTTPS requests. Every process in that Box can use the approved route. [Authorization at dispatch](../../docs/flows/strands-box-companion.md#managed-source-startup) cannot cancel a write already sent or prevent every race with Stop.
 4. **Renew or withdraw.** TokenService renews once and retries the committed version for each eligible copy. A pending model withdrawal blocks new OCC chats. Pending Git or API withdrawal preserves chat. Either blocks further renewal for that revision. Stop removes the Pod and copies before withdrawal completes. Cached tokens can work until expiry or upstream revocation. Static replacement waits for all dependent executions and retained copies, including failed launches.
 
 ### Install on guarded EKS
 
-After the pilot ends, require `stockBox.credentialDelivery: "managed"` in the site file. Reject omission and the dedicated-key setting. Start with [shared policy](20261215-shared-sandbox-network-policy.md) `policy.networkPolicies: []`. OCC derives routes from approved bindings. Omit the retired `policy.network` endpoint list.
+Require `stockBox.credentialDelivery: "managed"` in the site file. Reject omission and the dedicated-key setting. Start with [shared policy](20261215-shared-sandbox-network-policy.md) `policy.networkPolicies: []`. OCC derives routes from approved bindings. Omit the retired `policy.network` endpoint list.
 
 The cluster operator maintains an [independent writer fence](../../docs/guides/deploy/strands-box-installation.md#4-fence-drain-and-bind-the-tenant) through restarts. Namespace and Pod checks cannot detect a missing guard binding. Verify both admission guard sets on every serving API server before lowering Pod Security to Baseline or enabling delivery. On loss or uncertainty, block writers and queued work. Keep the surviving guards active and reconcile outstanding writes. Verify both sets again before resuming.
 
@@ -109,7 +109,9 @@ No changes. Keep `credential_source:operate` for the Agent and deployer on each 
 
 ### Database entities
 
-No changes to the entity model. Preserve immutable admissions and audit history. Use the existing [retired revision handling](../../packages/occ/src/state/postgres-revisions.ts) after verified cleanup. Reject execution or replay of either retired mode. Keep stored selector checks for historical formats, including reads without a running Driver.
+Reject unsupported Box configurations and saved revisions, including stopped or restored versions. Report the affected resource and require manual deletion. Never migrate, replay, adopt or automatically delete invalid state. Keep audit records. Add no legacy reader or retirement migration.
+
+The current [Agent deletion API](../../docs/reference/agents.md#deletion) removes **all revisions and workspace data** for that Agent. An authorized operator must account for this loss before deletion. Shared Sources and unrelated Agents remain intact.
 
 ### Driver contracts
 
@@ -119,7 +121,7 @@ Expose existing recipient, repository and retirement behavior through that bindi
 
 ## Simplifications
 
-A default change leaves three launch and cleanup paths. The interceptor alone loses managed Git, API bindings and renewal. Reuse staged delivery and current registration. Keep repository authorization in OCC and provider names out of Console.
+Use one staged delivery path. OCC owns repository authorization. Console uses the declared methods. No fallback launcher or compatibility mode remains.
 
 ## Acceptance Criteria
 
@@ -128,12 +130,12 @@ A default change leaves three launch and cleanup paths. The interceptor alone lo
 | AC-1 | Two Agents on guarded EKS need separate approvals. Changed tenant or Pod identity blocks delivery. The operator blocks writes during guard loss and verifies both sets before recovery. |
 | AC-2 | A model-only site can disable public Git and still complete a turn and workspace operation. Raw key reads and bypass fail. GitHub enrollment alone permits no authenticated access.     |
 | AC-3 | With two real Boxes sharing Sources, retry, withdrawal and Stop affect the intended copy. The peer completes a fresh request. Static replacement waits for both.                        |
-| AC-4 | An upgrade rehearsal refuses unresolved legacy work. Retired history survives restore without execution. Unrelated direct deployments still work.                                       |
+| AC-4 | Unsupported Box versions fail validation without execution or automatic cleanup. After manual deletion, a fresh managed deployment succeeds. Unrelated direct deployments still work.   |
 | AC-5 | A separate pair exercises OCC admission, retry and withdrawal without name checks. Console offers only supported methods. Box and OpenShell keep their Compute and withdrawal behavior. |
 
 ## Delivery and verification
 
-All [verification](../plans/20261222-managed-stock-box.md#verification) remains pending. Submit this RFC before changing Driver behavior. Keep the guarded pilot until maintainers resolve [startup integrity](https://github.com/openclaw/openclaw-enterprise/pull/8572) and [held launch](20261118-strands-box/strands-box-held-launch.md#authorization-at-send).
+[Verification](../plans/20261222-managed-stock-box.md#verification) remains pending. Submit this RFC before changing Driver behavior. Resolve [startup integrity](https://github.com/openclaw/openclaw-enterprise/pull/8572) and [held launch](20261118-strands-box/strands-box-held-launch.md#authorization-at-send) before releasing managed Box on guarded EKS.
 
 ## Manual Notes
 
@@ -141,3 +143,4 @@ All [verification](../plans/20261222-managed-stock-box.md#verification) remains 
 
 - 2026-12-22 02:00 UTC — Proposed managed stock Box and Driver ownership at `51ec2e1b6e`. Session `01a29b5a-0dfa-73b1-a286-b61f25c63d4c`.
 - 2026-12-22 02:17 UTC — Defined GitHub enrollment, public Git defaults, guard recovery and Console login choices at `5479b6e6ea`. Session `01a29b5a-0dfa-73b1-a286-b61f25c63d4c`.
+- 2026-12-22 02:30 UTC — Required manual deletion of unsupported Box versions at `5596af05c9`. Session `01a29b5a-0dfa-73b1-a286-b61f25c63d4c`.
