@@ -376,6 +376,19 @@ implementation; do not preserve older development helpers, persisted formats,
 fixture shapes, migration shims, or silent fallbacks solely for backward
 compatibility. Fail explicitly on unsupported state instead.
 
+### Keep Agents running through schema migrations
+
+A schema migration must not need stopped Agents. Convert the saved revisions
+and settings in the migration. If an old workload cannot stay, let the new
+Worker retire it at the next deployment of its Agent. Keep the reader and the
+cleanup path for that workload until a readiness guard proves that no Agent
+needs them.
+
+If neither is possible, stop and ask for human approval. Record the reason in
+the PR. Add a readiness guard that runs in read-only preflight, before OCC
+writers stop, and reports each affected Agent and action. See the
+[migration rule RFC](specs/rfcs/20261221-migrations-keep-agents-running.md).
+
 ## Validation boundary
 
 Prefer enforcing persisted-data invariants in database constraints. Do not
