@@ -997,31 +997,76 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       await liveWorker.start();
       await within(ready.promise, "the running Worker to report healthy");
       if (scenario.when === "unconfigured") {
-        // Save and retry without an App, account assignment or repository grant.
-        // The queued API retry must not trigger implicit enrollment or Git routes.
-        let lastRevisionId: string | undefined;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          const saved = await active.request("PATCH", agentPath, {
-            configurationId: configRes.json().data.id,
-          });
-          assert.equal(saved.statusCode, 200, saved.body);
-          assert.equal(saved.json().data.repositoryAccess, undefined);
-          const deployed = await active.request("POST", `${agentPath}/deploy`, {});
-          assert.equal(deployed.statusCode, 202, deployed.body);
-          lastRevisionId = deployed.json().data.id;
-        }
-        assert.ok(lastRevisionId);
+        // Save and submit once without an App, account assignment or repository grant.
+        const saved = await active.request("PATCH", agentPath, {
+          configurationId: configRes.json().data.id,
+        });
+        assert.equal(saved.statusCode, 200, saved.body);
+        assert.equal(saved.json().data.repositoryAccess, undefined);
+        const deployed = await active.request("POST", `${agentPath}/deploy`, {});
+        assert.equal(deployed.statusCode, 202, deployed.body);
+        const revisionId: string = deployed.json().data.id;
         const revision = await state.read((view) =>
-          view.revisions.findRevision(namespaceId, agentId, lastRevisionId),
+          view.revisions.findRevision(namespaceId, agentId, revisionId),
         );
         assert.ok(revision?.credentialDeployment);
         assert.equal(revision.repositoryCredentials, undefined);
         assert.deepEqual(revision.sandboxPolicy?.defaults, {});
         assert.deepEqual(revision.credentialDeployment.networkAccessPolicy.allowed, [modelRoute]);
         const harness = await attachHarness(revision);
+        const sandbox = active.runtime.sandboxDriver;
+        assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
+        const { client } = await sandbox.stagedScope(namespaceId, t.signal);
+        const create = client.create.bind(client);
+        let deploymentCreates = 0;
+        // Fail only the transport's first companion write, before storing that Deployment.
+        // The real Worker must requeue the transient API outage and retry this revision.
+        t.mock.method(client, "create", async (...args: Parameters<typeof create>) => {
+          const [resource] = args;
+          if (resource.kind === "Deployment" && resource.metadata?.name === harness.harnessName) {
+            deploymentCreates++;
+            if (deploymentCreates === 1) {
+              assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+              assert.equal(harness.releaseCreates(), 0);
+              throw Object.assign(new Error("Kubernetes temporarily unavailable"), {
+                statusCode: 503,
+              });
+            }
+          }
+          return create(...args);
+        });
         resume.resolve();
-        const work = await settled(`agent_revision:${revision.id}:reconcile`);
+        const key = `agent_revision:${revision.id}:reconcile`;
+        const work = await settled(key);
         assert.equal(work.state, "succeeded", work.reasonCode ?? "model-only retry");
+        assert.equal(deploymentCreates, 2);
+        const { rows: progress } = await pool.query(
+          `SELECT outcome, reason_code FROM occ.controller_work_progress
+           WHERE work_id = $1 ORDER BY occurred_at, id`,
+          [key],
+        );
+        // A Kubernetes 503 defers reconciliation without consuming the retry budget.
+        // Persisted progress must show that outage before this same Work activates.
+        assert.deepEqual(progress[0], {
+          outcome: "success",
+          reason_code: "KUBERNETES_API_UNAVAILABLE",
+        });
+        assert.deepEqual(progress.at(-1), {
+          outcome: "success",
+          reason_code: "REVISION_ACTIVATED",
+        });
+        const revisions = await state.read((view) =>
+          view.revisions.listRevisions(namespaceId, agentId),
+        );
+        assert.deepEqual(
+          revisions.map(({ id }) => id),
+          [revision.id],
+        );
+        assert.equal(revisions[0]?.repositoryCredentials, undefined);
+        assert.deepEqual(revisions[0]?.sandboxPolicy?.defaults, {});
+        assert.deepEqual(revisions[0]?.credentialDeployment?.networkAccessPolicy.allowed, [
+          modelRoute,
+        ]);
         assert.equal(harness.releaseCreates(), 1);
         assert.equal(
           (await active.request("GET", agentPath)).json().data.activeRevisionId,
