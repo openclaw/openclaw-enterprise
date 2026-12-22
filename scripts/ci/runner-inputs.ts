@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { constants, readFileSync } from "node:fs";
 import { access, readdir } from "node:fs/promises";
@@ -6,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openShellHarnessError } from "./openshell-model-inputs.ts";
+import { predecessorUpgrade, upgradeLane } from "./suite-selection.ts";
 import { baselineLanes, installedLanes, loadTestSuites } from "./test-suites.ts";
 import { isRecord } from "./records.ts";
 
@@ -627,6 +629,29 @@ export function fileConcurrency(lane: RunnerLane, issues: RunnerIssue[]) {
     return 1;
   }
   return value;
+}
+
+// Keep the original job, environment and cleanup. This is the complete
+// scheduled selection, so it must not inherit focused-file permissions.
+export function scheduledFullLane(lane: RunnerLane): RunnerLane {
+  if (lane.name !== upgradeLane) {
+    return lane;
+  }
+  const files = lane.files.filter((file) => file.path === predecessorUpgrade);
+  const override = "OCC_TEST_OPENSHELL_PREDECESSOR_SHA";
+  assert.equal(files.length, 1, "Expected one predecessor upgrade");
+  assert.deepEqual(
+    lane.files.filter(
+      (file) => file.optionalEnv.includes(override) || file.requiredEnv.includes(override),
+    ),
+    files,
+    "Only the predecessor upgrade can use a different starting commit",
+  );
+  return {
+    ...lane,
+    files,
+    parallelFiles: lane.parallelFiles.filter((path) => path === predecessorUpgrade),
+  };
 }
 
 export function selectLane(

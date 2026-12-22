@@ -210,6 +210,23 @@ test("focused CI selection fails before tool setup or lane preparation", async (
   await writeFile(all, JSON.stringify({ inputs: { lane: "all" } }));
   const dispatch = join(root, "dispatch.json");
   await writeFile(dispatch, JSON.stringify({ inputs: { lane: "logging-collector" } }));
+  // The schedule owns its upgrade selection. A focused file, even the
+  // predecessor itself, must never change setup or produce a partial result.
+  await checkJob(
+    "full-integ",
+    "pr-safe-same-sha",
+    {
+      GITHUB_EVENT_NAME: "schedule",
+      CI_SELECTED_LANE: "checks-baseline-2",
+      GITHUB_EVENT_PATH: all,
+    },
+    [
+      { CI_SELECTED_TEST_FILE: "tests/integration/openshell-predecessor-upgrade.test.ts" },
+      { CI_SELECTED_LANE: "checks-baseline-1" },
+      { GITHUB_EVENT_PATH: dispatch },
+      { GITHUB_JOB: "pr-safe" },
+    ],
+  );
   await checkJob(
     "full-integ",
     "pr-safe-same-sha",

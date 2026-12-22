@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-21 17:58"
-last_updated_session: "authoring-run/9b84a64c-e2f1-417f-bef7-811dd1ba9914"
+updated: "2026-12-22 13:09"
+last_updated_session: "authoring-run/aeb73e29-463e-41b9-8da8-ee9cce26794d"
 ---
 
 # GitHub Actions testing flow
@@ -132,7 +132,7 @@ Quality runs every six hours. `qa-advisory.mjs:planMerge` verifies Merge QA.
 label and parents. Preflight rechecks approval.
 
 Every 12 hours [Full](../testing/ci/full-integration.md#trigger) rechecks
-`main`, active runs and cooldown under lock. Both schedules can repeat commits.
+`main`, active runs and cooldown under lock.
 `full-integration-schedule-history.ts` validates workflow IDs and unique job IDs per attempt page.
 `readUnmarkedClock` excludes explicit live targets.
 
@@ -144,11 +144,10 @@ Job timestamps cannot exceed run completion. Only skipped jobs can reverse them.
 “Scheduled preflight diagnostic” shows stage and HTTP codes.
 Retries require [fresh approval](../testing/ci/configuration.md#environments).
 
-`full-integration-plan.ts:fullIntegrationJobs` checks
-[requests](../testing/ci/full-integration.md#scenarios).
-`scheduledFullJobs` excludes CI and Quality configurations.
-[Preview](../testing/ci.md#compare-test-selections) checks whole fixtures,
-including the `checks-baseline-2` first-parent upgrade.
+`full-integration-plan.ts:fullIntegrationJobs` validates [requests](../testing/ci/full-integration.md#scenarios).
+`scheduledFullJobs` omits duplicates.
+`scripts/ci/runner-inputs.ts:scheduledFullLane` limits `checks-baseline-2` to
+the first-parent upgrade for [preview](../testing/ci.md#compare-test-selections), execution and aggregation.
 Skipper Git (`end2end.yml`) and Local Kubernetes Installation each allow
 one job per ref. Release QA shares Slack Live's repository queue.
 
@@ -324,6 +323,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 13:09: Narrow scheduled baseline. (authoring-run/aeb73e29-463e-41b9-8da8-ee9cce26794d - 7d7e7b1bb5f012bca9bccfc077a4f893d6aa2850)
 
 - 2026-12-21 17:58: Trace Merge QA. (authoring-run/9b84a64c-e2f1-417f-bef7-811dd1ba9914 - 5479b6e6ea207f233c3b01b3362daa3457b247b3)
 

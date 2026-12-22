@@ -16,11 +16,12 @@ import {
   defaultManifestPath,
   loadRunnerManifest,
   type RunnerManifest,
+  scheduledFullLane,
   selectLane,
   startOrder,
 } from "./runner-inputs.ts";
 import { selectorConfigurations } from "./selector-configurations.ts";
-import { lanesCoveredByCiAndQuality } from "./suite-selection.ts";
+import { lanesCoveredByCiAndQuality, predecessorUpgrade, upgradeLane } from "./suite-selection.ts";
 import suites from "./test-suites.json" with { type: "json" };
 import { ciLanes } from "./test-suites.ts";
 
@@ -36,9 +37,9 @@ function fixture(manifest: RunnerManifest, job: string, name: string, file?: str
     job,
     lane: name,
     executor: name === fullEnd2EndLane ? "end2end" : "qa-matrix",
-    // The OpenShell upgrade uses one predecessor for the whole lane. A
-    // multi-commit push and a scheduled checkout can select different SHAs.
-    ...(name === "checks-baseline-2" && {
+    // Only the upgrade reads this input. The other files share the same
+    // configuration on pushes and schedules.
+    ...(name === upgradeLane && {
       upgradeFrom: job === "pr-safe" ? "push.before" : "HEAD^1",
     }),
     engine: "docker",
@@ -127,9 +128,15 @@ function advisoryRows(manifest: RunnerManifest, event: string, label?: string): 
 // once per placement, even when one selector proves two outcomes.
 function selections(row: Row) {
   const { installations, files } = row;
-  const configuration = [row.executor, row.engine, row.runtime, row.upgradeFrom, row.configuration];
+  const configuration = [row.executor, row.engine, row.runtime, row.configuration];
   if (!installations) {
-    return files.map((file) => JSON.stringify([file, configuration]));
+    return files.map((file) =>
+      JSON.stringify([
+        file,
+        configuration,
+        file === predecessorUpgrade ? row.upgradeFrom : undefined,
+      ]),
+    );
   }
   assert.equal(files.length, 1);
   return Object.entries(installations).flatMap(([installation, presets]) =>
@@ -157,19 +164,31 @@ function unique(rows: Row[]) {
 type Tiers = { mandatory: Row[]; quality: Row[]; full: Row[] };
 
 export function automaticTestTiers({ mandatory, quality, full }: Tiers) {
-  // Only mandatory lanes and the four independent k3d installations can
-  // leave the Full schedule. Reject a partial match or a new overlap.
+  // Compare individual configurations before grouping by fixture. The only
+  // permitted partial match is the baseline with its first-parent upgrade.
   const faster = unique([...mandatory, ...quality]);
   unique(full);
   const duplicated = lanesCoveredByCiAndQuality(ciLanes);
-  const remaining = full.filter((row) => {
+  const remaining = full.flatMap((row) => {
     const keys = selections(row);
     const overlap = keys.filter((key) => faster.has(key));
+    if (row.lane === upgradeLane) {
+      const baseline = mandatory.find((item) => item.lane === upgradeLane);
+      assert.deepEqual(baseline?.files, row.files, "Mandatory must cover the complete baseline");
+      const files = row.files.filter((_, index) => {
+        const key = keys[index];
+        assert.ok(key);
+        return !faster.has(key);
+      });
+      assert.deepEqual(files, [predecessorUpgrade], "Unexpected scheduled baseline coverage");
+      const parallelStartOrder = row.parallelStartOrder.filter((path) => files.includes(path));
+      return [{ ...row, files, parallelStartOrder }];
+    }
     assert.ok(!overlap.length || overlap.length === keys.length, `Split fixture: ${row.lane}`);
     if (overlap.length) {
       assert.ok(duplicated.delete(row.lane), `Unexpected overlap: ${row.lane}`);
     }
-    return !overlap.length;
+    return overlap.length ? [] : [row];
   });
   assert.equal(duplicated.size, 0, `Missing automatic coverage: ${[...duplicated].join(", ")}`);
   return { mandatory, quality, full: remaining };
@@ -194,9 +213,12 @@ export function previewTestTiers() {
   const qualification = fullRows(hosted, all);
   const upgrade = "openshell-populated-upgrade";
   const scheduledUpgrade = fixture(hosted, upgrade, upgrade);
-  // Independently expand both requests. Dropping a job by name is safe only
-  // when every one of its configurations is already covered in another tier.
-  const full = [...fullRows(hosted, scheduledFullJobs(suites, matrix)), scheduledUpgrade];
+  // Expand the actual schedule independently of the configuration comparison.
+  const scheduled = {
+    ...hosted,
+    lanes: new Map([...hosted.lanes].map(([name, lane]) => [name, scheduledFullLane(lane)])),
+  };
+  const full = [...fullRows(scheduled, scheduledFullJobs(suites, matrix)), scheduledUpgrade];
   const expected = automaticTestTiers({
     mandatory,
     quality,
