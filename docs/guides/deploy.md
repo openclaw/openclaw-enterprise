@@ -157,6 +157,7 @@ runtime paths. See
 
 ## Related
 
+- [Prepare and troubleshoot workspace storage](deploy/workspace-storage.md)
 - [Operate the platform](operate/README.md)
 - [Troubleshoot the platform](operate/troubleshooting.md)
 - [Service API keys, rotation, and bootstrap recovery](../reference/authentication/service-api-keys.md)
