@@ -240,9 +240,16 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     const { namespaceName, resourceName } = this.sandboxRef(context);
     const client = this.gatewayClientForNamespace(namespaceName);
     const workspace = workspaceName(context.namespace);
-    const existing = await client.getSandbox({ workspace, name: resourceName }, context.signal);
+    const selector = { workspace, name: resourceName };
+    let existing = await client.getSandbox(selector, context.signal);
     if (existing === undefined) {
-      return;
+      // The caller stops the serving revision after this check, and the stop cannot continue
+      // without the same confirmation. Fail here, while that revision still serves.
+      await this.requireVisibleWorkspace(client, context);
+      existing = await client.getSandbox(selector, context.signal);
+      if (existing === undefined) {
+        return;
+      }
     }
     this.verifyOwner(existing, context.namespace.id, context.revision.agentId);
     // No earlier revision serves from a Sandbox that this revision owns, and preparation of a
@@ -827,6 +834,21 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     await super.withdrawHarnessExposure(context);
   }
 
+  /**
+   * A Sandbox in a Workspace that the gateway hides from the controller also reads NOT_FOUND.
+   * A missing Sandbox is thus known only when the owned, active Workspace is visible.
+   */
+  private async requireVisibleWorkspace(
+    client: OpenShellGatewayClient,
+    context: SandboxNamespaceContext,
+  ): Promise<void> {
+    const owner = await client.getWorkspace(workspaceName(context.namespace), context.signal);
+    if (owner === undefined) {
+      throw new Error("Cannot confirm managed Sandbox absence.");
+    }
+    verifyActiveWorkspace(owner, context.namespace);
+  }
+
   private async cleanupWorkspace(context: SandboxNamespaceContext): Promise<void> {
     const client = this.gatewayClientForNamespace(context.namespace.name);
     const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
@@ -861,12 +883,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     const selector = { workspace, name: this.agentSandboxName(revision.agentId) };
     const current = await client.getSandbox(selector, context.signal);
     if (current === undefined) {
-      // A hidden Sandbox also reads NOT_FOUND. Confirm Workspace visibility first.
-      const owner = await client.getWorkspace(workspace, context.signal);
-      if (owner === undefined) {
-        throw new Error("Cannot confirm managed Sandbox absence.");
-      }
-      verifyActiveWorkspace(owner, context.namespace);
+      await this.requireVisibleWorkspace(client, context);
       if ((await client.getSandbox(selector, context.signal)) !== undefined) {
         throw new Error("Managed Sandbox appeared during stop; retry reconciliation.");
       }
