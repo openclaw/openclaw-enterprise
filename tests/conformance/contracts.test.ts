@@ -863,6 +863,7 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   };
   const listTool: { enabled: boolean } = { enabled: true };
   const mutableRevision = {
+    systemPrompt: { addition: "Ask before pushing." },
     id: "revision-a-1",
     namespaceId: "namespace-a",
     agentId: "agent-a",
@@ -920,6 +921,9 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   } satisfies AgentRevision;
 
   const admitted = freezeAgentRevision(mutableRevision);
+  mutableRevision.systemPrompt.addition = "Changed after admission";
+  assert.deepEqual(admitted.systemPrompt, { addition: "Ask before pushing." });
+  assert.equal(Reflect.set(admitted.systemPrompt, "addition", "Changed by a Driver"), false);
   assert.ok(isServiceAccountHarnessAuth(admitted.harnessAuth));
   assert.ok(admitted.repositoryCredentials?.bindings[0]);
   assert.notEqual(admitted, mutableRevision);

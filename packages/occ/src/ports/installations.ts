@@ -4,7 +4,15 @@ import type {
   Installation,
 } from "@openclaw-enterprise/contracts";
 
+export interface InstallationAgentSystemPrompt {
+  readonly installationId: string;
+  readonly template: string | null;
+  readonly updatedAt: string;
+  readonly updatedBy: string;
+}
+
 export interface InstallationReadRepository {
+  getAgentSystemPrompt(): Promise<Readonly<InstallationAgentSystemPrompt> | undefined>;
   getBootstrapActor(): Promise<string | undefined>;
   getSandboxNetworkPolicyCeiling(): Promise<
     Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined
@@ -14,6 +22,9 @@ export interface InstallationReadRepository {
 }
 
 export interface InstallationRepository extends InstallationReadRepository {
+  saveAgentSystemPrompt(
+    prompt: InstallationAgentSystemPrompt,
+  ): Promise<Readonly<InstallationAgentSystemPrompt>>;
   holdSandboxNetworkPolicyCeiling(mode: "shared" | "exclusive"): Promise<void>;
   saveSandboxNetworkPolicyCeiling(
     ceiling: InstallationSandboxNetworkPolicyCeiling,

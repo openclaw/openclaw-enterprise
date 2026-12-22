@@ -9,9 +9,9 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-Choose **QA Matrix Requests** and keep `lane=advisory` for Console credentials,
+Choose **QA Matrix Requests** with `lane=advisory` for Console credentials,
 OpenShell, local installation, OIDC Agent chat and native Agent browsing.
-These jobs use disposable installations. Results gate neither merge nor publication.
+Checks use disposable installations and gate neither merge nor publication.
 
 <a id="when-it-runs"></a>
 
@@ -54,6 +54,7 @@ Hosted OpenClaw needs `OPENAI_API_KEY` and nonblank `OCC_TEST_OPENAI_MODEL` in
 Missing inputs fail before the lane. Cells clean up scenario credentials.
 
 Quality repeats on unchanged `main`. Pushes to `main` never start Advisory.
+[Merge QA](../ci.md#run-merge-qa) requires explicit configurations.
 Credentialed jobs use [`integration-qa-pr`](configuration.md#environments).
 
 ## Scenarios
@@ -349,13 +350,14 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 ## Results and limits
 
 Check [timing and cleanup](../ci.md#measure-qa-advisory-time) under `Quality /`.
+Merge QA uses `Extra QA /`.
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
 
-Parent mismatches stop selection. Check the reported checkout, event refs,
-parent count and first two parent IDs. `invalid` means an ID was missing or
-malformed. A rerun keeps its SHA and ref. If either ref changed, start a new PR event.
+PR parent mismatches stop selection. Check checkout, refs, parent count and both IDs.
+`invalid` means a missing or malformed ID. PR reruns keep their SHA and ref.
+Changed refs require a new PR event.
 
 Focused Keycloak requires both manifest cases and cleanup to pass. Focused OpenClaw
 requires one `kubernetes/OpenClaw` `matrix.json` cell with only `model-ui`, passing

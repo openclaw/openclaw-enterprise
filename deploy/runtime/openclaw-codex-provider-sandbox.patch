@@ -23,7 +23,7 @@ diff --git a/extensions/codex/src/app-server/client.ts b/extensions/codex/src/ap
 @@ -77,7 +78,7 @@
  const CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES = 3;
  const CODEX_APP_SERVER_OVERLOAD_RETRY_BASE_MS = 50;
- 
+
 -type RequestOptions = {
 +export type RequestOptions = {
    timeoutMs?: number;
@@ -32,7 +32,7 @@ diff --git a/extensions/codex/src/app-server/client.ts b/extensions/codex/src/ap
 @@ -173,8 +174,15 @@
    private readonly privateTransportSecrets = new Set<string>();
    private privateStderrPending = "";
- 
+
 -  private constructor(child: CodexAppServerTransport) {
 +  private readonly providerSandbox: CodexProviderSandbox | undefined;
 +
@@ -199,14 +199,14 @@ diff --git a/extensions/codex/src/app-server/client.ts b/extensions/codex/src/ap
 +    };
 +    return this.requestWithOverloadRetry<T>(method, params, options).then(verifyPermissionProfile);
    }
- 
+
    private async requestWithOverloadRetry<T>(
 diff --git a/extensions/codex/src/app-server/config-contracts.ts b/extensions/codex/src/app-server/config-contracts.ts
 --- a/extensions/codex/src/app-server/config-contracts.ts
 +++ b/extensions/codex/src/app-server/config-contracts.ts
 @@ -61,6 +61,7 @@
  };
- 
+
  export type CodexAppServerStartOptions = {
 +  providerSandbox?: "external";
    launchReason?: string;
@@ -258,7 +258,7 @@ diff --git a/extensions/codex/src/app-server/config-options.ts b/extensions/code
        throw new Error(
          "plugins.entries.codex.config.appServer.url is required when appServer.transport is websocket",
 @@ -288,6 +314,7 @@
- 
+
      return {
        start: {
 +        ...(providerSandbox ? { providerSandbox } : {}),
@@ -905,7 +905,7 @@ diff --git a/extensions/codex/src/app-server/thread-requests.ts b/extensions/cod
 +++ b/extensions/codex/src/app-server/thread-requests.ts
 @@ -778,10 +778,16 @@
  }
- 
+
  export function codexThreadSandboxOrPermissions(
 -  appServer: Pick<CodexAppServerRuntimeOptions, "networkProxy" | "sandbox">,
 -): Pick<CodexThreadStartParams, "sandbox"> {

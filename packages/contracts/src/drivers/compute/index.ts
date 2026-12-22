@@ -305,6 +305,8 @@ export interface ComputeDriver extends Driver {
   readonly supportsPluginFiles?: true;
   /** Enforces Gateway administration restrictions for managed Agent revisions. */
   readonly supportsGatewayManagedMode?: true;
+  /** Delivers the revision's system prompt addition and verifies the Gateway plugin at startup. */
+  readonly supportsSystemPrompt?: true;
   /** Admit a Gateway-channel-only upstream selection and return private immutable routing intent. */
   admitGatewayChannelProxy?(
     selection: Readonly<AgentNetworkProxy>,

@@ -603,6 +603,17 @@ test(
             expectedConfigurationId: codexConfiguration.id,
             expectedGeneration: 1,
           };
+          const promptPath = "/installation/agent-system-prompt";
+          const guidance = "Check the commissioned tenant before making changes.";
+          const savePrompt = (template: string) =>
+            request("PUT", promptPath, { template }, 200, box.app);
+          if (change === "none") {
+            // The parent app outlives the placement fixture, even if admission fails.
+            subtest.after(async () => {
+              await request("PUT", promptPath, { template: null }, 200);
+            });
+            await savePrompt(guidance);
+          }
           const first = await request("POST", `${path}/deploy-first`, intent, 202, box.app);
           const revision = await state.read((view) =>
             view.revisions.findRevision(namespaceId, agent.id, first.revisionId),
@@ -614,6 +625,20 @@ test(
             "the isolated stock interceptor needs no opt-in",
           );
           if (change === "none") {
+            const frozen = { addition: guidance };
+            assert.deepEqual(revision.systemPrompt, frozen);
+
+            // The caller lost the first response. Recover using only the original intent
+            // after the administrator has replaced the template for future deployments.
+            await savePrompt("New guidance for the next deployment.");
+            const recovered = await request(
+              "GET",
+              `${path}/deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=false`,
+              undefined,
+              200,
+              box.app,
+            );
+            assert.deepEqual(recovered, first);
             // Only the effective choice identifies a retry. An explicit false is the default.
             const replay = await request(
               "POST",
@@ -622,7 +647,19 @@ test(
               202,
               box.app,
             );
-            assert.equal(replay.revisionId, first.revisionId);
+            assert.deepEqual(replay, first);
+            const saved = await pool.query(
+              `SELECT id, admitted_spec->'system_prompt' AS prompt
+                 FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2`,
+              [namespaceId, agent.id],
+            );
+            assert.deepEqual(saved.rows, [{ id: first.revisionId, prompt: frozen }]);
+            const work = await pool.query(
+              `SELECT revision_id FROM occ.controller_work
+                WHERE namespace_id=$1 AND agent_id=$2 AND revision_id IS NOT NULL`,
+              [namespaceId, agent.id],
+            );
+            assert.deepEqual(work.rows, [{ revision_id: first.revisionId }]);
             await request(
               "POST",
               `${path}/deploy-first`,
@@ -638,6 +675,8 @@ test(
             200,
             box.app,
           );
+          assert.ok(!("systemPrompt" in published));
+          assert.ok(!JSON.stringify([first, published]).includes(guidance));
           assert.equal(
             published.sandboxDriverId,
             "strands-box-sandbox-stock-model-credential-preview-v1",

@@ -13,9 +13,8 @@ To publish only the controller and runtime, see [Publish images only](#publish-i
 
 ## Bump the patch version
 
-The run publishes the approved `main` commit plus one version change, then
-opens a PR to bring that change back to `main`. Later merges stay out of the
-release.
+Full and image-only patch releases publish the approved `main` commit plus
+the version change.
 
 1. Check [release configuration](configuration.md). Dispatch
    [Release OCE](../../.github/workflows/release-oce.yml) on `main`. Set
@@ -29,15 +28,26 @@ release.
 3. The workflow creates `release-patch-<version>`, checks its commit and
    publishes from that SHA. Use the [release SHA](receipts.md#patch-release-source)
    to verify the [full release](#publish-and-verify) or [image tags](#publish-images-only).
-4. After publication, OpenClaw Barnacle opens a ready-for-review PR from that
-   branch to `main`. The [PR checks start automatically](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
-5. Review and merge the PR under normal rules. Keep the branch unchanged until
-   merge. Do not rebase it. The same patch version stays blocked until the
-   version on `main` advances.
+4. After publication, OpenClaw Barnacle opens one ready-for-review PR from
+   `release-closeout-<version>` to `main` for the version and changelog.
+   [PR checks start automatically](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+5. Check the [release range](../flows/release-oce.md#5-prepare-the-changelog-and-open-the-pr),
+   counts, contributors and links in `CHANGELOG/records/<version>.md`.
+   The PR and job summary flag any fallback from AI drafting to rule-based notes.
+6. Use the [changelog skill](../../.agents/skills/oce-changelog/SKILL.md) to
+   review or recover the notes. Check `CHANGELOG/<version>.md` against the linked changes,
+   especially **Before upgrading** instructions. Refine the notes as needed
+   and merge under normal rules. Keep `release-patch-<version>` unchanged
+   until merge. The next bump requires the version on `main` to advance.
 
-If the workflow cannot get the Barnacle token or open the PR, check for an
-existing PR. If none exists, use the compare link in the run summary to open
-it manually. **Do not republish.**
+### Recover a missing changelog PR
+
+**Do not republish.** Check for an existing PR first.
+
+1. If `release-closeout-<version>` is missing, create it at the [release SHA](receipts.md#patch-release-source).
+   Add the notes, complete record and `CHANGELOG.md` index entry in one commit.
+2. Verify the range and confirm that only changelog edits follow the release SHA.
+3. Open a ready-for-review PR to `main`. Use the run summary's compare link if available.
 
 ### Retry a patch release
 

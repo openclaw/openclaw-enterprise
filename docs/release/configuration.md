@@ -20,9 +20,21 @@ organization Actions secret `GH_APP_PRIVATE_KEY`. Only the `closeout` job in
 Release OCE uses that key to request a short-lived installation token. It
 limits the token to this repository with `pull-requests: write`.
 
-The branch job requests `contents: write` for `GITHUB_TOKEN`. The `closeout`
-job limits `GITHUB_TOKEN` to `contents: read` and uses only the Barnacle token
-to open the version PR.
+The branch job uses `GITHUB_TOKEN` with `contents: write` to create the release
+branch. After publication, the `closeout` job uses `GITHUB_TOKEN` with
+`actions: read` to find the previous publication, `pull-requests: read` to
+check merged PR descriptions and `contents: write` to create the changelog
+branch. Only Barnacle opens the PR.
+
+For both patch modes, `closeout` uses the existing
+[`integration-main` environment](../testing/ci/configuration.md#environments),
+which allows only `main`. Set the repository Actions secret `OCE_CHANGELOG_MODEL`
+to a model ID available to the existing `OPENAI_API_KEY`. The model must support
+the Responses API, high reasoning effort and structured output. Only the
+`version-pr` step in this job receives the model ID and the key
+(`CHANGELOG_OPENAI_API_KEY`). No extra dispatch or approval is required.
+If either setting is missing or the request fails, the workflow uses the
+[rule-based notes](../flows/release-oce.md#5-prepare-the-changelog-and-open-the-pr).
 
 Create a separate `container-publish` environment with no required reviewers or
 wait timer, administrator bypass disabled, and exactly one deployment rule:

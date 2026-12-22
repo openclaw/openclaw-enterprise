@@ -1,0 +1,11 @@
+{
+  "id": "oce-system-prompt",
+  "name": "Agent system prompt",
+  "description": "Append the instructions approved for this Agent revision.",
+  "activation": { "onStartup": true },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

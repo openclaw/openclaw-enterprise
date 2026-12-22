@@ -4,6 +4,8 @@ import {
   reservedGatewayPluginIds,
   gatewayExtensionConflict,
   EXTENSION_ROOT,
+  SYSTEM_PROMPT_ID,
+  SYSTEM_PROMPT_PATH,
 } from "./gateway-extension-policy.ts";
 import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
@@ -2789,7 +2791,7 @@ function requireInspectedFileTransferPolicy(fileConfig, workspaceNodeId, remoteR
 `;
 }
 
-function gatewayExtensionRuntime(ids: readonly string[]): string {
+function gatewayExtensionRuntime(ids: readonly string[], systemPrompt: boolean): string {
   return String.raw`
 const gatewayExtensionIds = ${JSON.stringify(ids)};
 const gatewayExtensionConflict = ${gatewayExtensionConflict.toString()};
@@ -2797,8 +2799,18 @@ const extensionDirectory = (id) => ${JSON.stringify(EXTENSION_ROOT)} + "/" + id;
 
 function configureGatewayExtensions(config, initialConfigPath) {
   // A restart in this Pod can encounter the entries the previous launcher wrote.
-  const retained = initialConfigPath === writableOpenClawConfigPath();
-  if (gatewayExtensionConflict(config, gatewayExtensionIds, retained, ${JSON.stringify(reservedGatewayPluginIds(ids))})) {
+  const retained = initialConfigPath === writableOpenClawConfigPath();${
+    systemPrompt
+      ? String.raw`
+  // Only this launch profile admits the prompt image path. Do not change
+  // the conflict function embedded in older revisions' frozen commands.
+  const checked = cloneJson(config);
+  if (checked.plugins?.load?.paths) {
+    checked.plugins.load.paths = checked.plugins.load.paths.filter((path) => path !== ${JSON.stringify(SYSTEM_PROMPT_PATH)});
+  }`
+      : ""
+  }
+  if (gatewayExtensionConflict(${systemPrompt ? "checked" : "config"}, gatewayExtensionIds, retained, ${JSON.stringify(ids.length ? reservedGatewayPluginIds(ids, systemPrompt) : [])})) {
     throw new Error("The Gateway configuration conflicts with a Platform extension.");
   }
   const plugins = config.plugins ??= {};
@@ -2821,7 +2833,7 @@ function verifyGatewayExtensionPaths() {
   let plugins;
   if (result.status === 0 && !result.error) {
     try { plugins = JSON.parse(result.stdout)?.plugins; } catch {}
-  }
+  }${systemPrompt ? "\n  verifySystemPrompt(plugins);" : ""}
   for (const id of gatewayExtensionIds) {
     const selected = Array.isArray(plugins) ? plugins.filter((entry) => entry?.id === id) : [];
     const directory = extensionDirectory(id);
@@ -2833,13 +2845,53 @@ function verifyGatewayExtensionPaths() {
 }
 
 function gatewayExtensionsActive(registry) {
-  return Number.isSafeInteger(registry.generation) && gatewayExtensionIds.every((id) => {
+  return Number.isSafeInteger(registry.generation) && ${systemPrompt ? JSON.stringify([...ids, SYSTEM_PROMPT_ID]) : "gatewayExtensionIds"}.every((id) => {
     const plugin = registry.plugins.find((entry) => entry?.id === id);
     return plugin?.origin === "config" && plugin.runtime?.state === "active" && !plugin.runtime.error;
   });
 }
 
-let gatewayExtensionsReady;
+let gatewayExtensionsReady;${systemPrompt ? systemPromptVerification() : ""}
+`;
+}
+
+// The Gateway registry reports activation but omits hook names. Ask the CLI to
+// load only the image plugin after verifying discovery, before starting the Gateway.
+function systemPromptVerification(): string {
+  return String.raw`
+function verifySystemPrompt(plugins) {
+  const id = ${JSON.stringify(SYSTEM_PROMPT_ID)};
+  const directory = ${JSON.stringify(SYSTEM_PROMPT_PATH)};
+  const refuse = () => {
+    throw new GatewayConfigurationError([{
+      path: "plugins.entries." + id,
+      message: "invalid config: The trusted image plugin must register before_prompt_build with conversation access and prompt modification.",
+    }]);
+  };
+  const selected = Array.isArray(plugins) ? plugins.filter((entry) => entry?.id === id) : [];
+  const entry = readOpenClawConfig().plugins?.entries?.[id];
+  if (selected.length !== 1 || selected[0].origin !== "config" ||
+      selected[0].rootDir !== directory || selected[0].source !== directory + "/index.mjs" ||
+      entry?.enabled !== true || entry.hooks?.allowConversationAccess !== true ||
+      entry.hooks?.allowPromptModification !== true) refuse();
+  const { realpathSync, statSync } = require("node:fs");
+  for (const path of [directory, directory + "/index.mjs", directory + "/package.json", directory + "/openclaw.plugin.json"]) {
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (!stat || stat.uid !== 0 || (stat.mode & 0o222) !== 0 || realpathSync(path) !== path) refuse();
+  }
+  const result = pluginSpawnSync("node", ["/app/openclaw.mjs", "plugins", "inspect", id, "--runtime", "--json"], {
+    env: { ...process.env, OPENCLAW_CONFIG_READONLY: "1" },
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  let report;
+  if (result.status === 0 && !result.error) {
+    try { report = JSON.parse(result.stdout); } catch {}
+  }
+  if (report?.plugin?.id !== id || report.plugin.status !== "loaded" ||
+      report.plugin.source !== directory + "/index.mjs" ||
+      !Array.isArray(report.typedHooks) ||
+      report.typedHooks.filter((hook) => hook.name === "before_prompt_build").length !== 1) refuse();
+}
 `;
 }
 
@@ -2847,6 +2899,7 @@ export function gatewayRuntimeEntrypoint(
   managedMode: boolean,
   profile?: GatewayWorkspaceNodeProfile | "embedded",
   extensionIds: readonly string[] = [],
+  systemPrompt = false,
 ): string {
   const workspaceNodeProfile = profile === "embedded" ? undefined : profile;
   if (
@@ -2863,7 +2916,8 @@ export function gatewayRuntimeEntrypoint(
   // Stored revisions replay the exact legacy program, including its status and binding poll.
   const inspected = workspaceNodeProfile !== undefined;
   const extensions = extensionIds.length > 0;
-  const trackBinding = inspected || extensions;
+  const checkRegistry = extensions || systemPrompt;
+  const trackBinding = inspected || checkRegistry;
   return String.raw`
 const { accessSync, constants: fsConstants, mkdirSync, rmSync } = require("node:fs");
 const { dirname, join } = require("node:path");
@@ -2924,7 +2978,7 @@ if (countsUnexplainedExits) {
   countUnexplainedExits(previous + 1);
 }
 
-${pluginRuntimeHelpers(true, true, trackBinding)}${extensions ? gatewayExtensionRuntime(extensionIds) : ""}
+${pluginRuntimeHelpers(true, true, trackBinding)}${checkRegistry ? gatewayExtensionRuntime(extensionIds, systemPrompt) : ""}
 ${managedInstallHelpers("gateway", true)}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
@@ -2976,7 +3030,7 @@ async function gatewayRuntimeReady() {
   }
   const answers = await Promise.all([nativeGatewayAnswers("/startupz"), nativeGatewayAnswers("/readyz")]);
   if (answers[1]) gatewayServed = true;
-  const ready = answers.every((answer) => answer)${extensions ? " && await gatewayExtensionsReady?.() === true" : ""};
+  const ready = answers.every((answer) => answer)${checkRegistry ? " && await gatewayExtensionsReady?.() === true" : ""};
   if (ready && !unexplainedExitsSettled) {
     // Earlier exits no longer make a crash loop; this instance's own exit would be the first.
     unexplainedExitsSettled = true;
@@ -3148,7 +3202,7 @@ function configureManagedMcpPolicy(config, installs) {
   entries[MANAGED_MCP_POLICY_ID] = { enabled: true, config: { servers } };
   const load = plugins.load ??= {};
   load.paths = [...new Set([...(load.paths ?? []), MANAGED_MCP_POLICY_PATH])];
-  if (Array.isArray(plugins.allow)${extensions ? " && plugins.allow.some((id) => id.trim())" : ""}) {
+  if (Array.isArray(plugins.allow)${checkRegistry ? " && plugins.allow.some((id) => id.trim())" : ""}) {
     plugins.allow = [...new Set([...plugins.allow, MANAGED_MCP_POLICY_ID])];
   }
   // TODO(OpenClaw mandatory policy): require this policy for both local and
@@ -3231,7 +3285,7 @@ function configureWorkspaceNodePlugins(config, workspaceNodeId) {
   if (workspaceNodeId === undefined) return;
   const managedMcp = entries[MANAGED_MCP_POLICY_ID];
   if (managedMcp?.enabled === true) managedMcp.config.nodeId = workspaceNodeId;
-  if (Array.isArray(plugins.allow)${extensions ? " && plugins.allow.some((id) => id.trim())" : ""}) {
+  if (Array.isArray(plugins.allow)${checkRegistry ? " && plugins.allow.some((id) => id.trim())" : ""}) {
     plugins.allow = [...new Set([...plugins.allow, "file-transfer"])];
   }
   const transfer = entries["file-transfer"] ??= {};
@@ -3504,7 +3558,7 @@ function replaceOpenClawConfig(config) {
 // live plugin registry ("active", "service-failed", "disabled", "unloaded")
 // and that registry's generation, which every plugin reload replaces. A Gateway
 // that refused its local probe's credentials answers { refused: true, reason }.
-async function ${extensions ? "readGatewayRegistry" : "openClawFileTransferState"}() {
+async function ${checkRegistry ? "readGatewayRegistry" : "openClawFileTransferState"}() {
   const port = process.env.OPENCLAW_GATEWAY_PORT;
   const password = process.env.OPENCLAW_GATEWAY_PASSWORD;
   // The SDK's port option targets the child Gateway and ignores URL overrides.
@@ -3537,7 +3591,7 @@ async function ${extensions ? "readGatewayRegistry" : "openClawFileTransferState
   const state = isPlainObject(plugin?.runtime) && typeof plugin.runtime.state === "string"
     ? plugin.runtime.state
     : "unloaded";
-  return { state, generation: result.value.generation${extensions ? ", extensionsActive: gatewayExtensionsActive(result.value)" : ""} };
+  return { state, generation: result.value.generation${checkRegistry ? ", extensionsActive: gatewayExtensionsActive(result.value)" : ""} };
 }
 
 class WorkspaceNodeFailure extends Error {
@@ -3764,7 +3818,7 @@ function configureGateway(peerStatus) {
       : String.raw`  writeOpenClawConfig(config);
   }`
   }
-  if (appliesGatewayToolPolicy) configureManagedGatewayTools(gatewayToolPolicyInput, managedMcpGatewayTools);${extensions ? "\n  verifyGatewayExtensionPaths();" : ""}
+  if (appliesGatewayToolPolicy) configureManagedGatewayTools(gatewayToolPolicyInput, managedMcpGatewayTools);${checkRegistry ? "\n  verifyGatewayExtensionPaths();" : ""}
   return { pluginResult, workspaceNodeId };
 }
 
@@ -3779,7 +3833,7 @@ let verifyingServingReplacement = false;
 let stoppingContainer = false;
 const DELIBERATE_RESTART_EXIT_STATUS = ${DELIBERATE_RESTART_EXIT_STATUS};
 let gatewayGeneration = 0;${
-    extensions
+    checkRegistry
       ? String.raw`
 // A readiness check can overlap a workspace poll. Share only a pending
 // request for this Gateway process. A settled read must never confirm a reload.
@@ -4086,7 +4140,7 @@ if (workspaceNodeBindingPath !== undefined) {
         reportFailure("GATEWAY_UNAUTHORIZED", before.reason);
         return;
       }
-      if (before === undefined${extensions ? " || !Number.isSafeInteger(before.generation)" : ""}) {
+      if (before === undefined${checkRegistry ? " || !Number.isSafeInteger(before.generation)" : ""}) {
         if (Date.now() - firstSeenAt > WORKSPACE_NODE_APPLY_TIMEOUT_MS) reportFailure("GATEWAY_UNAVAILABLE");
         return;
       }
@@ -4098,7 +4152,7 @@ if (workspaceNodeBindingPath !== undefined) {
       written = {
         deviceId,
         at: Date.now(),
-        activeBefore: ${extensions ? "true" : 'before.state === "active"'},
+        activeBefore: ${checkRegistry ? "true" : 'before.state === "active"'},
         generationBefore: before.generation,
       };
       return;
@@ -4111,7 +4165,7 @@ if (workspaceNodeBindingPath !== undefined) {
       return;
     }
     if (
-      after?.state === "active" &&${extensions ? " after.extensionsActive &&" : ""}
+      after?.state === "active" &&${checkRegistry ? " after.extensionsActive &&" : ""}
       (!written.activeBefore || after.generation !== written.generationBefore)
     ) {
       runtimeWorkspaceNodeId = deviceId;

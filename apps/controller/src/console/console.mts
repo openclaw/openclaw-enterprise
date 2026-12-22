@@ -14,9 +14,11 @@ import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
 import { renderScimSettings } from "./scim-settings.mjs";
 import { renderServiceKeySettings } from "./service-key-settings.mjs";
+import { appearanceOptions, currentAppearance, saveAppearance } from "./appearance.mjs";
 import {
   element,
   button,
+  field,
   isUnavailable,
   requestIdDisclosure,
   setUnavailable,
@@ -4619,6 +4621,20 @@ function resumePage() {
 // Settings: the signed-in account, browser preferences, and this session with Sign out. The session
 // read carries no sign-in method, sign-in time or expiry, so the cards show only what it has.
 function settingsView(user: Session["user"]) {
+  const appearance = element(
+    "select",
+    {},
+    ...Object.entries(appearanceOptions).map(([value, label]) =>
+      element("option", { value }, label),
+    ),
+  );
+  const appearanceNotice = element("p", { className: "hint", role: "status" });
+  appearance.value = currentAppearance();
+  appearance.addEventListener("change", () => {
+    appearanceNotice.textContent = saveAppearance(appearance.value)
+      ? ""
+      : "Appearance changed for this page. Your browser could not save the preference.";
+  });
   const debug = element("input", {
     type: "checkbox",
     role: "switch",
@@ -4675,6 +4691,16 @@ function settingsView(user: Session["user"]) {
       "section",
       { className: "card" },
       element("h2", {}, "Browser preferences"),
+      element(
+        "div",
+        { className: "settings-appearance" },
+        field({
+          label: "Appearance",
+          control: appearance,
+          help: "System follows your device’s appearance.",
+        }),
+        appearanceNotice,
+      ),
       element("label", { className: "settings-debug-control" }, debug, "Debug mode"),
       element(
         "p",

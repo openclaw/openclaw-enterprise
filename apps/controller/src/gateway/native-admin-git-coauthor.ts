@@ -8,6 +8,12 @@ const emailHeader = "x-occ-git-coauthor-email";
 const verifiedHeader = "x-occ-git-coauthor-email-verified";
 const assertionHeader = "x-occ-git-coauthor-assertion";
 
+export const nativeAdminGitCoauthorMapping = {
+  nameHeader,
+  emailHeader,
+  emailVerifiedHeader: verifiedHeader,
+} as const;
+
 export function nativeAdminGitCoauthor(
   revision: Readonly<AgentRevision>,
   account: AuthenticatedAccountProfile | undefined,

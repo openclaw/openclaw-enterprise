@@ -10,7 +10,15 @@ import {
   repository,
   shaPattern,
 } from "./container-release/metadata.ts";
-import { createPatch, planPatch, verifyPatchBase } from "./release-patch-git.ts";
+import { renderChangelog } from "./release-changelog.ts";
+import {
+  readChangelogIndex,
+  createCloseout,
+  createPatch,
+  planPatch,
+  verifyPatchBase,
+} from "./release-patch-git.ts";
+import { previousRelease } from "./release-previous.ts";
 import { verifyReleaseSource } from "./release-source.ts";
 
 const api = `repos/${repository}`;
@@ -62,39 +70,56 @@ async function closeout(env: NodeJS.ProcessEnv) {
   const repoUrl = `https://github.com/${repository}`;
   const run = `${repoUrl}/actions/runs/${env.GITHUB_RUN_ID}`;
   const mode = imagesOnly ? "both native-tested images" : "the images, Helm chart and CLI";
+  const summary = env.GITHUB_STEP_SUMMARY!;
+  appendFileSync(
+    summary,
+    `Published ${patch.next} at \`${source}\`. Do not republish. If changelog generation fails, prepare the version PR manually from this SHA.\n`,
+  );
+  const previous = await previousRelease(env);
+  const notes = await renderChangelog({
+    version: patch.next,
+    source,
+    previous,
+    imagesOnly,
+    index: readChangelogIndex(source),
+    provider: { apiKey: env.CHANGELOG_OPENAI_API_KEY ?? "", model: env.OCE_CHANGELOG_MODEL ?? "" },
+  });
+  appendFileSync(summary, notes.status + "\n");
+  verifyPatchSource(env);
+  const { branch, head } = createCloseout(source, patch.next, notes);
+  appendFileSync(
+    summary,
+    `If the PR is missing, [open it manually](${repoUrl}/compare/main...${branch}?expand=1).\n`,
+  );
   const request = {
     title: `chore(release): record OCE ${patch.next} on main`,
-    head: patch.branch,
+    head: branch,
     base: "main",
     draft: false,
     body: [
       "## What Problem This Solves",
       `[Release OCE](${run}) published ${mode} from \`${source}\`.`,
       "## User Impact",
-      `This updates the package and chart versions on main to ${patch.next}. Merging does not publish again.`,
+      `This updates the package and chart versions on main to ${patch.next} and adds [release notes](${repoUrl}/blob/${head}/CHANGELOG/${patch.next}.md) and the [contribution record](${repoUrl}/blob/${head}/CHANGELOG/records/${patch.next}.md). Merging does not publish again.`,
       "## Why This Change Was Made",
       "The release branch kept later changes on main out of the published artifacts.",
+      notes.status,
+      "Check the contribution record against the published range.",
       "## Evidence",
       `[Release checks and receipts](${run}) cover the version change on base \`${base}\`.`,
     ].join("\n\n"),
   };
-  // A failed or uncertain PR write must never prompt a second publication.
-  const summary = env.GITHUB_STEP_SUMMARY!;
-  appendFileSync(
-    summary,
-    `Published ${patch.next} at \`${source}\`. If the PR is missing, [open it manually](${repoUrl}/compare/main...${patch.branch}?expand=1). Do not republish.\n`,
-  );
-  assert.ok(env.GH_TOKEN, "Missing Barnacle token for the version PR.");
+  assert.ok(env.PR_TOKEN, "Missing Barnacle token for the version PR.");
   const response = await fetch(`https://api.github.com/${api}/pulls`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${env.GH_TOKEN}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${env.PR_TOKEN}`, "Content-Type": "application/json" },
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
     body: JSON.stringify(request),
   });
   assert.equal(response.status, 201, "Could not open the published version PR.");
   const pull: unknown = await response.json();
-  assert.equal(field(field(pull, "head"), "sha"), source);
+  assert.equal(field(field(pull, "head"), "sha"), head);
   assert.equal(field(field(pull, "base"), "ref"), "main");
   assert.equal(field(pull, "draft"), false);
   const number = field(pull, "number");

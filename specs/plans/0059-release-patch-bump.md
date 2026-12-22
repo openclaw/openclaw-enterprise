@@ -11,7 +11,7 @@
 Add a **Bump patch** checkbox to [Release OCE](../../.github/workflows/release-oce.yml).
 After approval, one dispatch cuts a release branch from the selected commit,
 increments the patch version, tests that commit and publishes it. The run
-then opens a ready-for-review PR to record the shipped version on `main`.
+then opens one ready-for-review PR with the version and changelog for `main`.
 
 Unrelated changes can land on `main` at any time. They stay out of the
 release. A maintainer reviews and merges the version PR after publication.
@@ -41,8 +41,9 @@ versions unchanged.
   directly on A, for all tests, builds, tags and published bytes.
 - The branch job needs `contents: write`. After publication, use a short-lived
   [OpenClaw Barnacle token](../../docs/release/configuration.md#overview) with
-  `pull-requests: write` for this repository only. Keep `GITHUB_TOKEN` read-only
-  in that job. The workflow does not approve or merge PRs.
+  `pull-requests: write` for this repository only. The closeout job uses
+  `GITHUB_TOKEN` with `actions: read` for release history and `contents: write`
+  for the changelog branch. The workflow does not approve or merge PRs.
 
 ## Implementation
 
@@ -84,11 +85,16 @@ versions unchanged.
      bytes for partial publication. Keep image-only releases ineligible for promotion.
 
 5. **Record the release on main.** Only after the selected publisher succeeds,
-   recheck R and open a ready PR from the release branch against `main`.
-   Barnacle opens the PR so checks start automatically. Preserve the branch
-   through merge. If the token or PR request fails, warn the maintainer
-   and show the compare link. Do not publish again. After merge,
-   promotion of a full release can verify R from the retained version tag.
+   find the previous successful publisher in the protected workflow history.
+   Use its patch base or image receipt to identify the start of the range.
+   Include full and image-only releases. Group first-parent changes through R
+   by title prefix. Link each PR once and use commit links for other changes.
+   Recheck R and add `CHANGELOG/<version>.md` and the `CHANGELOG.md` index
+   in one commit on `release-closeout-<version>` with R as its sole parent.
+   Barnacle opens one ready PR from that branch against `main` so checks start
+   automatically. Keep the release branch pinned at R. If any step fails,
+   finish the PR manually without publishing again. After merge, promotion
+   of a full release can verify R from the retained version tag.
 6. **Document retry behavior.** Update the release guide, flow and receipts.
    If qualification fails, include the original run ID in the
    retry instructions. Use the recovery input to find the original
@@ -108,15 +114,18 @@ versions unchanged.
 - Checked workflow conditions for both modes, fresh qualification and
   recovery of the original artifacts. Simulated GitHub responses verified
   the ready PR request and manual recovery after a denied write.
+- Verified that the changelog covers only the published range when release
+  jobs overlap. A later publication and unrelated changes on `main` stay out
+  of the notes. The release commit remains unchanged.
 
 ### Hosted checks pending
 
 In an authorized trial of each mode, confirm one approval and a successful
 publication before PR creation. Verify native digests, SHA tags and aliases
 against the receipts. For a full release, also check the suite marker, chart,
-CLI and GitHub Release against R. Check that the PR contains only the three
-version edits, that CI starts without manual workflow approval and that
-merging it does not publish again.
+CLI and GitHub Release against R. Confirm that the PR contains the three
+version edits and only the two changelog files in the next commit. Check that
+CI starts without manual workflow approval and merging does not publish again.
 
 ## Manual Notes
 
@@ -124,6 +133,8 @@ merging it does not publish again.
 
 ## Changelog
 
+- 2026-12-22 01:32 UTC — Include the changelog in the version PR after publication
+  (`01a299dc-cd26-79c2-8971-4e873a38258c`, `183b4c3b4c2e315fec8dd026a79c3b6f7a82b914`).
 - 2026-12-22 01:29 UTC — Avoid the existing `release` branch when creating a patch branch
   (`01a299dc-cd26-79c2-8971-4e873a38258c`, `183b4c3b4c2e315fec8dd026a79c3b6f7a82b914`).
 - 2026-12-22 01:27 UTC — Link the shared workflows that verify patch releases.
