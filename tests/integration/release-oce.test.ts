@@ -307,8 +307,14 @@ test("only approved publish runs can enter the shared lock and move aliases afte
     "cancel-in-progress": false,
   });
   for (const [id, job] of Object.entries(release.jobs)) {
+    const permissions = record(job.permissions ?? {});
+    if (id === "closeout") {
+      assert.deepEqual(permissions, { contents: "read", "pull-requests": "write" });
+      continue;
+    }
+    assert.notEqual(permissions["pull-requests"], "write", id);
     if (id !== "publish" && id !== "publish-images" && id !== "branch") {
-      assert.ok(!Object.values(record(job.permissions ?? {})).includes("write"), id);
+      assert.ok(!Object.values(permissions).includes("write"), id);
     }
   }
   // Creating a branch requires both the opt-in and dispatcher approval. A failed
@@ -532,7 +538,8 @@ test("the version PR follows successful publication of the selected patch in eit
     new Set([closeout.needs].flat()),
     new Set(["source", "publish", "publish-images"]),
   );
-  assert.deepEqual(closeout.permissions, { contents: "read" });
+  const openPr = present(closeout.steps?.find((step) => step.id === "version-pr"));
+  assert.equal(record(openPr.env).GH_TOKEN, "${{ github.token }}");
   const source = { result: "success", outputs: patch };
   for (const imagesOnly of [false, true]) {
     const publisher = imagesOnly ? "publish-images" : "publish";

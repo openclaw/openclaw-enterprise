@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 14:19"
-last_updated_session: "authoring-run/4324e7b3-a89b-46b1-91b6-0dca7d6bdf5c"
+updated: "2026-12-21 16:43"
+last_updated_session: "authoring-run/84614e2d-7738-42b6-ad1d-8de6098c1cd0"
 ---
 
 # OpenClaw Enterprise release flow
@@ -65,7 +65,6 @@ checks the dispatcher against the approval history of the release run.
 
 ### 2. Pin the release source
 
-A new patch bump requires the [repository PR token](../release/configuration.md#overview).
 After approval, `scripts/ci/release-patch-git.ts:createPatch` creates
 `release/patch-<version>` with one commit on the approved base. It changes
 only the root package version and the chart's `version` and `appVersion`.
@@ -129,11 +128,16 @@ version tags, chart, CLI binaries, and GitHub Release belong to the qualified pa
 ### 5. Open the version PR
 
 After successful patch publication, `.github/workflows/release-oce.yml:jobs.closeout`
-uses `OCE_RELEASE_PR_TOKEN` to open a ready-for-review PR from the same
-release branch to `main`. A maintainer reviews and merges the PR under
-normal rules. Keep the branch unchanged until merge. If PR creation fails,
-use the compare link in the summary to open the PR manually. Do not publish
-again.
+uses `GITHUB_TOKEN` to open a ready-for-review PR from the same release branch
+to `main`. Only this job requests `pull-requests: write` in Release OCE. The
+[repository setting](../release/configuration.md#overview) allows PR creation.
+The workflow never approves the PR.
+
+A user with write access selects **Approve workflows to run** on the
+[version PR](../release/README.md#bump-the-patch-version) to start its checks.
+Normal review and merge rules apply. Keep the branch unchanged until merge.
+If PR creation fails, check for an existing PR. If missing, open it from the
+summary's compare link. Do not publish again.
 
 ### 6. Retry or recover a release
 
@@ -187,6 +191,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 16:43: Use the workflow token for the version PR and explain who starts its checks. (authoring-run/84614e2d-7738-42b6-ad1d-8de6098c1cd0 - e041ac3f0fe0a3f8984b6fc953b5cf7a281371b2)
 
 - 2026-12-21 14:19: Open the version PR after publication and document manual PR recovery. (authoring-run/4324e7b3-a89b-46b1-91b6-0dca7d6bdf5c - c9aa9c4c9cca5d8543fd2104ed0268ad36e14062)
 

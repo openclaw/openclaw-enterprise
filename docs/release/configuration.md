@@ -13,14 +13,13 @@ and CLI workflows instead require a successful entire `main` push CI conclusion
 and successful `CI Required` job for the exact source. First Agent Smoke must
 succeed when selected.
 
-Before the first [automatic patch bump](README.md#bump-the-patch-version),
-add `OCE_RELEASE_PR_TOKEN` as a **repository secret** under **Settings →
-Secrets and variables → Actions**. Limit the token to this repository and grant
-**Pull requests → Read and write**. Do not grant write access to contents.
-Patch releases and retries check that this secret exists before approval.
-Only the step that opens the PR after publication receives the token.
-The branch creation job uses the workflow token with `contents: write`.
-Keep the existing Actions PR settings and `main` protections.
+For [automatic patch bumps](README.md#bump-the-patch-version), keep
+**Allow GitHub Actions to create and approve pull requests** enabled under
+**Settings → Actions → General → Workflow permissions**. Keep the default
+permissions read-only. Release OCE uses `GITHUB_TOKEN` without a separate PR
+secret. The branch job requests `contents: write`. Only the `closeout` job
+requests `pull-requests: write` to open the version PR after publication.
+Release OCE never approves the PR.
 
 Create a separate `container-publish` environment with no required reviewers or
 wait timer, administrator bypass disabled, and exactly one deployment rule:

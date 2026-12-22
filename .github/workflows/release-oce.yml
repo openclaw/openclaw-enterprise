@@ -61,15 +61,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/release-oce.ts admit
-      - name: Require the version PR credential before starting a patch
-        if: inputs.bump_patch || steps.admit.outputs.proof
-        env:
-          PR_TOKEN_CONFIGURED: ${{ secrets.OCE_RELEASE_PR_TOKEN != '' }}
-        run: |
-          if [[ "$PR_TOKEN_CONFIGURED" != true ]]; then
-            echo "::error::Configure the repository secret OCE_RELEASE_PR_TOKEN before publishing a patch."
-            exit 1
-          fi
       - name: Check the destination and show the release for approval
         if: ${{ !inputs.images_only && !inputs.bump_patch }}
         id: destination
@@ -392,6 +383,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -405,7 +397,7 @@ jobs:
         id: version-pr
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ secrets.OCE_RELEASE_PR_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
           RELEASE_PATCH_PROOF: ${{ needs.source.outputs.proof }}
         run: node scripts/ci/release-patch.ts closeout

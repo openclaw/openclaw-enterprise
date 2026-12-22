@@ -30,12 +30,14 @@ release.
    publishes from that SHA. Use `source` in the [patch record](receipts.md#patch-record)
    to verify the [full release](#publish-and-verify) or [image tags](#publish-images-only).
 4. After publication, the workflow opens a ready-for-review PR from that branch
-   to `main`. Review and merge it under normal rules. Keep the branch unchanged
-   until merge. Do not rebase it. The same patch version stays blocked until
-   the version on `main` advances.
+   to `main`. A user with write access must select **Approve workflows to run**
+   in the PR merge box to start the [PR checks](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+5. Review and merge the PR under normal rules. Keep the branch unchanged until
+   merge. Do not rebase it. The same patch version stays blocked until the
+   version on `main` advances.
 
-If only PR creation fails, **do not republish**. Use the compare link in the
-run summary to open the same PR manually.
+If PR creation reports a warning, check for an existing PR. If none exists,
+use the compare link in the run summary to open it manually. **Do not republish.**
 
 ### Retry a patch release
 

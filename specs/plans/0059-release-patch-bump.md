@@ -39,9 +39,10 @@ versions unchanged.
 - Approval covers the base, exact version change, mode and alias. Keep the
   protected workflow at the approved base A. Use R, the one version commit
   directly on A, for all tests, builds, tags and published bytes.
-- Configure the [repository PR token](../../docs/release/configuration.md#overview)
-  before dispatch. Only the final PR step receives its value. The branch job
-  uses the built-in workflow token. Keep the existing protections on `main`.
+- Enable [PR creation by GitHub Actions](../../docs/release/configuration.md#overview)
+  and keep the default token permissions read-only. The branch job needs
+  `contents: write`. Only the post-publication job grants `pull-requests: write`
+  to `GITHUB_TOKEN`. The workflow does not approve or merge PRs.
 
 ## Implementation
 
@@ -83,7 +84,8 @@ versions unchanged.
 
 5. **Record the release on main.** Only after the selected publisher succeeds,
    recheck R and open a ready PR from the release branch against `main`.
-   Preserve the branch through merge. If GitHub refuses the request, warn the
+   A maintainer with write access approves the PR workflows so required
+   checks can run. Preserve the branch through merge. If GitHub refuses the request, warn the
    maintainer and show the compare link. Do not publish again. After merge,
    promotion of a full release can verify R from the retained version tag.
 6. **Document retry behavior.** Update the release guide, flow and receipts.
@@ -120,6 +122,8 @@ version edits and that merging it does not publish again.
 
 ## Changelog
 
+- 2026-12-22 00:44 UTC — Use the built-in Actions token for the version PR after publication
+  (`01a299dc-cd26-79c2-8971-4e873a38258c`, `5bc96dee9bf9d966dd6f7c46262542082478fc22`).
 - 2026-12-21 22:21 UTC — Publish from the release branch and open the version PR afterward
   (`01a299dc-cd26-79c2-8971-4e873a38258c`, `c9aa9c4c9cca5d8543fd2104ed0268ad36e14062`).
 - 2026-12-21 21:06 UTC — Implemented the single dispatch and verified local release and recovery paths
