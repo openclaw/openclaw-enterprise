@@ -528,6 +528,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         { metadata: "read", contents: "write" },
       ],
     });
+    if (gitOnly && useRenderedProfile) {
+      // The reviewed App grants Git writes but no authenticated REST operations.
+      github.installations[0]!.permissions = { metadata: "read", contents: "write" };
+    }
     if (checksReader) {
       github.installations[0]!.permissions = {
         metadata: "read",
@@ -928,7 +932,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               {
                 namespaceId,
                 access: level === "read" ? "read" : "write",
-                ...(gitOnly && { apiLimits: { default: "none" } }),
                 ...(!gitOnly && level === "publish" && { apiLimits: { pull_requests: "write" } }),
               },
             ],
@@ -1241,11 +1244,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(option.displayName, fixtureRepository);
       assert.equal(option.githubSelection.repository, fixtureRepository);
       assert.equal(option.githubSelection.access, reader ? "read" : "write");
-      const grantedApiLimits = reader ? undefined : { pull_requests: "write" };
-      assert.deepEqual(
-        option.githubSelection.apiLimits,
-        gitOnly ? { default: "none" } : grantedApiLimits,
-      );
+      const grantedApiLimits = reader || gitOnly ? undefined : { pull_requests: "write" };
+      assert.deepEqual(option.githubSelection.apiLimits, grantedApiLimits);
       assert.equal(option.githubAccess, undefined);
       const selected = {
         ...assigned,
@@ -2943,7 +2943,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           if (scenario.reduction === "installation") {
             // The same repository is granted Read under a Namespace-scoped Client.
-            // That local edit must not reduce Write or PR publication on the original Client.
+            // That local edit must not reduce the original Client's reviewed permissions.
             const saved = await active.request(
               "GET",
               `/credential-clients/${liveClient}/github-app/installations?savedOnly=true`,
@@ -2961,7 +2961,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               `${base}/credential-sources/${sourceId}/rotate`,
             );
             assert.equal(stillAllowed.statusCode, 200, stillAllowed.body);
-            assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, "write");
+            assert.equal(github.issuesOfTokens.at(-1)?.permissions.contents, "write");
+            assert.equal(
+              github.issuesOfTokens.at(-1)?.permissions.pull_requests,
+              gitOnly ? undefined : "write",
+            );
             assert.equal(await state.read((view) => view.operations.findWork(removal)), undefined);
             await updatePolicy(editingClient, {
               installationLimits: [{ ...identity, access: "read" }],

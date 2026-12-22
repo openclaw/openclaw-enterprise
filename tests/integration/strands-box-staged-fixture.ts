@@ -110,6 +110,7 @@ async function startStockBoxReadinessListener(
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
+    holdReadiness: boolean;
     transport: ReturnType<typeof createDedicatedDeployKubernetesFixture>;
     core: SecretCore;
   },
@@ -161,7 +162,7 @@ async function startStockBoxReadinessListener(
       const materialSecret = transport.objects.get(
         transport.key("Secret", `${harnessName}-material`),
       ) as V1Secret | undefined;
-      if (!materialSecret?.data?.["material.json"]) {
+      if (options.holdReadiness || !materialSecret?.data?.["material.json"]) {
         res.end(JSON.stringify({ state: "starting" }));
         return;
       }
@@ -221,6 +222,7 @@ export async function attachStagedBoxKubernetesHarness(
     placedNamespace: { id: string; name: string; status: "ready"; createdAt: string };
     agentId: string;
     revision: Readonly<AgentRevision>;
+    holdReadiness?: boolean;
     placement?: {
       version: { getCode(): Promise<{ gitVersion: string }> };
       readNamespace: SecretCore["readNamespace"];
@@ -538,6 +540,7 @@ export async function attachStagedBoxKubernetesHarness(
         revisionId: revision.id,
         dedicatedKey,
         heldStartup: options.heldStartup === true,
+        holdReadiness: options.holdReadiness === true,
         harnessName,
         kubernetesNamespace,
         challenge: "a".repeat(64),
