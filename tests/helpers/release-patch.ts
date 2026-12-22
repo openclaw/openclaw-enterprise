@@ -141,10 +141,13 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
     [api]: repo,
     [api + "/compare/" + base + "...main"]: { status: "identical" },
   };
+  // The real remote already has a branch named release, which blocks release/*.
+  git(origin, "branch", "release", base);
   const created = command(checkout, "create", {}, mainMetadata);
   assert.equal(created.status, 0, created.stderr);
+  assert.equal(git(origin, "rev-parse", "refs/heads/release"), base);
   const source = await output("source");
-  const branch = "release/patch-0.1.10";
+  const branch = "release-patch-0.1.10";
   const ref = "refs/heads/" + branch;
   assert.equal(git(origin, "rev-parse", ref), source);
 

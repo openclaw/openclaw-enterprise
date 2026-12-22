@@ -26,7 +26,7 @@ release.
    through `integration-main-approval`. The workflow increments the patch
    number in root `package.json` and both chart version fields. For example,
    `0.1.9` becomes `0.1.10`.
-3. The workflow creates `release/patch-<version>`, checks its commit and
+3. The workflow creates `release-patch-<version>`, checks its commit and
    publishes from that SHA. Use the [release SHA](receipts.md#patch-release-source)
    to verify the [full release](#publish-and-verify) or [image tags](#publish-images-only).
 4. After publication, OpenClaw Barnacle opens a ready-for-review PR from that
