@@ -580,7 +580,7 @@ export function readFileEvidence(
   }
   let coverageAssertions: ReturnType<typeof assertionFailures>;
   if (
-    recordsCoverage(process.env.GITHUB_WORKFLOW) &&
+    recordsCoverage(process.env) &&
     !output.error &&
     !output.signal &&
     !rootFailure &&

@@ -27,7 +27,9 @@ outcomes into separate scenarios. Scenarios can share helpers and
 
 Each test inherits its lane's [`runTags`](../../scripts/ci/test-suites.json)
 for that configuration. The tags define which requests can select the lane.
-They grant no access to credentials.
+They grant no access to credentials. Use [QA Matrix Requests](ci.md#when-do-separate-integration-workflows-run)
+for Advisory or Full Integration. The same scenario can appear in both
+requests with different presets or fixtures.
 
 - `require-on-every-merge` selects the 21 ordinary lanes in `full` CI mode.
   These lanes form the `ci` group. They must match the runner table

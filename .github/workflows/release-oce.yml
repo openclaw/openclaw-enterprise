@@ -113,8 +113,10 @@ jobs:
       contents: read
       actions: read
       deployments: read
-    uses: ./.github/workflows/qa-matrix-full.yml
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
     with:
+      request: full-integ
       lane: all
       source_sha: ${{ inputs.source_sha }}
     secrets: inherit

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-17 12:15"
-last_updated_session: "authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3"
+updated: "2026-12-21 16:41"
+last_updated_session: "authoring-run/068d54be-a9c9-40e9-936c-41e8f9f3312b"
 ---
 
 # OpenClaw Enterprise release flow
@@ -25,7 +25,7 @@ Image-only publication runs the native image checks and skips Full Integration.
 ```mermaid
 graph TD
   Gate["Verify dispatch and source ancestry"] --> Approval["Approve release run"]
-  Approval -->|new release| Tests["Full Integration, lane all"]
+  Approval -->|new release| Tests["Call CI for Full Integration"]
   Tests --> Suites["QA Matrix and End2End"]
   Approval -->|new release| Build["Native images, chart and CLI"]
   Suites --> Check["Verify qualification and prepared bytes"]
@@ -58,11 +58,13 @@ checks the dispatcher against the approval history of the release run.
 
 ### 2. Qualify one set of artifacts
 
+`.github/workflows/release-oce.yml:jobs.integration` calls `ci.yml` directly
+with `request=full-integ`, `lane=all` and the approved `source_sha`.
 The trusted workflow reads the [Full Integration selection](../testing/ci/full-integration.md#scenarios)
-at the approved source SHA. Each test job uses that source's helpers.
-`.github/workflows/qa-matrix-full.yml:jobs.full-aggregate` checks the
-QA Matrix and End2End results for `lane=all` in this attempt.
-A coverage marker alone cannot qualify a release.
+at that commit. Each test job uses that source's helpers.
+`.github/workflows/ci.yml:jobs.full-aggregate` checks the QA Matrix and
+End2End results in this attempt. A scheduled result or coverage marker
+cannot qualify a release.
 `scripts/ci/release-oce.ts:validateQualification` requires evidence that the
 full aggregate passed for that source in this release run and attempt. The
 qualification record identifies the protected workflow commit separately
@@ -144,6 +146,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 16:41: Trace the direct CI call for release qualification. (authoring-run/068d54be-a9c9-40e9-936c-41e8f9f3312b - f685b33438913bd95471bef2292daadd0859ed23)
 
 - 2026-12-17 12:15: Trace the release aggregate across QA Matrix and End2End. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 

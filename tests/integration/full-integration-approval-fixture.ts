@@ -19,6 +19,9 @@ export const mainOnlyPolicies = {
 
 export const mainRun = {
   GITHUB_REPOSITORY: "openclaw/openclaw-enterprise",
+  GITHUB_WORKFLOW: "QA Matrix Requests",
+  GITHUB_WORKFLOW_REF:
+    "openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@refs/heads/main",
   GITHUB_REF: "refs/heads/main",
   GITHUB_REF_TYPE: "branch",
   GITHUB_EVENT_NAME: "push",
@@ -83,7 +86,7 @@ export function prApprovalFixture(labelName = "full-integ") {
   const ref = "refs/pull/42/merge";
   const sha = "a".repeat(40);
   const full = labelName === "full-integ";
-  const caller = full ? "full-integration" : "end2end";
+  const caller = full ? "qa-advisory" : "end2end";
   const github = {
     event_name: "pull_request",
     run_attempt: "1",
@@ -92,7 +95,7 @@ export function prApprovalFixture(labelName = "full-integ") {
     ref,
     ref_type: "branch",
     sha,
-    workflow: full ? "Full Integration" : "End2End",
+    workflow: full ? "QA Matrix Requests" : "End2End",
     workflow_ref: `${repo.full_name}/.github/workflows/${caller}.yml@${ref}`,
     workflow_sha: sha,
     event: {
@@ -107,6 +110,7 @@ export function prApprovalFixture(labelName = "full-integ") {
     GITHUB_EVENT_NAME: github.event_name,
     GITHUB_REF: ref,
     GITHUB_SHA: sha,
+    GITHUB_WORKFLOW: github.workflow,
     GITHUB_WORKFLOW_REF: github.workflow_ref,
     GITHUB_WORKFLOW_SHA: sha,
   };

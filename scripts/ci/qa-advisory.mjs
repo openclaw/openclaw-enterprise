@@ -332,17 +332,43 @@ export function planAdvisory({
   return { paths: resolved(invocations), invocations };
 }
 
+// Full Integration uses the same dispatcher. A legacy dispatch can omit lane,
+// and a local plan has no cron field. Never reinterpret a different request.
+export function checkAdvisoryRequest(event, eventName) {
+  if (eventName === "schedule" && event.schedule !== undefined) {
+    assert.equal(event.schedule, "17 */6 * * *", "Unexpected Advisory schedule");
+  }
+  if (eventName === "workflow_dispatch") {
+    const inputs = event.inputs;
+    assert.ok(
+      inputs === undefined || (inputs && typeof inputs === "object" && !Array.isArray(inputs)),
+      "Invalid Advisory inputs",
+    );
+    assert.ok(inputs?.lane === undefined || inputs.lane === "advisory", "Unexpected Advisory lane");
+    const { test_file: file = "", paths = "" } = inputs ?? {};
+    assert.ok(typeof file === "string" && typeof paths === "string", "Invalid Advisory filters");
+    assert.ok(!file || !paths, "Choose one of paths and test_file.");
+  }
+  if (eventName === "pull_request" && (event.action === "labeled" || event.label !== undefined)) {
+    const label = event.label?.name?.toLowerCase();
+    assert.ok(
+      label === "full-qa" || label === "qa-openclaw-model-ui" || labelFiles.has(label),
+      "Unexpected Advisory label",
+    );
+  }
+}
+
 // Only main dispatch can supply filters. A PR label selects its fixed callers
 // and never grants a new configuration to a path or to another event.
 export function planEvent(event, env) {
   // A missing event must not take the default for a local preview.
   const eventName = env.GITHUB_EVENT_NAME ?? "";
+  checkAdvisoryRequest(event, eventName);
   const labels = new Set((event.pull_request?.labels ?? []).map(({ name }) => name.toLowerCase()));
   const focused = eventName === "pull_request" && !labels.has("full-qa");
   const inputs = eventName === "workflow_dispatch" ? event.inputs : undefined;
   const file = inputs?.test_file ?? "";
   const requested = inputs?.paths ?? "";
-  assert.ok(!file || !requested, "Choose one of paths and test_file.");
   if (eventName === "workflow_dispatch") {
     assert.equal(env.GITHUB_REF, "refs/heads/main", "Manual selection requires refs/heads/main.");
   }

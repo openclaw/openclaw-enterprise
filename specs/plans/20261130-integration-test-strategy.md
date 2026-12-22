@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–17 and three follow-ups merged. PR 18 in progress. PRs 19–20 planned.
+- **Delivery status** PRs 1–18 and three follow-ups merged. PR 19 in progress. PR 20 planned.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -99,7 +99,7 @@ The matched timing waiver covered PRs 1–6 only.
   Verified [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49661574824).
 - [ ] Verify mandatory cleanup after failure, runner capacity, isolated accounts
   and [merge timings](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
-  The 2026-12-15 waiver covered PR 10 only. Verify before PR 18.
+  The PR 10 and PR 18 waivers apply only to those merges.
 
 ### 5. Deliver End2End and switch release qualification
 
@@ -159,7 +159,7 @@ Scheduling either requires separate approval.
     the failed job, missing result and 212 missing ownership entries.
     The [build record](#pr-14-release-rehearsal) lists the image digests.
   - [ ] [Verify an older source](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
-    after fixing manifest and runtime differences, before switching selectors.
+    after fixing manifest and runtime differences.
 
 ### 6. Complete the two test workflows
 
@@ -193,28 +193,27 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
     All 21 jobs passed cleanup. Smoke matched 39 phases.
     [Demo](https://github.com/openclaw/openclaw-enterprise/actions/runs/50922787629)
     and [sketches](https://github.com/openclaw/openclaw-enterprise/actions/runs/50922787492) passed.
-- [ ] **PR 18 — Switch the three automatic tiers once.**
-  - [x] Match [PR 17's plan](../../scripts/ci/preview-test-tiers.ts).
-    Keep static checks, one `CI Required` and full-mode Smoke with its publication rules.
-    Skip test lanes for allowlisted docs-only PRs and verified forward docs-only pushes.
-    Eligible test-only PRs keep affected lanes and required type checks.
-    Other changes run all mandatory lanes.
-  - [x] Remove the optional Advisory push and both unchanged-commit exclusions.
-    Keep stale-event, active-run, cooldown and approval checks.
-    Quality runs 21 jobs including the four k3d installations.
-    Full runs 16 lanes and the separate populated upgrade.
-    Keep shared Full presets and isolated Advisory presets, Vault and Podman.
-  - [x] Preserve explicit requests, including all 37 lanes for current releases.
-    Require fresh results for one commit, run and attempt. CI and schedules cannot qualify releases.
-  - [ ] Verify quickstart, image, staging and release callers in approved environments.
-    Match triggers, permissions, evidence, failure consequences and cleanup.
-    Rehearse an older release without publishing. Preserve its selectors and fixtures.
-  - [ ] Meet the [verification criteria](#verification). Verify two eligible runs
-    per schedule on unchanged `main`, outside `CI Required`.
-- [ ] **PR 19 — Retire standalone Full Integration.** Transfer triggers, coverage and
-  recovery without changing selection. Update trusted caller identities together.
-  Preserve aggregation, promotion and protected release checks.
-  Recheck older sources and image-only releases before removal.
+- [x] **[PR 18](https://github.com/openclaw/openclaw-enterprise/pull/9011) — Switch the three automatic tiers.**
+  - [x] [CI on `f685b3343`](https://github.com/openclaw/openclaw-enterprise/actions/runs/50936459342)
+    passed 13,474 tests in 619 files. All 21 lanes passed cleanup.
+    Preserve docs-only and test-only selection, one required check and separate Smoke.
+  - [x] Remove the broad Advisory push. Repeat eligible schedules on unchanged
+    `main` with existing approval and cooldown checks. Quality runs 21 jobs.
+    Full runs 16 lanes and the populated upgrade. Explicit qualification keeps
+    37 lanes and requires fresh results for one source, run and attempt.
+  - [ ] The maintainer waived the following checks **for PR 18 only**.
+    Confirm capacity, isolated accounts, cold and seven-push timings.
+    Verify protected quickstart, image and staging runs.
+    Rehearse an older release without publishing. Check selection and teardown.
+  - [ ] Verify two eligible runs per schedule on unchanged `main`.
+- [ ] **PR 19 — Retire standalone Full Integration.**
+  - [x] Route both schedules, labels and manual selections through
+    [QA Matrix Requests](../../.github/workflows/qa-advisory.yml).
+    Keep [QA Matrix](../../.github/workflows/ci.yml) and [End2End](../../.github/workflows/end2end.yml)
+    jobs separate. Preserve shared fixtures, approvals, prior runs and cooldowns.
+  - [ ] Verify [release and recovery](#verification), including older sources,
+    image-only releases and promotion. Keep the protected aggregate name.
+    Complete the outstanding PR 18 checks before merging.
 - [ ] **PR 20 — Enable [extra tests on request](../rfcs/20261130-integration-test-strategy/merge.md#ad-hoc-requests).**
   After timing checks, use a separate action and the existing resolver.
   Validate the protected merge SHA and authorize each expanded Advisory configuration.
@@ -225,7 +224,7 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
 
 ## Verification
 
-| Required outcome | Proof to collect before the switch |
+| Required outcome | Required evidence |
 | --- | --- |
 | Ownership | Prove each scenario through its caller or classify supporting checks under the flow they verify. |
 | Exactly one tier | [Validate](../../scripts/ci/check-test-ownership.ts) expanded plans at one SHA on every PR. Match independent discovery. Require each approved case and configuration once. Reject omissions, duplicates, unknown and explicit-only entries. |
@@ -240,7 +239,7 @@ and aggregate, then repeat affected checks. Failed qualification blocks publicat
 
 ## Open Decisions
 
-- CI maintainers must confirm capacity, isolated accounts and access before PR 18.
+- CI maintainers must confirm access for each test environment.
   The [Advisory sample](../rfcs/20261130-integration-test-strategy/merge.md#what-the-timing-data-shows) covers different tests.
   Missing infrastructure or approval for planned automatic tests blocks the switch.
 - Release and feature maintainers must approve new release cases and environments.
@@ -291,6 +290,8 @@ Verify manual Azure separately. Recheck changed selections after each refresh.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 16:50 PST — Record the PR 18 waiver and route Full requests in PR 19. (authoring-run/241a2eab-0bec-4a6f-add5-9ca5baa5fab9 - f685b33438913bd95471bef2292daadd0859ed23)
 
 - 2026-12-21 15:56 PST — Record PR 17 and separate scheduled tests from release qualification. (authoring-run/f9175315-19c6-457f-8659-f9100c353403 - 91a0d43f5996d6fd1354369dfdde82ac0211a6a7)
 

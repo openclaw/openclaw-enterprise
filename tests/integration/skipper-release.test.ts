@@ -224,7 +224,7 @@ async function skipperWorkflowEnvironment(outputs: NodeJS.ProcessEnv) {
   const { loadYaml } = createRequire(
     new URL("../../apps/controller/package.json", import.meta.url),
   )("@kubernetes/client-node");
-  const workflow: Workflow = loadYaml(await readFile(".github/workflows/end2end-full.yml", "utf8"));
+  const workflow: Workflow = loadYaml(await readFile(".github/workflows/end2end.yml", "utf8"));
   const bindings = workflow.jobs[lane]?.steps.find(
     (step) => step.id === "installed-skipper-failure",
   )?.env;

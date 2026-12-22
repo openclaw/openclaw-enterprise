@@ -25,13 +25,10 @@ to each test configuration to preserve what runs for each request.
 | **QA Matrix** | A caller can use one feature, such as `agent/chat`. | Run only mandatory QA Advisory cases on ordinary merges. Finish in **under 20 minutes**. Keep other Advisory requests, Full Integration and existing direct calls separate. |
 | **End2End** | An operator completes a use case, such as setting up an Agent with Slack, GitHub and a plugin through the Console. | Preserve protected requests, including existing Full Integration cases. Select new journeys explicitly for releases, regression checks or manual requests. |
 
-**Implementation status.** [Scenario ownership and selection](../../../docs/testing/scenario-taxonomy.md)
-are available on [main at `d8f2e2000`](https://github.com/openclaw/openclaw-enterprise/commit/d8f2e2000477f30152bd38c605a88c1344bb2aca).
-PR 9 adds [tags](../../../docs/testing/scenario-taxonomy.md#read-the-selection-tags).
-PR 10 selects mandatory lanes by tag. The Full Integration switch remains proposed.
-See the
-[delivery record](../../plans/20261130-integration-test-strategy.md#delivery-record)
-and the [CI guide](../../../docs/testing/ci.md) for current behavior.
+**Implementation status.** [Scenario ownership](../../../docs/testing/scenario-taxonomy.md)
+and [automatic tiers](../../../docs/testing/ci.md) are in use.
+The [plan](../../plans/20261130-integration-test-strategy.md#implementation)
+tracks the remaining rollout checks, shared workflows and requests for extra tests.
 
 ## Scope
 
@@ -86,7 +83,7 @@ This proposal changes no product capabilities, credentials or supported runtime 
 
 [CI](../../../docs/testing/ci.md) separates automatic tiers from explicit requests.
 The [ordered PR plan](../../plans/20261130-integration-test-strategy.md) tracks
-release verification, Full Integration retirement and extra requests.
+release verification, the two executors and extra requests.
 Keep each existing caller until its replacement proves the same obligations.
 For a worked example, two [`console-secrets` outcomes](advisory.md#credentials-identity-and-installation)
 still use one invocation per configuration. Changing a topic must never

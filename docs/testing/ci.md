@@ -8,10 +8,10 @@ last_verified: "2026-11-04"
 
 Every pull request runs static checks. CI selects integration tests from the
 changed files. A passing `CI Required` check covers only the selected tests.
-CI and [Advisory](ci/qa-advisory.md#trigger) share the [QA Matrix runner](../../.github/actions/run-ci-lane/action.yml).
-It checks the job, matrix position, lane and file before setup. Each job keeps
-its shared resources through cleanup. Advisory runs separately, so a label
-cannot replace a required run or add another merge check.
+[CI](../../.github/workflows/ci.yml) runs ordinary checks and accepts QA Matrix
+requests. Only ordinary CI produces `CI Required`. The [lane action](../../.github/actions/run-ci-lane/action.yml)
+checks the job, matrix position, lane and file before setup. Each job keeps
+its shared resources through cleanup.
 See the [workflow cheat sheet](../reference/cheatsheets/github-actions.md) for
 workflow triggers and failure consequences.
 
@@ -51,8 +51,8 @@ The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials]
   Its failure blocks publication when selected, but does not block merge.
   Container preparation also requires [native image checks](ci/required-checks.md#scenarios).
 - [Release OCE](../release/README.md) requires approval. A full release
-  requires a successful Full Integration Aggregate for `lane=all` at the selected
-  source SHA in the release run. It can qualify any commit in protected `main`
+  requires `Full Integration / Full Integration Aggregate` to pass for `lane=all`
+  at the selected source SHA in the release run. It can qualify any commit in protected `main`
   history without prior push CI. [Image-only publication](../release/README.md#publish-images-only)
   skips Full Integration and requires native image checks.
 
@@ -78,9 +78,11 @@ ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-acti
 
 ### When do separate integration workflows run?
 
-Ordinary CI and the two schedules assign each test configuration to one tier.
-A push to `main` starts ordinary CI. Both schedules can repeat on the same
-commit. Neither schedule blocks merge or qualifies a release.
+Use [QA Matrix Requests](../../.github/workflows/qa-advisory.yml) for Advisory
+and Full Integration. It selects the request and calls `ci.yml`. A push to
+`main` starts ordinary CI. Each automatic test configuration belongs to one
+tier. Both schedules can repeat on the same commit. Neither schedule blocks
+merge or qualifies a release.
 
 | Tier      | Trigger                                                                                      | Test selection                                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -88,17 +90,21 @@ commit. Neither schedule blocks merge or qualifies a release.
 | Quality   | [QA Matrix Advisory](ci/qa-advisory.md#trigger) every 6 hours on `main`                      | 21 jobs, including local k3d installations and native Podman.                                                               |
 | Full      | [Full Integration](ci/full-integration.md#trigger) every 12 hours on eligible `main` commits | 16 lanes in the aggregate and a separate [populated OpenShell upgrade](ci/full-integration.md#populated-openshell-upgrade). |
 
-Explicit requests keep their own selection and approval rules.
+For a manual request on `main`, choose one selection.
 
-- For Advisory, [select a topic or scenario](#select-qa-advisory-by-feature)
-  on `main` or apply a [QA label](ci/qa-advisory.md#trigger) to an eligible PR.
-  The [Advisory test map](../../specs/rfcs/20261130-integration-test-strategy/advisory.md)
-  records the original scenario assignments.
-- For Full Integration, [dispatch one lane or `all`](ci/full-integration.md#run-a-protected-integration-lane)
-  on `main` with team approval. The `full-integ` label and team approval run
-  [the full suite on a PR](ci/full-integration.md#run-the-full-suite-on-a-pr).
-  [Release OCE](../release/README.md) runs its own complete suite for a full
-  release, including [live model and Slack tests](ci/full-integration.md#scenarios).
+- **Advisory** uses the default `lane=advisory`. Leave the filters blank for
+  all Advisory jobs. Use [`paths`](#select-qa-advisory-by-feature) or one
+  `test_file` to narrow the request. Look for jobs under `Quality /`.
+- **Full Integration** requires [one supported lane or `lane=all`](ci/full-integration.md#run-a-protected-integration-lane)
+  and team approval. Leave both Advisory filters blank. Look for jobs
+  under `Execute /`. The workflow rejects mixed requests before setup.
+
+On an eligible PR, use the [Advisory labels](ci/qa-advisory.md#trigger) or
+[request the full suite](ci/full-integration.md#run-the-full-suite-on-a-pr)
+with `full-integ` and team approval. The [Advisory test map](../../specs/rfcs/20261130-integration-test-strategy/advisory.md)
+records the original scenario assignments. [Release OCE](../release/README.md)
+calls `ci.yml` directly for its own full suite, including
+[live model and Slack tests](ci/full-integration.md#scenarios).
 
 Other workflows keep their own triggers.
 
@@ -434,13 +440,13 @@ runs [HTTP chat](agent-http-chat.md) once per Preset (Codex and OpenClaw) on
 each installation (Compose and Kubernetes). Selecting both adds no jobs.
 The preview also lists the shared browser, routing and OpenShell checks.
 
-To run the selection on protected `main`, use the [Advisory workflow](ci/qa-advisory.md#trigger).
+To run the selection on protected `main`, use [QA Matrix Requests](ci/qa-advisory.md#trigger).
 The workflow reads the manifests at the selected commit. The job environments,
 permissions and approval rules still apply.
 
 ```sh
 gh workflow run qa-advisory.yml --repo openclaw/openclaw-enterprise --ref main \
-  -f paths=credentials/manage-source,installation/remove-namespace
+  -f lane=advisory -f paths=credentials/manage-source,installation/remove-namespace
 ```
 
 Use whole path segments. A topic includes its descendants. Separate paths with
@@ -457,7 +463,7 @@ If multiple routing files match, one job runs the whole routing lane on one
 cluster. The preview shows an empty `file` for a whole lane.
 
 Job names show the selected scenario paths and the setup. For example,
-`QA matrix (agent/chat · compose / OpenClaw)` runs chat on one installation.
+`Quality / QA matrix (agent/chat · compose / OpenClaw)` runs chat on one installation.
 Paths with direct results come before paths with only supporting checks.
 To keep names near 100 characters, the workflow shows at least one complete
 path and counts any remaining paths as `+N`. A path can appear in several jobs.
@@ -560,8 +566,11 @@ API. It uses local passwords and does not contact an external identity provider.
 
 ### Measure QA Advisory time
 
-For a full selection, check **Select advisory QA**, **Build ordinary CI runtime**
-and 21 test jobs. The producer and 15 independent jobs can start together.
+For a complete Advisory run, open **QA Matrix Requests**. Under `Quality /`,
+check **Select advisory QA**, **runtime-artifact / Build ordinary CI runtime**
+and 21 test jobs. Other branches of the workflow can appear as skipped.
+Every selected job must run.
+The producer and 15 independent jobs can start together.
 The browser and five OpenShell jobs import the verified runtime. Fewer than two
 eligible jobs use their own builds. Installers, Podman and source-build checks
 keep their existing setup. Each test job has its own VM and cleanup journal.
