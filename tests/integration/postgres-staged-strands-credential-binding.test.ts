@@ -605,22 +605,14 @@ test(
           };
           const promptPath = "/installation/agent-system-prompt";
           const guidance = "Check the commissioned tenant before making changes.";
-          const savePrompt = (expectedVersion: number, template: string | null) =>
-            request("PUT", promptPath, { expectedVersion, template }, 200, box.app);
-          let promptVersion: number | undefined;
+          const savePrompt = (template: string) =>
+            request("PUT", promptPath, { template }, 200, box.app);
           if (change === "none") {
-            const initial = await request("GET", promptPath, undefined, 200, box.app);
             // The parent app outlives the placement fixture, even if admission fails.
             subtest.after(async () => {
-              const current = await request("GET", promptPath, undefined, 200);
-              await request(
-                "PUT",
-                promptPath,
-                { expectedVersion: current.version, template: initial.template },
-                200,
-              );
+              await request("PUT", promptPath, { template: null }, 200);
             });
-            promptVersion = (await savePrompt(initial.version, guidance)).version;
+            await savePrompt(guidance);
           }
           const first = await request("POST", `${path}/deploy-first`, intent, 202, box.app);
           const revision = await state.read((view) =>
@@ -633,13 +625,12 @@ test(
             "the isolated stock interceptor needs no opt-in",
           );
           if (change === "none") {
-            assert.ok(promptVersion);
-            const frozen = { templateVersion: promptVersion, addition: guidance };
+            const frozen = { addition: guidance };
             assert.deepEqual(revision.systemPrompt, frozen);
 
             // The caller lost the first response. Recover using only the original intent
             // after the administrator has replaced the template for future deployments.
-            await savePrompt(promptVersion, "New guidance for the next deployment.");
+            await savePrompt("New guidance for the next deployment.");
             const recovered = await request(
               "GET",
               `${path}/deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=false`,

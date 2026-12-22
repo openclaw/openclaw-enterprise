@@ -2267,7 +2267,6 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       assert.equal(savedBefore.statusCode, 201, savedBefore.body);
       const promptPath = "/installation/agent-system-prompt";
       const custom = await request("PUT", promptPath, {
-        expectedVersion: 0,
         template:
           "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}",
       });
@@ -2294,7 +2293,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         checksApi,
       );
       assertAccess(bothReader, "Git read-only, read checks, read commit statuses");
-      assert.equal(bothReader.systemPrompt?.templateVersion, 1);
+      assert.ok(bothReader.systemPrompt);
       assert.ok(
         bothReader.systemPrompt.addition.startsWith(
           "Summarize your findings.\nYou have access to these repositories. Ask before pushing.\n",
@@ -2310,7 +2309,6 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
 
       // A valid, small template can exceed the delivery limit only after grant expansion.
       const oversized = await request("PUT", promptPath, {
-        expectedVersion: 1,
         template: "{{repository_access}}".repeat(300),
       });
       assert.equal(oversized.statusCode, 200, oversized.body);
@@ -2321,7 +2319,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       );
       assert.equal(rejected.statusCode, 400, rejected.body);
       assert.match(rejected.json().error.message, /16 KiB/);
-      const reset = await request("PUT", promptPath, { expectedVersion: 2, template: null });
+      const reset = await request("PUT", promptPath, { template: null });
       assert.equal(reset.statusCode, 200, reset.body);
       Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
       Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");

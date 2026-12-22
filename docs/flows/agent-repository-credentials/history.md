@@ -8,6 +8,8 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-21 16:49: Trace repository access in Agent instructions. (authoring-run/da0a07b9-8922-4711-87ca-d83c5fa5d32b - 458aa9fd5e9af3a81d50ff3c6e3270100ed9840f)
+
 - 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)
 
 - 2026-12-16 00:21: Check the deployed credentials and repository policy for prepared Git. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)

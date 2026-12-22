@@ -862,11 +862,8 @@ export const agentRevisions = occSchema.table(
             NOT (${table.admittedSpec} ? 'system_prompt')
             OR (
               jsonb_typeof(${table.admittedSpec}->'system_prompt') = 'object'
-              AND (${table.admittedSpec}->'system_prompt') ?& ARRAY['templateVersion', 'addition']
-              AND (${table.admittedSpec}->'system_prompt') - 'templateVersion' - 'addition' = '{}'::jsonb
-              AND jsonb_typeof(${table.admittedSpec} #> '{system_prompt,templateVersion}') = 'number'
-              AND (${table.admittedSpec} #>> '{system_prompt,templateVersion}')::numeric BETWEEN 0 AND 2147483647
-              AND mod((${table.admittedSpec} #>> '{system_prompt,templateVersion}')::numeric, 1) = 0
+              AND (${table.admittedSpec}->'system_prompt') ? 'addition'
+              AND (${table.admittedSpec}->'system_prompt') - 'addition' = '{}'::jsonb
               AND jsonb_typeof(${table.admittedSpec} #> '{system_prompt,addition}') = 'string'
               AND octet_length(${table.admittedSpec} #>> '{system_prompt,addition}') <= 16384
             )
@@ -3652,15 +3649,11 @@ export const installationAgentSystemPrompt = occSchema.table(
     installationId: text("installation_id")
       .primaryKey()
       .references(() => installation.id, { onDelete: "cascade", onUpdate: "restrict" }),
-    version: integer("version").notNull(),
     template: text("template"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
     updatedBy: text("updated_by").notNull(),
   },
-  (table) => [
-    check("installation_prompt_version", sql`${table.version} > 0`),
-    check("installation_prompt_size", sql`octet_length(${table.template}) <= 8192`),
-  ],
+  (table) => [check("installation_prompt_size", sql`octet_length(${table.template}) <= 8192`)],
 );
 
 export const installationNetworkPolicyCeiling = occSchema.table(

@@ -121,28 +121,26 @@ grants the variable is empty, so the default adds nothing.
 ### Change the template
 
 Both API operations require `administer` on the Installation. A custom
-template replaces the built-in template for future deployments across
-all Namespaces.
+template replaces the built-in template across all Namespaces. Running
+Agents keep their instructions until you redeploy them.
 
 1. [GET /installation/agent-system-prompt](api.md#get-installationagentsystemprompt)
-   returns `data.version`, the saved override in `data.template`,
-   `data.defaultTemplate` and `data.variables`. Initially the version is
-   `0` and the override is `null`.
+   returns one field in `data`. The `template` string contains the current
+   override or the built-in template shown above.
 2. [PUT /installation/agent-system-prompt](api.md#put-installationagentsystemprompt)
-   accepts exactly `expectedVersion` and `template`. Use the version from GET.
+   accepts only `template`. Send the entire replacement in one request.
    This example adds a general instruction and limits the Git instruction to
    Agents with managed repository access.
 
    ```json
    {
-     "expectedVersion": 0,
      "template": "Summarize your findings.\n{{#if repository_access}}\nAsk before pushing.\n{{repository_access}}\n{{/if}}"
    }
    ```
 
-3. Check the returned version. Each change increments it, including a reset.
-   For `409 RESOURCE_CONFLICT` or a lost response, read the current template
-   and version before retrying.
+3. Check `data.template` in the response. The last successful write wins.
+   If you lose the response, use GET before retrying to avoid overwriting
+   another administrator's changes.
 4. [Deploy the Agent](agents/deployment.md#versions-and-deployment) and start
    a new chat. Ask which repositories it can use. To check actual access,
    verify an allowed Git operation against a known repository.
@@ -154,8 +152,13 @@ subexpressions are invalid. PUT rejects invalid syntax, NUL, nonempty
 whitespace-only strings and input over 8 KiB in UTF-8. Deployment fails
 if rendering fails or the result exceeds 16 KiB in UTF-8.
 
-Set `template` to `""` to disable the addition or JSON `null` to restore
-the default. A plain text template without the variable omits the list.
+Send `{"template": ""}` to disable the addition or `{"template": null}` to
+restore the default. A reset returns the built-in template text. A plain
+text template without the variable omits the list.
+
+OCC stores the override, the last editor and the update time in PostgreSQL.
+The audit event records who made the change and when. It omits the template
+text.
 
 ### Delivery limits
 

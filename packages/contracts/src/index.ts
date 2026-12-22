@@ -1352,7 +1352,6 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 export interface AgentRevision extends Scope {
   /** Private deployment-time instructions. Absent on revisions admitted before prompt support. */
   readonly systemPrompt?: {
-    readonly templateVersion: number;
     readonly addition: string;
   };
   readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];

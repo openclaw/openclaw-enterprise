@@ -138,7 +138,6 @@ export function resolveAgentSystemPrompt(
 ) {
   const repositories = grants ? repositoryLines(grants, access) : "";
   return {
-    templateVersion: saved?.version ?? 0,
     addition: render(saved?.template ?? DEFAULT_AGENT_SYSTEM_PROMPT, repositories),
   };
 }

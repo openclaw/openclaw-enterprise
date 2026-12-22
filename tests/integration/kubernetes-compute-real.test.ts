@@ -990,26 +990,17 @@ test(
     }
     type PromptResponse = Static<typeof InstallationAgentSystemPromptResponse>;
     const promptPath = "/installation/agent-system-prompt";
-    const initial = await request<PromptResponse>("GET", promptPath);
-    assert.equal(initial.status, 200, JSON.stringify(initial.error));
-    assert.ok(initial.data);
-    let promptVersion = initial.data.version;
     async function savePrompt(template: string | null) {
-      const saved = await request<PromptResponse>("PUT", promptPath, {
-        expectedVersion: promptVersion,
-        template,
-      });
+      const saved = await request<PromptResponse>("PUT", promptPath, { template });
       assert.equal(saved.status, 200, JSON.stringify(saved.error));
-      assert.ok(saved.data);
-      promptVersion = saved.data.version;
-      return { templateVersion: promptVersion, addition: template ?? "" };
+      return { addition: template ?? "" };
     }
     async function assertGatewayPrompt(
       namespaceId: string,
       agentId: string,
       revision: Revision,
       pod: Pod,
-      expected: { templateVersion: number; addition: string },
+      expected: { addition: string },
     ) {
       const stored = await state.read((view) =>
         view.revisions.findRevision(namespaceId, agentId, revision.id),

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-21"
-last_updated_session: "authoring-run/da0a07b9-8922-4711-87ca-d83c5fa5d32b"
+last_updated_session: "authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c"
 ---
 
 # Agent repository credential flow
@@ -204,7 +204,7 @@ Source authority and request scope on INSERT; withdrawal remains mutable.
 including checks and commit statuses. Before Compute admission,
 `packages/occ/src/agent-system-prompt.ts:resolveAgentSystemPrompt` verifies
 the grants and renders the [Installation template](../reference/settings.md#agent-system-prompt).
-OCC saves the addition and template version in the revision. Receipt recovery
+OCC freezes `systemPrompt.addition` in the revision. Receipt recovery
 skips rendering.
 
 OCC freezes the Source and [approved requests](../reference/repository-credentials/access-levels.md).
@@ -415,6 +415,6 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-21 16:49: Trace repository access in Agent instructions. (authoring-run/da0a07b9-8922-4711-87ca-d83c5fa5d32b - 458aa9fd5e9af3a81d50ff3c6e3270100ed9840f)
+- 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
 
 [Earlier changes](agent-repository-credentials/history.md)

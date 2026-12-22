@@ -90,11 +90,11 @@ Compute identities, Backend and authentication selection. Public revisions
 omit private locators, Backend and workspace metadata. Store only unresolved
 [SecretRefs](../configuration/secrets.md#secret-boundaries) in Configuration.
 
-OCC saves the [Agent system prompt](../settings.md#agent-system-prompt)
-addition and template version privately with each new Agent revision.
-A worker retry or Gateway restart uses that saved text. Redeploying,
-including resuming a stopped Agent, uses the template and grants at
-deployment. Start a new chat to avoid earlier instructions.
+OCC saves the rendered [Agent system prompt](../settings.md#agent-system-prompt)
+addition privately with each new Agent revision. Worker retries and Gateway
+restarts reuse that text. Redeploying, including resuming a stopped Agent,
+uses the current template and grants. Start a new chat to avoid earlier
+instructions.
 
 A selected SandboxDriver's `configureAgent` hook can transform a copy before OCC
 checks and saves it. The revision records that effective document and the unchanged

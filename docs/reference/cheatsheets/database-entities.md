@@ -23,7 +23,7 @@ Stores the single OCC Installation record.
 
 Stores the [Agent prompt override](../settings.md#agent-system-prompt).
 
-- `installation_id`, `version`, `template`, `updated_at`, `updated_by`
+- `installation_id`, `template`, `updated_at`, `updated_by`
 
 ### `installation_network_policy_ceiling`
 
@@ -115,7 +115,7 @@ For new revisions, `admitted_spec` records the selected Sources and any
 - `network_proxy_credential_source_id`, `network_proxy_token_service_instance_id`
 - `network_proxy_admission`: immutable Compute admission for the selected endpoint.
 - `first_deployment_digest` (optional private SHA-256 of the [first deployment request](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery), revision 1 only)
-- `admitted_spec` includes optional `harness.modelProviderId`, requested `harness.overrides`, resolved `harness.configuration` and private `system_prompt` (template version and rendered addition).
+- `admitted_spec` includes optional `harness.modelProviderId`, requested `harness.overrides`, resolved `harness.configuration` and private `system_prompt.addition` (rendered text).
 - `admitted_at`
 
 ### `workspace_setups`

@@ -6,7 +6,6 @@ import type {
 
 export interface InstallationAgentSystemPrompt {
   readonly installationId: string;
-  readonly version: number;
   readonly template: string | null;
   readonly updatedAt: string;
   readonly updatedBy: string;
@@ -25,8 +24,7 @@ export interface InstallationReadRepository {
 export interface InstallationRepository extends InstallationReadRepository {
   saveAgentSystemPrompt(
     prompt: InstallationAgentSystemPrompt,
-    expectedVersion: number,
-  ): Promise<Readonly<InstallationAgentSystemPrompt> | undefined>;
+  ): Promise<Readonly<InstallationAgentSystemPrompt>>;
   holdSandboxNetworkPolicyCeiling(mode: "shared" | "exclusive"): Promise<void>;
   saveSandboxNetworkPolicyCeiling(
     ceiling: InstallationSandboxNetworkPolicyCeiling,

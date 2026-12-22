@@ -60,13 +60,12 @@ produces no text. The default prompt stays unchanged.
 
 ### What the administrator writes
 
-Read the current version with `GET /installation/agent-system-prompt`.
+Read the effective template with `GET /installation/agent-system-prompt`.
 To add guidance for all Agents and a separate instruction for Agents with
 repository access, send this body to `PUT` on the same path.
 
 ```json
 {
-  "expectedVersion": 0,
   "template": "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}"
 }
 ```
@@ -120,8 +119,8 @@ supply the variable. Git-only grants have no API labels. Exclude public
 access, [separate broker sessions](../../docs/reference/repository-credentials.md#prepared-git-through-the-repository-sender)
 and unselected Namespace options. Never insert raw settings, identifiers
 for credentials or installations, URLs or tokens. Inconsistent evidence
-for a selected managed grant fails admission. Only the rendered addition
-and template version need storage.
+for a selected managed grant fails admission. Store only the rendered
+addition on the revision.
 
 ### Deployment and chat
 
@@ -139,8 +138,8 @@ config:
     rankSpacing: 32
 ---
 flowchart TB
-  Admin["<b>Installation admin</b><br/>Save template"] -.->|PUT| Policy[("<b>PostgreSQL</b><br/>Versioned template")]
-  Policy -.->|read version| OCC["<b>OCC deployment</b><br/>Resolve once"]
+  Admin["<b>Installation admin</b><br/>Save template"] -.->|PUT| Policy[("<b>PostgreSQL</b><br/>Template override")]
+  Policy -.->|read template| OCC["<b>OCC deployment</b><br/>Resolve once"]
   Grants["<b>GitHub admission</b><br/>Effective grants"] -.->|names and operations| OCC
   OCC -.->|commit| Rev[("<b>AgentRevision</b><br/>Frozen addition")]
   Rev -.->|frozen text| Plugin["<b>OCE Gateway plugin</b><br/>before_prompt_build"]
@@ -151,16 +150,14 @@ flowchart TB
 ```
 
 1. Preserve [first-deployment receipt recovery](../../docs/reference/agents/deployment.md#guarded-first-deployment).
-   Keep the template version and text out of the request digest. After
+   Keep the template out of the request digest. After
    authorization, a matching GET or repeated POST returns the original
    receipt without resolving the prompt or queuing work. A GET miss
    returns `null`.
 2. Only a fresh deployment resolves the prompt. After repository admission
-   and before Compute admission, read the template and version together
-   once. That read determines which version applies, even if an admin saves
-   another version before commit. Take no extra Installation row lock.
-   Commit the rendered addition and version with the revision and queued
-   work in one transaction.
+   and before Compute admission, read the effective template once. Use
+   that text even if an admin saves a different template before commit.
+   Commit the rendered addition, revision and queued work in one transaction.
 3. For a nonempty addition, Compute supplies the frozen text to an OCE-owned
    plugin in the Gateway image. The plugin registers one [`before_prompt_build` handler](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-types.ts#L127-L131).
    It returns `{ appendSystemContext: addition }`, ignores conversation
@@ -199,26 +196,24 @@ enforce actual access even when the guidance is missing or stale.
 ### APIs
 
 Follow the [Installation routes](../../packages/contracts/src/api/routes.ts).
-GET and PUT return HTTP 200 with the saved override, built-in template,
-version and supported variable names. A null override selects the default.
-Before the first write, GET returns the following response.
+GET and PUT return HTTP 200 with one field in `data`. The `template` field
+contains the effective template, including the built-in text before the
+first write and after a reset.
 
 ```json
 {
   "data": {
-    "version": 0,
-    "template": null,
-    "defaultTemplate": "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}",
-    "variables": ["repository_access"]
+    "template": "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}"
   },
   "meta": { "requestId": "example" }
 }
 ```
 
-PUT requires exactly `expectedVersion` (a nonnegative integer) and `template`
-(string or null). Reject invalid input with 400. Check the version before
-detecting a no-op. Return 409 `RESOURCE_CONFLICT` for a stale write. Increment
-the version once per change. After a lost response, GET before retrying.
+PUT accepts exactly one field, `template`. A string sets the override,
+`{"template":""}` disables additions and `{"template":null}` restores the
+built-in template. Reject invalid input with 400. The last successful
+write wins. An administrator can overwrite a concurrent edit. After a lost
+response, read the effective template before deciding whether to retry.
 Existing deployment and chat requests need no new parameters. Clients cannot
 supply variable values. Keep rendered text out of public revision responses.
 
@@ -229,7 +224,7 @@ Recheck authorization in the write transaction. Agent ownership, Namespace
 administration and chat access alone grant neither operation. Preserve
 [deployment permissions](../../docs/reference/agents/deployment.md#versions-and-deployment).
 No new grants or native Gateway edit path. Audit changes and denials with
-actor, target, request ID, outcome and versions. Omit prompt content and
+actor, target, request ID and outcome. Omit prompt content and
 repository names from management audit events and errors. Treat template
 text as visible to all affected users and model providers. Never store secrets
 in it. Anyone who can chat with an Agent may learn the repository names in
@@ -239,14 +234,13 @@ its prompt. Document this default in the upgrade guide.
 
 - Add `occ.installation_agent_system_prompt` following the
   [Installation policy table](../../migrations/0143_installation_network_policy_ceiling.sql).
-  Use `installation_id` as primary key and cascading foreign key, positive
-  integer `version`, nullable `template` text with a byte limit, `updated_at`
-  and `updated_by`. Limit the application role to SELECT, INSERT and UPDATE.
-  A missing row selects the default at version 0. Use the existing
-  [conditional insert and version-checked update](../../packages/occ/src/state/postgres-state.ts#L1499)
-  pattern. Keep the row on reset so old versions stay stale.
+  Use `installation_id` as primary key and cascading foreign key. Store
+  nullable `template` text with a byte limit, `updated_at` and `updated_by`.
+  Limit the application role to SELECT, INSERT and UPDATE.
+  [Insert or update](../../packages/occ/src/state/postgres-state.ts) in one
+  statement. A missing row or null template selects the built-in default.
 - Add private `system_prompt` to [`occ.agent_revisions.admitted_spec`](../../packages/occ/src/state/postgres-revisions.ts).
-  Store the rendered text and template version, including an empty result.
+  Store the rendered text, including an empty result.
   Existing revisions without this field retain their original behavior.
   Update the [snapshot constraint](../../migrations/0151_model_providers.sql)
   to check shape and size on non-retired rows. Retired rows keep only
@@ -261,7 +255,6 @@ The existing method signatures below stay unchanged.
 ```ts
 interface AgentRevision {
   readonly systemPrompt?: {
-    readonly templateVersion: number;
     readonly addition: string;
   };
 }
@@ -302,11 +295,11 @@ Reuse the existing [upgrade maintenance window](../../docs/guides/deploy/product
 ## Acceptance Criteria
 
 - **AC-1 — Save and recover.** With real PostgreSQL, an Installation admin
-  saves, reads after controller restart, races two writes and resets. Verify
-  one winner, one 409, durable versions and metadata-only audit. Race a
-  deployment with a save and verify the stored text and version come
-  from the same read. An Agent owner without Installation authority gets
-  403 on GET and PUT. Invalid templates leave the saved version unchanged.
+  saves, reads after controller restart, edits and resets. Check that both
+  writes succeed and the last write supplies the next template. Verify
+  metadata-only audit. Race a deployment with a save and verify that the
+  revision keeps the text it read. An Agent owner without Installation
+  authority gets 403 on GET and PUT. Invalid input leaves the template unchanged.
 - **AC-2 — Discover access.** Deploy Agents with different grants in one
   Namespace on each supported dedicated Harness. Start without a checkout.
   Ask which projects are accessible without naming them. Verify model input
@@ -332,7 +325,7 @@ Reuse the existing [upgrade maintenance window](../../docs/guides/deploy/product
   a stopped Agent and separately restore earlier configuration settings.
   Each deployment must create a new revision with the current template,
   only the newly admitted grants and unchanged workspace files. In both
-  stores, verify a Driver cannot mutate the frozen text or version.
+  stores, verify a Driver cannot mutate the frozen text.
   Resume a chat across a template change, disabling and removal of the
   last grant. Check the plugin's current contribution and the Harness's
   native updates. Preserve history. Verify a fresh chat receives only
@@ -343,7 +336,7 @@ Reuse the existing [upgrade maintenance window](../../docs/guides/deploy/product
   cases and the introduction and list only in the first. Add `{{else}}`
   and verify only the Agent without grants receives the fallback. An
   unclosed block, unknown helper or unapproved field in either branch must
-  return 400 on PUT without changing the saved version.
+  return 400 on PUT without changing the saved template.
 
 ## Delivery and verification
 

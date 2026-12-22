@@ -1849,16 +1849,10 @@ export class OpenClawController {
 
   async updateInstallationAgentSystemPrompt(
     principalId: string,
-    expectedVersion: number,
     template: string | null,
     requestId?: string,
   ) {
-    return this.composition.agentSystemPrompts.update(
-      principalId,
-      expectedVersion,
-      template,
-      requestId,
-    );
+    return this.composition.agentSystemPrompts.update(principalId, template, requestId);
   }
 
   async initializeSandboxNetworkPolicyCeiling(actorId?: string) {

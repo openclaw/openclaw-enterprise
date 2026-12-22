@@ -816,10 +816,7 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
     prompt !== undefined &&
     (typeof prompt !== "object" ||
       prompt === null ||
-      Object.keys(prompt).length !== 2 ||
-      !Number.isInteger(prompt.templateVersion) ||
-      prompt.templateVersion < 0 ||
-      prompt.templateVersion > 2147483647 ||
+      Object.keys(prompt).length !== 1 ||
       typeof prompt.addition !== "string" ||
       prompt.addition.includes("\0") ||
       Buffer.byteLength(prompt.addition) > MAX_PROMPT_ADDITION_BYTES)
@@ -1403,23 +1400,16 @@ function repositories(
         (event) => event.kind === "bootstrap" && event.resource.kind === "installation",
       )?.actorId,
     getAgentSystemPrompt: async () => snapshot.agentSystemPrompt,
-    saveAgentSystemPrompt: async (prompt, expectedVersion) => {
+    saveAgentSystemPrompt: async (prompt) => {
       assertInitialized(snapshot);
       if (
         snapshot.installation!.id !== prompt.installationId ||
-        !Number.isInteger(prompt.version) ||
-        prompt.version < 1 ||
-        prompt.version > 2147483647 ||
-        prompt.version !== expectedVersion + 1 ||
         (prompt.template !== null &&
           (typeof prompt.template !== "string" ||
             prompt.template.includes("\0") ||
             Buffer.byteLength(prompt.template) > MAX_PROMPT_TEMPLATE_BYTES))
       ) {
         throw new ScopeViolationError("Invalid Installation Agent system prompt.");
-      }
-      if ((snapshot.agentSystemPrompt?.version ?? 0) !== expectedVersion) {
-        return undefined;
       }
       snapshot.agentSystemPrompt = immutableCopy(prompt);
       return snapshot.agentSystemPrompt;

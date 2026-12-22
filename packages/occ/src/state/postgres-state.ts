@@ -1474,7 +1474,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           return undefined;
         }
         const result = await client.query(
-          `SELECT installation_id, version, template, updated_at, updated_by
+          `SELECT installation_id, template, updated_at, updated_by
            FROM occ.installation_agent_system_prompt WHERE installation_id = $1`,
           [installation.id],
         );
@@ -1484,38 +1484,23 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
         return immutableCopy({
           installationId: text(row, "installation_id"),
-          version: Number(row.version),
           // Empty text disables the addition. NULL selects the built-in template.
           template: row.template as string | null,
           updatedAt: timestamp(row, "updated_at"),
           updatedBy: text(row, "updated_by"),
         });
       },
-      saveAgentSystemPrompt: async (prompt, expectedVersion) => {
+      saveAgentSystemPrompt: async (prompt) => {
         await this.requireInstallation(context, prompt.installationId);
-        const values = [
-          prompt.installationId,
-          prompt.version,
-          prompt.template,
-          prompt.updatedAt,
-          prompt.updatedBy,
-        ];
-        const result =
-          expectedVersion === 0
-            ? await client.query(
-                `INSERT INTO occ.installation_agent_system_prompt
-                   (installation_id, version, template, updated_at, updated_by)
-                 SELECT $1, $2, $3, $4, $5 WHERE $2::integer = 1
-                 ON CONFLICT (installation_id) DO NOTHING`,
-                values,
-              )
-            : await client.query(
-                `UPDATE occ.installation_agent_system_prompt
-                 SET version = $2, template = $3, updated_at = $4, updated_by = $5
-                 WHERE installation_id = $1 AND version = $6 AND $2::integer = $6::integer + 1`,
-                [...values, expectedVersion],
-              );
-        return result.rowCount === 1 ? immutableCopy(prompt) : undefined;
+        await client.query(
+          `INSERT INTO occ.installation_agent_system_prompt
+             (installation_id, template, updated_at, updated_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (installation_id) DO UPDATE
+           SET template = EXCLUDED.template, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+          [prompt.installationId, prompt.template, prompt.updatedAt, prompt.updatedBy],
+        );
+        return immutableCopy(prompt);
       },
       holdSandboxNetworkPolicyCeiling: async (mode) => {
         await client.query(

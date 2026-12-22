@@ -20782,10 +20782,7 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "defaultTemplate": "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}",
-                        "template": null,
-                        "variables": ["repository_access"],
-                        "version": 0
+                        "template": "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}"
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
@@ -20796,21 +20793,8 @@
                   "properties": {
                     "data": {
                       "additionalProperties": false,
-                      "properties": {
-                        "defaultTemplate": { "type": "string" },
-                        "template": {
-                          "anyOf": [{ "type": "string" }, { "type": "null" }],
-                          "description": "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes."
-                        },
-                        "variables": {
-                          "items": { "const": "repository_access", "type": "string" },
-                          "maxItems": 1,
-                          "minItems": 1,
-                          "type": "array"
-                        },
-                        "version": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
-                      },
-                      "required": ["version", "template", "defaultTemplate", "variables"],
+                      "properties": { "template": { "type": "string" } },
+                      "required": ["template"],
                       "type": "object"
                     },
                     "meta": {
@@ -20889,7 +20873,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Get the Agent system prompt template, default and supported variables",
+        "summary": "Get the effective Agent system prompt template for future deployments",
         "tags": ["Installation"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -20905,7 +20889,6 @@
                 "example": {
                   "summary": "Example request",
                   "value": {
-                    "expectedVersion": 0,
                     "template": "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}"
                   }
                 }
@@ -20913,13 +20896,12 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" },
                   "template": {
                     "anyOf": [{ "type": "string" }, { "type": "null" }],
                     "description": "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes."
                   }
                 },
-                "required": ["expectedVersion", "template"],
+                "required": ["template"],
                 "type": "object"
               }
             }
@@ -20935,10 +20917,7 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "defaultTemplate": "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}",
-                        "template": "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}",
-                        "variables": ["repository_access"],
-                        "version": 1
+                        "template": "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}"
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
@@ -20949,21 +20928,8 @@
                   "properties": {
                     "data": {
                       "additionalProperties": false,
-                      "properties": {
-                        "defaultTemplate": { "type": "string" },
-                        "template": {
-                          "anyOf": [{ "type": "string" }, { "type": "null" }],
-                          "description": "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes."
-                        },
-                        "variables": {
-                          "items": { "const": "repository_access", "type": "string" },
-                          "maxItems": 1,
-                          "minItems": 1,
-                          "type": "array"
-                        },
-                        "version": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
-                      },
-                      "required": ["version", "template", "defaultTemplate", "variables"],
+                      "properties": { "template": { "type": "string" } },
+                      "required": ["template"],
                       "type": "object"
                     },
                     "meta": {
@@ -21020,15 +20986,6 @@
               }
             },
             "description": "The requested platform resource was not found."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The requested operation conflicts with the current resource state."
           },
           "413": {
             "content": {
@@ -21071,7 +21028,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Set the version-checked Agent system prompt template for future deployments",
+        "summary": "Set the Agent system prompt template for future deployments",
         "tags": ["Installation"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }

@@ -192,7 +192,6 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
           ? await controller.getInstallationAgentSystemPrompt(context.actorId)
           : await controller.updateInstallationAgentSystemPrompt(
               context.actorId,
-              body!.expectedVersion as number,
               body!.template as string | null,
               request.id,
             );

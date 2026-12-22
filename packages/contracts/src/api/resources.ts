@@ -1502,28 +1502,19 @@ export const InstallationResponse = Type.Object(
   { additionalProperties: false },
 );
 
-const AgentSystemPromptVersion = Type.Integer({ minimum: 0, maximum: 2147483647 });
 const AgentSystemPromptTemplate = Type.Union([Type.String(), Type.Null()], {
   description:
     "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes.",
 });
 
 export const InstallationAgentSystemPromptUpdateBody = Type.Object(
-  { expectedVersion: AgentSystemPromptVersion, template: AgentSystemPromptTemplate },
+  { template: AgentSystemPromptTemplate },
   { additionalProperties: false },
 );
 
 export const InstallationAgentSystemPromptResponse = Type.Object(
   {
-    data: Type.Object(
-      {
-        version: AgentSystemPromptVersion,
-        template: AgentSystemPromptTemplate,
-        defaultTemplate: Type.String(),
-        variables: Type.Array(Type.Literal("repository_access"), { minItems: 1, maxItems: 1 }),
-      },
-      { additionalProperties: false },
-    ),
+    data: Type.Object({ template: Type.String() }, { additionalProperties: false }),
     meta: Meta,
   },
   { additionalProperties: false },

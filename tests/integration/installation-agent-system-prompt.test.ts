@@ -3,29 +3,21 @@ import test from "node:test";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import {
-  localMigratorDatabaseUrl,
-  requiresPostgres,
-  withPool,
-} from "../helpers/postgres-database.mjs";
-import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { waitFor, within } from "../helpers/wait-for.ts";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import { namespaceMember } from "./staged-github-admission-fixture.ts";
 
 const path = "/installation/agent-system-prompt";
 const defaults = {
-  version: 0,
-  template: null,
-  defaultTemplate:
+  template:
     "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}",
-  variables: ["repository_access"],
 };
 const example =
   "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}";
 const canary = "private-org/private-repo";
 
 test(
-  "Installation prompt edits preserve authorization, versions and admitted text",
+  "Installation prompt edits preserve authorization and admitted text",
   requiresPostgres,
   async (t) => {
     const options = {
@@ -51,24 +43,15 @@ test(
       assert.equal(response.statusCode, 200, response.body);
       return response.json().data;
     };
-    const save = (expectedVersion: number, template: string | null) =>
-      inject("PUT", path, { expectedVersion, template });
+    const save = (template: string | null) => inject("PUT", path, { template });
 
-    const migratorUrl = localMigratorDatabaseUrl(fixture.databaseUrl);
-    // Restore the absent singleton on repeated runs against the same disposable database.
-    await withPool(migratorUrl, async (db) => {
-      await db.query("DELETE FROM occ.installation_agent_system_prompt WHERE installation_id=$1", [
-        installationId,
-      ]);
-    });
     assert.deepEqual(await read(), defaults);
     const empty = await fixture.deployAgent("No managed repositories");
-    assert.deepEqual(empty.revision.systemPrompt, { templateVersion: 0, addition: "" });
+    assert.deepEqual(empty.revision.systemPrompt, { addition: "" });
 
-    const startedAt = new Date().toISOString();
-    const saved = await save(0, example);
+    const saved = await save(example);
     assert.equal(saved.statusCode, 200, saved.body);
-    const first = { ...defaults, version: 1, template: example };
+    const first = { template: example };
     assert.deepEqual(saved.json().data, first);
     const restarted = await createPostgresAgentApp(t, options);
     assert.deepEqual(await read(restarted), first);
@@ -79,14 +62,7 @@ test(
     // This fixture stops at Compute admission. Runtime delivery is tested with the Gateway.
     Object.assign(fixture.computeDriver, { supportsSystemPrompt: true });
 
-    // Version checking precedes no-op detection. Neither request may add a mutation audit.
-    const stale = await save(0, example);
-    assert.equal(stale.statusCode, 409, stale.body);
-    assert.equal(stale.json().error.code, "RESOURCE_CONFLICT");
-    const unchanged = await save(1, example);
-    assert.equal(unchanged.statusCode, 200, unchanged.body);
-    assert.deepEqual(unchanged.json().data, first);
-
+    const rejectedIds: string[] = [];
     for (const template of [
       "{{#if repository_access}}unterminated",
       "{{#unless repository_access}}none{{/unless}}",
@@ -102,17 +78,19 @@ test(
       " \n\t",
       "é".repeat(4097),
     ]) {
-      const rejected = await save(1, template);
+      const rejected = await save(template);
       assert.equal(rejected.statusCode, 400, rejected.body);
+      rejectedIds.push(rejected.json().meta.requestId);
     }
     for (const body of [
-      { expectedVersion: 1, template: canary, repository_access: "client-supplied" },
-      { expectedVersion: 1 },
-      { expectedVersion: -1, template: canary },
-      { expectedVersion: 1, template: canary + "{{unknown}}" },
+      { template: canary, repository_access: "client-supplied" },
+      {},
+      { template: 42 },
+      { template: canary + "{{unknown}}" },
     ]) {
       const rejected = await inject("PUT", path, body);
       assert.equal(rejected.statusCode, 400, rejected.body);
+      rejectedIds.push(rejected.json().meta.requestId);
       assert.ok(!rejected.body.includes(canary));
     }
     assert.deepEqual(await read(), first);
@@ -151,7 +129,7 @@ test(
         method: "PUT",
         url: path,
         headers: owner.headers,
-        payload: { expectedVersion: 1, template: canary },
+        payload: { template: canary },
       }),
     ];
     for (const result of denied) {
@@ -161,111 +139,74 @@ test(
     }
     assert.deepEqual(await read(), first);
 
-    // Hold the revision INSERT after admission has read the prompt. An independent save must
-    // complete before release, and the blocked deployment must retain the earlier pair.
-    const competing = ["First", "Second"].map(
-      (prefix) =>
-        `${prefix} ${canary}{{#if repository_access}}: {{repository_access}}{{else}}: none{{/if}}`,
+    // The second controller can replace the template without changing admitted text.
+    const { namespace, agent, revision } = await fixture.deployAgent("Original guidance");
+    const template = `${canary}{{#if repository_access}}: {{repository_access}}{{else}}: none{{/if}}`;
+    const edited = await restarted.inject("PUT", path, { template });
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.deepEqual(edited.json().data, { template });
+    assert.deepEqual(await read(), { template });
+    const stored = await state.read((view) =>
+      view.revisions.findRevision(namespace.id, agent.id, revision.id),
     );
-    const winner = await withPool(migratorUrl, async (db) => {
-      const lock = await db.connect();
-      try {
-        await lock.query("BEGIN");
-        const backend = await lock.query("SELECT pg_backend_pid() AS pid");
-        await lock.query("LOCK TABLE occ.agent_revisions IN SHARE MODE");
-        const deployment = fixture.deployAgent("Concurrent prompt save");
-        try {
-          await Promise.race([
-            waitForLockWaiter(pool, backend.rows[0].pid, "deployment to reach revision insert", {
-              queryLike: "%INSERT INTO occ.agent_revisions%",
-            }),
-            deployment.then(() => assert.fail("revision committed while inserts were blocked")),
-          ]);
-          const results = await within(
-            Promise.all(competing.map((template) => save(1, template))),
-            "prompt saves during admission",
-          );
-          assert.deepEqual(results.map((result) => result.statusCode).sort(), [200, 409]);
-          const index = results.findIndex((result) => result.statusCode === 200);
-          const accepted = results[index]!;
-          const conflict = results[1 - index]!;
-          assert.equal(conflict.json().error.code, "RESOURCE_CONFLICT");
-          assert.ok(!conflict.body.includes(canary));
-          assert.deepEqual(accepted.json().data, {
-            ...defaults,
-            version: 2,
-            template: competing[index],
-          });
-          return accepted;
-        } finally {
-          await lock.query("ROLLBACK");
-          const { namespace, agent, revision } = await deployment;
-          const stored = await state.read((view) =>
-            view.revisions.findRevision(namespace.id, agent.id, revision.id),
-          );
-          assert.deepEqual(stored?.systemPrompt, {
-            templateVersion: 1,
-            addition: "Summarize your findings.\n",
-          });
-          assert.equal(Reflect.set(stored.systemPrompt, "addition", "Changed by a Driver"), false);
-        }
-      } finally {
-        lock.release();
-      }
-    });
-    assert.deepEqual(await read(restarted), winner.json().data);
+    assert.deepEqual(stored?.systemPrompt, { addition: "Summarize your findings.\n" });
+    assert.equal(Reflect.set(stored.systemPrompt, "addition", "Changed by a Driver"), false);
     const next = await fixture.deployAgent("No repositories fallback");
-    assert.deepEqual(next.revision.systemPrompt, {
-      templateVersion: 2,
-      addition:
-        winner.json().data.template === competing[0]
-          ? `First ${canary}: none`
-          : `Second ${canary}: none`,
-    });
+    assert.deepEqual(next.revision.systemPrompt, { addition: `${canary}: none` });
 
-    const disabled = await save(2, "");
+    const disabled = await save("");
     assert.equal(disabled.statusCode, 200, disabled.body);
-    assert.deepEqual(disabled.json().data, { ...defaults, version: 3, template: "" });
+    assert.deepEqual(disabled.json().data, { template: "" });
+    assert.deepEqual(await read(restarted), { template: "" });
     assert.deepEqual((await fixture.deployAgent("Disabled prompt")).revision.systemPrompt, {
-      templateVersion: 3,
       addition: "",
     });
-    const reset = await save(3, null);
+    const reset = await save(null);
     assert.equal(reset.statusCode, 200, reset.body);
-    assert.deepEqual(await read(restarted), { ...defaults, version: 4 });
-    assert.equal((await save(0, null)).statusCode, 409);
+    assert.deepEqual(reset.json().data, defaults);
+    assert.deepEqual(await read(restarted), defaults);
 
-    // Check the PostgreSQL audit records after asynchronous request delivery completes.
+    // Match both controllers' asynchronous audit records by request, regardless of delivery order.
     await waitFor("prompt audits", () =>
-      state.auditDelivery.health().queuedEvents === 0 ? true : undefined,
+      [state, restarted.state].every((writer) => writer.auditDelivery.health().queuedEvents === 0)
+        ? true
+        : undefined,
     );
+    const changes = [saved, edited, disabled, reset];
     const events = await pool.query(
       `SELECT kind, action, actor_id, resource_kind, resource_id, outcome,
               details->'__occAuditMetadata'->>'requestId' AS request_id,
               details - '__occAuditMetadata' AS details, to_jsonb(a) AS event
          FROM occ.audit_events a
-        WHERE action LIKE 'openclaw.installation.agent_system_prompt.%' AND occurred_at >= $1
-        ORDER BY (a.details->>'version')::integer`,
-      [startedAt],
+        WHERE details->'__occAuditMetadata'->>'requestId' = ANY($1::text[])`,
+      [[...rejectedIds, ...[...changes, ...denied].map((result) => result.json().meta.requestId)]],
     );
     assert.ok(!JSON.stringify(events.rows).includes(canary));
     assert.ok(!JSON.stringify(events.rows).includes("Summarize your findings"));
-    const mutations = events.rows.filter(
-      (row) => row.kind === "mutation" && row.outcome === "success",
+    assert.equal(
+      events.rows.filter((row) => row.kind === "mutation" && row.outcome === "success").length,
+      changes.length,
     );
-    assert.deepEqual(
-      mutations.map(({ event, ...row }) => row),
-      [saved, winner, disabled, reset].map((result, index) => ({
-        kind: "mutation",
-        action: "openclaw.installation.agent_system_prompt.update",
-        actor_id: principal.id,
-        resource_kind: "installation",
-        resource_id: installationId,
-        outcome: "success",
-        request_id: result.json().meta.requestId,
-        details: { previousVersion: index, version: index + 1 },
-      })),
-    );
+    for (const result of changes) {
+      const mutations = events.rows.filter(
+        (row) => row.kind === "mutation" && row.request_id === result.json().meta.requestId,
+      );
+      assert.deepEqual(
+        mutations.map(({ event, ...row }) => row),
+        [
+          {
+            kind: "mutation",
+            action: "openclaw.installation.agent_system_prompt.update",
+            actor_id: principal.id,
+            resource_kind: "installation",
+            resource_id: installationId,
+            outcome: "success",
+            request_id: result.json().meta.requestId,
+            details: {},
+          },
+        ],
+      );
+    }
     for (const result of denied) {
       const event = events.rows.find(
         (row) =>

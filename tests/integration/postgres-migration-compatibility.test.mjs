@@ -261,7 +261,6 @@ test(
         ["repository_standing_approvals", "standing_approvals_binding_check"],
         ["prepared_github_attempts", "prepared_github_attempts_expired_check"],
         ["oauth_connection_template_versions", "oauth_template_callback_shape"],
-        ["installation_agent_system_prompt", "installation_prompt_version"],
         ["installation_agent_system_prompt", "installation_prompt_size"],
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_credential_deployment"],

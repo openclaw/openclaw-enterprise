@@ -1,10 +1,8 @@
 import { DEFAULT_AGENT_SYSTEM_PROMPT, validateAgentSystemPrompt } from "./agent-system-prompt.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
+import { ScopeViolationError } from "./errors.ts";
 import type { InstallationAgentSystemPrompt } from "./ports/installations.ts";
-
-const VERSION_CONFLICT = "The Installation Agent system prompt changed. Reload before saving.";
 
 export function createAgentSystemPromptOperations({
   installationId,
@@ -23,12 +21,7 @@ export function createAgentSystemPromptOperations({
     if (prompt !== undefined && prompt.installationId !== installationId) {
       throw new ScopeViolationError("The Agent system prompt belongs to another Installation.");
     }
-    return {
-      version: prompt?.version ?? 0,
-      template: prompt?.template ?? null,
-      defaultTemplate: DEFAULT_AGENT_SYSTEM_PROMPT,
-      variables: ["repository_access"] as const,
-    };
+    return { template: prompt?.template ?? DEFAULT_AGENT_SYSTEM_PROMPT };
   }
 
   async function get(principalId: string) {
@@ -38,12 +31,7 @@ export function createAgentSystemPromptOperations({
     );
   }
 
-  async function update(
-    principalId: string,
-    expectedVersion: number,
-    template: string | null,
-    requestId?: string,
-  ) {
+  async function update(principalId: string, template: string | null, requestId?: string) {
     return transactions.transact(
       async (state) => {
         await authority.holdAuthority(state);
@@ -51,26 +39,12 @@ export function createAgentSystemPromptOperations({
         if (template !== null) {
           validateAgentSystemPrompt(template);
         }
-        const previous = view(await state.installations.getAgentSystemPrompt());
-        if (previous.version !== expectedVersion) {
-          throw new ResourceStateConflictError(VERSION_CONFLICT);
-        }
-        if (previous.template === template) {
-          return previous;
-        }
-        const saved = await state.installations.saveAgentSystemPrompt(
-          {
-            installationId,
-            version: expectedVersion + 1,
-            template,
-            updatedAt: timestamp(),
-            updatedBy: principalId,
-          },
-          expectedVersion,
-        );
-        if (saved === undefined) {
-          throw new ResourceStateConflictError(VERSION_CONFLICT);
-        }
+        const saved = await state.installations.saveAgentSystemPrompt({
+          installationId,
+          template,
+          updatedAt: timestamp(),
+          updatedBy: principalId,
+        });
         await state.audit.append({
           id: `aud_${crypto.randomUUID()}`,
           installationId,
@@ -84,7 +58,6 @@ export function createAgentSystemPromptOperations({
           iamDriverId: authorization.decision.driverId,
           authorization: authorization.request,
           outcome: "success",
-          details: { previousVersion: previous.version, version: saved.version },
         });
         return view(saved);
       },

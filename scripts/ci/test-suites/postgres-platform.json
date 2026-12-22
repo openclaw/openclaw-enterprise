@@ -1314,9 +1314,7 @@
     },
     {
       "path": "tests/integration/installation-agent-system-prompt.test.ts",
-      "expectedTests": [
-        "Installation prompt edits preserve authorization, versions and admitted text"
-      ],
+      "expectedTests": ["Installation prompt edits preserve authorization and admitted text"],
       "ownership": {
         "scenario": "agent/deploy"
       }

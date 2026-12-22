@@ -652,7 +652,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Get the Agent system prompt template, default and supported variables",
+    summary: "Get the effective Agent system prompt template for future deployments",
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
@@ -667,12 +667,17 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Set the version-checked Agent system prompt template for future deployments",
+    summary: "Set the Agent system prompt template for future deployments",
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
       body: InstallationAgentSystemPromptUpdateBody,
-      response: { 200: InstallationAgentSystemPromptResponse, ...createErrors },
+      response: {
+        200: InstallationAgentSystemPromptResponse,
+        ...readErrors,
+        413: ErrorResponseRef,
+        415: ErrorResponseRef,
+      },
     },
   },
   {

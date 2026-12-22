@@ -1,6 +1,5 @@
 CREATE TABLE occ.installation_agent_system_prompt (
   installation_id text PRIMARY KEY REFERENCES occ.installation(id) ON DELETE CASCADE ON UPDATE RESTRICT,
-  version integer NOT NULL CONSTRAINT installation_prompt_version CHECK (version > 0),
   template text CONSTRAINT installation_prompt_size CHECK (octet_length(template) <= 8192),
   updated_at timestamptz NOT NULL,
   updated_by text NOT NULL
@@ -47,11 +46,8 @@ ALTER TABLE occ.agent_revisions
         NOT (admitted_spec ? 'system_prompt')
         OR (
           jsonb_typeof(admitted_spec->'system_prompt') = 'object'
-          AND (admitted_spec->'system_prompt') ?& ARRAY['templateVersion', 'addition']
-          AND (admitted_spec->'system_prompt') - 'templateVersion' - 'addition' = '{}'::jsonb
-          AND jsonb_typeof(admitted_spec #> '{system_prompt,templateVersion}') = 'number'
-          AND (admitted_spec #>> '{system_prompt,templateVersion}')::numeric BETWEEN 0 AND 2147483647
-          AND mod((admitted_spec #>> '{system_prompt,templateVersion}')::numeric, 1) = 0
+          AND (admitted_spec->'system_prompt') ? 'addition'
+          AND (admitted_spec->'system_prompt') - 'addition' = '{}'::jsonb
           AND jsonb_typeof(admitted_spec #> '{system_prompt,addition}') = 'string'
           AND octet_length(admitted_spec #>> '{system_prompt,addition}') <= 16384
         )

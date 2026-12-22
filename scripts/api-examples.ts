@@ -6,11 +6,8 @@ const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
 const installationPrompt = {
-  version: 0,
-  template: null,
-  defaultTemplate:
+  template:
     "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}",
-  variables: ["repository_access"],
 };
 const customPrompt =
   "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}";
@@ -672,7 +669,7 @@ export const requestExamples = {
   pollAgentDeviceAuthorization: {},
   pollSavedAgentDeviceAuthorization: {},
   provisionAgentRuntimeCredentials: {},
-  updateInstallationAgentSystemPrompt: { expectedVersion: 0, template: customPrompt },
+  updateInstallationAgentSystemPrompt: { template: customPrompt },
   updateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
   updateAgentSandboxPolicy: { expectedVersion: 1, additions: [networkAddition] },
   validateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
@@ -802,11 +799,7 @@ export const responseExamples = {
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallationAgentSystemPrompt: installationPrompt,
-  updateInstallationAgentSystemPrompt: {
-    ...installationPrompt,
-    version: 1,
-    template: customPrompt,
-  },
+  updateInstallationAgentSystemPrompt: { template: customPrompt },
   getInstallationSandboxNetworkPolicyCeiling: installationCeiling,
   updateInstallationSandboxNetworkPolicyCeiling: {
     ...installationCeiling,
