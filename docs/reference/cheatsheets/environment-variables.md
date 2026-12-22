@@ -1,9 +1,8 @@
 # Environment variables cheat sheet
 
-The controller reads its process environment and does not load `.env` automatically.
-See [Settings](../settings.md) for configuration precedence and
-[Testing](../../testing/README.md) for test-only variables. This list omits
-undocumented variables generated for Agent containers and development tools.
+The controller reads its environment and does not load `.env` automatically.
+See [configuration precedence](../settings.md) and [test variables](../../testing/README.md).
+This page omits undocumented variables generated for Agent containers and development tools.
 
 ## CLI
 
@@ -51,10 +50,10 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_OIDC_TOKEN_AUTH` — `client_secret_post` (default) or `client_secret_basic`.
 - `OCC_AUTH_OIDC_DISPLAY_NAME` — Optional Console button label, 1–40 printable characters; default `single sign-on`.
 - `OCC_AUTH_OIDC_SCOPES` — Optional space-delimited OAuth scopes including `openid` (plus `profile` for Entra `oid`). See [OIDC settings](../settings/oidc.md).
-- `OCC_SCIM_SOURCE` — Named directory source (`auth.scim.enabled` in Helm); see [SCIM setup](../../guides/deploy/scim-users.md).
+- `OCC_SCIM_SOURCE` — [Directory source name](../../guides/deploy/scim-users.md) (`auth.scim.source` in Helm).
 - `OCC_SCIM_ANCHOR` — Signed identity claim, `sub` (default) or Entra `oid`.
-- `OCC_SCIM_GROUP_ALLOWLIST` — JSON array of [approved Group names](../../guides/deploy/scim-group-allowlist.md). `[]` blocks Group writes.
-- `OCC_SCIM_BASE_URL` — Optional [SCIM endpoint](../../guides/deploy/scim-users.md) for status/response links; default `/scim/v2` on the Console origin.
+- `OCC_SCIM_GROUP_ALLOWLIST` — [Allowed Groups](../../guides/deploy/scim-group-allowlist.md) as a JSON array. `[]` blocks Group writes.
+- `OCC_SCIM_BASE_URL` — Base for SCIM links (default `/scim/v2` on the Console origin).
 - `OCC_AUTH_OIDC_PROVIDERS` — Comma-separated list of 1–8 [named OIDC providers](../settings/oidc.md#multiple-oidc-providers); mutually exclusive with flat `OCC_AUTH_OIDC_*` vars.
 - `OCC_AUTH_OIDC_<KEY>_*` — Per-provider settings (`_` for `-`): `ISSUER`, `AUTHORIZATION_URL`, `TOKEN_URL`, `JWKS_URL`, `CLIENT_ID`, `CLIENT_SECRET`, and optional `TOKEN_AUTH`, `SCOPES`, `DISPLAY_NAME`, `ENROLLMENT`, `LEGACY_CALLBACK`.
 - `OCC_AUTH_TRUSTED_PROXY_CIDRS` — Production-only, off by default: comma-separated ingress or load balancer CIDRs. IPv4-mapped IPv6 counts as IPv4 (prefix 1–32); entries covering every IPv4 or every IPv6 address are refused. Trusted peers may report client addresses for sign-in limits; see [trusted proxies](../settings/production.md#external-sign-in-and-trusted-proxies).
@@ -87,7 +86,7 @@ See [PostgreSQL settings](../settings/operations.md#postgresql-connection-authen
 for authentication modes and TLS requirements.
 
 - `OCC_DATABASE_URL` — Application-role URL for the API, worker, and bootstrap.
-- `OCC_MIGRATION_DATABASE_URL` — Separate migrator-role URL for migrations, the SCIM operator utility, and `pnpm auth:maintain`; never use it for the API or worker.
+- `OCC_MIGRATION_DATABASE_URL` — Separate migrator-role URL for migrations, the SCIM operator utility and `pnpm auth:maintain`. Never use it for the API or worker.
 - `OCC_DATABASE_POOL_MAX` — API pool size; client default: `10`.
 - `OCC_DATABASE_AUTH` — `password` (default) or `azure-workload-identity`.
 - `AZURE_TENANT_ID` — Workload identity tenant; required in Azure mode.
