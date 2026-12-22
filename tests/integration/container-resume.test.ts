@@ -284,7 +284,10 @@ if (args[0] === "inspect") {
     if (path.endsWith("/workflows/ci.yml")) {
       return Response.json({ id: 1, path: ".github/workflows/ci.yml", state: "active" });
     }
-    if (path.endsWith("/workflows/container-publish.yml")) {
+    if (
+      path.endsWith("/workflows/container-publish.yml") ||
+      path.endsWith("/workflows/publish-oce-images.yml")
+    ) {
       return Response.json(publishWorkflowRecord);
     }
     if (path.endsWith("/runs/123")) {
@@ -456,7 +459,7 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
     [() => (publishWorkflowRecord.state = "disabled_manually"), mismatch("'disabled_manually'")],
     [() => (run.path = other("release-oce")), /^Use Release OCE recovery/],
     [() => (run.workflow_id = 9), mismatch("\\b9\\b")],
-    [() => (run.path = other("run-other")), mismatch("run-other\\.yml")],
+    [() => (run.path = other("run-other")), /^Select a standalone image publication workflow/],
     [() => (run.id = 124), mismatch("'124'")],
     [() => (run.run_attempt = 2), /^Select the unchanged producer attempt\./],
     [() => (run.repository = { full_name: "other/enterprise" }), mismatch("'other/enterprise'")],
@@ -635,6 +638,23 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
   }
   await runRecovery();
   assert.deepEqual(parse(await readFile(statePath, "utf8")), state);
+  // The dedicated publisher can recover retained preparations under the same source and CI checks.
+  run.path = ".github/workflows/publish-oce-images.yml";
+  publishWorkflowRecord.path = run.path;
+  // Actions jobs and artifacts belong to the newer workflow. Only the sealed
+  // source and its push CI identify the commit that was built.
+  run.head_sha = workflowSha;
+  for (const job of jobs) {
+    job.head_sha = workflowSha;
+  }
+  for (const artifact of artifacts) {
+    artifact.workflow_run.head_sha = workflowSha;
+  }
+  await assert.rejects(runRecovery(), /workflowSha/);
+  for (const image of prepared) {
+    image.metadata.workflowSha = workflowSha;
+    await writeFile(join(image.path, "metadata.json"), JSON.stringify(image.metadata));
+  }
   // A cancelled producer recovers too, as does a successful preparation-only run (publish: false).
   for (const conclusion of ["cancelled", "success"]) {
     run.conclusion = conclusion;

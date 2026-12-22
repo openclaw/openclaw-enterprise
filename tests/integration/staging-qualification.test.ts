@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { qaFiles } from "../../scripts/ci/direct-tests.ts";
 
 const execute = promisify(execFile);
 const digest = `sha256:${"b".repeat(64)}`;
@@ -277,7 +278,7 @@ const workflowSha = ${JSON.stringify(workflowSha)};
 const token = 'invented-workflow-token';
 const auth = Buffer.from('fixture-actor:' + token).toString('base64');
 const repo = '${repository}';
-const publication = '.github/workflows/container-publish.yml';
+const publication = env.PUBLICATION_PATH ?? '.github/workflows/container-publish.yml';
 const log = value => appendFileSync(env.RUNNER_TEMP + '/calls.jsonl', JSON.stringify(value) + '\\n');
 if (env.CHANGE_ARCHIVE) {
   const archive = ${JSON.stringify(archive)};
@@ -309,7 +310,7 @@ globalThis.fetch = async (url, options) => {
   let body;
   if (path === '/repos/' + repo) body = {full_name: repo, private: false, default_branch: 'main'};
   else if (path.endsWith('/branches/main')) body = {name: 'main', protected: !env.UNPROTECTED, commit: {sha: env.OBSERVED_MAIN_SHA || workflowSha}};
-  else if (path.endsWith('/workflows/container-publish.yml')) body = {id: 123, path: publication, state: 'active'};
+  else if (path.endsWith('/workflows/' + publication.split('/').at(-1))) body = {id: 123, path: publication, state: 'active'};
   else if (path.endsWith('/workflows/ci.yml')) body = {id: 456, path: '.github/workflows/ci.yml', state: 'active'};
   else if (path.endsWith('/workflows/ci.yml/runs')) {
     const selected = new URL(url).searchParams.get('head_sha');
@@ -323,7 +324,7 @@ globalThis.fetch = async (url, options) => {
     if (env.FOREIGN_PRODUCER) body.head_repository.full_name = 'other/repository';
   }
   else if (path.endsWith('/runs/456') || path.endsWith('/runs/457')) body = run(path.endsWith('/runs/456') ? 456 : 457, '.github/workflows/ci.yml', 'push', 1);
-  else if (path.endsWith('/runs/123/attempts/2/jobs') || path.endsWith('/runs/124/attempts/2/jobs')) body = {jobs: [{name: 'Publish exact OCI digests to public GHCR',
+  else if (path.endsWith('/runs/123/attempts/2/jobs') || path.endsWith('/runs/124/attempts/2/jobs')) body = {jobs: [{name: env.PUBLISH_JOB ?? 'Publish exact OCI digests to public GHCR',
     status: 'completed', conclusion: env.SKIP_PUBLISH ? 'skipped' : 'success', head_sha: path.includes('/runs/124/') ? workflowSha : source}]};
   else if (path.endsWith('/artifacts')) {
     const candidate = path.endsWith('/runs/124/artifacts');
@@ -674,7 +675,10 @@ else:
   const refsBefore = (await git(["show-ref", "--head"])).stdout;
   const configPath = join(root, ".git/config");
   const configBefore = await readFile(configPath);
-  await run("validate");
+  const writer = "Publish exact OCI digests to public GHCR";
+  // Both standalone entry points must remain usable as staging sources.
+  await run("validate", { PUBLISH_JOB: `${writer} / ${writer}` });
+  await run("validate", { PUBLICATION_PATH: ".github/workflows/publish-oce-images.yml" });
   assert.ok(!(await calls()).some((call) => call.gitFetch));
   await assert.rejects(git(["cat-file", "-e", newerMain]), { code: 1 });
   await run("validate", { OBSERVED_MAIN_SHA: newerMain });
@@ -1001,6 +1005,13 @@ async function pairImage(
 }
 
 async function checkRuntimeChild(t: TestContext) {
+  // A staging pair must select only the two startup files, even when the
+  // native build or the CI lanes run additional image checks.
+  assert.deepEqual(qaFiles("staging-controller"), [
+    "tests/integration/production-image-startup.test.ts",
+  ]);
+  const runtimeFiles = qaFiles("staging-runtime");
+  assert.deepEqual(runtimeFiles, [runtimeFile]);
   const root = await mkdtemp(join(tmpdir(), "staging-runtime-lane-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const lane = "images-runtime-startup";
@@ -1019,7 +1030,13 @@ async function checkRuntimeChild(t: TestContext) {
       lanes: {
         [lane]: {
           ...original,
-          files: [{ path: runtimeFile, expectedTests: [runtimeChildCase] }],
+          files: [
+            {
+              path: runtimeFile,
+              expectedTests: [runtimeChildCase],
+              ownership: { scenario: "delivery/start-images" },
+            },
+          ],
           parallelFiles: [],
         },
       },
@@ -1044,7 +1061,7 @@ async function checkRuntimeChild(t: TestContext) {
         "run",
         lane,
         "--file",
-        runtimeFile,
+        ...runtimeFiles,
         "--root",
         root,
         "--manifest",

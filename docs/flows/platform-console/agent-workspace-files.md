@@ -1,7 +1,7 @@
 ---
 created: 2026-10-25
-updated: 2026-11-23
-last_updated_session: authoring-run/d5788be8-adbb-4923-8e01-9076e9336b0b
+updated: 2026-12-02
+last_updated_session: authoring-run/8d182042-be80-4493-b834-b84134b9c5e6
 ---
 
 # Console Agent workspace files
@@ -85,10 +85,11 @@ when the API or the gateway fails. The editor and **Save** stay disabled, and th
 file shows the reason and any request ID under its editor.
 `workspace.mts:renderWorkspaceFiles` shows one notice above the files. The notice
 names the files that **Retry** reads again, and those files are not marked
-**Needs attention**. The notice changes when the reads in progress end, so files
-that fail together are announced once. If focus was on **Retry**, it returns
-there when a read fails again, or moves to the file tabs or the phone picker when
-the notice goes.
+**Needs attention**. If the first read failed, the Console also tries that file
+when a new version becomes current. In either case, **Retry** keeps focus if the
+read fails again. Pressing it never duplicates a read in progress. Files that
+fail together are announced once. When the notice disappears, focus moves to
+the selected file tab or the phone picker only if it was still on **Retry**.
 
 **Retry** does not read a file that has unsaved edits or an unknown save outcome.
 The notice does not name that file. The file is marked **Needs attention** or
@@ -124,6 +125,8 @@ deployment.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 18:54: Keep keyboard focus during a Workspace retry. Accompanying uncommitted changes. (authoring-run/8d182042-be80-4493-b834-b84134b9c5e6 - 6fc7c4e052ef7aa01bcf41a56005de4b558d21b3)
 
 - 2026-11-23 08:40: Document the reason under each file, the notice that names the files Retry reads again, and the files Retry does not read. Accompanying uncommitted changes. (authoring-run/d5788be8-adbb-4923-8e01-9076e9336b0b - c7b58d62b900589c88f55ec8604a24ef4232738f)
 

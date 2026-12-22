@@ -349,7 +349,16 @@ install_browser_dependencies() {
     fi
     # Installing a second Chromium and its dependencies does not prepare a host browser.
     if [[ -z "${OCC_TEST_BROWSER_EXECUTABLE:-}" ]]; then
-      pnpm exec playwright install --with-deps --only-shell chromium
+      bash "$root_dir/scripts/ci/setup-browser-apt.sh"
+      local started=$SECONDS result=0
+      pnpm exec playwright install --with-deps --only-shell chromium || result=$?
+      if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        printf 'Playwright Chromium and system dependencies took %ds (exit %d).\n' \
+          "$((SECONDS - started))" "$result" >>"$GITHUB_STEP_SUMMARY" || :
+      fi
+      if (( result != 0 )); then
+        return "$result"
+      fi
     fi
     # A system browser does not include Playwright's pinned video encoder.
     if [[ -n "${OCC_TEST_BROWSER_EXECUTABLE:-}" || -n "${OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR:-}" ]]; then
@@ -392,17 +401,21 @@ NODE
 require_node
 
 case "${profile}" in
-  baseline)
+  baseline|baseline-upgrade)
     need_command git
     need_command tar
     need_command pnpm
+    if [[ "$profile" == baseline-upgrade ]]; then
+      install_kubectl
+      install_helm
+      install_yq
+    fi
     ;;
   browser)
     install_browser_dependencies
     ;;
   postgres)
     require_docker
-    install_yq
     need_command jq
     ;;
   docker-only)
@@ -422,6 +435,15 @@ case "${profile}" in
     ;;
   full)
     require_docker
+    install_kubectl
+    install_k3d
+    install_helm
+    install_yq
+    ;;
+  podman)
+    need_command podman
+    need_command podman-compose
+    podman info >/dev/null
     install_kubectl
     install_k3d
     install_helm

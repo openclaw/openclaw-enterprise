@@ -17,7 +17,7 @@ import {
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
 import { setEnvironment } from "../helpers/environment.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   assertGatewayCanReachAgent,
   assertVolumeRemoved,
@@ -106,13 +106,13 @@ function revision(driver: DockerComputeDriver, owner: Namespace): DirectDockerRe
     id: `rev_${randomUUID()}`,
     namespaceId: owner.id,
     agentId,
+    development: true,
     revision: 1,
     backendId: null,
     gatewayManagedMode: false,
     configurationId: `cfg_${randomUUID()}`,
     configurationKind: "agent",
     configurationGeneration: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configuration: admitLoggingConfiguration(nativeConfiguration, "info"),
     harness: { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {}, configuration: {} },
     compute: { id: driver.id, implementation: driver.implementation },

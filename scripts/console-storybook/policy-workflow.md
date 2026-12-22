@@ -6,8 +6,9 @@ Use **Pages/Agent detail → Policy Denials Many** for 200 simulated denials and
 For the keyboard focus check, reset **Policy Rules Populated** and open **Manage
 rules**. Repeat at 1440px and 390px:
 
-- Tab to **Add rule** and press Enter. Focus moves to **Executable path**; the
-  Rule ID is already filled in.
+- Tab to **Add rule** and press Enter. Focus moves to **Applies to**. Check
+  that **Whole Agent** is selected. Press Down Arrow to select **Executable
+  path or pattern**, then Tab to **Executable path**.
 - Tab to **Add Port ranges** and press Enter. Focus moves to the new **Start
   port**. Type `443`: focus stays there. Tab moves to **End port**.
 - Tab to **Add Port ranges** and press Space. Focus moves to the second **Start
@@ -59,11 +60,21 @@ binaries and endpoints. On a phone, the long path wraps inside the code block.
 9. In **Policy Denials Ceiling Denied**, review the `outside.example.org` suggestion.
    Confirm the error receives focus inside the modal. The draft remains editable;
    the saved policy and live access stay unchanged.
-10. In **Policy Denials Protected**, open **Manage rules**. Confirm the protected
-    execution notice is visible, adding and editing controls are hidden, and **Remove
-    saved network rules** opens review. **Save for later** clears the rules; live
-    application stays disabled.
-11. In **Policy Incomplete Preview**, review a suggestion. The unreadable preview
+10. In **Policy Denials Protected**, open **Manage rules**. Edit the saved
+    rule. Add a second range with `8443` in both fields. Choose **Review changes**.
+    **Restricted ports** shows only `POST /v1/responses` for `api.openai.com:443`.
+    Check the warning that OpenShell can add credentials to matching plaintext
+    HTTP requests, even on port 443. Choose **Save for later**. Reopen the list
+    and verify that the rule keeps both ports. The running version keeps its
+    current access.
+11. In **Policy Whole Agent Box**, open **Manage rules** and choose **Add rule**.
+    **Whole Agent** appears without an executable selector. Enter
+    `catalog.example.org` and a range from `8080` to `8080`. Review the changes
+    and choose **Save for later**. Verify that the page directs you to deploy
+    a new version and offers no live application. Add a rule for `api.openai.com`
+    on port 443. Review it and confirm that Strands Box adds credentials only
+    to matching HTTPS requests. The approved request is `POST /v1/responses`.
+12. In **Policy Incomplete Preview**, review a suggestion. The unreadable preview
     retains the draft and offers no Save action. In **Policy Unconfirmed Save**,
     use the combined action and refresh before making another change.
 

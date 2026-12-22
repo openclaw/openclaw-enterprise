@@ -1,10 +1,8 @@
 # Protected static inference
 
-The bundled OpenShell protected static inference profile is retired for new
-Sources, adoption, and deployments. Use a
-[managed model Source](managed-static.md) for new model access. The legacy credential-egress Driver is deprecated and pending removal. This reference
-records the request and response policy for existing protected revisions and
-separately qualified installed senders.
+The legacy credential-egress Driver and its protected static inference profile
+are retired. Use a [managed model Source](managed-static.md) for model access.
+This page records the request and response policy of earlier releases.
 
 The local launcher rejects `OCC_DEVELOPMENT_PROTECTED_EGRESS=1` and any presence
 of `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` before preparing workloads.
@@ -13,10 +11,9 @@ See the [local profile settings](../../guides/deploy/local-openshell-images.md#s
 
 ## Bundled OpenShell admission
 
-OCC returns `409 RESOURCE_CONFLICT` for a new bundled protected OpenAI Source
-before reading Secret material. It also refuses a new revision using a retired
-Source before contacting the counterpart. For a retained revision, its original
-owner handles authorization, withdrawal, and cleanup under the recorded policy.
+Current releases refuse the legacy profile, including revisions with no
+credential routes. The sections on enforcement and response policy below
+describe earlier releases.
 
 In this profile, authority belongs to one admitted Agent execution. A
 parent, sibling, or ordinary client in that execution can use the allowed
@@ -25,50 +22,25 @@ profile uses the OpenShell `/**` matcher for verified absolute executable
 paths. The supervisor checks process identity, and the middleware checks each
 credentialed operation.
 
-An installed sender needs its own [dispatch and response custody qualification](../../testing/protected-repository-custody.md)
-for this profile. A credential-free metadata request exercises only the shared
-exchange.
+The [historical custody checks](../../testing/protected-repository-custody.md#qualify-installed-custody)
+used a credential-free metadata request to exercise the shared exchange.
 
 ## Execution admission cutoff
 
-New protected revisions record version 3 admission, including the Driver identity and
-configuration shared by Sandbox and Credential Proxy. Upgrade the API and workers
-before creating one: an older worker refuses this revision. Version 2 represents
-unprotected admission only. Protected versions 4, 5 and 6 carry the distinct
-[repository authorization contracts](../repository-credentials/protected-openshell-git.md).
-Version 7 requires exact-dispatch Git and authenticated reduction v2 support.
-Advertising v2 does not replace v4, v5 or v6 admission or imply v1 support.
-Ordinary v3 can omit reduction for one source; multiple static sources require
-explicit reduction v1 support. Production uses the selected Driver registration
-for these checks, including dedicated-only and static-only configurations.
-A pending reduction retains its original operation and installation receipt.
-Missing or inconclusive policy evidence keeps the credential denied and the
-original execution under reconciliation. Only positive recipient replacement or
-an explicitly unsupported legacy policy permits terminal retirement.
+OCC records the selected Sources in the Agent revision. For
+[staged delivery](../../flows/credential-source-lifecycle.md#3-prepare-credential-delivery),
+`credentialDeployment` identifies the Proxy and the approved bindings.
+OCC rejects a revision that requires staged delivery but lacks those bindings.
+No current revision accepts a legacy egress plan.
 
-A protected plan with no bindings means deny all, including direct networking.
-Readers that cannot interpret the decision refuse the revision. Other Compute
-implementations refuse protected admission. A protected revision keeps only its
-Credential Proxy egress policy: per-Agent network policy additions are refused at
-save, live application and deploy with `409 SANDBOX_POLICY_PROTECTED_EXECUTION`. See the
-[developer upgrade and withdrawal procedure](../../guides/deploy/protected-egress-development.md)
-before migrating an installation with running Agents.
+The upgrade removes the settings of
+retired `protected` revisions (versions 3–7 and 9). OCC returns
+[revision metadata only](../agents.md#unreadable-saved-settings).
+It cannot convert or run these revisions.
+A saved receipt cannot authorize a new request or release an execution.
 
-Kubernetes Compute waits for the authenticated current installation, records it and
-rechecks it before signing a fresh startup challenge with its control-plane Ed25519
-key. The workload gets only the verifier. If startup or the serving check cannot
-establish the admitted installation, the execution stays unavailable. For a prepared
-credential, the source can be configured and a revision requested while the source's
-`status.state` is `pending`. Compute waits for the exact family to be warm before
-releasing the workload, then for the Harness to report `serving` before reporting ready.
-If the revision never becomes ready, deployment status reports the convergence timeout.
-Only the preparation worker can warm the family; startup, readiness and requests cannot.
-
-Enrollment receipts belong to individual revisions. A confirmed runtime stop retires
-that revision's enrollment without deleting its receipt. Only one enrollment per
-sender and Sandbox can be current; a successor reusing the Sandbox must enroll
-after retirement. Separate Sandboxes can have independent current enrollments.
-Retired receipts cannot authorize requests or become current again.
+For an existing installation, [settle outstanding delivery](../../guides/deploy/production-upgrade-credentials.md)
+on the original release. Deploy a new revision with current credentials.
 
 ## Loaded enforcement
 
@@ -188,10 +160,6 @@ client transformations; they do not reinterpret function-call argument data.
 
 ## Installation configuration
 
-Do not configure a new credentialed legacy proxy. Recovery of a retained
-revision uses its recorded Driver and authenticated
-[OpenShell Backend](../backends.md#openshell-gateway); changing only one side of
-that pair can break enforcement or cleanup. The
-[earlier configuration](https://github.com/openclaw/openclaw-enterprise/blob/691409b2130052b4403d396dd91c7f20b468cd47/docs/reference/credential-sources/protected-inference.md#installation-configuration)
+The [earlier configuration](https://github.com/openclaw/openclaw-enterprise/blob/691409b2130052b4403d396dd91c7f20b468cd47/docs/reference/credential-sources/protected-inference.md#installation-configuration)
 records release-specific settings. Use a [managed Source](managed-static.md) for
 new model credentials.

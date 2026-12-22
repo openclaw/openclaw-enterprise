@@ -1,10 +1,5 @@
-import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import { createHash } from "node:crypto";
-import type {
-  AuditEvent,
-  ComputeDriver,
-  FirstDeploymentReceipt,
-} from "@openclaw-enterprise/contracts";
+import type { ComputeDriver, FirstDeploymentReceipt } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
@@ -19,7 +14,9 @@ import {
 import type { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import {
   authorizeFirstDeploymentReceipt,
+  requireExpectedPlatformDrivers,
   type AuthorizedAgentDeployment,
+  type DeploymentAudit,
   type DeployAgentInput,
   type FirstDeploymentIntent,
 } from "./deployment-authorization.ts";
@@ -47,7 +44,9 @@ interface DeploymentRequestDependencies {
     ReturnType<typeof createConfigurationOperations>,
     "configurationIdentity"
   >;
-  readonly admitDeployment: ReturnType<typeof createAgentDeploymentAdmission>;
+  readonly admitDeployment: ReturnType<
+    typeof createAgentDeploymentAdmission
+  >["admitAgentDeployment"];
 }
 
 function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
@@ -82,9 +81,14 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     const target = {
       namespaceId: input.namespaceId,
       agentId: input.agentId,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     };
+    const expectedPlatformDrivers = intent?.expectedPlatformDrivers;
     const capturedIntent = intent && {
+      ...(expectedPlatformDrivers !== undefined && {
+        expectedPlatformDrivers: immutableCopy(expectedPlatformDrivers),
+      }),
       key: intent.key,
       expectedConfigurationId: intent.expectedConfigurationId,
       expectedGeneration: intent.expectedGeneration,
@@ -117,6 +121,10 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
           canonicalProvisioningJson(target.harnessOverrides),
+          ...(capturedIntent.expectedPlatformDrivers === undefined
+            ? []
+            : [canonicalProvisioningJson(capturedIntent.expectedPlatformDrivers)]),
+          ...(target.development ? [true] : []),
         ]),
       )
       .digest("hex");
@@ -166,7 +174,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     input: DeployAgentInput,
     intent: FirstDeploymentIntent,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<FirstDeploymentReceipt>> {
     if (dependencies.transactions.hasContext()) {
       throw new ResourceConflictError(
@@ -204,6 +212,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           "The Agent already has revision history. Recover the original first-deployment receipt after an uncertain result; use ordinary deploy only for an intentional later revision.",
         );
       }
+      requireExpectedPlatformDrivers(capturedIntent, agent.platformDrivers);
       if (agent.desiredRuntimeState !== "stopped") {
         throw new ResourceStateConflictError(
           "The Agent is not stopped. Recover the original first-deployment receipt after an uncertain result and inspect deployment status before proceeding.",
@@ -218,14 +227,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           "The expected Configuration generation is unavailable. Recover the original first-deployment receipt after an uncertain result, then review the current Configuration before deploying.",
         );
       }
-      await deploymentSandboxPolicy(
-        state,
-        dependencies.authority,
-        principalId,
-        target.namespaceId,
-        agent.id,
-      );
-      return { metadata };
+      return { agent, metadata };
     });
     if (initial.receipt !== undefined) {
       return initial.receipt;
@@ -233,7 +235,11 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     let preparation: FirstDeploymentGuard["preparation"];
     try {
       preparation = {
-        prepared: await dependencies.channels.prepareDeploymentChannels(initial.metadata),
+        prepared: await dependencies.channels.prepareDeploymentChannels(
+          initial.agent,
+          initial.metadata,
+          target.development,
+        ),
       };
     } catch (error) {
       // A concurrent matching admission wins over a fresh-only preparation failure.
@@ -269,10 +275,11 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     principalId: string,
     input: DeployAgentInput,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     const captured = immutableCopy({
       ...input,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     });
     return dependencies.admitDeployment(principalId, captured, resolveHarness, auditEvent);
@@ -291,15 +298,25 @@ export function createAgentDeploymentOperations(
   installationId: string,
   dependencies: AgentDeploymentDependencies,
 ) {
-  const admitDeployment = createAgentDeploymentAdmission(dependencies);
+  const {
+    admitAgentDeployment,
+    validateProvisioningModel,
+    reviewCredentialNetwork,
+    checkLiveCredentialNetwork,
+  } = createAgentDeploymentAdmission(dependencies);
   const { authority, channels, configuration, selectedCompute, transactions } = dependencies;
-  return createDeploymentRequests({
-    installationId,
-    authority,
-    transactions,
-    channels,
-    selectedCompute,
-    configuration,
-    admitDeployment,
-  });
+  return {
+    ...createDeploymentRequests({
+      installationId,
+      authority,
+      transactions,
+      channels,
+      selectedCompute,
+      configuration,
+      admitDeployment: admitAgentDeployment,
+    }),
+    validateProvisioningModel,
+    reviewCredentialNetwork,
+    checkLiveCredentialNetwork,
+  };
 }

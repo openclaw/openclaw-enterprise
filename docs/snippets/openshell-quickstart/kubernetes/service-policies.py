@@ -102,10 +102,17 @@ policy(openshell, "oce-management-from-controller", management_selector, "ingres
        [{"from": [controller_peer], "ports": [port(8080)]}])
 # Each tenant retains its own grant when another tenant's policies are applied.
 tenant_suffix = hashlib.sha256(args.namespace_id.encode()).hexdigest()[:12]
+workspace = "openshell-openshell-gateway-" + args.tenant
+workspace_peer = peer(workspace, supervisor["matchLabels"])
+workspace_peer["namespaceSelector"]["matchLabels"].update({
+    "openshell.ai/gateway-id": "openshell-gateway",
+    "openshell.ai/sandbox-workspace": args.tenant,
+    "openshell.ai/managed-by": "openshell",
+})
 policy(openshell, "oce-management-from-supervisors-" + tenant_suffix, management_selector, "ingress",
-       [{"from": [tenant_peer(supervisor["matchLabels"])], "ports": [port(8080)]}])
-policy(args.tenant, "oce-supervisor-services", supervisor, "egress",
-       hook + service_edges(envoy, private, 443) + service_edges(openshell, management, 8080))
+       [{"from": [workspace_peer], "ports": [port(8080)]}])
+policy(envoy, "oce-private-route-from-supervisors-" + tenant_suffix, proxy, "ingress",
+       [{"from": [workspace_peer], "ports": [port(10443)]}])
 policy(envoy, "oce-proxy-control", proxy, "egress", service_edges(envoy, controller, 18000))
 policy(envoy, "oce-control-from-proxy", {"matchLabels": controller["spec"]["selector"]}, "ingress",
        [{"from": [peer(envoy, private["spec"]["selector"])], "ports": [port(18000)]}])

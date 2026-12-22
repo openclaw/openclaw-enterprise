@@ -1,4 +1,7 @@
+import type { ChannelDurations } from "../drivers/compute/channel-preparation-timing.ts";
+
 interface DeployTiming {
+  channel: ChannelDurations;
   passes: number;
   passStartedAt: number;
   prepareMs: number;
@@ -28,6 +31,7 @@ export class DeploymentTimings {
         this.timings.delete(this.timings.keys().next().value!);
       }
       timing = {
+        channel: {},
         passes: 0,
         passStartedAt: 0,
         prepareMs: 0,
@@ -37,6 +41,8 @@ export class DeploymentTimings {
         predecessorStoppingAtMs: undefined,
       };
       this.timings.set(key, timing);
+    } else {
+      timing.channel = {};
     }
     timing.passes += 1;
     timing.passStartedAt = Date.now();
@@ -51,6 +57,7 @@ export class DeploymentTimings {
       return undefined;
     }
     return {
+      channel: timing.channel,
       observeReadiness(observation: { readonly ready: boolean }): void {
         const now = Date.now();
         if (!observation.ready) {
@@ -96,6 +103,7 @@ export class DeploymentTimings {
       durationMs: now - timing.passStartedAt,
       deployPasses: timing.passes,
       prepareMs: timing.prepareMs,
+      ...timing.channel,
       readinessWaitMs: readinessWait(timing, now) ?? 0,
       ...(timing.readyAt === undefined ? {} : { activationMs: now - timing.readyAt }),
       ...(timing.predecessorStoppingAtMs === undefined

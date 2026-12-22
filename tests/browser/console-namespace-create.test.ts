@@ -154,7 +154,7 @@ test("create a Namespace from the console, then open its Agent workflow", async 
   await view.getByRole("heading", { name: "No Agents yet", exact: true }).waitFor();
   assert.equal(await page.getByLabel("Namespace", { exact: true }).inputValue(), created.id);
   await view.getByRole("button", { name: "Create Agent", exact: true }).click();
-  await page.getByRole("button", { name: "Start without Preset", exact: true }).waitFor();
+  await page.locator("#create-agent-form").waitFor();
   assert.equal(new URL(page.url()).searchParams.get("namespace"), created.id);
 });
 
@@ -853,7 +853,7 @@ test("a Refresh after an administrator grants Namespace create offers creation a
   assert.equal(await opener.isDisabled(), true);
   // Another page and back keeps the refusal.
   await page.getByRole("link", { name: "Agents", exact: true }).click();
-  await page.locator(settledView).getByRole("button", { name: "Create Agent" }).waitFor();
+  await page.locator(settledView).getByRole("heading", { name: "No Agents to show" }).waitFor();
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
   await page.locator(settledView).getByText(REFUSED).waitFor();
   assert.equal(await opener.isDisabled(), true);

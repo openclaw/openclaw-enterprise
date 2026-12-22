@@ -85,12 +85,16 @@ Only the Gateway Pod mounts these writable directories:
 | `client`                    | `/home/node/.openclaw/client`               |
 | `agent`                     | `/home/node/.openclaw/agents/main/agent`    |
 | `media`                     | `/home/node/.openclaw/media`                |
+| `delivery-queue-media`      | `/home/node/.openclaw/delivery-queue-media` |
 | `worktrees`                 | `/home/node/.openclaw/worktrees`            |
 | `worktree-sources`          | `/home/node/.openclaw/worktree-sources`     |
 | `skill-library`             | `/home/node/.openclaw/skill-library`        |
 | `sessions` (dedicated mode) | `/home/node/.openclaw/agents/main/sessions` |
 
-These directories persist across Gateway replacement.
+These directories persist across Gateway replacement. Pending channel deliveries
+reference attachments in `delivery-queue-media` separately from the media cache.
+This mount preserves new queued copies. It cannot recover attachments left on a
+previous Pod. Drain pending deliveries before replacing an older Gateway.
 
 If an earlier Pod lost a Skill Library bundle, follow
 [recover a missing Skill Library bundle](../../../guides/topics/remote-harness.md#recover-a-missing-skill-library-bundle).
@@ -111,7 +115,7 @@ Gateway does not mount the Harness workspace.
 
 A nonroot init container prepares directories without credentials or extra
 privileges. Pod-local `emptyDir` covers `agents/main/agent/codex-home`,
-keeping Codex credentials ephemeral. The remaining private home is ephemeral. Gateway and Harness mount a node-owned `0700` subdirectory of
+keeping Codex credentials ephemeral. The remaining private home is ephemeral. Gateway and Harness mount a process-owned `0700` subdirectory of
 their Pod-local `emptyDir` at `/tmp` to keep temporary workspace ancestors
 private despite the fsGroup-writable volume root.
 
@@ -138,10 +142,12 @@ from the default StorageClass, mounted only by its Harness:
 | `codex-sessions`                             | `/home/node/.codex/sessions`         |
 | `workspace-node-<agent-hash>-<harness-hash>` | `/home/node/.openclaw-node`          |
 
-The nonroot initializer creates each subpath as uid 1000 with mode `0700`.
-For existing root-owned `workspace` and `generated-images` directories, it
-recreates ownership and moves entries back; conflicting names remain in
-`.<subpath>.kubelet-created`.
+The nonroot initializer creates each subpath with mode `0700` as the Pod's
+UID. With the default UID 1000, the initializer recreates existing root-owned
+`workspace` and `generated-images` directories and moves entries back;
+conflicting names remain in `.<subpath>.kubelet-created`. With
+[admission-assigned identity](configuration.md#pod-identity), the initializer
+refuses a subpath owned by another UID.
 
 Node identity survives replacement. Before setup or connection,
 the Harness runs [Gateway](#gateway-storage) Doctor with the node environment
@@ -250,11 +256,9 @@ configuration reads and writable native-admin copies.
 
 ## Runtime credentials
 
-Canonical Configuration, OCC Secret and managed account credential sources live
-in the shared tenant namespace in a single cluster, or the control-cluster
-storage target with the two-cluster profile. For admitted Namespace Secret bindings, dedicated Gateways reference the canonical Secret directly; Compute verifies its scope and UID. Slack instead requires static Credential Source bindings, which Compute stages separately for each revision.
-
-See [Gateway startup credentials](gateway-credentials.md) for static Source delivery and cleanup.
+The selected TokenService owns Source values. Compute stages
+[Gateway bindings](gateway-credentials.md) for each revision. Embedded
+OpenClaw shares that Gateway Pod with the Harness.
 
 New credentials use `transport-<agent-hash>` (configured prefix) with only
 `app-server-token`, and `gateway-password-<agent-hash>` with only
@@ -267,19 +271,15 @@ Compute copies their password into an owned separate source; the legacy Secret
 survives for older Gateway Pods. Conflicting password sources fail closed.
 `harness-secrets-<agent-hash>-<revision-hash>` contains only selected model fields
 and the app-server token. Gateway passwords and channel tokens never enter the
-Harness projection. Managed account sources retain account ownership; runtime
-copies record their Namespace, Agent, service-principal and Agent revision IDs.
+Dedicated Harness projection. Each copy belongs to one Agent revision.
 
-Preparation checks admitted source identities before writing runtime material
-and, when repeated, repairs absent or changed projections. Activation validates
-Gateway sources and selects the prepared version; it does not issue credentials.
-Stop and retirement wait for the workload to stop, then delete its projection
-and ConfigMaps for that Agent revision by UID. Canonical sources survive retirement; Agent deletion removes transport/password.
-Account and OCC Secret lifecycles remain independent.
+Preparation checks admitted identities before writing runtime material.
+Activation uses the prepared version. Stop and retirement wait for the
+workload to stop before removing its copies. The original Sources survive.
+Agent deletion removes the Agent's transport and password material.
 
-After updating a direct OCC Secret, [redeploy each consumer](../kubernetes-secret.md#update-and-redeploy)
-and verify a model request after activation. Redeployment refreshes the
-projection. A Pod restart rereads the existing projection.
+After replacing a startup credential, deploy each affected Agent again and
+verify a fresh request. A Pod restart can reuse the old revision copy.
 Deleting a source or runtime Secret does not revoke bytes a process loaded or a
 provider accepted.
 Transport rotation, finite token TTL and immediate revocation remain open; see
@@ -294,7 +294,7 @@ creates missing per-Agent transport and Gateway password Secrets, generating
 AgentRevision through the selected Driver. It derives their names internally,
 checks Namespace and Agent ownership, and creates missing whole Secrets without
 replacing existing values.
-Backend-managed credentials and Configuration Secret bindings retain
+Backend-managed credentials and Configuration Source bindings retain
 their separate provisioning paths.
 
 The controller API service account needs `list` permission for Deployments in
@@ -311,11 +311,10 @@ the only Kubernetes gateway mode; the API never returns the password. Plaintext 
 is rejected.
 
 The Agent's required [harnessAuth binding](../../agents.md#harness-authentication)
-selects the model credential. For a direct API key or imported PAT, Compute
-configures login and projects the selected Secret into the embedded workload
-or dedicated Harness. For a [TokenService model Source](../../credential-sources.md),
-Compute renders no model Secret. Credential Proxy delivers the credential
-through the Sandbox on approved requests.
+selects the model Source. Compute stages a static startup value for the
+Embedded workload or the Dedicated Harness reader. A separate Gateway gets
+only its own bindings. On the managed Proxy path, Compute stages no model
+key for the Harness. Credential Proxy authenticates approved requests.
 
 Enabled channels require [managed channel egress](channel-egress.md). Only the
 Gateway receives its assigned listener URL; Harness transport and model

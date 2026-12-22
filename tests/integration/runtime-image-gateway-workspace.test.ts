@@ -15,8 +15,8 @@ import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { codexGatewayModelConfiguration } from "../../apps/controller/src/drivers/compute/codex-model-configuration.ts";
-import { OPENSHELL_CODEX_APP_SERVER_POLICY } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { OPENSHELL_CODEX_APP_SERVER_POLICY } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { WorkspaceNodeHotApplyReceipt } from "../fixtures/runtime-workspace-node-hot-apply.ts";
 import {
   runDocker,
@@ -79,6 +79,12 @@ function callWorkspaceFile(
   );
 }
 
+// TODO: Remove this startup warning exception when the runtime base reaches Node 24.24.0.
+const nodeSecurityWarning =
+  "openclaw: SECURITY WARNING: Node.js 24.22.1 is below the recommended security patch level: " +
+  "it lacks the December 9, 2026 Node.js security fixes. Upgrade to Node 24.24.0+ on the 24.x line or Node 26.15.1+. " +
+  "Restart all affected Node.js processes after upgrading.\n";
+
 async function workspaceFileOutcome(command: Promise<unknown>) {
   try {
     await command;
@@ -93,7 +99,10 @@ async function workspaceFileOutcome(command: Promise<unknown>) {
     if (result?.killed || result?.timedOut || result?.signal) {
       return "unexpected-command-failure";
     }
-    if (typeof result?.stdout === "string" && result.stderr === "") {
+    if (
+      typeof result?.stdout === "string" &&
+      (result.stderr === "" || result.stderr === nodeSecurityWarning)
+    ) {
       try {
         const reply = asRecord(JSON.parse(result.stdout));
         const reason = asRecord(reply?.error);
@@ -129,14 +138,21 @@ async function workspaceFileOutcome(command: Promise<unknown>) {
 test("a failed CLI cannot establish workspace refusal by quoting its message", async () => {
   const message = "Workspace access is stopped or not ready";
   const error = { type: "gateway_request_error", code: "UNAVAILABLE", message };
-  for (const reply of [
-    { ok: false, error: { ...error, type: "gateway_transport_error" } },
-    { ok: false, error: { ...error, message: `Expected: ${message}` } },
-    { file: { content: message } },
+  for (const { reply, stderr = "" } of [
+    { reply: { ok: false, error: { ...error, type: "gateway_transport_error" } } },
+    { reply: { ok: false, error: { ...error, message: `Expected: ${message}` } } },
+    { reply: { file: { content: message } } },
+    // A matching refusal cannot excuse a second diagnostic on stderr.
+    { reply: { ok: false, error }, stderr: `${nodeSecurityWarning}gateway closed\n` },
   ]) {
     const command = runDockerCommand(
       process.execPath,
-      ["-e", "console.log(process.argv[1]); process.exitCode = 1", JSON.stringify(reply)],
+      [
+        "-e",
+        "console.log(process.argv[1]); process.stderr.write(process.argv[2]); process.exitCode = 1",
+        JSON.stringify(reply),
+        stderr,
+      ],
       { encoding: "utf8" },
     );
     assert.notEqual(await workspaceFileOutcome(command), "workspace-unavailable");
@@ -531,6 +547,9 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         memoryFlush: { enabled: false },
         codexProvider: {
           models: codexProvider.models,
+          // The launcher marks the projected catalog (openclaw/openclaw#216474): the
+          // marker survives the transport pinning, so the first-start migrations keep it.
+          nativeCodexRouting: true,
           baseUrl: "http://127.0.0.1:9",
           api: "openai-responses",
         },
@@ -609,6 +628,10 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
       // Keep the real packaged Gateway and Codex plugin; replace only the native peer
       // at its authenticated WebSocket boundary. The network-none container cannot
       // call a provider, and the peer deliberately refuses before any model turn.
+      // The Gateway starts with a writable configuration and no managed-mode launcher,
+      // so OpenClaw's first-start config migrations run: the projection's
+      // nativeCodexRouting opt-in (openclaw/openclaw#216474) keeps its
+      // models.providers.codex catalog and codex/<model> refs executable through them.
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
         waitUntilReady: false,
@@ -690,6 +713,9 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         approvalPolicy: "on-request",
         remoteWorkspaceRoot: "/sandbox/enterprise",
       });
+      // Unmanaged, as in the subagent case above: the first start applies OpenClaw's
+      // config migrations, and the projection's nativeCodexRouting opt-in keeps its
+      // codex/<model> refs selectable so the approval reaches a reviewer.
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
         waitUntilReady: false,

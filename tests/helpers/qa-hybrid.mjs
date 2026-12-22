@@ -243,7 +243,7 @@ export async function prepareHybridInstallation(f) {
     agentNativeAdminDomain: controllerEnv.OCC_AGENT_NATIVE_ADMIN_DOMAIN,
   });
   async function render() {
-    values.gatewayRouting.remoteNodeCidrs = [
+    values.gatewayRouting.private.remoteNodeCidrs = [
       `${await serviceIp("controller")}/32`,
       `${await serviceIp("worker-kubernetes")}/32`,
       `${nodeIp}/32`,
@@ -379,10 +379,4 @@ export async function prepareHybridInstallation(f) {
     const value = await f.api("GET", `/namespaces/${f.namespace.id}`);
     return value.status === "ready" && value;
   });
-  f.presets = await f.api("GET", `/namespaces/${f.namespace.id}/presets`);
-  assert.deepEqual(f.presets.map((p) => p.name).sort(), [
-    "Standard Codex",
-    "Standard OpenClaw",
-    "default-codex",
-  ]);
 }

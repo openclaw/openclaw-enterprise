@@ -1,17 +1,33 @@
 import type {
   ConnectionEndpoint,
   ConnectionTemplate,
+  JwtBearerTemplateMetadata,
   McpAuthorizationMetadata,
   Namespace,
-  StaticKeyDestination,
 } from "@openclaw-enterprise/contracts";
-import { isOAuthTemplate, type OAuthTemplate } from "./credential-consent.mjs";
+import {
+  confirmedMcpServers,
+  mcpServerFields,
+  sharedMcpExample,
+  mcpSummary,
+} from "./mcp-template-editor.mjs";
+import { templateImport } from "./connection-template-import.mjs";
+import {
+  STANDARD_HTTP_METHODS,
+  isSharedMcpDraft,
+  type TemplateDraft,
+} from "./connection-template-draft.mjs";
+import {
+  isBrowserOAuthTemplate,
+  isJwtBearerTemplate,
+  type OAuthTemplate,
+} from "./credential-consent.mjs";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import {
   openCredentialClientRegistration,
   availabilityLabel,
   availableInNamespace,
-  oauthClients,
+  oauthCallback,
   oauthFailure as failure,
 } from "./oauth-client-registration.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
@@ -21,9 +37,60 @@ import { oauthDeleteButton } from "./oauth-deletion.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
+type TemplateNamespace = Pick<Namespace, "id" | "name">;
 type TemplatePrefill = { issuer?: string; tokenUrl?: string; mcpServerUrl?: string };
+type TemplateMode = ConnectionTemplate["current"]["mode"];
+const templateAuthentication = {
+  oauth: { label: "OAuth", credential: "OAuth account" },
+  static: { label: "Static Template", credential: "API key" },
+  "gcp-workload-identity": {
+    label: "Google workload identity",
+    credential: "Google workload identity",
+  },
+} satisfies Record<TemplateMode, { label: string; credential: string }>;
+
+export function templateChoiceLabel(
+  template: ConnectionTemplate,
+  choices: readonly ConnectionTemplate[],
+  compact = false,
+) {
+  const { id, displayName, current } = template;
+  const others = choices.filter((t) => t.id !== id && t.displayName === displayName);
+  if (compact && !others.length) {
+    return displayName;
+  }
+  const credential = isJwtBearerTemplate(template)
+    ? "JWT Bearer"
+    : templateAuthentication[current.mode].credential;
+  const duplicate = others.some((t) => t.current.mode === current.mode);
+  return `${displayName} · ${credential}` + (duplicate ? " · " + id : "");
+}
+
+const GITHUB_DESTINATION_HOSTS = new Set(["github.com", "api.github.com"]);
+const GITHUB_DESTINATION_HINT =
+  "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.";
+
 function option(value: string, label: string) {
   return element("option", { value }, label);
+}
+
+type OAuthVersion = Extract<ConnectionTemplate["current"], { mode: "oauth" }>;
+
+function oauthDestinationMethodsSummary({ destinations, oauthMetadata }: OAuthVersion) {
+  const withMethods = destinations.filter((destination) => (destination.methods?.length ?? 0) > 0);
+  if (oauthMetadata.grantType === "jwt_bearer" && withMethods.length < destinations.length) {
+    return `Methods set on ${withMethods.length}/${destinations.length} destinations`;
+  }
+  if (withMethods.length === 0) {
+    return "Plugin-only";
+  }
+  if (withMethods.length < destinations.length) {
+    // Direct access needs methods on every destination; a partial list is refused on attach.
+    return `Not direct (${withMethods.length}/${destinations.length} destinations have methods)`;
+  }
+  const present = new Set(withMethods.flatMap((destination) => destination.methods ?? []));
+  const methods = STANDARD_HTTP_METHODS.filter((method) => present.has(method));
+  return `Methods: ${methods.join(", ")}`;
 }
 
 export async function connectionTemplates(context: Context) {
@@ -33,25 +100,28 @@ export async function connectionTemplates(context: Context) {
 }
 
 function destinationEditor(
-  initial: readonly (ConnectionEndpoint | StaticKeyDestination)[],
+  initial: readonly ConnectionEndpoint[],
   onEdit: () => void,
-  includeMethod = false,
+  grantType?: OAuthVersion["oauthMetadata"]["grantType"],
 ) {
+  const requireMethods = grantType === undefined;
   const body = element("tbody");
   const panel = element("details", { className: "connection-destinations" });
   const summary = element("summary");
-  const rows = new Map<HTMLTableRowElement, ReturnType<typeof inputs>>();
-  function inputs(value?: ConnectionEndpoint | StaticKeyDestination) {
+  const githubHint = element("p", {
+    className: "hint connection-destination-github-hint",
+    role: "status",
+    hidden: true,
+  });
+  const rows = new Map<
+    HTMLTableRowElement,
+    ReturnType<typeof inputs> & {
+      readonly methodBoxes: readonly HTMLInputElement[];
+      readonly otherMethods?: HTMLInputElement;
+    }
+  >();
+  function inputs(value?: ConnectionEndpoint) {
     return {
-      ...(includeMethod && {
-        method: element("input", {
-          "aria-label": "Method",
-          required: true,
-          maxLength: 16,
-          value: value && "method" in value ? value.method : "GET",
-          spellcheck: false,
-        }),
-      }),
       host: element("input", {
         "aria-label": "Host",
         required: true,
@@ -75,14 +145,50 @@ function destinationEditor(
       }),
     };
   }
+  function updateGitHubHint() {
+    const targetsGitHub = Array.from(rows.values()).some(({ host }) =>
+      GITHUB_DESTINATION_HOSTS.has(host.value.trim().toLowerCase()),
+    );
+    githubHint.textContent = targetsGitHub ? GITHUB_DESTINATION_HINT : "";
+    githubHint.hidden = !targetsGitHub;
+  }
   function updateRows() {
     summary.textContent = `API destinations (${rows.size})`;
     for (const remove of body.querySelectorAll("button")) {
       remove.disabled = rows.size === 1;
     }
+    updateGitHubHint();
   }
   function append(value?: ConnectionEndpoint) {
     const controls = inputs(value);
+    const selected = value?.methods ?? (requireMethods ? ["GET"] : []);
+    const methodBoxes = STANDARD_HTTP_METHODS.map((method) =>
+      element("input", { type: "checkbox", value: method, checked: selected.includes(method) }),
+    );
+    const otherMethods = requireMethods
+      ? element("input", {
+          "aria-label": "Other HTTP methods",
+          placeholder: "Other methods",
+          value: selected
+            .filter((method) => !STANDARD_HTTP_METHODS.some((standard) => standard === method))
+            .join(", "),
+          spellcheck: false,
+        })
+      : undefined;
+    const methodsGroup = element(
+      "div",
+      {
+        className: "connection-destination-methods",
+        role: "group",
+        "aria-label": "HTTP methods",
+      },
+      ...methodBoxes.map((box) =>
+        element("label", { className: "connection-destination-method" }, box, box.value),
+      ),
+      otherMethods ?? null,
+    );
+    controls.host.addEventListener("input", updateGitHubHint);
+    controls.host.addEventListener("change", updateGitHubHint);
     const row = element("tr");
     const remove = button(
       resourceActionIcon("delete"),
@@ -100,20 +206,30 @@ function destinationEditor(
       ...Object.entries(controls).map(([name, input]) =>
         element("td", { "data-label": name }, input),
       ),
+      element(
+        "td",
+        { "data-label": "HTTP methods", className: "connection-destination-methods-cell" },
+        methodsGroup,
+      ),
       element("td", {}, remove),
     );
-    rows.set(row, controls);
+    rows.set(row, { ...controls, methodBoxes, ...(otherMethods && { otherMethods }) });
     body.append(row);
     return controls.host;
   }
+  function reset(values: readonly ConnectionEndpoint[]) {
+    rows.clear();
+    body.replaceChildren();
+    for (const value of values) {
+      append(value);
+    }
+    if (!rows.size) {
+      append();
+    }
+    updateRows();
+  }
   panel.open = initial.length === 0;
-  for (const value of initial) {
-    append(value);
-  }
-  if (!rows.size) {
-    append();
-  }
-  updateRows();
+  reset(initial);
   const add = button(
     "Add destination",
     () => {
@@ -127,8 +243,8 @@ function destinationEditor(
   const table = element(
     "table",
     {
-      className: `connection-destination-table${includeMethod ? " connection-destination-table--static" : ""}`,
-      "aria-label": includeMethod ? "HTTP destinations" : "HTTPS destinations",
+      className: "connection-destination-table",
+      "aria-label": requireMethods ? "HTTP destinations" : "HTTPS destinations",
     },
     element(
       "thead",
@@ -136,36 +252,57 @@ function destinationEditor(
       element(
         "tr",
         {},
-        ...[...(includeMethod ? ["Method"] : []), "Host", "Port", "Path", ""].map((label) =>
+        ...["Host", "Port", "Path", "HTTP methods", ""].map((label) =>
           element("th", { scope: "col" }, label),
         ),
       ),
     ),
     body,
   );
-  panel.append(summary, element("div", { className: "connection-destination-scroll" }, table), add);
+  panel.append(
+    summary,
+    ...(grantType
+      ? [
+          element(
+            "p",
+            { className: "hint" },
+            grantType === "jwt_bearer"
+              ? "For inference, enter the exact request path, including /responses or /chat/completions. Select POST to allow requests to that path."
+              : "Select allowed methods for each destination. Leaving all unchecked allows every method the plugin declares for that path, including writes. To attach a credential without a plugin, select at least one method on every destination.",
+          ),
+        ]
+      : []),
+    element("div", { className: "connection-destination-scroll" }, table),
+    githubHint,
+    add,
+  );
   return {
     element: panel,
-    controls: () =>
-      Array.from(rows.values()).flatMap(({ method, host, port, path }) =>
-        method ? [method, host, port, path] : [host, port, path],
-      ),
+    reset,
     values: () =>
-      Array.from(rows.values(), ({ method, host, port, path }) => ({
-        ...(method && { method: method.value.trim() }),
-        host: host.value.trim(),
-        port: Number(port.value),
-        path: path.value.trim(),
-      })),
+      Array.from(rows.values(), ({ methodBoxes, otherMethods, host, port, path }) => {
+        const methods = new Set(methodBoxes.filter((box) => box.checked).map((box) => box.value));
+        for (const method of otherMethods?.value.split(/[,\s]+/g) ?? []) {
+          if (method) {
+            methods.add(method);
+          }
+        }
+        return {
+          host: host.value.trim(),
+          port: Number(port.value),
+          path: path.value.trim(),
+          ...(methods.size && { methods: [...methods] }),
+        };
+      }),
   };
 }
 
-function destinationKeys(rows: readonly StaticKeyDestination[]) {
+function destinationKeys(rows: readonly ConnectionEndpoint[]) {
   return JSON.stringify(
     [
       ...new Set(
-        rows.map(({ method, host, port, path }) =>
-          JSON.stringify([method, host.toLowerCase(), port, path]),
+        rows.map(({ methods, host, port, path }) =>
+          JSON.stringify([host.toLowerCase(), port, path, methods && [...methods].sort()]),
         ),
       ),
     ].sort(),
@@ -174,7 +311,7 @@ function destinationKeys(rows: readonly StaticKeyDestination[]) {
 
 const installationWide = "installation-wide";
 function availabilitySelect(
-  namespaces: readonly Namespace[],
+  namespaces: readonly TemplateNamespace[],
   currentNamespace: string | null,
   template?: { namespaceId?: string },
 ) {
@@ -214,36 +351,49 @@ export function renderConnectionTemplates(
   );
   section.classList.add("connection-template-catalog");
   let savedTemplates: ConnectionTemplate[] = [];
-  let redirectUri: string | undefined;
   async function refresh(saved?: string) {
     create.disabled = true;
     list.replaceChildren();
     notice.textContent = "Loading connection templates…";
     try {
-      const [templates, available] = await Promise.all([
-        connectionTemplates(context),
-        oauthClients(context),
-      ]);
+      const templates = await connectionTemplates(context);
       if (!context.isCurrent()) {
         return;
       }
       savedTemplates = templates.filter((item) => availableInNamespace(item, currentNamespace));
-      redirectUri = available.meta?.redirectUri;
       showRows(
         savedTemplates.map((template) => {
           const scope = availabilityLabel(template, namespaces);
-          const oauth = isOAuthTemplate(template);
+          const oauth = isBrowserOAuthTemplate(template);
+          const expand =
+            oauth && !template.current.oauthMetadata.mcpServers
+              ? sharedMcpExample(template.current)
+              : undefined;
           return {
             name: template.displayName,
             details: [
               scope,
-              oauth ? "OAuth" : "Static Bearer",
-              oauth
-                ? `${template.current.issuer} · ${template.current.issuerVerification ? "Verified" : "Unverified"}`
-                : `${template.current.destinations.length} ${template.current.destinations.length === 1 ? "destination" : "destinations"}`,
+              templateAuthentication[template.current.mode].label,
+              templateDetails(template),
               String(template.current.version),
             ],
             actions: [
+              ...(oauth
+                ? [
+                    button("Register client", () => registerClient(template), {
+                      size: "sm",
+                      "aria-label": `Register client using ${template.displayName}`,
+                    }),
+                  ]
+                : []),
+              ...(expand
+                ? [
+                    button("Add MCP servers", () => edit(template, undefined, expand), {
+                      size: "sm",
+                      "aria-label": `Add MCP servers to ${template.displayName}`,
+                    }),
+                  ]
+                : []),
               button("Edit", () => edit(template), {
                 size: "sm",
                 "aria-label": `Edit ${template.displayName}`,
@@ -271,36 +421,40 @@ export function renderConnectionTemplates(
     }
   }
 
-  function edit(template?: ConnectionTemplate, prefill?: TemplatePrefill) {
+  function registerClient(template: OAuthTemplate) {
+    notice.textContent = "";
+    openCredentialClientRegistration(context, {
+      parent: section,
+      namespaces,
+      selected: template,
+      onRegistration(created) {
+        if (created) {
+          notice.textContent = `Registered ${created.displayName}. Manage it in Credential clients.`;
+        }
+      },
+    });
+  }
+
+  function edit(template?: ConnectionTemplate, prefill?: TemplatePrefill, example?: TemplateDraft) {
     openConnectionTemplateEditor(context, {
       parent: section,
       namespaces,
       currentNamespace,
+      allowJwtBearer: true,
       template,
       ...(prefill && { prefill }),
+      example,
       onSaved(saved) {
-        void refresh(`Saved ${saved.displayName}, version ${saved.current.version}.`);
+        const message = `Saved ${saved.displayName}, version ${saved.current.version}.`;
+        if (saved.namespaceId && saved.namespaceId !== currentNamespace) {
+          const name =
+            namespaces.find((item) => item.id === saved.namespaceId)?.name ?? saved.namespaceId;
+          void refresh(`${message} Select ${name} in the Namespace menu to see it.`);
+          return;
+        }
+        void refresh(message);
       },
       onUnconfirmed: () => void refresh(),
-      onRegister(saved) {
-        openCredentialClientRegistration(context, {
-          parent: section,
-          namespaces,
-          currentNamespace,
-          kind: "oauth2",
-          selected: saved,
-          redirectUri,
-          async onClose(created) {
-            if (!(await refresh(created ? `Registered ${created.displayName}.` : undefined))) {
-              return;
-            }
-            const latest = savedTemplates.find((t) => t.id === saved.id);
-            if (latest && isOAuthTemplate(latest) && context.isCurrent() && section.isConnected) {
-              edit(latest);
-            }
-          },
-        });
-      },
     });
   }
   void refresh().then((loaded) => {
@@ -340,23 +494,186 @@ export function renderConnectionTemplates(
   return section;
 }
 
+function templateDetails(template: ConnectionTemplate) {
+  if (isJwtBearerTemplate(template)) {
+    const { oauthMetadata } = template.current;
+    return element(
+      "div",
+      { className: "connection-template-details" },
+      element("div", {}, oauthMetadata.tokenUrl),
+      element(
+        "div",
+        { className: "muted" },
+        "JWT Bearer · " + oauthDestinationMethodsSummary(template.current),
+      ),
+    );
+  }
+  if (!isBrowserOAuthTemplate(template)) {
+    const count = template.current.destinations.length;
+    return `${count} ${count === 1 ? "destination" : "destinations"}`;
+  }
+  const version = template.current;
+  const setup = element(
+    "div",
+    { className: "muted" },
+    element("span", {}, oauthSetupLabel(version)),
+  );
+  if (version.oauthMetadata.setup === "manual") {
+    setup.append(" · ", element("span", {}, oauthDestinationMethodsSummary(version)));
+  }
+  return element(
+    "div",
+    { className: "connection-template-details" },
+    element("div", {}, version.oauthMetadata.issuer),
+    version.oauthMetadata.mcp ? element("div", {}, mcpSummary(version)) : null,
+    setup,
+  );
+}
+
+function oauthSetupLabel(version: OAuthTemplate["current"]) {
+  if (!version.oauthMetadata.configured) {
+    return "Setup required";
+  }
+  if (!version.oauthMetadata.redirectUri) {
+    return "Public origin required";
+  }
+  return version.oauthMetadata.setup === "manual" ? "Manual" : "MCP discovery";
+}
+
+function sharedCallbackField(checkbox: HTMLInputElement) {
+  const help = element(
+    "p",
+    { id: "shared-callback-help", className: "hint field-help" },
+    "By default, OCC creates a callback URL for these OAuth endpoints. Use ",
+    element("code", {}, "/oauth/callback"),
+    " only if every authorization response, including errors, contains ",
+    element("code", {}, "iss"),
+    " matching the Issuer URL exactly.",
+  );
+  checkbox.setAttribute("aria-describedby", help.id);
+  return element(
+    "div",
+    { className: "field" },
+    element("label", {}, checkbox, " Use shared callback URL"),
+    help,
+  );
+}
+
+function jwtBearerEditor(
+  initial: JwtBearerTemplateMetadata | undefined,
+  routes: readonly ConnectionEndpoint[],
+  onEdit: () => void,
+) {
+  const token = element("input", { type: "url", required: true });
+  const audience = element("input", { required: true });
+  const subject = element(
+    "select",
+    {},
+    option("client", "Use the signing Client’s subject"),
+    option("omit", "Omit the subject"),
+  );
+  const placement = element(
+    "select",
+    {},
+    option("form", "Token request form"),
+    option("jwt", "Signed JWT"),
+  );
+  const scopes = element("textarea", { rows: 2 });
+  const destinations = destinationEditor(routes, onEdit, "jwt_bearer");
+  destinations.element.open = true;
+  function setGrant(values?: JwtBearerTemplateMetadata) {
+    token.value = values?.tokenUrl ?? "";
+    audience.value = values?.audience ?? "";
+    subject.value = values?.subjectMode ?? "client";
+    placement.value = values?.scopePlacement ?? "form";
+    scopes.value = values?.scopes.join("\n") ?? "";
+  }
+  setGrant(initial);
+  const google = button(
+    "Use Google service account settings",
+    () => {
+      token.value = "https://oauth2.googleapis.com/token";
+      audience.value = token.value;
+      placement.value = "jwt";
+      subject.value = "omit";
+      onEdit();
+      scopes.focus();
+    },
+    { size: "sm" },
+  );
+  const fields = element(
+    "fieldset",
+    { className: "connection-template-fields" },
+    element("legend", {}, "JWT Bearer settings"),
+    element(
+      "p",
+      { className: "hint" },
+      "Exchange a signed JWT for an access token without browser sign-in. Saved Model Providers use Installation-wide templates.",
+    ),
+    google,
+    field({ label: "Token URL", control: token }),
+    field({
+      label: "Audience",
+      control: audience,
+      help: "The value the token issuer expects in the aud claim.",
+    }),
+    field({ label: "Subject", control: subject }),
+    field({ label: "Send scopes in", control: placement }),
+    field({
+      label: "Requested scopes",
+      control: scopes,
+      help: "Enter the scopes the API requires, separated by spaces or new lines. For Vertex AI, use https://www.googleapis.com/auth/cloud-platform.",
+    }),
+    destinations.element,
+  );
+  return {
+    fields,
+    reset(metadata: JwtBearerTemplateMetadata | undefined, routes: readonly ConnectionEndpoint[]) {
+      setGrant(metadata);
+      destinations.reset(routes);
+    },
+    values: () => ({
+      mode: "oauth" as const,
+      oauthMetadata: {
+        setup: "manual",
+        grantType: "jwt_bearer",
+        tokenUrl: token.value.trim(),
+        audience: audience.value.trim(),
+        subjectMode: subject.value === "omit" ? "omit" : "client",
+        scopePlacement: placement.value === "jwt" ? "jwt" : "form",
+        scopes: [...new Set(scopes.value.split(/\s+/).filter(Boolean))],
+      } satisfies JwtBearerTemplateMetadata,
+      destinations: destinations.values(),
+    }),
+  };
+}
+
 export function openConnectionTemplateEditor(
   context: Context,
   options: {
     parent: HTMLElement;
-    namespaces: readonly Namespace[];
+    namespaces: readonly TemplateNamespace[];
+    examples?: readonly TemplateDraft[];
+    initialAvailability?: string | null;
+    lockAvailability?: boolean;
+    modes?: readonly TemplateMode[];
+    allowJwtBearer?: boolean;
+    example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
-    oauthOnly?: boolean;
     prefill?: TemplatePrefill;
     onSaved: (saved: ConnectionTemplate) => void;
     onUnconfirmed: () => void;
-    onRegister?: (saved: OAuthTemplate) => void;
   },
 ) {
   const { parent, namespaces, currentNamespace, template } = options;
   const version = template?.current;
-  const oauthVersion = version?.mode === "static_bearer" ? undefined : version;
+  const oauthVersion = template && isBrowserOAuthTemplate(template) ? template.current : undefined;
+  const jwtVersion = template && isJwtBearerTemplate(template) ? template.current : undefined;
+  const preset = options.example && isSharedMcpDraft(options.example) ? options.example : undefined;
+  const mcpProvider =
+    oauthVersion?.oauthMetadata.mcpServers || preset ? (oauthVersion ?? preset) : undefined;
+  const mcpFields = mcpProvider ? mcpServerFields(mcpProvider) : undefined;
   const dialog = element("dialog", {
     className: "dialog dialog--framed connection-template-dialog",
     "aria-label": template ? "Edit connection template" : "Create connection template",
@@ -364,49 +681,79 @@ export function openConnectionTemplateEditor(
   const name = element("input", {
     required: true,
     maxLength: 200,
-    value: template?.displayName ?? "",
+    value: template?.displayName ?? preset?.displayName ?? "",
   });
   const scope = availabilitySelect(namespaces, currentNamespace, template);
-  const authentication = element(
-    "select",
-    { id: "connection-template-authentication", disabled: !!template },
-    option("oauth", "OAuth"),
-    ...(!options.oauthOnly ? [option("static_bearer", "Static Bearer")] : []),
-  );
-  authentication.value = version?.mode === "static_bearer" ? "static_bearer" : "oauth";
+  if (options.initialAvailability !== undefined && !template) {
+    scope.value = options.initialAvailability ?? installationWide;
+    scope.disabled = !!options.lockAvailability;
+  }
+  const modes = options.modes ?? (Object.keys(templateAuthentication) as TemplateMode[]);
   const mode = element(
     "select",
-    { id: "connection-template-mode" },
+    { id: "connection-template-authentication", disabled: !!template || modes.length === 1 },
+    ...modes.map((value) => option(value, templateAuthentication[value].label)),
+  );
+  if (version) {
+    mode.value = version.mode;
+  }
+  const grant = element(
+    "select",
+    { id: "connection-template-grant", disabled: !!template },
+    option("authorization_code", "Authorization Code"),
+    option("jwt_bearer", "JWT Bearer"),
+  );
+  grant.value = jwtVersion ? "jwt_bearer" : "authorization_code";
+  const grantField = field({ label: "Grant type", control: grant });
+  const jwt = jwtBearerEditor(
+    jwtVersion?.oauthMetadata,
+    jwtVersion?.destinations ?? [],
+    markEdited,
+  );
+  const oauthSetup = element(
+    "select",
+    { id: "connection-template-oauth-setup" },
     option("manual", "Enter OAuth details manually"),
     option("mcp_discovery", "Discover from an MCP server URL"),
   );
-  mode.value = oauthVersion?.mode ?? (options.prefill?.mcpServerUrl ? "mcp_discovery" : "manual");
+  oauthSetup.value =
+    oauthVersion?.oauthMetadata.setup ??
+    (options.prefill?.mcpServerUrl ? "mcp_discovery" : "manual");
   const issuer = element("input", {
     type: "url",
     required: true,
-    value: oauthVersion?.issuer ?? options.prefill?.issuer ?? "",
+    value: oauthVersion?.oauthMetadata.issuer ?? options.prefill?.issuer ?? "",
   });
   const authorizationUrl = element("input", {
     type: "url",
     required: true,
-    value: oauthVersion?.authorizationUrl ?? "",
+    value: oauthVersion?.oauthMetadata.authorizationUrl ?? "",
   });
   const tokenUrl = element("input", {
     type: "url",
     required: true,
-    value: oauthVersion?.tokenUrl ?? options.prefill?.tokenUrl ?? "",
+    value: oauthVersion?.oauthMetadata.tokenUrl ?? options.prefill?.tokenUrl ?? "",
   });
   const revocationUrl = element("input", {
     type: "url",
-    value: oauthVersion?.revocationUrl ?? "",
+    value: oauthVersion?.oauthMetadata.revocationUrl ?? "",
   });
-  const destinations = destinationEditor(oauthVersion?.destinations ?? [], markEdited);
-  const staticDestinations = destinationEditor(
-    version?.mode === "static_bearer" ? version.destinations : [],
+  const sharedCallback = element("input", {
+    type: "checkbox",
+    checked:
+      oauthVersion?.oauthMetadata.setup === "manual" &&
+      oauthVersion.oauthMetadata.useSharedCallback,
+  });
+  const destinations = destinationEditor(
+    oauthVersion?.destinations ?? [],
     markEdited,
-    true,
+    "authorization_code",
   );
-  staticDestinations.element.open = true;
+  const explicitDestinations = destinationEditor(
+    version && version.mode !== "oauth" ? version.destinations : [],
+    markEdited,
+  );
+  explicitDestinations.element.open = true;
   const manual = element(
     "fieldset",
     { className: "connection-template-fields" },
@@ -415,8 +762,9 @@ export function openConnectionTemplateEditor(
     field({ label: "Authorization URL", control: authorizationUrl }),
     field({ label: "Token URL", control: tokenUrl }),
     field({ label: "Revocation URL (optional)", control: revocationUrl }),
+    sharedCallbackField(sharedCallback),
     destinations.element,
-    oauthVersion?.mode === "manual"
+    oauthVersion?.oauthMetadata.setup === "manual"
       ? element(
           "p",
           { className: "hint" },
@@ -428,12 +776,15 @@ export function openConnectionTemplateEditor(
     id: "connection-template-server",
     type: "url",
     required: true,
-    value: oauthVersion?.mcp?.serverUrl ?? options.prefill?.mcpServerUrl ?? "",
+    value: oauthVersion?.oauthMetadata.mcp?.serverUrl ?? options.prefill?.mcpServerUrl ?? "",
   });
   const authority = element("select");
   const authorityField = field({ label: "Authorization server", control: authority });
   const observation = element("div");
-  const discover = button("Discover OAuth settings", () => void inspect(), { size: "sm" });
+  let importedIssuer: string | undefined;
+  const discover = button("Discover OAuth settings", () => void inspect(importedIssuer), {
+    size: "sm",
+  });
   const remote = element(
     "fieldset",
     { className: "connection-template-fields" },
@@ -443,106 +794,117 @@ export function openConnectionTemplateEditor(
     authorityField,
     observation,
   );
-  const scopeLimit = element(
+  const userScopes = option("unrestricted", "");
+  const templateScopes = option("restricted", "");
+  const scopeSelection = element(
     "select",
     { id: "connection-template-scope-limit" },
-    option("unrestricted", "No template limit"),
-    option("restricted", "Limit to approved scopes"),
+    userScopes,
+    templateScopes,
   );
-  scopeLimit.value = oauthVersion?.scopes.length ? "restricted" : "unrestricted";
+  scopeSelection.value = oauthVersion?.oauthMetadata.scopes.length ? "restricted" : "unrestricted";
   const scopes = element("textarea", { rows: 2, "data-trim": "" });
-  scopes.value = oauthVersion?.scopes.join("\n") ?? "";
-  const approvedScopes = field({
-    label: "Approved OAuth scopes",
+  scopes.value = oauthVersion?.oauthMetadata.scopes.join("\n") ?? "";
+  const scopeHint = element("span");
+  const scopeField = field({
+    label: "",
     control: scopes,
     help: "Enter at least one scope. Separate scopes with spaces or new lines.",
   });
-  function showScopeLimit() {
-    const limited = scopeLimit.value === "restricted";
-    scopes.required = limited;
-    approvedScopes.hidden = scopes.disabled = !limited;
+  function showScopes() {
+    const configured = scopeSelection.value === "restricted";
+    scopes.required = configured;
+    scopeField.hidden = scopes.disabled = !configured;
+    if (oauthSetup.value === "manual") {
+      scopeHint.textContent = configured
+        ? "Every new connection requests all listed scopes. The account owner cannot change them."
+        : "The account owner can enter scopes when connecting or leave the field blank to use provider defaults.";
+    } else {
+      scopeHint.textContent =
+        "The account owner chooses scopes and must include any the MCP server requires.";
+    }
   }
-  scopeLimit.addEventListener("change", showScopeLimit);
-  showScopeLimit();
+  scopeSelection.addEventListener("change", showScopes);
   const parameters = element("textarea", { rows: 2 });
   function formatParameters(values: Readonly<Record<string, string>>) {
     return Object.entries(values)
       .map(([key, value]) => `${key}=${value}`)
       .join("\n");
   }
-  parameters.value = formatParameters(oauthVersion?.authorizationParameters ?? {});
+  parameters.value = formatParameters(oauthVersion?.oauthMetadata.authorizationParameters ?? {});
   const status = element("p", { className: "hint", role: "status" });
-  let edited = false;
-  const register = options.onRegister
-    ? button(
-        template ? "Register a new OAuth client" : "Create template and register OAuth client",
-        () => {
-          if (template && isOAuthTemplate(template) && !edited) {
-            dialog.close();
-            options.onRegister?.(template);
-          } else {
-            void submit(true);
-          }
-        },
-        { size: "sm" },
-      )
-    : undefined;
+  const callback = element("div");
+  const saveHint = element(
+    "p",
+    { className: "hint" },
+    "Save the template to get its callback URL.",
+  );
+  callback.append(oauthVersion ? oauthCallback(oauthVersion) : saveHint);
   const save = button(
     template
-      ? version?.mode === "static_bearer"
+      ? version?.mode !== "oauth"
         ? "Save changes"
         : "Save new version"
       : "Create template",
     () => void submit(),
     { tone: "primary" },
   );
-  const close = button("Cancel", () => dialog.close());
+  const close = button("Cancel", closeEditor);
   const oauthFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    oauthVersion && !oauthVersion.issuerVerification
-      ? element(
-          "p",
-          { className: "hint" },
-          "This OAuth Template is unverified and cannot be used for consent. Save a new version to verify its endpoints against the issuer’s metadata.",
-        )
-      : null,
-    field({ label: "OAuth configuration", control: mode }),
+    callback,
+    field({ label: "OAuth configuration", control: oauthSetup }),
     manual,
     remote,
-    field({
-      label: "OAuth scope limit",
-      control: scopeLimit,
-      help: "Choose which scopes this template allows people to request when connecting an account. With no template limit, the provider and the consent request determine the scopes.",
-    }),
-    approvedScopes,
+    field({ label: "", control: scopeSelection, help: scopeHint }),
+    scopeField,
     field({
       label: "Authorization parameters (optional)",
       control: parameters,
       help: "Enter one name=value per line for additional provider consent parameters.",
     }),
-    register ?? null,
   );
-  const staticFields = element(
+  const destinationFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    element("legend", {}, "Static Bearer destinations"),
+    element("legend", {}, "Allowed requests"),
     element(
       "p",
       { className: "hint" },
-      "Configure the uppercase HTTP method, host, port, and exact path for each destination. End a path with /** to include its subtree. This template contains no credential.",
+      "Select at least one method per destination. Separate other methods with commas, e.g. OPTIONS, REPORT. End a path with /** to include its subtree.",
     ),
-    staticDestinations.element,
+    explicitDestinations.element,
   );
+  const nameField = field({ label: "Template name", control: name });
+  const availabilityField = field({ label: "Template availability", control: scope });
   const inputs = element(
     "fieldset",
     { className: "connection-template-fields" },
-    field({ label: "Template name", control: name }),
-    field({ label: "Template availability", control: scope }),
-    !options.oauthOnly ? field({ label: "Authentication method", control: authentication }) : null,
-    staticFields,
-    oauthFields,
+    nameField,
+    availabilityField,
+    mcpFields ? null : field({ label: "Authentication method", control: mode }),
+    mcpFields || !options.allowJwtBearer ? null : grantField,
+    mcpFields?.group,
+    mcpFields && template
+      ? element(
+          "p",
+          { className: "hint" },
+          "Sign in again to grant access to new servers or scopes. Then select the new account on the Agent.",
+        )
+      : null,
+    mcpFields ? null : destinationFields,
+    mcpFields ? callback : oauthFields,
   );
+  if (mcpFields) {
+    mode.value = "oauth";
+    oauthSetup.value = "mcp_discovery";
+    dialog.classList.add("mcp-template-dialog");
+    const pair = element("div", { className: "mcp-template-settings" });
+    inputs.prepend(pair);
+    pair.append(nameField, availabilityField);
+  }
+  const actions = element("div", { className: "dialog-actions" }, close, save);
   dialog.append(
     element(
       "header",
@@ -550,24 +912,29 @@ export function openConnectionTemplateEditor(
       element("h2", {}, template ? "Edit connection template" : "Create connection template"),
     ),
     element("div", { className: "dialog-body" }, inputs, status),
-    element("div", { className: "dialog-actions" }, close, save),
+    actions,
   );
   parent.append(dialog);
   inputs.addEventListener("input", markEdited);
   inputs.addEventListener("change", markEdited);
   function markEdited() {
-    edited = true;
-    if (template && register) {
-      register.textContent = "Save changes and register OAuth client";
+    if (mode.value !== "oauth" || grant.value === "jwt_bearer") {
+      status.textContent = "";
+    }
+    // The provider settings may change the callback. Only show it for saved settings.
+    if (!callback.contains(saveHint)) {
+      callback.replaceChildren(saveHint);
     }
   }
-  dialog.addEventListener("close", () => {
+  function closeEditor() {
+    dialog.close();
+    // The native close event runs later. Release the field IDs before the picker can reopen.
     dialog.remove();
     if (uncertain) {
       options.onUnconfirmed();
     }
-  });
-  let observed = oauthVersion?.observed;
+  }
+  let observed = oauthVersion?.oauthMetadata.observed;
   let discoveryEpoch = 0;
   let busy = false;
   let uncertain = false;
@@ -586,6 +953,12 @@ export function openConnectionTemplateEditor(
         ["Resource", observed.resource],
         ["Authorization URL", observed.authorizationUrl],
         ["Token URL", observed.tokenUrl],
+        [
+          "Callback",
+          observed.authorizationResponseIssParameterSupported
+            ? "Shared. Every authorization response must return the exact issuer in iss."
+            : "Specific to these OAuth endpoints. The provider does not advertise iss support.",
+        ],
         ["Revocation URL", observed.revocationUrl],
         ["Registration URL", observed.registrationUrl],
         ["Requested scopes", observed.requestedScopes.join(" ")],
@@ -604,12 +977,23 @@ export function openConnectionTemplateEditor(
     }
   }
   function showMode() {
-    const isStatic = authentication.value === "static_bearer";
-    staticFields.hidden = staticFields.disabled = !isStatic;
-    oauthFields.hidden = oauthFields.disabled = isStatic;
-    manual.hidden = manual.disabled = mode.value !== "manual";
-    remote.hidden = remote.disabled = mode.value === "manual";
+    destinationFields.hidden = destinationFields.disabled = mode.value === "oauth";
+    grantField.hidden = mode.value !== "oauth";
     discoveryEpoch++;
+    if (mode.value === "oauth" && grant.value === "jwt_bearer") {
+      oauthFields.replaceWith(jwt.fields);
+      return;
+    }
+    jwt.fields.replaceWith(oauthFields);
+    oauthFields.hidden = oauthFields.disabled = mode.value !== "oauth";
+    const isManual = oauthSetup.value === "manual";
+    manual.hidden = manual.disabled = !isManual;
+    remote.hidden = remote.disabled = isManual;
+    scopeSelection.labels[0]!.textContent = isManual ? "Scope selection" : "OAuth scope limit";
+    userScopes.textContent = isManual ? "Choose when connecting" : "No template limit";
+    templateScopes.textContent = isManual ? "Use fixed scopes" : "Limit to allowed scopes";
+    scopes.labels[0]!.textContent = isManual ? "Requested scopes" : "Allowed OAuth scopes";
+    showScopes();
     discover.disabled = false;
     renderDiscovery();
   }
@@ -617,6 +1001,7 @@ export function openConnectionTemplateEditor(
     if (!validateFields([server])) {
       return;
     }
+    markEdited();
     const epoch = ++discoveryEpoch;
     const serverUrl = server.value.trim();
     discover.disabled = true;
@@ -653,36 +1038,40 @@ export function openConnectionTemplateEditor(
     save.disabled = value || uncertain;
   }
   dialog.addEventListener("cancel", (event) => {
-    if (busy) {
-      event.preventDefault();
+    event.preventDefault();
+    if (!busy) {
+      closeEditor();
     }
   });
-  async function submit(continueRegistration = false) {
-    const isStatic = authentication.value === "static_bearer";
-    if (
-      busy ||
-      uncertain ||
-      !validateFields([
-        scope,
-        name,
-        ...(isStatic
-          ? staticDestinations.controls()
-          : [
-              scopes,
-              ...(mode.value === "manual"
-                ? [issuer, authorizationUrl, tokenUrl, revocationUrl, ...destinations.controls()]
-                : [server]),
-            ]),
-      ])
-    ) {
+  async function submit() {
+    const requiresMethods = mode.value !== "oauth";
+    const browserGrant = mode.value === "oauth" && grant.value === "authorization_code";
+    // Only the active grant's fields are attached and enabled.
+    if (busy || uncertain || !validateFields(inputs.elements)) {
       return;
     }
-    if (!isStatic && mode.value !== "manual" && !observed?.issuer) {
+    const selectedServers = mcpFields?.servers();
+    if (mcpFields && !selectedServers) {
+      return;
+    }
+    if (selectedServers?.length === 0) {
+      status.textContent = "Select at least one MCP server.";
+      return;
+    }
+    // OCC discovers every selected server on save. The single-server form
+    // obtains its issuer from the administrator's interactive preview.
+    const mcpIssuer = mcpProvider?.oauthMetadata.issuer ?? observed?.issuer;
+    if (browserGrant && oauthSetup.value === "mcp_discovery" && !mcpIssuer) {
       status.textContent = "Discover the MCP server and select its authorization server first.";
       return;
     }
     const authorizationParameters: Record<string, string> = Object.create(null);
-    for (const line of isStatic ? [] : parameters.value.trim().split("\n").filter(Boolean)) {
+    if (mcpFields) {
+      Object.assign(authorizationParameters, mcpProvider?.oauthMetadata.authorizationParameters);
+    }
+    for (const line of !browserGrant || mcpFields
+      ? []
+      : parameters.value.split("\n").filter((line) => line.trim())) {
       const split = line.indexOf("=");
       if (split < 1 || Object.hasOwn(authorizationParameters, line.slice(0, split))) {
         status.textContent = "Enter each authorization parameter once as name=value.";
@@ -690,37 +1079,73 @@ export function openConnectionTemplateEditor(
       }
       authorizationParameters[line.slice(0, split)] = line.slice(split + 1);
     }
-    const approved =
-      scopeLimit.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
-    const staticValues: StaticKeyDestination[] = staticDestinations.values().map((row) => ({
-      host: row.host,
-      port: row.port,
-      path: row.path,
-      method: row.method!,
-    }));
-    const body = isStatic
-      ? {
-          displayName: name.value.trim(),
-          ...(!template && { namespaceId: availabilityNamespace(scope) }),
-          mode: "static_bearer",
-          destinations: staticValues,
-        }
-      : {
-          displayName: name.value.trim(),
-          ...(!template && { namespaceId: availabilityNamespace(scope) }),
-          scopes: approved,
-          authorizationParameters,
-          ...(mode.value === "manual"
-            ? {
-                mode: "manual",
-                issuer: issuer.value.trim(),
-                authorizationUrl: authorizationUrl.value.trim(),
-                tokenUrl: tokenUrl.value.trim(),
-                ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
-                destinations: destinations.values(),
-              }
-            : { mode: "mcp_discovery", serverUrl: server.value.trim(), issuer: observed!.issuer }),
+    const configuredScopes =
+      scopeSelection.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
+    const explicitValues = explicitDestinations.values();
+    if (requiresMethods && explicitValues.some((row) => !row.methods?.length)) {
+      status.textContent = "Select at least one HTTP method for each destination.";
+      return;
+    }
+    const manualProvider = {
+      issuer: issuer.value.trim(),
+      authorizationUrl: authorizationUrl.value.trim(),
+      tokenUrl: tokenUrl.value.trim(),
+    };
+    const provider = oauthSetup.value === "manual" ? manualProvider : observed;
+    const useSharedCallback =
+      oauthSetup.value === "manual"
+        ? sharedCallback.checked
+        : observed?.authorizationResponseIssParameterSupported === true;
+    const settings = {
+      static: () => ({ mode: "static" as const, destinations: explicitValues }),
+      "gcp-workload-identity": () => ({
+        mode: "gcp-workload-identity" as const,
+        destinations: explicitValues,
+      }),
+      oauth: oauthSettings,
+    } satisfies { [M in TemplateMode]: () => { mode: M } };
+    const body = {
+      displayName: name.value.trim(),
+      ...(!template && { namespaceId: availabilityNamespace(scope) }),
+      ...(oauthVersion?.oauthMetadata.setup === "mcp_discovery" && {
+        expectedVersion: oauthVersion.version,
+      }),
+      ...settings[mode.value as TemplateMode](),
+    };
+    function oauthSettings() {
+      if (grant.value === "jwt_bearer") {
+        return { ...jwt.values(), ...(jwtVersion && { expectedVersion: jwtVersion.version }) };
+      }
+      if (oauthSetup.value === "manual") {
+        return {
+          mode: "oauth" as const,
+          oauthMetadata: {
+            grantType: "authorization_code" as const,
+            setup: "manual",
+            authorizationParameters,
+            ...manualProvider,
+            scopes: configuredScopes,
+            useSharedCallback,
+            ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
+          },
+          destinations: destinations.values(),
         };
+      }
+      const servers =
+        selectedServers && selectedServers.length > 1
+          ? { mcpServers: selectedServers }
+          : (selectedServers?.[0] ?? { serverUrl: server.value.trim(), scopes: configuredScopes });
+      return {
+        mode: "oauth" as const,
+        oauthMetadata: {
+          grantType: "authorization_code" as const,
+          setup: "mcp_discovery",
+          authorizationParameters,
+          issuer: mcpIssuer,
+          ...servers,
+        },
+      };
+    }
     setBusy(true);
     status.textContent = "Saving connection template…";
     try {
@@ -733,6 +1158,33 @@ export function openConnectionTemplateEditor(
       if (!context.isCurrent() || !dialog.open) {
         return;
       }
+      // Never offer a callback or prefill a Client for different provider settings.
+      let settingsMatch: boolean;
+      if (body.mode !== "oauth") {
+        settingsMatch =
+          saved.current.mode === body.mode &&
+          destinationKeys(saved.current.destinations) === destinationKeys(explicitValues);
+      } else if (body.oauthMetadata.grantType === "jwt_bearer") {
+        const expected = body.oauthMetadata;
+        settingsMatch =
+          isJwtBearerTemplate(saved) &&
+          saved.current.oauthMetadata.tokenUrl === expected.tokenUrl &&
+          saved.current.oauthMetadata.audience === expected.audience &&
+          saved.current.oauthMetadata.scopePlacement === expected.scopePlacement &&
+          saved.current.oauthMetadata.subjectMode === expected.subjectMode;
+      } else {
+        settingsMatch =
+          isBrowserOAuthTemplate(saved) &&
+          saved.current.oauthMetadata.configured &&
+          saved.current.oauthMetadata.setup === body.oauthMetadata.setup &&
+          (selectedServers
+            ? saved.current.oauthMetadata.issuer === mcpIssuer &&
+              confirmedMcpServers(saved.current, selectedServers)
+            : saved.current.oauthMetadata.useSharedCallback === useSharedCallback &&
+              saved.current.oauthMetadata.issuer === provider?.issuer &&
+              saved.current.oauthMetadata.authorizationUrl === provider?.authorizationUrl &&
+              saved.current.oauthMetadata.tokenUrl === provider?.tokenUrl);
+      }
       if (
         !saved.id ||
         !Number.isSafeInteger(saved.current.version) ||
@@ -740,21 +1192,13 @@ export function openConnectionTemplateEditor(
         (template &&
           (saved.id !== template.id || saved.current.version < template.current.version)) ||
         saved.displayName !== body.displayName ||
-        (isStatic
-          ? saved.current.mode !== "static_bearer" ||
-            destinationKeys(saved.current.destinations) !== destinationKeys(staticValues)
-          : !isOAuthTemplate(saved) ||
-            saved.current.issuer !== ("issuer" in body ? body.issuer : undefined) ||
-            !saved.current.issuerVerification)
+        saved.namespaceId !== availabilityNamespace(scope) ||
+        !settingsMatch
       ) {
         throw Error("Unconfirmed connection template");
       }
-      dialog.close();
-      if (continueRegistration && options.onRegister && isOAuthTemplate(saved)) {
-        options.onRegister(saved);
-      } else {
-        options.onSaved(saved);
-      }
+      closeEditor();
+      options.onSaved(saved);
     } catch (cause) {
       const code = requestFailure(cause).status;
       uncertain = code === undefined || code >= 500 || code === 408;
@@ -775,6 +1219,7 @@ export function openConnectionTemplateEditor(
     }
   }
   server.addEventListener("input", () => {
+    importedIssuer = undefined;
     discoveryEpoch++;
     observed = undefined;
     discover.disabled = false;
@@ -786,9 +1231,143 @@ export function openConnectionTemplateEditor(
       void inspect(authority.value);
     }
   });
+  grant.addEventListener("change", showMode);
+  oauthSetup.addEventListener("change", showMode);
   mode.addEventListener("change", showMode);
-  authentication.addEventListener("change", showMode);
-  showMode();
+  if (!mcpFields) {
+    showMode();
+  }
+  if (!template) {
+    function apply(draft?: TemplateDraft) {
+      if (draft && (mcpFields || isSharedMcpDraft(draft))) {
+        closeEditor();
+        openConnectionTemplateEditor(context, {
+          ...options,
+          initialAvailability: scope.value,
+          example: draft,
+        });
+        return;
+      }
+      const oauth =
+        draft?.mode === "oauth" &&
+        draft.oauthMetadata.grantType === "authorization_code" &&
+        !("mcpServers" in draft.oauthMetadata)
+          ? draft.oauthMetadata
+          : undefined;
+      const routes =
+        draft && "destinations" in draft
+          ? draft.destinations.map(({ host, port = 443, path = "/**", methods }) => ({
+              host,
+              port,
+              path,
+              ...(methods && { methods }),
+            }))
+          : [];
+      const provider = oauth?.setup === "manual" ? oauth : undefined;
+      const jwtMetadata =
+        draft?.mode === "oauth" && draft.oauthMetadata.grantType === "jwt_bearer"
+          ? draft.oauthMetadata
+          : undefined;
+      grant.value = jwtMetadata ? "jwt_bearer" : "authorization_code";
+      jwt.reset(jwtMetadata, jwtMetadata ? routes : []);
+      name.value = draft?.displayName ?? "";
+      mode.value = draft?.mode ?? "oauth";
+      oauthSetup.value = oauth?.setup ?? "manual";
+      issuer.value = oauth?.issuer ?? "";
+      authorizationUrl.value = provider?.authorizationUrl ?? "";
+      tokenUrl.value = provider?.tokenUrl ?? "";
+      revocationUrl.value = provider?.revocationUrl ?? "";
+      sharedCallback.checked = provider?.useSharedCallback ?? false;
+      destinations.reset(provider ? routes : []);
+      destinations.element.open = true;
+      explicitDestinations.reset(draft?.mode !== "oauth" ? routes : []);
+      importedIssuer = oauth?.setup === "mcp_discovery" ? oauth.issuer : undefined;
+      server.value = oauth?.setup === "mcp_discovery" ? oauth.serverUrl : "";
+      observed = undefined;
+      scopeSelection.value = oauth?.scopes.length ? "restricted" : "unrestricted";
+      scopes.value = oauth?.scopes.join("\n") ?? "";
+      parameters.value = formatParameters(oauth?.authorizationParameters ?? {});
+      status.textContent = "";
+      showMode();
+    }
+    function importJson(trigger: HTMLElement, onLoaded?: () => void) {
+      function finish() {
+        importer.remove();
+        inputs.hidden = actions.hidden = status.hidden = false;
+        trigger.focus();
+      }
+      const importer = templateImport((draft) => {
+        if (!modes.includes(draft.mode)) {
+          return "To connect an account, import an OAuth template.";
+        }
+        if (
+          !options.allowJwtBearer &&
+          draft.mode === "oauth" &&
+          draft.oauthMetadata.grantType === "jwt_bearer"
+        ) {
+          return "To sign in, import a template that uses Authorization Code.";
+        }
+        finish();
+        apply(draft);
+        if (dialog.open) {
+          onLoaded?.();
+          name.focus();
+        }
+      }, finish);
+      inputs.hidden = actions.hidden = status.hidden = true;
+      inputs.before(importer);
+      importer.querySelector("textarea")?.focus();
+    }
+    const choices = options.examples;
+    if (choices?.length && !mcpFields && !options.prefill?.mcpServerUrl) {
+      const start = element(
+        "select",
+        { id: "connection-template-start" },
+        option("blank", "Blank template"),
+        option("import", "Import JSON"),
+        element(
+          "optgroup",
+          { label: "Plugin examples" },
+          ...choices.map((draft, i) => option(String(i), draft.displayName)),
+        ),
+      );
+      inputs.prepend(field({ label: "Start from", control: start }));
+      let previous = start.value;
+      function showImported() {
+        if (!start.querySelector('[value="loaded"]')) {
+          start.append(element("option", { value: "loaded", disabled: true }, "Imported JSON"));
+        }
+        previous = start.value = "loaded";
+      }
+      if (options.example) {
+        const index = choices.indexOf(options.example);
+        if (index < 0) {
+          showImported();
+        } else {
+          previous = start.value = String(index);
+        }
+      }
+      start.addEventListener("change", () => {
+        if (start.value !== "import") {
+          previous = start.value;
+          apply(choices[Number(start.value)]);
+          return;
+        }
+        start.value = previous;
+        importJson(start, showImported);
+      });
+    } else if (modes.includes("oauth")) {
+      const load = button("Import JSON", () => importJson(load), {
+        tone: "link",
+        size: "sm",
+        className: "template-import",
+      });
+      nameField.prepend(load);
+    }
+    if (options.example && !mcpFields) {
+      apply(options.example);
+    }
+  }
   dialog.showModal();
   name.focus();
 }

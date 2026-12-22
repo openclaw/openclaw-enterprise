@@ -463,41 +463,24 @@ function validateExternalDriver<Capability extends ExternalDriverCapability | "s
 export async function createExternalSandboxDriver(
   implementation: ExternalDriverModule,
   selection: SelectedDriverConfiguration,
-  options: {
-    readonly legacyProxySelected: boolean;
-    readonly tokenServiceSelected: boolean;
-    // Composition that changes the installed authority must also change its durable identity.
-    readonly repositoryAuthorityIdentity?: string | undefined;
-  },
 ): Promise<InstalledDriver | SandboxDriver> {
   const { id, configuration } = selection;
   const registration = asRecord(
     implementation.createDriver({ id, configuration, implementation: selection.implementation }),
   );
-  const { legacyProxySelected, tokenServiceSelected, repositoryAuthorityIdentity } = options;
   try {
     if (
-      !legacyProxySelected &&
-      (!registration || registration.capability === "sandbox" || !("capabilities" in registration))
+      !registration ||
+      registration.capability === "sandbox" ||
+      !("capabilities" in registration)
     ) {
       return validateExternalDriver(registration, selection, "sandbox");
     }
-    if (!registration || !asRecord(registration.capabilities)) {
-      throw new Error(
-        "The selected package must return one Driver registration for Sandbox and Credential Proxy.",
-      );
+    if (!asRecord(registration.capabilities)) {
+      throw new Error("The selected package must return a valid Sandbox Driver registration.");
     }
-    if (!legacyProxySelected && !tokenServiceSelected) {
-      throw new Error("An external Sandbox delivery registration requires drivers.token_service.");
-    }
-    const owner = new InstalledDriver(
-      repositoryAuthorityIdentity === undefined
-        ? selection
-        : { ...selection, configuration: { sandbox: configuration, repositoryAuthorityIdentity } },
-      registration as unknown as DriverRegistration,
-    );
+    const owner = new InstalledDriver(selection, registration as unknown as DriverRegistration);
     owner.require("sandbox");
-    owner.require(legacyProxySelected ? "credential_proxy" : "credential_proxy_delivery");
     return owner;
   } catch (error) {
     try {

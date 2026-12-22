@@ -105,16 +105,20 @@ func TestChooseDownStack(t *testing.T) {
 		reason         downReason
 		wantErr        string
 	}{
-		"explicit docker ignores recorded state":        {env: map[string]string{"OCC_DEVELOPMENT_COMPUTE_DRIVER": "docker"}, present: true, want: Profile{"docker", "compose", "none"}, reason: downComputeSelected},
-		"explicit kubernetes without state":             {env: map[string]string{"OCC_DEVELOPMENT_COMPUTE_DRIVER": "kubernetes"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downComputeSelected},
-		"unset with recorded state":                     {present: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downRecordedState},
-		"unset without recorded state":                  {want: Profile{"docker", "compose", "none"}, reason: downNoRecordedState},
-		"unset with compose control plane":              {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}, present: true, want: Profile{"kubernetes", "compose", "none"}, reason: downRecordedState},
-		"unset with an uninspectable directory":         {inspect: inspectErr, wantErr: inspectErr.Error()},
-		"compose options keep docker":                   {composeOptions: true, present: true, want: Profile{"docker", "compose", "none"}, reason: downComposeOptions},
-		"kubernetes control plane selects kubernetes":   {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "kubernetes"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
-		"kubernetes control plane with compose options": {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "kubernetes"}, composeOptions: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
-		"openshell selects kubernetes":                  {env: map[string]string{"OCC_DEVELOPMENT_SANDBOX_DRIVER": "openshell"}, want: Profile{"kubernetes", "kubernetes", "openshell"}, reason: downKubernetesSelected},
+		"explicit docker ignores recorded state":                        {env: map[string]string{"OCC_DEVELOPMENT_COMPUTE_DRIVER": "docker"}, present: true, want: Profile{"docker", "compose", "none"}, reason: downComputeSelected},
+		"explicit docker ignores state directory setting":               {env: map[string]string{"OCC_DEVELOPMENT_COMPUTE_DRIVER": "docker", "OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s"}, want: Profile{"docker", "compose", "none"}, reason: downComputeSelected},
+		"explicit kubernetes without state":                             {env: map[string]string{"OCC_DEVELOPMENT_COMPUTE_DRIVER": "kubernetes"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downComputeSelected},
+		"unset with recorded state":                                     {present: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downRecordedState},
+		"unset without recorded state":                                  {want: Profile{"docker", "compose", "none"}, reason: downNoRecordedState},
+		"unset with compose control plane":                              {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}, present: true, want: Profile{"kubernetes", "compose", "none"}, reason: downRecordedState},
+		"unset with an uninspectable directory":                         {inspect: inspectErr, wantErr: inspectErr.Error()},
+		"compose options keep docker":                                   {composeOptions: true, present: true, want: Profile{"docker", "compose", "none"}, reason: downComposeOptions},
+		"kubernetes control plane selects kubernetes":                   {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "kubernetes"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
+		"kubernetes control plane with compose options":                 {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "kubernetes"}, composeOptions: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
+		"openshell selects kubernetes":                                  {env: map[string]string{"OCC_DEVELOPMENT_SANDBOX_DRIVER": "openshell"}, want: Profile{"kubernetes", "kubernetes", "openshell"}, reason: downKubernetesSelected},
+		"state directory selects kubernetes without recorded state":     {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downStateDirectorySelected},
+		"state directory with compose control plane selects kubernetes": {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s", "OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}, want: Profile{"kubernetes", "compose", "none"}, reason: downStateDirectorySelected},
+		"state directory with compose options selects kubernetes":       {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s"}, composeOptions: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downStateDirectorySelected},
 	} {
 		t.Run(name, func(t *testing.T) {
 			consulted := false

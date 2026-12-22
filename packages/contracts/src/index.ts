@@ -1,19 +1,27 @@
-import type { Static } from "typebox";
+export { isLabelGlob, hostPatternsMayOverlap } from "./host-pattern.ts";
+import Type, { type Static } from "typebox";
 
+import type { RuntimeAuditSource } from "./runtime-audit.ts";
+import type { AuditContentDescriptor } from "./audit-content.ts";
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
+import type { CredentialClient } from "./credential-clients.ts";
+import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
+import { validateMatches } from "./deployment-request-match.ts";
+import {
+  PluginReleaseSchema,
+  type PluginRelease,
+  type PluginReleaseMap,
+  publishedPluginId,
+} from "./drivers/plugin/import-package.ts";
 import type {
   ComputeAgentProvisioningCapabilities,
   RepositoryWorkerRestartDisposition,
 } from "./drivers/compute/index.ts";
 import type { DriverCapability, DriverRegistrationRef } from "./drivers/index.ts";
-import type {
-  ExecutionAdmission,
-  ProtectedEgressSource,
-  ProxyPlan,
-} from "./drivers/credential-proxy/index.ts";
+import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
 
 export type { NetworkDestinationRule } from "./network-destination.ts";
 export type { AgentNetworkProxy } from "./agent-network-proxy.ts";
@@ -27,58 +35,16 @@ export {
 } from "./network-destination.ts";
 
 export type {
-  CredentialPolicyReduction,
-  CredentialPolicyObservation,
-  CredentialPolicyReducer,
-  CredentialPolicyWithdrawalOptions,
-  EgressRef,
-  EgressSourceKey,
-  ExecutionAdmission,
-  StaticEgressSource,
-  CredentialReadLifetime,
-  CredentialInputRead,
-  VersionedSecretValue,
-  EgressExecution,
-  InferenceGrant,
-  EgressBinding,
-  EgressRoute,
-  ProxyPlan,
-  RepositoryGitDeliveryProfile,
-  RepositoryGitRecipient,
-  EgressInstallation,
-  EgressRequest,
-  InferenceOperation,
-  StaticMaterialEvidence,
-  ProtectedEgressSource,
-  EgressOperation,
-  EgressMaterialEvidence,
-  EgressSelectionEvidence,
-  EgressRefusal,
-  EgressResponse,
-  ProxyWiring,
-  ProxyRevisionContext,
-  CredentialProviderDefinition,
-  CredentialSourceControl,
+  ExecutionAdmissionRevision,
   CredentialUpdateNotification,
+  CredentialUpdateRecipient,
   CredentialProxyDriver,
-  LegacyEgressProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
 export type {
-  CredentialProxyBinding,
-  CredentialProxyExchange,
-  EgressPeer,
-  CapturedEgressUse,
-  EgressExchangeOwner,
-  AcceptedEgressAssociation,
-  AuthorizedSend,
-  EgressResolution,
-  EgressSendDecision,
-  EgressStreamProgress,
-  EgressStreamLease,
-} from "./credential-proxy-exchange.ts";
-export { egressAssociationInstallation } from "./credential-proxy-exchange.ts";
-export type {
+  EgressRef,
+  EgressSourceKey,
+  CredentialReadLifetime,
   PreparedTokenGrant,
   PreparedTokenSource,
   PreparedTokenSelection,
@@ -88,23 +54,16 @@ export type {
   PreparedTokenIssuer,
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
-  OAuthRefreshTokenIssuer,
   OAuthConnectionClient,
+  OAuthRefreshAttempt,
   OAuthConnectionRegistration,
   OAuthConnectionStatus,
   OAuthAccountRef,
   PreparedTokenKind,
-  PreparedTokenRegistration,
   PreparedTokenRef,
   TokenResolveOptions,
   TokenService,
 } from "./prepared-token.ts";
-export {
-  preparedGitHubType,
-  preparedGitHubProviderRef,
-  preparedGitHubSourceFromRoute,
-  githubMetadataGrant,
-} from "./prepared-github-egress.ts";
 export type {
   GitHubMetadataGrant,
   PreparedGitHubEgressSource,
@@ -117,23 +76,8 @@ export type {
   PreparedGitHubPullResult,
 } from "./prepared-github-egress.ts";
 export {
-  credentialFreeMetadataType,
-  credentialFreeProviderRef,
-  credentialFreeMetadataGrant,
-} from "./credential-free-metadata.ts";
-export type {
-  CredentialFreeMetadataGrant,
-  CredentialFreeEgressSource,
-  NoMaterialSelection,
-} from "./credential-free-metadata.ts";
-export {
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
-  repositoryGitRecipientFields,
-  validRepositoryGitRecipient,
-  repositoryGitAuthorization,
-  repositoryGitProfileAvailable,
-  protectedRepositoryGitAdmission,
 } from "./drivers/credential-proxy/index.ts";
 
 export type {
@@ -150,14 +94,18 @@ export {
   requireConfiguration,
   serializeStartupConfiguration,
 } from "./configuration-definition.ts";
+export type { InstallationSandboxNetworkPolicyCeiling } from "./sandbox-policy.ts";
 export type { SandboxPolicyDecision } from "./sandbox-policy.ts";
 export type { SandboxPolicyViewWire } from "./api/sandbox-policy.ts";
 export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandbox-policy.ts";
 import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
-  ProtectedCodexArtifactPolicyAdmission,
+  PublicOnlyAddition,
+  SandboxNetworkEndpoint,
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
+  SandboxNetworkPolicyRule,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -166,11 +114,27 @@ export type {
   SandboxPolicyRecommendations,
 } from "./sandbox-policy.ts";
 export {
+  ANY_EXECUTABLE,
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
+  SandboxNetworkPoliciesSchema,
   SandboxNetworkPolicyConfiguration,
+  isSandboxNetworkPolicyBinaries,
+  sandboxNetworkPolicyBinaries,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
+  createSandboxNetworkGrantChecker,
+  mergedPortRanges,
 } from "./sandbox-policy.ts";
+export {
+  derivePublicOnlyAdditions,
+  SandboxNetworkRangeLimitError,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
+  type ScopedSandboxNetworkGrant,
+} from "./sandbox-network-authority.ts";
 export {
   maxRepositoryNetworkGrants,
   parseRepositoryApiLimits,
@@ -187,30 +151,57 @@ export {
   type RepositoryNetworkPolicy,
 } from "./repository-network-policy.ts";
 
+export { maxGitHubPolicyRepositories } from "./credential-clients.ts";
 export type {
   OAuthClient,
+  JwtBearerClient,
   GitHubAppClient,
+  GitHubAppRegistration,
+  GitHubAppInstallation,
+  GitHubAppDiscovery,
+  GitHubDiscoveredRepository,
+  GitHubRepositoryDiscovery,
+  GitHubNamespaceAccess,
+  GitHubRepositoryLimit,
+  GitHubRepositoryPolicy,
+  GitHubRepositoryChange,
+  GitHubInstallationLimitChange,
   CredentialClient,
   OAuthClientAuthMethod,
+} from "./credential-clients.ts";
+export type { ConnectionSession } from "./connections.ts";
+export { isOAuthScopeToken } from "./connections.ts";
+export type {
   McpAuthorizationMetadata,
+  StandardHttpMethod,
   ConnectionEndpoint,
-  StaticKeyDestination,
+  HttpRequestDestination,
   ConnectionTemplate,
-  ConnectionTemplateValues,
+  OAuthTemplateSettings,
+  JwtBearerTemplateSettings,
+  JwtBearerTemplateMetadata,
+  JwtBearerConnectionTemplateVersion,
+  OAuthTemplateMetadata,
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
-  StaticKeyTemplateValues,
+  StaticTemplateSettings,
+  GcpWorkloadIdentityTemplateSettings,
   OAuthConnectionTemplateVersion,
-  ConnectionSession,
 } from "./connection-templates.ts";
 export {
   ConnectionTemplateValidationError,
+  STANDARD_HTTP_METHODS,
   connectionValuesChanged,
+  isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
+  isDirectCredentialSourceRequest,
+  isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
-  isOAuthScopeToken,
+  isStandardHttpMethod,
   normalizeConnectionDestinations,
-  normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
+  validateOAuthUrl,
   validateConnectionTemplateDestinations,
 } from "./connection-templates.ts";
 export type { ComputePreparationFailureEvidence } from "./compute-preparation.ts";
@@ -267,6 +258,7 @@ export {
 } from "./logging.ts";
 
 export type {
+  RepositoryGitDeliveryProfile,
   RepositoryExecutionIdentity,
   RepositoryAccess,
   AdmittedRepositoryBinding,
@@ -318,7 +310,7 @@ export interface ChatGPTBackendDefinition {
 export interface GitHubRepositoryCredentialBackendDefinition {
   readonly id: string;
   readonly type: "github";
-  readonly configuration: { readonly registryPath: string };
+  readonly configuration: { readonly registryPath?: string };
   readonly drivers: { readonly repo: string };
 }
 
@@ -329,6 +321,33 @@ export interface GiteaRepositoryCredentialBackendDefinition {
   readonly drivers: { readonly repo: string };
 }
 
+export type OpenShellUnauthenticated = { readonly mode: "unauthenticated" };
+export type OpenShellBearerTokenFile = { readonly mode: "bearerTokenFile"; readonly path: string };
+export type OpenShellTlsFiles = {
+  readonly certificatePath: string;
+  readonly privateKeyPath: string;
+};
+
+type OpenShellMutualTls = OpenShellTlsFiles & { readonly mode: "mtls" };
+type OpenShellOidcClientCredentials = {
+  readonly mode: "oidcClientCredentials";
+  /** Absolute https token URL; http only to a numeric loopback address. */
+  readonly tokenUrl: string;
+  readonly clientId: string;
+  /** Absolute path to the client secret, mirroring bearerTokenFile. */
+  readonly clientSecretPath: string;
+  readonly tokenAuth?: "client_secret_post" | "client_secret_basic";
+  /** The gateway's expected audience, not the client ID. */
+  readonly audience?: string;
+  readonly scope?: string;
+};
+
+type OpenShellBackendAuth =
+  | OpenShellUnauthenticated
+  | OpenShellBearerTokenFile
+  | OpenShellMutualTls
+  | OpenShellOidcClientCredentials;
+
 /** Connection settings for one OpenShell gateway deployment; no workspace policy. */
 export interface OpenShellBackendConfiguration {
   readonly endpoint?: string;
@@ -336,19 +355,9 @@ export interface OpenShellBackendConfiguration {
   /** A dotted name is used as-is; a bare name resolves in each Sandbox namespace. */
   readonly serviceName?: string;
   readonly port?: number;
-  readonly auth?:
-    | { readonly mode: "unauthenticated" }
-    | { readonly mode: "bearerTokenFile"; readonly path: string }
-    | {
-        readonly mode: "mtls";
-        readonly certificatePath: string;
-        readonly privateKeyPath: string;
-      };
+  readonly auth?: OpenShellBackendAuth;
   /** Direct operator mTLS for credential retrieval only; ordinary RPCs keep auth above. */
-  readonly operatorTls?: {
-    readonly certificatePath: string;
-    readonly privateKeyPath: string;
-  };
+  readonly operatorTls?: OpenShellTlsFiles;
   /** At most 30 s; it bounds how late a timed-out credential registration can land. */
   readonly requestTimeoutMs?: number;
   readonly rootCertificatePath?: string;
@@ -363,13 +372,9 @@ export interface OpenShellBackendDefinition {
   readonly id: string;
   readonly type: "openshell";
   readonly configuration: OpenShellBackendConfiguration;
+  /** At least one member must use this Gateway. */
   readonly drivers: {
-    readonly sandbox: string;
-    /** Legacy credential Source owner, when selected. The Gateway service is configured separately. */
-    readonly credential_gateway?: string;
-    readonly credential_proxy?: string;
-    /** Refreshes the gateway's refresh-type sources; absent when none are offered. */
-    readonly credential_refresh?: string;
+    readonly sandbox?: string;
     readonly token_service?: string;
   };
 }
@@ -391,15 +396,20 @@ export interface InstallationCapabilities {
   readonly agentProvisioning?: ComputeAgentProvisioningCapabilities;
   /** The selected TokenService supports Codex device authorization. */
   readonly deviceAuthorization?: true;
+  /** Placement selected by the Installation. Admission checks each Agent and Source. */
+  readonly dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  /** The selected delivery profile can use a saved Model Provider for inference. */
+  readonly savedModelProviders?: true;
   /** Model presets that enroll credentials through the selected TokenService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
-  /** Source types offered by independently selected protected request transports. */
-  readonly credentialSources?: { readonly types: readonly CredentialSourceType[] };
   /** Plugin catalogs by Harness. */
   readonly pluginCatalogs?: readonly {
     readonly harnessId: "openclaw" | "codex";
     readonly pluginPolicies: PluginPolicyCapabilities & { readonly driver: PluginDriverIdentity };
-    readonly pluginDiscovery?: { readonly credential: "required" | "none" };
+    readonly pluginDiscovery?: {
+      readonly credential: "required" | "none";
+      readonly catalog: import("./drivers/plugin/index.ts").PluginCatalogKind;
+    };
   }[];
   /** Present only when dedicated native OpenClaw can be admitted. */
   readonly nativeWorkers?: { readonly support: "pinned-runtime" | "custom-image" };
@@ -411,6 +421,7 @@ export interface InstallationCapabilities {
    */
   readonly openclaw?: {
     readonly executionModes: readonly HarnessExecutionMode[];
+    readonly embeddedModelSources?: true;
     readonly settingRefusals?: { readonly dedicated?: string };
     readonly sandboxDriverUnavailable?: true;
   };
@@ -441,7 +452,6 @@ export const RESOURCE_KINDS = Object.freeze([
   "configuration",
   "preset",
   "service_account",
-  "secret",
   "agent",
   "agent_revision",
   "credential_source",
@@ -477,11 +487,32 @@ export type {
 } from "./model-providers.ts";
 export {
   inferenceKeyDestination,
+  inferenceTemplateDestination,
+  isModelProviderModelId,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
 } from "./model-providers.ts";
+
+export {
+  canonicalSourceRepositoryCeiling,
+  GITHUB_SOURCE_PRESET_ID,
+  isGitHubFineGrainedToken,
+  isRepositoryTokenSource,
+  readSourceRepositoryCeiling,
+  SOURCE_REPOSITORIES_CONFIG_KEY,
+  SourceRepositoryCeilingError,
+} from "./repository-token-source.ts";
+
+// The Console serves this browser-safe dependency graph after erasing TypeScript.
+// Both the workspace and the published package include these sources.
+export const modelProviderBrowserModules = {
+  modelProviders: new URL("../src/model-providers.ts", import.meta.url),
+  connectionTemplates: new URL("../src/connection-templates.ts", import.meta.url),
+  requestPath: new URL("../src/request-path.ts", import.meta.url),
+} as const;
+
 export interface Installation {
   readonly id: string;
   readonly name: string;
@@ -511,8 +542,9 @@ export interface OpenClawConfigurationDocument {
   readonly [key: string]: OpenClawConfigurationValue;
 }
 
-/** Secret material is never part of an OCC resource or revision. */
-export interface SecretReference extends ResourceRef {
+/** Retained audit and older revision records can name a retired Namespace Secret. */
+export interface HistoricalSecretReference {
+  readonly id: string;
   readonly kind: "secret";
   readonly namespaceId: string;
 }
@@ -522,63 +554,12 @@ export interface ServiceAccountReference extends ResourceRef {
   readonly namespaceId: string;
 }
 
-export interface SecretIdentity {
-  readonly id: string;
-  readonly namespaceId: string;
-  readonly name: string;
-}
-
-/** Backend identity is internal OCC metadata, not a public selector. */
-export interface SecretBackendRef {
-  readonly namespaceName: string;
-  readonly name: string;
-  readonly key: string;
-  readonly uid: string;
-}
-
-export interface Secret extends SecretIdentity {
-  readonly driverId: string;
-  readonly backendRef: SecretBackendRef;
-  readonly createdAt: string;
-}
-
-export interface SecretMetadata extends SecretIdentity {
-  readonly ref: SecretReference;
-}
-
-/**
- * Current references that keep a Secret from deletion, limited to resources the caller may
- * read. `unreadable` counts the examined references the caller may not read, without naming
- * them; `truncated` means more references exist than OCC examined.
- */
-export interface SecretConsumers {
-  readonly agents: readonly string[];
-  readonly configurations: readonly string[];
-  readonly credentialSources: readonly string[];
-  readonly provisioningRequests: readonly string[];
-  readonly unreadable: number;
-  readonly truncated: boolean;
-}
-
-export interface SecretDetail extends SecretMetadata {
-  readonly consumers: SecretConsumers;
-}
-
 export interface SecretBinding {
-  readonly source: SecretReference | CredentialSourceReference;
+  readonly source: CredentialSourceReference;
   readonly delivery?: { readonly type: "env" };
 }
 
 export type SecretBindings = Readonly<Record<string, SecretBinding>>;
-
-/** Prepared from authoritative OCC metadata; never persisted in AgentRevision. */
-export interface SecretEnvironmentProjection {
-  readonly name: string;
-  readonly secretId: string;
-  readonly namespaceId: string;
-  readonly agentId: string;
-  readonly backendRef: SecretBackendRef;
-}
 
 export interface CredentialSourceReference extends ResourceRef {
   readonly kind: "credential_source";
@@ -588,34 +569,7 @@ export interface CredentialSourceReference extends ResourceRef {
 /** Login modes a Harness can use when its model credential arrives from a source. */
 export type CredentialSourceLoginMode = "api_key" | "codex_pat" | "chatgptAuthTokens";
 
-export interface CredentialSourceFieldSpec {
-  readonly name: string;
-  readonly required: boolean;
-  readonly description?: string;
-  /**
-   * The issuer may replace this value each time the gateway uses it (a rotating OAuth2 refresh
-   * token), so the gateway's copy can be newer than the Secret that supplied it. An update must
-   * reference a different Secret for the field; re-sending the recorded one would be stale.
-   */
-  readonly issuerRotated?: boolean;
-}
-
-/** One entry in a Credential Gateway implementation's catalog. */
-export interface CredentialSourceType {
-  /** Device login defers the first mint to the selected Credential Refresh Driver. */
-  readonly deviceAuthorization?: { readonly harnessId: string };
-  readonly type: string;
-  readonly config: readonly CredentialSourceFieldSpec[];
-  readonly secrets: readonly CredentialSourceFieldSpec[];
-  /** `refresh` types need the Backend's Credential Refresh Driver to mint their tokens. */
-  readonly rotation: "none" | "external" | "refresh";
-  readonly harnessAuth?: {
-    readonly modelProvider: string;
-    readonly loginMode: CredentialSourceLoginMode;
-  };
-}
-
-/** `registering` is recorded before the gateway write, so an uncertain outcome stays visible. */
+/** A Source stays visible while TokenService finishes registration or deletion. */
 export type CredentialSourceState = "registering" | "ready" | "deleting";
 
 interface OAuthSourceConsentBase {
@@ -629,7 +583,6 @@ interface OAuthSourceConsentBase {
 export interface OAuthTemplateSourceConsent extends OAuthSourceConsentBase {
   readonly kind: "connection_template";
   readonly version: number;
-  readonly oauthClientId: string;
 }
 
 export interface BuiltinCodexOAuthAccount {
@@ -653,68 +606,81 @@ interface TokenServiceCredentialSource {
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly ownerCapability: "token_service";
   readonly tokenServiceInstanceId: string;
   /** Private, nonsecret reference interpreted by the selected TokenService. */
   readonly backendRef?: Readonly<Record<string, string>>;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
 }
 
 export interface StaticCredentialSource extends TokenServiceCredentialSource {
+  readonly credentialClientId?: never;
+  readonly state: "ready" | "deleting";
   readonly type: "static";
   readonly connectionTemplateId?: string;
   readonly config: Readonly<Record<string, string>>;
 }
 
+export interface GcpWorkloadIdentitySource extends TokenServiceCredentialSource {
+  readonly type: "gcp-workload-identity";
+  readonly state: "ready" | "deleting";
+  readonly credentialClientId?: never;
+  readonly connectionTemplateId: string;
+  readonly serviceAccountEmail: string;
+}
+
 interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
+  readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
 }
 
-export type OAuthCredentialSource = OAuthCredentialSourceBase &
-  (
-    | { readonly connectionTemplateId: string; readonly consent: OAuthTemplateSourceConsent }
-    | { readonly connectionTemplateId?: never; readonly consent: OAuthBuiltinCodexSourceConsent }
-  );
+type TemplateOAuthCredentialSource = OAuthCredentialSourceBase & {
+  readonly credentialClientId: CredentialClient["id"];
+  readonly connectionTemplateId: string;
+  readonly consent: OAuthTemplateSourceConsent;
+};
 
-/** The finite installation-token scope reviewed against the Namespace repository registry. */
-export interface GitHubAppInstallationScope {
+type BuiltinCodexCredentialSource = OAuthCredentialSourceBase & {
+  readonly credentialClientId?: never;
+  readonly connectionTemplateId?: never;
+  readonly consent: OAuthBuiltinCodexSourceConsent;
+};
+
+export type OAuthCredentialSource = TemplateOAuthCredentialSource | BuiltinCodexCredentialSource;
+
+/** A configured repository may have only a name until GitHub verifies its ID during issuance. */
+export interface GitHubAppRepositorySelection {
   readonly appId: string;
   readonly installationId: string;
-  readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
+  readonly repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[];
   readonly permissions: Readonly<Record<string, string>>;
 }
 
+/** A published Source pins every repository ID. */
+export interface GitHubAppInstallationScope extends GitHubAppRepositorySelection {
+  readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
+}
+
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
+  readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
-  readonly clientId: string;
+  readonly credentialClientId: CredentialClient["id"];
   readonly scope: GitHubAppInstallationScope;
 }
 
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
-  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+  | StaticCredentialSource
+  | GcpWorkloadIdentitySource
+  | OAuthCredentialSource
+  | GitHubAppInstallationCredentialSource;
 
-/** Existing Gateway and Proxy records remain internal to their current runtime owners. */
-export interface LegacyCredentialSource {
-  readonly ownerCapability: "credential_gateway" | "credential_proxy";
-  readonly driverId: string;
-  readonly egress?: ProtectedEgressSource;
-  readonly id: string;
-  readonly namespaceId: string;
-  readonly name: string;
-  readonly type: string;
-  readonly config: Readonly<Record<string, string>>;
-  readonly secrets: Readonly<Record<string, SecretReference>>;
-  readonly state: CredentialSourceState;
-  readonly createdAt: string;
+/** OAuth and workload identity share access-token renewal. GitHub App installations renew separately. */
+export function usesSharedTokenLifecycle(
+  type: string | undefined,
+): type is OAuthCredentialSource["type"] | GcpWorkloadIdentitySource["type"] {
+  return type === "oauth2-refresh-token" || type === "gcp-workload-identity";
 }
-
-/** Shared persistence still serves existing runtime owners; it is not the public Source contract. */
-export type StoredCredentialSource = CredentialSource | LegacyCredentialSource;
-
-export type CredentialSourceOwnerCapability = StoredCredentialSource["ownerCapability"];
 
 interface OAuthIssuerMetadata {
   readonly issuer: string;
@@ -724,50 +690,76 @@ interface OAuthIssuerMetadata {
 
 export interface OAuthTemplateSourceConsentMetadata
   extends OAuthTemplateSourceConsent, OAuthIssuerMetadata {
+  readonly oauthClientId: string;
   readonly destinations: readonly ConnectionEndpoint[];
   readonly resource?: string;
   readonly mcpServerUrl?: string;
+  readonly mcpServers?: readonly { readonly serverUrl: string; readonly resource: string }[];
 }
 
 export type OAuthBuiltinCodexSourceConsentMetadata = OAuthBuiltinCodexSourceConsent;
 export type OAuthSourceConsentMetadata =
   OAuthTemplateSourceConsentMetadata | OAuthBuiltinCodexSourceConsentMetadata;
 
-interface CredentialSourceMetadataBase {
+interface CredentialSourceMetadataBase<Source extends CredentialSource> {
+  readonly type: Source["type"];
+  readonly state: Source["state"];
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
   readonly ref: CredentialSourceReference;
 }
 
+export interface CredentialSourceStatus {
+  readonly state: "ready" | "pending" | "failed" | "absent";
+  readonly reason?: string;
+  readonly refresh?: CredentialRefreshStatus;
+}
+
+/** Set in list results for a template-associated Source: a direct Agent binding would pass its Template checks. */
+interface DirectCapability {
+  readonly directCapable?: boolean;
+}
+
+type StaticSourceMetadata = CredentialSourceMetadataBase<StaticCredentialSource> &
+  DirectCapability & {
+    readonly connectionTemplateId?: string;
+    readonly config: Readonly<Record<string, string>>;
+  };
+
+type WorkloadIdentitySourceMetadata = CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
+  DirectCapability &
+  Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">;
+
+type TemplateOAuthSourceMetadata = CredentialSourceMetadataBase<TemplateOAuthCredentialSource> &
+  DirectCapability & {
+    readonly connectionTemplateId: string;
+    readonly consent: OAuthTemplateSourceConsentMetadata;
+  };
+
+type BuiltinCodexSourceMetadata = CredentialSourceMetadataBase<BuiltinCodexCredentialSource> & {
+  readonly connectionTemplateId?: never;
+  readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
+};
+
+type GitHubAppSourceMetadata =
+  CredentialSourceMetadataBase<GitHubAppInstallationCredentialSource> & {
+    readonly clientId: string;
+    readonly scope: GitHubAppInstallationScope;
+  };
+
 export type CredentialSourceMetadata =
-  | (CredentialSourceMetadataBase & {
-      readonly type: "static";
-      readonly connectionTemplateId?: string;
-      readonly config: Readonly<Record<string, string>>;
-    })
-  | (CredentialSourceMetadataBase & { readonly type: "oauth2-refresh-token" } & (
-        | {
-            readonly connectionTemplateId: string;
-            readonly consent: OAuthTemplateSourceConsentMetadata;
-          }
-        | {
-            readonly connectionTemplateId?: never;
-            readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
-          }
-      ))
-  | (CredentialSourceMetadataBase & {
-      readonly type: "github-app-installation";
-      readonly clientId: string;
-      readonly scope: GitHubAppInstallationScope;
-    });
+  | StaticSourceMetadata
+  | WorkloadIdentitySourceMetadata
+  | TemplateOAuthSourceMetadata
+  | BuiltinCodexSourceMetadata
+  | GitHubAppSourceMetadata;
 
 /**
  * An authorized request to revoke one credential source from one Agent revision. `revoked`
- * is recorded only after the Credential Gateway confirms the revision's placeholders no
- * longer resolve; the revision cannot re-attach the source.
+ * is recorded only after Compute confirms withdrawal from the revision. The revision
+ * cannot re-attach the source.
  */
 export interface CredentialWithdrawal {
   readonly namespaceId: string;
@@ -796,150 +788,80 @@ export interface CredentialWithdrawalStatus extends CredentialWithdrawal {
   readonly withdrawalInProgress: boolean;
 }
 
-/** A non-model credential source the Agent's Harness may use at its source's endpoints. */
+/** A credential source the Agent may use at its source's endpoints. */
 export interface AgentCredentialSourceBinding {
   readonly sourceId: string;
+  readonly environment?: string;
 }
 
-/** Private admission metadata for a credential Source frozen into a revision. */
-export type CredentialSourceSnapshot = {
+/** Private admission metadata frozen once for each Source selected by a revision. */
+export interface CredentialSourceSnapshot {
   readonly sourceId: string;
   readonly sourceType: string;
-} & (
-  | {
-      readonly credentialGatewayId: string;
-      readonly credentialProxyId?: never;
-      readonly tokenServiceInstanceId?: never;
-      readonly connectionTemplate?: never;
-    }
-  | {
-      readonly credentialProxyId: string;
-      readonly credentialGatewayId?: never;
-      readonly tokenServiceInstanceId?: never;
-      readonly connectionTemplate?: never;
-    }
-  | {
-      readonly tokenServiceInstanceId: string;
-      /** The approved Template version used to admit this Source for a Plugin. */
-      readonly connectionTemplate?: { readonly id: string; readonly version: number };
-      readonly credentialGatewayId?: never;
-      readonly credentialProxyId?: never;
-    }
-);
-
-/** Match the source owner recorded at admission, including for pre-Proxy Gateway snapshots. */
-export function credentialSourceMatchesSnapshot(
-  source: StoredCredentialSource,
-  snapshot: CredentialSourceSnapshot | undefined,
-): boolean {
-  if (!snapshot || source.id !== snapshot.sourceId || source.type !== snapshot.sourceType) {
-    return false;
-  }
-  switch (source.ownerCapability) {
-    case "token_service":
-      return (
-        snapshot.credentialGatewayId === undefined &&
-        snapshot.credentialProxyId === undefined &&
-        source.tokenServiceInstanceId !== undefined &&
-        snapshot.tokenServiceInstanceId === source.tokenServiceInstanceId
-      );
-    case "credential_gateway":
-      return (
-        snapshot.tokenServiceInstanceId === undefined &&
-        snapshot.credentialProxyId === undefined &&
-        snapshot.credentialGatewayId === source.driverId
-      );
-    case "credential_proxy":
-      return (
-        snapshot.tokenServiceInstanceId === undefined &&
-        snapshot.credentialGatewayId === undefined &&
-        snapshot.credentialProxyId === source.driverId
-      );
-    default:
-      return false;
-  }
+  readonly tokenServiceInstanceId: string;
+  readonly connectionTemplate?: { readonly id: string; readonly version: number };
 }
 
-/** Withdrawal also supports revisions whose Harness source predates the separate source list. */
-export function revisionCredentialSourceSnapshot(
-  revision: AgentRevision,
-  sourceId: string,
-): CredentialSourceSnapshot | undefined {
-  const listed = revision.credentialSources?.find((snapshot) => snapshot.sourceId === sourceId);
-  const auth = revision.harnessAuth;
+export function credentialSourceMatchesSnapshot(
+  source: CredentialSource,
+  snapshot: CredentialSourceSnapshot | undefined,
+): boolean {
   return (
-    listed ?? (auth.method === "credential_source" && auth.sourceId === sourceId ? auth : undefined)
+    snapshot !== undefined &&
+    source.id === snapshot.sourceId &&
+    source.type === snapshot.sourceType &&
+    source.tokenServiceInstanceId === snapshot.tokenServiceInstanceId
   );
 }
 
-// Expand source alternatives so callers can still Extract a binding by source.kind.
-type ReadonlyAuthBinding<Binding> = Binding extends { source: infer Source }
-  ? Source extends unknown
-    ? { readonly [Key in keyof Binding]: Key extends "source" ? Readonly<Source> : Binding[Key] }
-    : never
-  : Readonly<Binding>;
+export function revisionCredentialSourceSnapshot(
+  revision: Pick<AgentRevision, "credentialSources">,
+  sourceId: string,
+): CredentialSourceSnapshot | undefined {
+  return revision.credentialSources?.find((snapshot) => snapshot.sourceId === sourceId);
+}
 
-export type HarnessAuthBinding = ReadonlyAuthBinding<Static<typeof HarnessAuthBindingSchema>>;
+export type HarnessAuthBinding = Readonly<Static<typeof HarnessAuthBindingSchema>>;
+
+/** Compute checks the login before enrollment. Only an admitted snapshot can launch a revision. */
+export interface PlannedModelAuth {
+  readonly method: "planned";
+  readonly loginMode?: "api_key" | "codex_pat";
+}
+
+type RuntimeAuthSnapshot = { readonly method: "runtime" };
+
+type ServiceAccountAuthSnapshot = {
+  readonly method: "codex_pat";
+  readonly source: ServiceAccountReference;
+  readonly credential: {
+    readonly kind: "access_token";
+    readonly secretRef: { readonly name: string; readonly key: string };
+  };
+  readonly backendBinding: {
+    readonly backendId: string;
+    readonly driverId: string;
+    readonly workspaceId: string;
+    readonly credentialIssued: boolean;
+  };
+};
+
+type ModelAuthSnapshot = {
+  readonly method: "credential_source";
+  readonly sourceId: string;
+  /** Only Dedicated Codex startup needs a pinned recipient and native login. */
+  readonly startup?: {
+    readonly delivery: "direct" | "interceptor";
+    readonly loginMode: "api_key" | "codex_pat";
+  };
+};
 
 /** Private admission metadata. Public APIs expose only HarnessAuthBinding. */
 export type HarnessAuthSnapshot =
-  | { readonly method: "runtime" }
-  | {
-      readonly method: "api_key";
-      readonly source: SecretReference;
-      readonly secretDriverId: string;
-    }
-  | {
-      readonly method: "codex_pat";
-      readonly source: SecretReference;
-      readonly secretDriverId: string;
-    }
-  | {
-      readonly method: "codex_pat";
-      readonly source: ServiceAccountReference;
-      readonly credential: {
-        readonly kind: "access_token";
-        readonly secretRef: { readonly name: string; readonly key: string };
-      };
-      readonly backendBinding: {
-        readonly backendId: string;
-        readonly driverId: string;
-        readonly workspaceId: string;
-        readonly credentialIssued: boolean;
-      };
-    }
-  | ({
-      readonly method: "credential_source";
-      readonly sourceId: string;
-      readonly sourceType: string;
-    } & (
-      | {
-          readonly credentialGatewayId: string;
-          readonly loginMode: CredentialSourceLoginMode;
-          readonly tokenServiceInstanceId?: never;
-        }
-      | {
-          readonly tokenServiceInstanceId: string;
-          readonly credentialGatewayId?: never;
-          readonly loginMode?: never;
-        }
-    ));
+  RuntimeAuthSnapshot | ServiceAccountAuthSnapshot | ModelAuthSnapshot;
 
-/** Authoritative delivery references, resolved again at dispatch; never secret values. */
-export type ResolvedHarnessAuth =
-  | (Extract<HarnessAuthSnapshot, { source: SecretReference }> & {
-      readonly backendRef: SecretBackendRef;
-    })
-  | (Extract<HarnessAuthSnapshot, { method: "credential_source"; credentialGatewayId: string }> & {
-      readonly source: Readonly<LegacyCredentialSource>;
-    })
-  | (Extract<
-      HarnessAuthSnapshot,
-      { method: "credential_source"; tokenServiceInstanceId: string }
-    > & {
-      readonly source?: never;
-    })
-  | Extract<HarnessAuthSnapshot, { source: ServiceAccountReference } | { method: "runtime" }>;
+/** Authoritative references, resolved again at dispatch; never secret values. */
+export type ResolvedHarnessAuth = HarnessAuthSnapshot;
 
 export type PluginReviewer = "human" | "auto";
 
@@ -968,6 +890,7 @@ export interface PluginApprover {
 export type PluginApprovers = readonly PluginApprover[];
 
 export interface PluginDesiredSelection {
+  readonly releaseSha256?: string;
   readonly enabled: boolean;
   readonly approvers?: PluginApprovers;
   readonly toolDefaults?: PluginToolDefaults;
@@ -990,6 +913,10 @@ export interface PluginToolCatalogEntry {
 }
 
 export interface PluginPolicyCapabilities {
+  /** Modes the Harness can enforce for selected MCP tools, from any package. */
+  readonly managedMcp?: {
+    readonly approval: readonly ("all_actions" | "none")[];
+  };
   /** Per-plugin policy scope; unlisted plugins use the Driver defaults. */
   readonly policyScopeByPlugin?: Readonly<
     Record<string, "enablement_only" | "tool_human_approval">
@@ -1018,10 +945,13 @@ export interface AgentPluginCredentialSlot {
   readonly releaseSha256: string;
   readonly id: string;
   readonly label: string;
+  readonly serverUrl?: string;
+  /** The slot permits anonymous selection. The endpoint may still require authentication. */
+  readonly publicAccess?: true;
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
-    | { readonly mode: "manual"; readonly tokenUrl: string }
+    | { readonly mode: "manual" }
     | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly resource: string };
   readonly sources: readonly { readonly id: string; readonly name: string }[];
 }
@@ -1039,6 +969,8 @@ export interface PluginCatalogLink {
 export interface PluginCatalogEntry {
   readonly id: string;
   readonly name: string;
+  /** Display only. Never part of a plugin selection or release pin. */
+  readonly sourceLabel?: string;
   readonly remoteId?: string;
   readonly description?: string;
   /** Public HTTPS presentation image; may expire and is never selection state. */
@@ -1049,7 +981,9 @@ export interface PluginCatalogEntry {
   readonly available?: boolean;
   readonly unavailableReason?: string;
   readonly unavailableHelp?: PluginCatalogLink;
+  readonly releaseSha256?: string;
   readonly selectableWithoutTools?: boolean;
+  readonly policyScope?: "enablement_only";
   readonly tools: readonly PluginToolCatalogEntry[] | null;
 }
 
@@ -1061,7 +995,48 @@ export interface PluginCatalogPage {
   readonly credentialSlots?: readonly AgentPluginCredentialSlot[];
 }
 
+export function isManagedPluginId(id: string) {
+  // Native OpenClaw entries also accept the prefix, but have no release version.
+  return id.startsWith("occ-plugin:") && id.includes("@");
+}
+
+/** The directory and Agent picker add these display fields only when reading the catalog. */
+export type PluginCatalogRelease = PluginRelease & {
+  readonly sourceLabel?: string;
+  readonly logo?: string;
+};
+
+export function managedPluginEntry(release: PluginCatalogRelease): PluginCatalogEntry {
+  const { id, name, description, skills, mcpServers } = release;
+  return {
+    id,
+    name: release.displayName ?? name,
+    ...(release.sourceLabel && { sourceLabel: release.sourceLabel }),
+    ...(description !== undefined && { description }),
+    ...(mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    releaseSha256: release.digest,
+    selectableWithoutTools: skills.length > 0,
+    tools: [],
+  };
+}
+
+export function managedCatalogEntries(releases: readonly PluginCatalogRelease[], query?: string) {
+  const q = query?.toLowerCase() ?? "";
+  return releases
+    .map(managedPluginEntry)
+    .filter(({ id, name, description, sourceLabel }) =>
+      [id, name, description, sourceLabel].some((value) => value?.toLowerCase().includes(q)),
+    );
+}
+
 export interface PluginRevisionState {
+  /** Each Plugin keeps its own approval even when the Sandbox receives one shared request. */
+  readonly publicNetworkRequests?: readonly {
+    readonly pluginId: string;
+    readonly request: DeploymentRequestMatch;
+  }[];
+  /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
+  readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
   readonly plugins: PluginDesiredState;
 }
@@ -1115,28 +1090,54 @@ export function normalizePluginDesiredState(
   return immutableCopy(plugins as PluginDesiredState);
 }
 
+const pluginRevision = Type.Object(
+  {
+    driver: PluginDriverIdentitySchema,
+    plugins: PluginDesiredStateSchema,
+    importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
+    publicNetworkRequests: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { pluginId: Type.String({ minLength: 1 }), request: Type.Unknown() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
 export function validPluginRevisionState(value: unknown): value is PluginRevisionState | undefined {
   if (value === undefined) {
     return true;
   }
-  const record = asRecord(value);
+  if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
+    return false;
+  }
+  const {
+    driver,
+    plugins,
+    publicNetworkRequests = [],
+    importedReleases = {},
+  } = value as PluginRevisionState;
   if (
-    record === undefined ||
-    Object.keys(record).some((key) => key !== "driver" && key !== "plugins")
+    publicNetworkRequests.some(
+      ({ pluginId, request }) =>
+        plugins[pluginId]?.enabled !== true || validateMatches([request], "").length > 0,
+    )
   ) {
     return false;
   }
-  if (!validPluginDriverIdentity(record.driver) || record.plugins === undefined) {
+  if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
-  try {
-    normalizePluginDesiredState(record.plugins, (message) => {
-      throw new Error(message);
-    });
-  } catch {
-    return false;
-  }
-  return true;
+  return Object.entries(importedReleases).every(([id, release]) => {
+    if (!plugins[id]?.enabled || id !== release.id || id !== publishedPluginId(release)) {
+      return false;
+    }
+    const names = release.mcpServers.map((server) => server.name);
+    return new Set(names).size === names.length;
+  });
 }
 
 /**
@@ -1249,21 +1250,11 @@ export interface ConfigurationReference extends Scope {
   readonly namespaceId: string;
 }
 
-export type ServiceAccountCredential =
-  | {
-      readonly kind: "access_token";
-      readonly sourceId: string;
-    }
-  | {
-      readonly kind: "api_key" | "oauth_access_token";
-      readonly secretRef: { readonly name: string; readonly key: string };
-    };
-
 export interface ServiceAccount extends Scope {
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly credential?: ServiceAccountCredential;
+  readonly credentialSourceId?: string;
 }
 
 export type AgentDesiredRuntimeState = "running" | "stopped";
@@ -1274,6 +1265,7 @@ export type AgentDesiredRuntimeState = "running" | "stopped";
  */
 export type AgentStatus = "active" | "deleting";
 export interface Agent extends Scope {
+  readonly platformDrivers?: readonly string[];
   /** Upstream proxy for Gateway channel traffic on future deployments. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
@@ -1367,10 +1359,11 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
-  readonly executionAdmission: ExecutionAdmission;
-  readonly egressPlan?: ProxyPlan;
+  /** Private selected owner for this revision's upstream proxy Source. */
+  readonly networkProxyTokenServiceInstanceId?: string;
   /** Immutable staged credential and network authority for this revision's selected Proxy. */
   readonly credentialDeployment?: DeploymentPolicy & {
     readonly driver: DriverRegistrationRef;
@@ -1385,6 +1378,8 @@ export interface AgentRevision extends Scope {
   readonly configurationKind: ConfigurationKind;
   readonly configurationGeneration: number;
   readonly configuration: OpenClawConfigurationDocument;
+  /** Explicit opt-in for this deployment, independent of the editable Agent. */
+  readonly development: boolean;
   readonly gatewayManagedMode: boolean;
   readonly harness: RevisionHarnessDescriptor & {
     readonly overrides: Readonly<Record<string, unknown>>;
@@ -1402,7 +1397,6 @@ export interface AgentRevision extends Scope {
   };
   readonly sandboxDriverId?: string;
   readonly sandboxPolicy?: SandboxPolicySnapshot;
-  readonly secretDriverId?: string;
   readonly secretBindings?: SecretBindings;
   /** Private selected owner for this revision's Gateway Source bindings. */
   readonly gatewayTokenServiceInstanceId?: string;
@@ -1427,7 +1421,7 @@ export interface FirstDeploymentReceipt {
 
 export type AgentRevisionMetadata = Pick<
   AgentRevision,
-  "id" | "namespaceId" | "agentId" | "revision" | "backendId" | "createdAt"
+  "id" | "namespaceId" | "agentId" | "revision" | "backendId" | "development" | "createdAt"
 >;
 
 /**
@@ -1436,6 +1430,7 @@ export type AgentRevisionMetadata = Pick<
  */
 export type AgentRevisionSummary = AgentRevisionMetadata &
   Pick<AgentRevision, "configurationId" | "configurationGeneration" | "networkProxy"> & {
+    readonly platformDrivers?: readonly string[];
     readonly harness: RevisionHarnessDescriptor;
   };
 
@@ -1453,10 +1448,7 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
-    executionAdmission: immutableCopy(revision.executionAdmission),
-    ...(revision.egressPlan === undefined
-      ? {}
-      : { egressPlan: immutableCopy(revision.egressPlan) }),
+    ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -1516,13 +1508,28 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "delete",
   "deploy",
   "operate",
+  "interact",
   "administer",
   "read_logs",
   "manage_policy",
   "read_audit",
+  "publish_plugins",
+  "read_audit_content",
+  "delete_audit",
 ] as const);
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
+
+/** Older Roles may contain unused action pairs. The new chat action is Agent-only. */
+export function isKnownPermissionAction(
+  action: string,
+  resourceKind: string,
+): action is PermissionAction {
+  return (
+    (action !== "interact" || resourceKind === "agent") &&
+    PERMISSION_ACTIONS.some((candidate) => candidate === action)
+  );
+}
 
 /**
  * The actions some platform operation checks for each resource kind (the per-kind table in
@@ -1533,11 +1540,10 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
   Record<ResourceKind, readonly PermissionAction[]>
 > = Object.freeze({
   installation: Object.freeze(["read", "administer"] as const),
-  namespace: Object.freeze(["create", "read", "delete"] as const),
+  namespace: Object.freeze(["create", "read", "delete", "publish_plugins"] as const),
   configuration: Object.freeze(["create", "read", "update", "delete"] as const),
   preset: Object.freeze(["create", "read", "update", "delete"] as const),
   service_account: Object.freeze(["create", "read", "update", "delete"] as const),
-  secret: Object.freeze(["create", "read", "update", "delete", "operate"] as const),
   credential_source: Object.freeze(["create", "read", "update", "delete", "operate"] as const),
   sandbox_policy: Object.freeze(["read", "update"] as const),
   agent: Object.freeze([
@@ -1547,13 +1553,25 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
     "delete",
     "deploy",
     "operate",
+    "interact",
     "administer",
     "read_logs",
     "manage_policy",
     "read_audit",
+    "read_audit_content",
+    "delete_audit",
   ] as const),
   agent_revision: Object.freeze(["read"] as const),
 });
+
+/** Only these operations on a Namespace itself can be delegated by a Namespace Role. */
+export function namespaceRoleMayGrant(permission: Readonly<Permission>): boolean {
+  return (
+    permission.resourceKind !== "namespace" ||
+    permission.action === "read" ||
+    permission.action === "publish_plugins"
+  );
+}
 
 export function isSupportedPermission(permission: Readonly<Permission>): boolean {
   return SUPPORTED_PERMISSION_ACTIONS[permission.resourceKind].includes(permission.action);
@@ -1667,7 +1685,7 @@ export type IdentityLookup = Scope &
 
 /** `access` records an audited read, such as viewing or downloading runtime log text. */
 export type AuditEventKind =
-  "bootstrap" | "mutation" | "access" | "authorization_denial" | "api_request";
+  "bootstrap" | "mutation" | "access" | "authorization_denial" | "api_request" | "runtime_activity";
 
 export type AuditOutcome = "success" | "denied" | "failure";
 
@@ -1692,8 +1710,14 @@ export type ApiRequestAuditObservation =
       readonly statusCode: number;
       /** The exact resource returned by a successful, authorized read. */
       readonly readTarget?: ResourceRef;
-      readonly reasonCode?: "COMMIT_OUTCOME_UNKNOWN";
+      readonly reasonCode?: "COMMIT_OUTCOME_UNKNOWN" | "PERMISSION_CHECK_UNAVAILABLE";
     };
+
+// Historical evidence retains the original resource kind after its API retires.
+interface AuditResource extends Scope {
+  readonly id: string;
+  readonly kind: ResourceKind | "secret";
+}
 
 export interface AuditEvent extends Scope {
   readonly id: string;
@@ -1703,7 +1727,7 @@ export interface AuditEvent extends Scope {
   readonly kind: AuditEventKind;
   readonly actorId: string;
   readonly schemaVersion?: number;
-  readonly source?: "occ";
+  readonly source?: "occ" | RuntimeAuditSource;
   readonly requestId?: string;
   readonly admissionDecisionId?: string;
   readonly actor?: {
@@ -1715,14 +1739,47 @@ export interface AuditEvent extends Scope {
     readonly unresolved?: true;
   };
   readonly action: string;
-  readonly resource: ResourceRef;
+  readonly resource: AuditResource;
   readonly iamDriverId?: string;
-  readonly authorization?: AuthorizationRequest;
+  readonly authorization?: Omit<AuthorizationRequest, "resource"> & {
+    readonly resource: AuditResource;
+  };
   readonly decisionReason?: string;
   readonly reasonCode?: string;
   readonly outcome: AuditOutcome;
   readonly details?: Readonly<Record<string, unknown>>;
+  /** Descriptors only; protected payloads are stored and authorized separately. */
+  readonly content?: readonly AuditContentDescriptor[];
 }
+
+export {
+  AGENT_AUDIT_ACTIONS,
+  AUDIT_CONTENT_KINDS,
+  MAX_AUDIT_CONTENT_RETENTION_DAYS,
+  AuditContentDescriptorSchema,
+  InstallationAuditCapturePolicySchema,
+  NamespaceAuditCapturePolicySchema,
+} from "./audit-content.ts";
+export type {
+  AgentAuditAction,
+  AuditContentDescriptor,
+  AuditContentKind,
+  InstallationAuditCapturePolicy,
+  NamespaceAuditCapturePolicy,
+} from "./audit-content.ts";
+
+export {
+  RUNTIME_AUDIT_ACTIONS,
+  RUNTIME_AUDIT_MESSAGE_LINK_VALUES,
+  RuntimeAuditObservationSchema,
+  GatewayRuntimeObservationSchema,
+  projectRuntimeAgentAuditDetails,
+} from "./runtime-audit.ts";
+export type {
+  RuntimeAuditObservation,
+  RuntimeAuditSource,
+  GatewayRuntimeObservation,
+} from "./runtime-audit.ts";
 
 export { DRIVER_CAPABILITIES, isDriverCapability } from "./drivers/index.ts";
 export type {
@@ -1750,29 +1807,13 @@ export type {
   IAMConfiguredPolicyChanges,
 } from "./drivers/iam/index.ts";
 export type { ServiceAccountDriver } from "./drivers/service-account/index.ts";
-export type { PrivateSecretRef, PrivateSecretStore, SecretDriver } from "./drivers/secret/index.ts";
+export type { PrivateSecretRef, SecretDriver } from "./drivers/secret/index.ts";
 export type {
-  CredentialGatewayDriver,
-  CredentialGatewayContext,
-  CredentialSourceContext,
-  CredentialSourceInput,
-  CredentialSourceStatus,
-  CredentialRevisionContext,
-  CredentialWithdrawalContext,
-  ExternalChatgptAuth,
   CredentialSourceAttachment,
-  CredentialAttachmentStatus,
-  CredentialSourceToken,
-} from "./drivers/credential-gateway/index.ts";
-export type {
-  CredentialRefreshDriver,
-  CredentialRefreshInput,
-  CredentialSourceDeviceAuthorizationResult,
-} from "./drivers/credential-refresh/index.ts";
-export type {
+  ExternalChatgptAuth,
   HarnessExecutionModeSupport,
   SandboxDriver,
-  ProtectedRepositoryNetworkPolicyContext,
+  SandboxNetworkPolicyScope,
   SandboxRepositoryAccess,
   KubernetesNamespacedResource,
   SandboxWorkspaceMount,
@@ -1793,21 +1834,39 @@ export type {
   SandboxHarnessRestart,
   SandboxHarnessObservation,
 } from "./drivers/sandbox/index.ts";
+export {
+  canonicalPluginPackageContent,
+  pluginReleaseSummary,
+  publishedPluginId,
+  PluginPackageInspectionError,
+} from "./drivers/plugin/import-package.ts";
+export type {
+  PluginSkillFiles,
+  PluginMcpServer,
+  PluginRelease,
+  PluginReleaseMap,
+  PluginPresentation,
+  PluginSkill,
+  InspectedPluginPackage,
+} from "./drivers/plugin/import-package.ts";
 export type {
   PluginDriver,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
+  PluginCatalogKind,
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,
   ChannelDirectoryLookupInput,
   ChannelDirectoryResult,
   ChannelCredentialReader,
+  ChannelProviderDriver,
 } from "./drivers/channel/index.ts";
 export type {
   RepositoryWorkerRestartDisposition,
   ComputeDriver,
-  ProtectedRepositoryNetworkPolicySaveContext,
+  ResolvedModelProvider,
+  CredentialAttachmentStatus,
   AgentChatCompletionsEndpoint,
   AgentChatCompletionsResolution,
   ComputeRevisionContext,
@@ -1839,23 +1898,53 @@ export type {
 
 export type JSONSchema = Readonly<Record<string, unknown>>;
 
-export { isAllowedSecretBindingDestination, normalizeSecretBindings } from "./secret-bindings.ts";
+export {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+  isAllowedDirectCredentialEnvironment,
+  isAllowedSecretBindingDestination,
+  normalizeSecretBindings,
+} from "./secret-bindings.ts";
+export {
+  isOpenClawBlockedEnvironmentVariable,
+  normalizeOpenClawConfigEnvironmentKey,
+} from "./openclaw-host-env-policy.ts";
 
 export * from "./api/common.ts";
 export {
   AGENT_AUDIT_PAGE_LIMIT,
   AGENT_AUDIT_PROJECTION_VERSION,
+  AGENT_AUDIT_LATEST_PROJECTION_VERSION,
+  projectGenericAgentAuditDetails,
+  AgentAuditContentResponse,
+  AgentAuditDeletionResponse,
+  AGENT_HTTP_CHAT_AUDIT_ACTIONS,
+  AGENT_LIFECYCLE_AUDIT_ACTIONS,
+  projectAgentHttpChatAuditDetails,
+  projectAgentLifecycleAuditDetails,
   type AgentAuditEntry,
+  isAgentAuditMessageLink,
+  AGENT_AUDIT_MESSAGE_BYTES,
+  type AgentAuditLinkedTurn,
+  type AgentAuditMessageLink,
+  type AgentAuditMessage,
   type AgentAuditPage,
   type AgentAuditQuery,
 } from "./api/agent-audit.ts";
 export {
   ConnectionTemplateSchema,
+  CreateConnectionTemplateBody,
+  type CreateConnectionTemplateInput,
+  type UpdateConnectionTemplateInput,
   OAuthConnectionTemplateVersionSchema,
-  StaticKeyConnectionTemplateVersionSchema,
+  JwtBearerConnectionTemplateVersionSchema,
+  ExplicitMethodsConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
+  type CreateCredentialSourceBody,
+  CredentialSourceRegistrationSchemas,
+  RegisterGcpWorkloadIdentitySourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
@@ -1874,11 +1963,28 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
+export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
+export {
+  ScimConfigurationStatusSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimTokenResultSchema,
+} from "./api/scim.ts";
+export type {
+  ScimConfigurationStatus,
+  ScimConfigurationAvailability,
+  ScimConfigurationMutation,
+  ScimConfigurationMutationResult,
+  ScimTokenResult,
+} from "./api/scim.ts";
 
 export {
+  embeddedModelSourceAuth,
   normalizeHarnessAuthBinding,
   harnessAuthBindingFromSnapshot,
-  isSecretHarnessAuth,
+  startupModelSourceAuth,
+  startupCodexLogin,
   isServiceAccountHarnessAuth,
 } from "./harness-auth.ts";
 
@@ -1891,7 +1997,7 @@ export type {
   PresetLaunchSettings,
   PresetVariable,
 } from "./presets.ts";
-export { normalizePresetTemplate } from "./presets.ts";
+export { normalizePresetTemplate, validateInstallationPresetTemplate } from "./presets.ts";
 export {
   PRESET_JSON_MAX_BYTES,
   PresetValidationError,
@@ -1928,23 +2034,6 @@ export {
 } from "./workspace-defaults.ts";
 
 export type {
-  ProtectedRepositoryGitAuthority,
-  RepositoryGitBinding,
-  ProtectedRepositoryGitMaterial,
-  ProtectedGitHubRepositoryMaterial,
-  ProtectedGitHubInstallationMaterial,
-  GitHubInstallationSendDecision,
-  GitHubInstallationSendPermit,
-  RepositoryGitInstallationFence,
-  RepositoryGitMaterialVersion,
-  RepositoryGitSendDecision,
-  RepositoryGitAuthority,
-  RepositoryGitOnlineAllow,
-  RepositoryGitOnlineDecision,
-  RepositoryGitSendPermit,
-} from "./protected-repository-git.ts";
-
-export type {
   NamespaceLifecycleFailure,
   NamespaceEnsureResult,
   NamespaceDeleteResult,
@@ -1959,11 +2048,18 @@ export type {
   CredentialClientScope,
   TokenServiceClientScopes,
   OAuthClientSecretInstance,
+  JwtBearerClientSecretInstance,
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
+  CredentialClientSecretRegistration,
+  CredentialClientRecoveryMode,
   TokenServiceSourceInstance,
   SourceLifecycleConfig,
   SourceRegistrationInput,
+  StaticSourceRegistrationInput,
+  GcpWorkloadIdentityRegistrationInput,
+  OAuthSourceRegistrationInput,
+  GitHubAppSourceRegistrationInput,
   SourceUpdate,
   ResolvedCredential,
   CredentialRefreshStatus,
@@ -1974,7 +2070,16 @@ export type {
   TokenServiceDriver,
 } from "./drivers/token-service/index.ts";
 
-export { intersectCredentialRequests } from "./deployment-request-match.ts";
+export {
+  credentialHeader,
+  executablesOverlap,
+  injectionRequestMatch,
+  intersectCredentialRequests,
+  intersectPorts,
+  requestCovered,
+  validateInjectionRules,
+  validateMatches,
+} from "./deployment-request-match.ts";
 
 export {
   credentialProxyRoutingDetails,
@@ -1992,9 +2097,10 @@ export type {
 export { pathCovered } from "./deployment-request-match.ts";
 export { validRequestPath } from "./request-path.ts";
 
-export { isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
+export { bindingUsesHeader, isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
 export type {
-  BearerCredentialProjection,
+  CredentialInjectionRule,
+  CredentialPresentation,
   CredentialProjection,
   DeploymentWorkloadRequirement,
   DeploymentRequestPolicy,
@@ -2019,3 +2125,33 @@ export type {
 
 export { admitRepositoryNetworkPolicy } from "./repository-network-policy.ts";
 export { admitSandboxRepositoryNetworkPolicy } from "./sandbox-policy.ts";
+
+export type { SandboxDeploymentNetworkGrant } from "./sandbox-deployment-network.ts";
+export {
+  MAX_SANDBOX_DEPLOYMENT_NETWORK_GRANTS,
+  deploymentNetworkDisjointFromCredentials,
+  sandboxDeploymentNetworkRequests,
+  validateSandboxDeploymentNetworkGrants,
+} from "./sandbox-deployment-network.ts";
+
+export {
+  PlatformManifestSchema,
+  PlatformManifestSourceSchema,
+  PlatformRegistrationSchema,
+} from "./drivers/platform/index.ts";
+export type {
+  PlatformBinding,
+  PlatformDriver,
+  PlatformRegistration,
+  PlatformRevisionContext,
+  PlatformManifest,
+  PlatformManifestSource,
+  GatewayExtension,
+  GatewayExtensionDescriptor,
+  PlatformSnapshot,
+  PlatformConsumer,
+  PlatformContainer,
+  PlatformMount,
+  PlatformVolume,
+  GatewayContribution,
+} from "./drivers/platform/index.ts";

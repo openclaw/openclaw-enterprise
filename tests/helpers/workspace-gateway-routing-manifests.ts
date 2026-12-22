@@ -11,10 +11,9 @@ type GatewayRoutingValues = {
   apiKeySecretName: string;
   gatewayClassName: string;
   hostname: string;
-  sandbox?:
+  publicRouting?:
     | {
-        enabled: boolean;
-        domain: string;
+        domains: readonly { purpose: "sandbox" | "channels"; hostname: string }[];
         tlsSecretName: string;
         listenerPort: number;
         ingressPeers: readonly {
@@ -42,7 +41,7 @@ export async function renderGatewayRoutingManifests({
   apiKeySecretName,
   gatewayClassName,
   hostname,
-  sandbox,
+  publicRouting,
 }: GatewayRoutingValues): Promise<string> {
   const args = [
     "template",
@@ -62,18 +61,18 @@ export async function renderGatewayRoutingManifests({
     "--set",
     `gatewayRouting.envoyNamespace=${envoyNamespace}`,
     "--set",
-    `gatewayRouting.hostname=${hostname}`,
+    `gatewayRouting.private.hostname=${hostname}`,
     "--set",
-    `gatewayRouting.apiKeySecretName=${apiKeySecretName}`,
+    `gatewayRouting.private.apiKeySecretName=${apiKeySecretName}`,
     "--set",
-    `gatewayRouting.issuerRef.name=${issuerName}`,
+    `gatewayRouting.private.issuerRef.name=${issuerName}`,
     "--set",
-    "gatewayRouting.issuerRef.kind=Issuer",
+    "gatewayRouting.private.issuerRef.kind=Issuer",
     "--set",
-    "gatewayRouting.issuerRef.group=cert-manager.io",
-    ...(sandbox === undefined
+    "gatewayRouting.private.issuerRef.group=cert-manager.io",
+    ...(publicRouting === undefined
       ? []
-      : ["--set-json", `gatewayRouting.sandbox=${JSON.stringify(sandbox)}`]),
+      : ["--set-json", `gatewayRouting.public=${JSON.stringify(publicRouting)}`]),
   ];
   const [routing, networkPolicies] = await Promise.all([
     renderTemplate([...args, "--show-only", "templates/gateway-routing.yaml"]),

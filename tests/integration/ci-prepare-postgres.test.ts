@@ -8,6 +8,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { spawnResult } from "../helpers/ci-prepare-fixture.ts";
 import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 import { startFakePostgres } from "../helpers/fake-postgres-server.ts";
+import { socketDirectory } from "../helpers/socket-directory.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)));
@@ -58,9 +59,10 @@ test("PostgreSQL preparation rejects stale pnpm dependencies before starting a d
   // Simulate pnpm refusing the checkout while permitting only the read-only probe.
   const corepack = await writeCommand(
     root,
-    "corepack",
+    "private-corepack",
     `[ "$#" -eq 4 ] && [ "$1" = pnpm ] && [ "$2" = exec ] &&
   [ "$3" = node ] && [ "$4" = --version ] || exit 99
+printf '%s\\n' 'private-probe-stdout'
 printf '%s\\n' 'ERR_PNPM_VERIFY_DEPS_BEFORE_RUN' 'Run "pnpm install"' >&2
 exit 1`,
     { log: corepackLog },
@@ -80,6 +82,39 @@ exit 1`,
   assert.match(result.stderr, /ERR_PNPM_VERIFY_DEPS_BEFORE_RUN/);
   assert.match(result.stderr, /pnpm install/);
   assert.deepEqual(await readResources(statePath), []);
+
+  // The complete lifecycle reads /proc. A failed launch and a nonzero exit
+  // identify the same check, without disclosing the command or its diagnostics.
+  if (process.platform === "linux") {
+    const expected = { code: "phase-failed", reason: "workspace-node-check-failed" } as const;
+    await expectFailedPrepareLifecycle(
+      root,
+      { OCC_DOCKER_BIN: docker, OPENCLAW_CI_COREPACK_BIN: corepack },
+      expected,
+      [
+        "private-corepack",
+        "pnpm exec node --version",
+        "private-probe-stdout",
+        "ERR_PNPM_VERIFY_DEPS_BEFORE_RUN",
+      ],
+    );
+    assert.deepEqual(await commandCalls(corepackLog), [
+      "pnpm exec node --version",
+      "pnpm exec node --version",
+    ]);
+
+    const launchRoot = await temporaryDirectory(t, "ci-prepare-postgres-");
+    await expectFailedPrepareLifecycle(
+      launchRoot,
+      {
+        OCC_DOCKER_BIN: docker,
+        OPENCLAW_CI_COREPACK_BIN: join(launchRoot, "missing-private-corepack"),
+      },
+      expected,
+      ["missing-private-corepack", "ENOENT"],
+    );
+    assert.deepEqual(await commandCalls(dockerLog), []);
+  }
 });
 
 const container = "a".repeat(64);
@@ -107,13 +142,14 @@ for (const [name, response, podmanIds] of [
       root,
       podmanIds === undefined ? "docker" : "podman",
       `case "$1:$6" in
-  version:|compose:down) exit 0 ;;
-  compose:up)
-    [ "\${OCC_POSTGRES_PORT+x}" = x ] || exit 98
+  version:) exit 0 ;;
+  compose:up|compose:down)
+    [ "$OCC_POSTGRES_PORT" = 55449 ] || exit 98
+    [ "\${OPENCLAW_CI_POSTGRES_PORT+x}" = x ] || exit 98
     if [ "$TEST_PODMAN_IDS_SET" = 1 ]; then
-      [ -z "$OCC_POSTGRES_PORT" ] || exit 98
+      [ -z "$OPENCLAW_CI_POSTGRES_PORT" ] || exit 98
     else
-      [ "$OCC_POSTGRES_PORT" = 0 ] || exit 98
+      [ "$OPENCLAW_CI_POSTGRES_PORT" = 0 ] || exit 98
     fi
     exit 0 ;;
   compose:ps)
@@ -121,7 +157,7 @@ for (const [name, response, podmanIds] of [
       printf '%s\\n' 'unrecognized arguments: postgres' >&2
       exit 2
     fi
-    [ "$OCC_POSTGRES_PORT" = 0 ] && [ "$OPENCLAW_CI_POSTGRES_INIT_SQL" = "$TEST_BOOTSTRAP_ROOT/$5-bootstrap/init-local.sql" ] || exit 98
+    [ "$OPENCLAW_CI_POSTGRES_PORT" = 0 ] && [ "$OPENCLAW_CI_POSTGRES_INIT_SQL" = "$TEST_BOOTSTRAP_ROOT/$5-bootstrap/init-local.sql" ] || exit 98
     printf '%s\\n' '${container}'; exit 0 ;;
   ps:*) printf '%s\\n' "$TEST_PODMAN_IDS"; exit 0 ;;
   inspect:) printf '%s\\n' "$TEST_PORT_RESPONSE"; exit 0 ;;
@@ -132,6 +168,7 @@ esac`,
     const env = {
       ...process.env,
       OCC_DOCKER_BIN: engine,
+      OCC_POSTGRES_PORT: "55449",
       OPENCLAW_CI_COREPACK_BIN: await allowDependencyPreflight(root),
       TEST_BOOTSTRAP_ROOT: root,
       TEST_PODMAN_IDS_SET: podmanIds === undefined ? "0" : "1",
@@ -156,6 +193,7 @@ esac`,
     assert.doesNotMatch(prepared.stderr, /private-invalid-json/);
     const resources = await readResources(statePath);
     const { server, compose, directory, name: project } = observedProject(resources);
+    assert.equal(server.composeFile, join(repositoryRoot, "compose.postgres.ci.yaml"));
     const lookup =
       podmanIds === undefined
         ? `${compose} ps -q postgres`
@@ -357,7 +395,9 @@ for (const failure of ["connection refused", "missing socket", "statement reject
       const root = await temporaryDirectory(t, "ci-postgres-settings-");
       const log = join(root, "docker.log");
       const port = 45327;
-      const socketPath = join(root, `.s.PGSQL.${port}`);
+      const socketName = `.s.PGSQL.${port}`;
+      const sockets = await socketDirectory(t, "ci-settings-", { longest: socketName });
+      const socketPath = join(sockets, socketName);
       const privateOutput = "ECONNREFUSED fixture-statement-message";
       // Linux refuses a Unix socket connection to a regular file. An absent path
       // instead produces ENOENT, and a live fixture rejects the SQL after startup.
@@ -387,7 +427,7 @@ esac`,
         {
           OCC_DOCKER_BIN: docker,
           OPENCLAW_CI_COREPACK_BIN: await allowDependencyPreflight(root),
-          OPENCLAW_CI_POSTGRES_SOCKET_DIR: root,
+          OPENCLAW_CI_POSTGRES_SOCKET_DIR: sockets,
         },
         failure === "connection refused"
           ? { code: "phase-failed", reason: "postgres-connection-refused" }

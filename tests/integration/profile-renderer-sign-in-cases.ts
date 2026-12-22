@@ -11,6 +11,7 @@ import {
   helmSkip,
   loadYaml,
   helmTemplate,
+  renderedApiEnvironment,
   render,
   renderCli,
   renderError,
@@ -47,6 +48,13 @@ function checkoutWithoutDependencies() {
   return root;
 }
 
+const oidcEndpoints = {
+  issuer: "https://tenant.idp.example.test/",
+  authorizationUrl: "https://tenant.idp.example.test/authorize",
+  tokenUrl: "https://tenant.idp.example.test/oauth/token",
+  jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
+};
+
 export function registerSignInCases(): void {
   test(
     "profiles carry external sign-in and trusted proxy settings through rerenders",
@@ -80,7 +88,10 @@ export function registerSignInCases(): void {
       // Password sign-in stays open to every account unless recovery-only is chosen.
       assert.doesNotMatch(googleDefault.values, /passwordSignIn/);
       assert.doesNotMatch(manifests, /OCC_AUTH_PASSWORD_SIGN_IN/);
-      assert.doesNotMatch(googleDefault.preflight.prerequisites.join("\n"), /identity attached/);
+      assert.doesNotMatch(
+        googleDefault.preflight.prerequisites.join("\n"),
+        /Attach a Google or OIDC identity/,
+      );
       const recoveryOnly = await render(
         "openclaw",
         externalSignInInput({ trustedProxy, passwordSignIn: "recovery-only" }),
@@ -89,7 +100,7 @@ export function registerSignInCases(): void {
       assert.match(recoveryOnly.values, /passwordSignIn: recovery-only/);
       assert.match(
         recoveryOnly.preflight.prerequisites.join("\n"),
-        /Google or OIDC identity attached to every ordinary account/,
+        /Attach a Google or OIDC identity to each manually managed ordinary account/,
       );
       assert.match(
         helmTemplate(recoveryOnly),
@@ -180,6 +191,35 @@ export function registerSignInCases(): void {
           assert.equal(disabled.requireVerifiedEmail, requireVerifiedEmail ?? true);
         }
       }
+      // The renderer runs the API parser on the policy, so a group mapping rule reaches values.yaml
+      // in canonical order.
+      const mapped = externalSignInInput({
+        google: undefined,
+        oidc: {
+          issuer: "https://sso.example.com/realms/acme",
+          authorizationUrl: "https://sso.example.com/realms/acme/protocol/openid-connect/auth",
+          tokenUrl: "https://sso.example.com/realms/acme/protocol/openid-connect/token",
+          jwksUrl: "https://sso.example.com/realms/acme/protocol/openid-connect/certs",
+          enrollment: {
+            admission: { groupsClaim: "groups", anyOf: ["members"] },
+            groupMappings: [
+              { claimValue: "team-ui", groupIds: ["group_config_web", "group_config_ui"] },
+              { claimValue: "team-backend", groupIds: ["group_config_backend"] },
+            ],
+          },
+        },
+      });
+      const mappedRender = await render("openclaw", mapped);
+      assert.equal(mappedRender.summary.ok, true, mappedRender.preflight.errors.join("\n"));
+      const enrollment = objectAt(loadYaml(mappedRender.values), "auth", "oidc", "enrollment");
+      assert.deepEqual(enrollment.groupMappings, [
+        { claimValue: "team-backend", groupIds: ["group_config_backend"] },
+        { claimValue: "team-ui", groupIds: ["group_config_ui", "group_config_web"] },
+      ]);
+      assert.deepEqual(
+        JSON.parse(renderedApiEnvironment(helmTemplate(mappedRender), "OCC_AUTH_OIDC_ENROLLMENT")),
+        enrollment,
+      );
       // The API trims each OIDC URL with JavaScript's trim before its checks, and so do the chart
       // and the renderer, which keep the value as written.
       const padded = await render(
@@ -211,10 +251,15 @@ export function registerSignInCases(): void {
     },
   );
 
-  test("profiles require the public suffix list for shared browser sessions", async (t) => {
+  test("profiles report missing shared-session and OIDC dependencies", async (t) => {
     const root = checkoutWithoutDependencies();
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    for (const input of [baseInput(), externalSignInInput()]) {
+    const withOidc = externalSignInInput({ google: undefined, oidc: oidcEndpoints });
+    for (const [input, needsOidc] of [
+      [baseInput(), false],
+      [externalSignInInput(), false],
+      [withOidc, true],
+    ] as const) {
       const directory = temporaryDirectorySync(t, "oce-profile-shared-session-");
       const error = await renderError(() => renderCli("openclaw", input, directory, root));
       assert.match(
@@ -223,7 +268,14 @@ export function registerSignInCases(): void {
       );
       const preflight = readPreflight(directory);
       assert.equal(preflight.ok, false);
+      assert.equal(
+        preflight.errors.includes(
+          "OIDC sign-in validation needs installed dependencies: run pnpm install first.",
+        ),
+        needsOidc,
+      );
       assert.equal(existsSync(join(directory, "values.yaml")), false);
+      assert.equal(existsSync(join(directory, "installation.yaml")), false);
     }
   });
 
@@ -252,15 +304,9 @@ export function registerSignInCases(): void {
   });
 
   test("preflight rejects external sign-in Secret names Kubernetes refuses", async () => {
-    const oidc = {
-      issuer: "https://tenant.idp.example.test/",
-      authorizationUrl: "https://tenant.idp.example.test/authorize",
-      tokenUrl: "https://tenant.idp.example.test/oauth/token",
-      jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
-    };
     for (const [provider, signIn] of [
       ["google", { google: { secretName: "Bad_Name" } }],
-      ["oidc", { google: undefined, oidc: { ...oidc, secretName: "Bad_Name" } }],
+      ["oidc", { google: undefined, oidc: { ...oidcEndpoints, secretName: "Bad_Name" } }],
     ] as const) {
       await assertPreflightFailure(
         "openclaw",
@@ -270,7 +316,7 @@ export function registerSignInCases(): void {
     }
     for (const signIn of [
       { google: { secretName: "google.login-v2" } },
-      { google: undefined, oidc: { ...oidc, secretName: "oidc.login-v2" } },
+      { google: undefined, oidc: { ...oidcEndpoints, secretName: "oidc.login-v2" } },
     ]) {
       assert.equal((await render("openclaw", externalSignInInput(signIn))).summary.ok, true);
     }
@@ -329,16 +375,7 @@ export function registerSignInCases(): void {
         "openclaw",
         externalSignInInput({
           google: undefined,
-          [provider]:
-            provider === "oidc"
-              ? {
-                  issuer: "https://tenant.idp.example.test/",
-                  authorizationUrl: "https://tenant.idp.example.test/authorize",
-                  tokenUrl: "https://tenant.idp.example.test/oauth/token",
-                  jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
-                  [key]: value,
-                }
-              : { [key]: value },
+          [provider]: { ...(provider === "oidc" ? oidcEndpoints : {}), [key]: value },
         }),
         new RegExp(`controlPlane\\.${provider}\\.${key} must be a Kubernetes Secret key`),
       );
@@ -349,18 +386,12 @@ export function registerSignInCases(): void {
     ]) {
       assert.equal((await render("openclaw", externalSignInInput(signIn))).summary.ok, true);
     }
-    const oidc = {
-      issuer: "https://tenant.idp.example.test/",
-      authorizationUrl: "https://tenant.idp.example.test/authorize",
-      tokenUrl: "https://tenant.idp.example.test/oauth/token",
-      jwksUrl: "https://tenant.idp.example.test/.well-known/jwks.json",
-    };
     const split = await render(
       "openclaw",
       externalSignInInput({
         google: undefined,
         oidc: {
-          ...oidc,
+          ...oidcEndpoints,
           tokenUrl: "https://oauth2.idp.example.test/token",
           jwksUrl: "https://www.idp.example.test/oauth2/v3/certs",
         },
@@ -419,13 +450,13 @@ export function registerSignInCases(): void {
     ] satisfies [Record<string, unknown>, RegExp][]) {
       await assertPreflightFailure(
         "openclaw",
-        externalSignInInput({ google: undefined, oidc: { ...oidc, ...override } }),
+        externalSignInInput({ google: undefined, oidc: { ...oidcEndpoints, ...override } }),
         message,
       );
     }
     await assertPreflightFailure(
       "openclaw",
-      externalSignInInput({ google: undefined, oidc: { ...oidc, jwksUrl: undefined } }),
+      externalSignInInput({ google: undefined, oidc: { ...oidcEndpoints, jwksUrl: undefined } }),
       /controlPlane.oidc.jwksUrl must be a nonempty string/,
     );
     await assertPreflightFailure(

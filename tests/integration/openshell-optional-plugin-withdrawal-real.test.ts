@@ -9,5 +9,5 @@ test(
     skip: selected ? false : "Select the prepared OpenShell Kubernetes integration fixture.",
     timeout: 20 * 60_000,
   },
-  verifyOpenShellOptionalPluginWithdrawal,
+  (t) => verifyOpenShellOptionalPluginWithdrawal(t, "cleanup"),
 );

@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type {
-  CodexRepositoryBrokerNetworkPolicy,
-  PluginRuntimeSpec,
-} from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
+import type { CodexRepositoryBrokerNetworkPolicy } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import {
   PLUGIN_RUNTIME_CODEX_CONFIG,
   PLUGIN_RUNTIME_ENVIRONMENT,
@@ -45,24 +42,6 @@ export function registerHarnessRendering(): void {
       required(data[PLUGIN_RUNTIME_CODEX_CONFIG]),
       /^\[plugins\._default\]\nenabled = false/m,
     );
-  });
-
-  test("standalone search declarations cannot enable protected provider tools", () => {
-    const runtime: PluginRuntimeSpec = {
-      kind: "codex",
-      selections: {},
-      providerTools: "none",
-      modelEndpoint: {
-        baseUrl: "https://models.example.test/v1",
-        modelProvider: "openai-compatible",
-        supportsStandaloneWebSearch: true,
-      },
-    };
-    const config = required(pluginRuntimeConfigMapData(runtime)[PLUGIN_RUNTIME_CODEX_CONFIG]);
-    assert.match(config, /^web_search = "disabled"$/m);
-    assert.equal(config.includes("supports_standalone_web_search"), false);
-    assert.match(config, /^request_max_retries = 0$/m);
-    assert.match(config, /^stream_max_retries = 0$/m);
   });
 
   test("compute pins the credential source endpoint in dedicated Codex configuration", () => {
@@ -384,6 +363,23 @@ enabled = false
       },
       { ...current, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforeApprovalPolicy },
       { ...current, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforePluginDefaults },
+    ]);
+    // A stored disabled-only revision has the original selected-plugin feature switches.
+    // A new deployment writes all three switches off before native startup.
+    const disabled = required(
+      pluginRuntimeSpecForRevision(
+        revision({ plugins: codexLinearPluginState({ enabled: false }) }),
+      ),
+    );
+    const disabledCurrent = pluginRuntimeConfigMapData(disabled);
+    assert.match(required(disabledCurrent[PLUGIN_RUNTIME_CODEX_CONFIG]), /remote_plugin = false/);
+    assert.deepEqual(pluginRuntimeEarlierConfigMapData(disabled), [
+      {
+        ...disabledCurrent,
+        [PLUGIN_RUNTIME_CODEX_CONFIG]: required(current[PLUGIN_RUNTIME_CODEX_CONFIG]),
+      },
+      { ...disabledCurrent, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforeApprovalPolicy },
+      { ...disabledCurrent, [PLUGIN_RUNTIME_CODEX_CONFIG]: beforePluginDefaults },
     ]);
     // OpenClaw plugin runtimes never had a Codex config, so nothing earlier is accepted.
     const openClaw = revision({

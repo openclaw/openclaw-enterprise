@@ -36,12 +36,6 @@ export async function runInFixtureContainer(
     );
     return true;
   }
-  const gh = process.env.REPOSITORY_CREDENTIALS_GH_BINARY ?? "/usr/bin/gh";
-  if (!packaged) {
-    await access(gh);
-    const version = await run(gh, ["--version"]);
-    assert.match(version.stdout, /^gh version 2\.103\.2\b/, "pinned gh 2.103.2 is required");
-  }
   assert.ok(!image.startsWith("-"), "invalid qualification image reference");
   const inspected = await run("docker", ["image", "inspect", "--format", "{{.Id}}", image]);
   const imageId = inspected.stdout.trim();
@@ -70,9 +64,6 @@ export async function runInFixtureContainer(
       "--entrypoint",
       "node",
     ];
-    if (!packaged) {
-      args.push("--mount", `type=bind,src=${gh},dst=/usr/local/bin/gh,readonly`);
-    }
     if (packaged) {
       args.push("--env", "REPOSITORY_CREDENTIALS_APP_ROOT=/app/dist");
     }

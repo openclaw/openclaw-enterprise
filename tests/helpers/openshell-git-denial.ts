@@ -8,7 +8,7 @@ import type {
   OpenShellSandboxLogLine,
   OpenShellSandboxLogReader,
   OpenShellSandboxLogsResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 /** Keep raw Git errors inside the workload and emit only the observed denial category. */
 export function gitRemovalDenialCommand(

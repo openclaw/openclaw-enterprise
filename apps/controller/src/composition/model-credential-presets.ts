@@ -1,17 +1,22 @@
 import {
+  inferenceKeyDestination,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
-  type StaticKeyTemplateValues,
+  type HttpRequestDestination,
+  type ConnectionTemplateSettings,
 } from "@openclaw-enterprise/contracts";
 import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
-import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell-codex-artifacts.ts";
+const authorization = { header: "authorization" } as const;
+function modelRequest(destination: HttpRequestDestination) {
+  return { ...destination, presentation: authorization };
+}
 
 const openAiStaticTemplate = {
-  mode: "static_bearer",
-  destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
-} as const satisfies StaticKeyTemplateValues;
+  mode: "static",
+  destinations: [{ methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" }],
+} as const satisfies ConnectionTemplateSettings;
 
 // TODO: Remove this accepted transport limitation when OpenShell can require HTTPS during
 // credential substitution. A matching plaintext request to port 443 can otherwise receive it.
@@ -19,12 +24,12 @@ const codexAccountDestinations = [
   { method: "POST", host: "chatgpt.com", port: 443, path: "/backend-api/codex/responses" },
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/accounts/check" },
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
-] as const satisfies StaticKeyTemplateValues["destinations"];
+] as const satisfies readonly HttpRequestDestination[];
 
-/** The source preset chooses credential authority; the saved model selection chooses its consumer. */
+/** The source preset or Connection Template chooses credential authority; the saved model selection chooses its consumer. */
 export const resolveModelCredentialPreset: NonNullable<
   ControllerOptions["modelCredentialPreset"]
-> = ({ presetId, configuration, harness }): ModelCredentialPreset | undefined => {
+> = ({ presetId, template, configuration, harness }): ModelCredentialPreset | undefined => {
   if (harness.id !== "openclaw" && harness.id !== "codex") {
     return undefined;
   }
@@ -46,31 +51,35 @@ export const resolveModelCredentialPreset: NonNullable<
     }
     return {
       providerId: selected.provider,
-      destinations:
-        presetId === "codex-pat"
-          ? [
-              {
-                method: "GET",
-                host: "auth.openai.com",
-                port: 443,
-                path: "/api/accounts/v1/user-auth-credential/whoami",
-              },
-              { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/codex/models" },
-              ...codexAccountDestinations,
-              {
-                method: "GET",
-                host: "chatgpt.com",
-                port: 443,
-                path: "/backend-api/wham/settings/user",
-              },
-              { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/usage" },
-            ]
-          : codexAccountDestinations,
-      binaries: OPEN_SHELL_CODEX_BINARIES,
-      projection: { environment: "CODEX_ACCESS_TOKEN", presentation: "bearer" },
+      destinations: (presetId === "codex-pat"
+        ? [
+            {
+              method: "GET",
+              host: "auth.openai.com",
+              port: 443,
+              path: "/api/accounts/v1/user-auth-credential/whoami",
+            },
+            { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/codex/models" },
+            ...codexAccountDestinations,
+            {
+              method: "GET",
+              host: "chatgpt.com",
+              port: 443,
+              path: "/backend-api/wham/settings/user",
+            },
+            { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/usage" },
+          ]
+        : codexAccountDestinations
+      ).map(modelRequest),
+      hostedAccountPresentation: authorization,
+      projection: { environment: "CODEX_ACCESS_TOKEN" },
     };
   }
-  if (presetId !== "openai") {
+  if (presetId !== undefined && presetId !== "openai") {
+    return undefined;
+  }
+  const approvedTemplate = presetId === "openai" ? openAiStaticTemplate : template;
+  if (!approvedTemplate) {
     return undefined;
   }
   if (
@@ -95,28 +104,28 @@ export const resolveModelCredentialPreset: NonNullable<
       baseUrl: normalizeInferenceBaseUrl(providerSettings.baseUrl),
       protocol,
     };
-    if (!modelProviderRequestApproved(provider, openAiStaticTemplate)) {
+    if (!modelProviderRequestApproved(provider, approvedTemplate)) {
       return undefined;
     }
-    const destinations =
+    const standaloneWebSearch =
       harness.id === "codex" &&
       harness.mode === "dedicated" &&
-      providerSettings.supportsStandaloneWebSearch === true
-        ? [
-            ...openAiStaticTemplate.destinations,
-            { method: "POST", host: "api.openai.com", port: 443, path: "/v1/alpha/search" },
-          ]
-        : openAiStaticTemplate.destinations;
+      providerSettings.supportsStandaloneWebSearch === true;
+    if (standaloneWebSearch && presetId !== "openai") {
+      return undefined;
+    }
+    const inferenceDestination = inferenceKeyDestination(provider.baseUrl, provider.protocol);
+    const destinations = standaloneWebSearch
+      ? [
+          inferenceDestination,
+          { method: "POST", host: "api.openai.com", port: 443, path: "/v1/alpha/search" },
+        ]
+      : [inferenceDestination];
     return {
       providerId: selected.provider,
       provider,
-      destinations,
-      ...(harness.id === "codex" && { binaries: OPEN_SHELL_CODEX_BINARIES }),
-      ...(harness.id === "openclaw" &&
-        harness.mode === "dedicated" && {
-          defaultBinary: "/usr/local/bin/node",
-        }),
-      projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+      destinations: destinations.map(modelRequest),
+      projection: { environment: "OPENAI_API_KEY" },
     };
   } catch {
     return undefined;

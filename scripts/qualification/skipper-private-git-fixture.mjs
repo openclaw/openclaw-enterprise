@@ -14,7 +14,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startSkipperPrivateGitOrigin } from "../../tests/fixtures/skipper-private-git-origin.mjs";
 
-export async function withSkipperPrivateGitFixture({ host, teamReview }, use) {
+export async function withSkipperPrivateGitFixture(
+  { host, teamReview, coldRecovery = false },
+  use,
+) {
+  assert.ok(!coldRecovery || !teamReview, "cold recovery uses the Git-only fixture");
   const id = randomBytes(8).toString("hex");
   const repository = "fixture/skipper-" + id;
   const approvalRef = "refs/heads/review/skipper-" + (teamReview ? "acceptance-" : "") + id;
@@ -26,12 +30,14 @@ export async function withSkipperPrivateGitFixture({ host, teamReview }, use) {
   const socketPath = join(witnessDirectory?.path ?? inputs.path, "witness.sock");
   const origin = await startSkipperPrivateGitOrigin({ host, repository, approvalRef, teamReview });
   const repositoryRef = origin.repositoryRef;
+  const sessionDurationSeconds = coldRecovery ? 900 : 3600;
   const publicInput = {
     id,
     repository,
     repositoryRef,
     approvalRef,
     teamReview,
+    ...(coldRecovery ? { coldRecovery: true, sessionDurationSeconds } : {}),
     initialSha: origin.initialSha,
   };
   const witness = createServer(async ({ url, method }, res) => {
@@ -42,19 +48,6 @@ export async function withSkipperPrivateGitFixture({ host, teamReview }, use) {
         out(publicInput);
       } else if (method === "GET" && url === "/evidence") {
         out(origin.snapshot());
-      } else if (method === "POST" && url === "/hold-next-discovery") {
-        origin.holdNextDiscovery();
-        out(true);
-      } else if (method === "GET" && url === "/discovery-held") {
-        out(origin.discoveryHeld());
-      } else if (method === "POST" && url === "/release-discovery") {
-        origin.releaseDiscovery();
-        out(true);
-      } else if (method === "POST" && url === "/release-if-held") {
-        if (origin.discoveryHeld()) {
-          origin.releaseDiscovery();
-        }
-        out(true);
       } else if (method === "GET" && url === "/refs") {
         out(await origin.readRefs());
       } else if (method === "GET" && url === "/fetch") {
@@ -78,7 +71,7 @@ export async function withSkipperPrivateGitFixture({ host, teamReview }, use) {
       providerInstanceId: "fixture",
       appId: origin.appId,
       githubInstallationId: origin.installationId,
-      maximumDurationSeconds: 3600,
+      maximumDurationSeconds: sessionDurationSeconds,
       repositories: [
         {
           repositoryRef,
@@ -112,6 +105,7 @@ export async function withSkipperPrivateGitFixture({ host, teamReview }, use) {
       OCC_DEVELOPMENT_PREPARED_GIT_PROVIDER_ORIGIN: origin.origin,
       OCC_TEST_SKIPPER_PRIVATE_GIT_WITNESS: socketPath,
       OCC_TEST_SKIPPER_TEAM_REVIEW: teamReview ? "1" : "0",
+      OCC_TEST_SKIPPER_COLD_RECOVERY: coldRecovery ? "1" : "0",
     });
   } finally {
     witness.close();
@@ -121,13 +115,14 @@ export async function withSkipperPrivateGitFixture({ host, teamReview }, use) {
 
 if (import.meta.main) {
   const teamReview = process.argv[2] === "--team-review";
-  const [separator, command, ...args] = process.argv.slice(teamReview ? 3 : 2);
+  const coldRecovery = process.argv[2] === "--cold-recovery";
+  const [separator, command, ...args] = process.argv.slice(teamReview || coldRecovery ? 3 : 2);
   assert.equal(separator, "--");
   assert.ok(command);
   const host = process.env.OCC_DEVELOPMENT_PREPARED_GIT_HOST_IP;
   assert.ok(isIPv4(host) && /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host));
   process.exitCode = await withSkipperPrivateGitFixture(
-    { host, teamReview },
+    { host, teamReview, coldRecovery },
     async (fixtureEnv) => {
       const child = spawn(command, args, {
         stdio: "inherit",

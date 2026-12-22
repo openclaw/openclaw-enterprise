@@ -7,7 +7,12 @@ import type {
 import { PluginDiscoveryError } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
 
-const CATALOG_URL = "https://chatgpt.com/backend-api/ps/";
+const CATALOG_URL = new URL("https://chatgpt.com/backend-api/ps/");
+export const CODEX_HOSTED_PLUGIN_API = {
+  host: CATALOG_URL.hostname,
+  port: 443,
+  pathPrefix: CATALOG_URL.pathname,
+} as const;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const PAGE_SIZE = 20;
 const WORKSPACE_PLUGINS = {
@@ -21,6 +26,12 @@ const PLUGIN_SETUP = {
 
 function invalid(): never {
   throw new PluginDiscoveryError("invalid_response");
+}
+
+class OversizedResponse extends PluginDiscoveryError {
+  constructor() {
+    super("invalid_response");
+  }
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -48,11 +59,11 @@ async function readResponse(response: Response): Promise<Record<string, unknown>
   }
   if (Number(response.headers.get("content-length")) > MAX_RESPONSE_BYTES) {
     await response.body?.cancel().catch(() => {});
-    invalid();
+    throw new OversizedResponse();
   }
   const contents = await readCappedBody(response.body, MAX_RESPONSE_BYTES);
   if (contents === undefined) {
-    invalid();
+    throw new OversizedResponse();
   }
   try {
     return record(JSON.parse(contents.toString("utf8")));
@@ -234,22 +245,29 @@ export async function discoverHostedPlugins(
     if (input.cursor !== undefined) {
       query.set("pageToken", text(input.cursor));
     }
-    const response = await request(`plugins/${search ? "search" : "list"}?${query}`);
+    // Large releases can overflow a page. Keep the cursor, byte limit and
+    // original deadline. Never skip an entry or retry a provider refusal.
+    let limit = PAGE_SIZE;
+    let response;
+    for (;;) {
+      try {
+        response = await request(`plugins/${search ? "search" : "list"}?${query}`);
+        break;
+      } catch (error) {
+        if (!(error instanceof OversizedResponse) || limit === 1) {
+          throw error;
+        }
+        limit = limit === PAGE_SIZE ? 4 : 1;
+        query.set("limit", String(limit));
+      }
+    }
     const next = record(response.pagination).next_page_token;
     const nextCursor = next === null ? null : text(next);
     if (nextCursor !== null && nextCursor === input.cursor) {
       invalid();
     }
-    const plugins = array(response.plugins, PAGE_SIZE).map(catalogEntry);
-    const seenIds = new Set<string>();
-    for (const plugin of plugins) {
-      if (seenIds.has(plugin.id)) {
-        invalid();
-      }
-      seenIds.add(plugin.id);
-    }
     return {
-      plugins,
+      plugins: array(response.plugins, limit).map(catalogEntry),
       nextCursor,
       setup: {
         message:

@@ -1,14 +1,14 @@
 ---
 created: 2026-11-25
-updated: 2026-11-26
-last_updated_session: authoring-run/ad4d58ec-acf7-489c-9bd4-41ba84682a13
+updated: "2026-12-19"
+last_updated_session: "authoring-run/d90b2a60-687e-4282-a145-47e9da4c5632"
 ---
 
 # Console Credential Source discovery and creation
 
 ## Overview
 
-Credentials lists readable Credential Sources in the selected Namespace. A user selects a built-in preset or approved Connection Template to create a Source. Static values go to TokenService; OAuth Sources appear only after sign-in completes. This flow ends at a confirmed Source, refusal, or uncertain result; Agent binding and deployment remain separate.
+Credentials lists readable Credential Sources in the selected Namespace. A user selects a built-in preset or available Connection Template to create a Source. Static values go to TokenService; OAuth Sources appear only after sign-in completes. This flow ends at a confirmed Source, refusal, or uncertain result; Agent binding and deployment remain separate.
 
 ## Entry Points
 
@@ -21,9 +21,11 @@ Credentials lists readable Credential Sources in the selected Namespace. A user 
 
 ```mermaid
 graph TD
-  A["Credentials: list readable Sources"] --> B["Create Credential Source: discover approved Templates"]
+  A["Credentials: list readable Sources"] --> B["Create Credential Source: discover available Templates"]
   B -->|403| C["Creation denied: show required grant"]
   B -->|static preset or Template| D["Send write-only value to TokenService"]
+  B -->|Google workload identity| W["OCC TokenService: impersonate the selected account"]
+  W -->|token issued| J
   B -->|Codex OAuth| E["Start and poll device login"]
   B -->|OAuth Template| F["Select compatible Credential Client and scopes"]
   F --> G["Open provider consent in a new tab"]
@@ -41,7 +43,11 @@ graph TD
 
 `apps/controller/src/console/console.mts:loadPage`; `apps/controller/src/console/credential-sources.mts:readInventorySource`
 
-Console requests `GET /namespaces/:namespaceId/credential-sources`. OpenClaw Control Plane (OCC) requires Namespace `read`, excludes Credential Gateway records, and filters Sources by exact `read`. Console checks each returned Source's Namespace and reference before showing public metadata, including OAuth and protected Proxy Sources. Existing Namespace Secret controls remain available; they do not change Source discovery.
+At `/console/credentials`, Console requests `GET /namespaces/:namespaceId/credential-sources`. OpenClaw
+Control Plane (OCC) requires Namespace `read` and returns managed TokenService
+Sources for which the caller has exact Source `read`. Console checks each
+Source's Namespace and reference before listing public metadata such as its name,
+ID, type, state, and exact Namespace reference. A Namespace access refusal clears the page.
 
 ### 2. Discover creation choices
 
@@ -49,17 +55,49 @@ Console requests `GET /namespaces/:namespaceId/credential-sources`. OpenClaw Con
 
 The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain static choices. It requests the Namespace's usable Connection Templates, which requires Source `create`. A 403 disables creation and names the grant. Another discovery failure leaves built-in choices available, with the API authoritative on submission. The selected choice controls which fields appear.
 
-### 3. Register a static Source
+<a id="3-register-a-static-source"></a>
 
-`apps/controller/src/console/credential-sources.mts:renderForm`, `refreshCreated`
+### 3. Register a static or Google workload identity Source
 
-For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then refreshes the filtered inventory. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
+`apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createSource`
+
+For a saved Model Provider, `agents/harness-auth.mts:addProviderCredential`
+intersects the Namespace enrollment choices with the provider’s Templates
+and approved inference request. OAuth starts consent. For a key or Google
+service account, `openCredentialSourceDialog` fixes the selected Template.
+The Console checks the response against the Namespace, type, Template and
+target account before selecting the new Source. Cancel keeps the previous selection.
+
+OCC offers [Google workload identity](../../guides/console/google-workload-identity.md)
+only to Installation administrators using OCC TokenService.
+`packages/occ/src/oauth-consent.ts:listUsableConnectionTemplates` reads the
+selected Driver’s `sourceRegistrationTypes`, not the Proxy name. The Console sends
+the Template ID, Source name and service account email.
+OCC rechecks Installation administration before the API exchanges its workload
+identity through the Google SDK. The Console never receives a token.
+`RenewableAccessTokens.registerWorkloadIdentity` obtains the initial token
+before it calls `publishSource`. If issuance fails, OCC returns
+`503 CREDENTIAL_ISSUANCE_FAILED` and the form stays open for another attempt.
+Other `503` responses can follow a successful write, so the form blocks
+resubmission until the user checks the inventory and reloads.
+
+For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then selects the new Source in the calling picker. On the Credentials page, `credential-sources.mts:refreshCreated` refreshes the inventory instead. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
 
 ### 4. Complete Template OAuth consent
 
 `apps/controller/src/console/credential-sources.mts:selectionChanged`; `apps/controller/src/console/credential-consent.mts:authorizeInNewTab`, `scopeChoices`; `apps/controller/src/http/connections.ts:createConnectionCallback`
 
-For an OAuth Template, Console requests eligible Credential Clients for that Template. OCC filters by issuer, Namespace or Installation availability, selected TokenService ownership, and verified endpoint authentication method. The user chooses a Client and allowed scopes. Console starts the connection and opens the provider in a new tab. No Source exists from the start response. The callback checks the initiating browser session, Source `create`, Template and Client availability, issuer, and granted scopes before TokenService creates the Source. OCC assigns its name. Only the verified callback confirms the Source ID to the original Console tab, which refreshes the inventory.
+For OAuth, Console requests eligible Clients. OCC checks Template configuration,
+the exact issuer, the allowed token URL, availability, TokenService ownership
+and the authentication method. If setup or the public origin is missing, follow
+[Template setup](../connection-templates.md#1-save-the-template-version).
+
+The user chooses a Client and allowed scopes. Console starts consent and opens
+the provider in a new tab. OCC checks the initiating browser session, Source
+`create`, Template and Client availability, and the original callback URL. The
+shared path requires `iss` even on errors. Either path rejects a different issuer.
+After exchange, TokenService stores the grant and creates the Source. Only the
+verified callback confirms its ID to the original tab, which refreshes the list.
 
 ### 5. Complete built-in Codex OAuth
 
@@ -86,6 +124,17 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-19 00:12: Distinguish failed initial issuance from an uncertain Source save. (authoring-run/d90b2a60-687e-4282-a145-47e9da4c5632 - 0c8abc3058de474f172f2247fe54992556cbda9a)
+- 2026-12-18 23:55: Trace inline enrollment from a saved provider. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
+- 2026-12-18 22:48: Trace Google workload identity registration through the shared Source form. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
+
+- 2026-12-18 21:31: Check TokenService before offering Google enrollment. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)
+- 2026-12-18 02:19: Document Google account enrollment. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
+- 2026-12-10 16:38: Document the shared create dialog and caller-specific result. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
+- 2026-12-04 23:33: Describe the Source collection as the Credentials inventory. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
+
+- 2026-12-02 20:11: Distinguish available Templates from eligible Clients and trace callback validation. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
 
 - 2026-11-26 14:02: Trace unified static choices and OAuth consent in the accompanying Console changes. (authoring-run/ad4d58ec-acf7-489c-9bd4-41ba84682a13 - aaba0649e4cdb56f2653826410547cde6c2a9e8f)
 

@@ -199,8 +199,8 @@ field, but discards the database, Agents, and volumes.
 
 ## Select and make the published images available
 
-In GitHub Actions, inspect **Enterprise Containers** runs on `main` in newest
-first order. Select the newest successful run that actually published both
+In GitHub Actions, check **Publish OCE images** and **Enterprise Containers**
+runs on `main`, newest first. Select the newest successful run that actually published both
 images (`publish: true`), not a no-push preparation or a partially failed run.
 Download its `container-publication-<run-id>-<attempt>` receipt and compare
 both entries' `sourceSha`, `destination`, and `digest` with the run input,
@@ -229,7 +229,7 @@ if [ "$REPOSITORY_ENABLED" = true ]; then
 fi
 ```
 
-The Enterprise Containers receipt covers the controller and runtime images. A
+The publication receipt covers both images. A
 repository-enabled release also needs separate provenance and review evidence for
 `BROKER_IMAGE`; do not infer it from the runtime digest. The runtime-only command
 uses the live controller digest because restarting the worker also restarts its

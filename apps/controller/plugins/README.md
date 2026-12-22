@@ -4,21 +4,50 @@ The [OCE marketplace index](./marketplace.json) lists packages by name and relat
 Each package has a [plugin.json](./oce-google-workspace/plugin.json) at its root. The
 `ai.openclaw.oce` extension points to the release that OCE deploys.
 
-- **CLI packages** pin skills and worker executables, such as [Google Workspace](./oce-google-workspace/ai.openclaw.oce/release.json) with its ClawHub skill and Linux `gog` binaries. The release declares the executable’s `runtimeDirectory` and artifact hashes.
-- **Hosted MCP packages** declare a remote server, such as [Slack](./oce-slack/mcp.json) with its [Slack MCP endpoint](https://docs.slack.dev/ai/slack-mcp-server/).
+OCE reads the release to decide what to install and which processes can use an account.
 
-To bundle another managed MCP server, add its package to the marketplace index. Its `mcp.json` declares one Streamable HTTP server with a fixed HTTPS endpoint. Its [release](./oce-slack/ai.openclaw.oce/release.json) pins the descriptor hash and declares the credential slot, bearer placeholder, and MCP protocol versions. The controller and runtime images ship the reviewed package together. OCE discovers tools with the selected account, and the operator selects tools in the Agent configuration. The Sandbox translates those names into request policy; the bundled OpenShell implementation enforces them before credential injection. Newly discovered tools require selection and deployment before calls are allowed.
+- [Google Workspace](./oce-google-workspace/README.md) declares [Gmail, Drive and Calendar MCP servers](./oce-google-workspace/mcp.json). Choose an account and tools for each service.
+- [Slack](./oce-slack/ai.openclaw.oce/release.json) pins the [MCP server declaration](./oce-slack/mcp.json). The worker exposes only the selected tools.
+- [Microsoft Graph](./oce-microsoft-graph/ai.openclaw.oce/release.json) pins a skill and declares one request per supported HTTP method on Graph. See [Microsoft Graph setup](./oce-microsoft-graph/README.md).
+
+For example, Microsoft Graph includes the following entry in `requests`.
+
+```json
+{
+  "binary": "/**",
+  "method": "GET",
+  "host": "graph.microsoft.com",
+  "path": "/**"
+}
+```
+
+`binary: "/**"` (`ANY_EXECUTABLE`) lets every process in the Sandbox use the approved route.
+The separate `path: "/**"` covers every path on the specified host.
+OCE rejects direct requests that omit `binary`. The Connection Template can narrow the route.
+
+For Microsoft Graph, the Plugin Driver declares `recipient: { mode: "manual" }`.
+OCC offers manual Connection Templates whose API destinations permit at
+least one request for the slot.
+
+The [Google Workspace](./oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
+and [Microsoft Graph](./oce-microsoft-graph/ai.openclaw.oce/connection-templates/)
+examples prefill the [Connection Template editor](../../../docs/guides/console/secrets.md#start-from-an-example-or-json).
+Administrators can also import the JSON in Credentials. Examples use the
+create request format without `namespaceId`. They leave existing Templates unchanged.
+
+To bundle MCP servers, add the package to the marketplace index. Declare fixed
+HTTPS endpoints in `mcp.json`. Pin its hash in the [release](./oce-google-workspace/ai.openclaw.oce/release.json)
+and declare one credential slot, bearer placeholder and set of MCP protocol versions
+per server. Ship the package in both controller and runtime images.
+OCE discovers tools with the selected account. OpenShell enforces the selected
+tool names before injecting credentials. Newly discovered tools require selection
+and deployment.
 
 The Plugin Driver registers each package by version. Publish changed release bytes under a new version so existing Agent selections continue to identify the reviewed release.
 
-The package’s OCE extension declares `policyScope: "enablement_only"`. The Plugin Driver advertises this scope for the versioned plugin ID so the Console can render the same enable switch as a Codex plugin before catalog discovery completes. OCC refuses tool approvals, reviewers, and per-tool overrides for these packages.
-
-Google Workspace’s optional `account` slot refers to a credential attached to the Agent.
-OpenShell supplies the worker with a placeholder. The request guard checks the
-[pinned operation map](./oce-google-workspace/ai.openclaw.oce/operations.json) and the source’s host, path and scope limits before
-OpenShell substitutes the bearer. The Agent can also attach credentials for use
-outside the plugin. The [operator guide](../../../docs/guides/credential-proxy.md#enable-google-workspace-requests-from-a-dedicated-worker)
-describes registration and verification. See the [operation map generator](../../../scripts/google-operation-map/README.md) for coverage and regeneration.
+Microsoft Graph declares `policyScope: "enablement_only"`. Google Workspace and
+Slack support per-tool approval on dedicated OpenClaw. Codex supports tool
+selection without approval overrides. See [managed package settings](../../../docs/reference/drivers/openclaw-plugin.md#configuration).
 
 The package follows the Agent Plugins JSON schema and keeps skills beside the manifest.
 For the packaging conventions, see the [OpenAI plugin structure](https://developers.openai.com/plugins/build/plugins#plugin-structure)

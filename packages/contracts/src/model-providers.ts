@@ -1,10 +1,17 @@
 import {
   ConnectionTemplateValidationError,
   isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
+  type ConnectionEndpoint,
   type ConnectionTemplateSettings,
 } from "./connection-templates.ts";
 
-export type InferenceProtocol = "openai-responses" | "openai-completions";
+const inferenceOperations = {
+  "openai-responses": "/responses",
+  "openai-completions": "/chat/completions",
+} as const;
+
+export type InferenceProtocol = keyof typeof inferenceOperations;
 
 const sourceProviderPresetIds = ["openai", "codex-pat"] as const;
 
@@ -15,6 +22,19 @@ export const SOURCE_PROVIDER_PRESET_CONFIG_KEY = "provider_preset";
 
 export function isSourceProviderPresetId(value: unknown): value is SourceProviderPresetId {
   return typeof value === "string" && sourceProviderPresetIds.some((id) => id === value);
+}
+
+export const MODEL_PROVIDER_MODEL_ID_PATTERN = "^[^\\s\\x00-\\x1f\\x7f]+$";
+export const MODEL_PROVIDER_MODEL_ID_MAX_LENGTH = 256;
+const modelProviderModelIdPattern = new RegExp(MODEL_PROVIDER_MODEL_ID_PATTERN, "u");
+
+/** Apply the same ID rules to discovered and manually selected models as to catalog rows. */
+export function isModelProviderModelId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    modelProviderModelIdPattern.test(value) &&
+    Array.from(value).length <= MODEL_PROVIDER_MODEL_ID_MAX_LENGTH
+  );
 }
 
 export interface ModelProviderModel {
@@ -34,9 +54,11 @@ export interface ModelProviderSettings {
   readonly displayName: string;
   readonly baseUrl: string;
   readonly protocol: InferenceProtocol;
+  /** With no discovery, the saved rows are the entire catalog. */
+  readonly discovery?: "all" | "specific";
   readonly models: readonly ModelProviderModel[];
   readonly defaultModelId?: string;
-  readonly connectionTemplateId: string;
+  readonly connectionTemplateIds: readonly string[];
 }
 
 export interface ModelProvider extends ModelProviderSettings {
@@ -51,13 +73,13 @@ export interface ModelProviderView extends ModelProvider {
 export function normalizeInferenceBaseUrl(value: string): string {
   // Reject URL parser rewrites before interpreting a credential destination.
   if (
-    !/^https:\/\/[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*\/v1\/?$/.test(value) ||
+    !/^https:\/\/[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(value) ||
     value.split("/").some((segment) => segment === "." || segment === "..") ||
     !URL.canParse(value)
   ) {
     throw new ConnectionTemplateValidationError(
       "baseUrl",
-      "Choose an exact HTTPS inference base URL ending in /v1.",
+      "Choose an HTTPS inference base URL without credentials, a query, or a fragment.",
     );
   }
   const url = new URL(value);
@@ -72,36 +94,36 @@ export function normalizeInferenceBaseUrl(value: string): string {
 }
 
 export function inferenceKeyDestination(baseUrl: string, protocol: InferenceProtocol) {
-  const url = new URL(normalizeInferenceBaseUrl(baseUrl));
-  if (protocol !== "openai-responses" && protocol !== "openai-completions") {
+  const normalizedBaseUrl = normalizeInferenceBaseUrl(baseUrl);
+  if (typeof protocol !== "string" || !Object.hasOwn(inferenceOperations, protocol)) {
     throw new ConnectionTemplateValidationError(
       "protocol",
       "Choose a supported inference protocol.",
     );
   }
+  const url = new URL(normalizedBaseUrl + inferenceOperations[protocol]);
   return {
     method: "POST" as const,
     host: url.hostname,
     port: Number(url.port || 443),
-    path: url.pathname + (protocol === "openai-responses" ? "/responses" : "/chat/completions"),
+    path: url.pathname,
   };
 }
 
-/** A provider can use a static credential only for a request its template approves. */
+/** Preselect only the inference operation when creating a Connection Template. */
+export function inferenceTemplateDestination(baseUrl: string, protocol: InferenceProtocol) {
+  const { method, ...endpoint } = inferenceKeyDestination(baseUrl, protocol);
+  return { ...endpoint, methods: [method] };
+}
+
+/** An OAuth destination without an explicit POST does not authorize model inference. */
 export function modelProviderRequestApproved(
   provider: Pick<ModelProviderSettings, "baseUrl" | "protocol">,
   template: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (template.mode !== "static_bearer") {
-    return false;
-  }
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
-  return template.destinations.some((destination) => {
-    if (
-      destination.host !== request.host ||
-      destination.port !== request.port ||
-      destination.method !== request.method
-    ) {
+  function matches(destination: ConnectionEndpoint) {
+    if (destination.host !== request.host || destination.port !== request.port) {
       return false;
     }
     if (!destination.path.endsWith("/**")) {
@@ -109,5 +131,13 @@ export function modelProviderRequestApproved(
     }
     const prefix = destination.path.slice(0, -3);
     return request.path === prefix || request.path.startsWith(prefix + "/");
-  });
+  }
+  return (
+    (template.mode === "static" ||
+      template.mode === "gcp-workload-identity" ||
+      (isAuthorizationCodeTemplate(template) &&
+        template.oauthMetadata.setup === "manual" &&
+        template.oauthMetadata.configured)) &&
+    template.destinations.some((row) => row.methods?.includes(request.method) && matches(row))
+  );
 }

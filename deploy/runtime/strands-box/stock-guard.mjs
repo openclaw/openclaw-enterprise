@@ -1,4 +1,44 @@
+import { spawn } from "node:child_process";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+
+// Wait for close even on cancellation so the probe has been reaped before
+// PID 1 exits. Drop its stdout too if an inherited descriptor stays open.
+export async function requireStockVersion(executable, env, signal, timeout = 5000) {
+  signal.throwIfAborted();
+  const probe = spawn(executable, ["--version"], { env, stdio: ["ignore", "pipe", "ignore"] });
+  let version = "";
+  let failed = false;
+  const stop = () => {
+    failed = true;
+    probe.stdout.destroy();
+    probe.kill("SIGKILL");
+  };
+  const timer = setTimeout(stop, timeout);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const code = await new Promise((resolve) => {
+      probe.on("error", () => {
+        failed = true;
+      });
+      probe.stdout.on("error", stop);
+      probe.stdout.setEncoding("utf8").on("data", (chunk) => {
+        if (version.length + chunk.length > 1024) {
+          stop();
+          return;
+        }
+        version += chunk;
+      });
+      probe.once("close", resolve);
+    });
+    signal.throwIfAborted();
+    if (failed || code !== 0 || version.trim() !== "strands-box 0.3.3") {
+      throw new Error("Stock Strands Box version check failed");
+    }
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
 
 // Check the running task on both sides of Box's namespace setup. A Pod
 // declaration alone cannot detect a profile loaded in complain mode.
@@ -41,8 +81,7 @@ function procEntries() {
   return entries;
 }
 
-export function prepareStockConfig() {
-  const config = readFileSync("/etc/strands-box/box.toml", "utf8");
+export function prepareStockConfig(config = readFileSync("/etc/strands-box/box.toml", "utf8")) {
   const sections = config.split("\n[agent.filesystem]\n");
   if (sections.length !== 2) throw new Error("Invalid stock Strands Box configuration");
   const paths = procEntries().map(({ path }) => path);
@@ -65,4 +104,37 @@ export function requireStockMasks() {
   ) {
     throw new Error("Missing stock Strands Box kernel path masks");
   }
+}
+
+// The Git global config inner.mjs writes. With the repository phantom, the
+// Basic header goes only to the selected repositories, or to all of
+// github.com when the manifest names none (revisions without public reads).
+export function stockGitConfig(phantom, repositories) {
+  const lines = [
+    "[credential]",
+    "\thelper =",
+    "[http]",
+    "\tsslVerify = true",
+    "\tfollowRedirects = false",
+  ];
+  if (phantom !== undefined) {
+    const basicAuth = Buffer.from(`x-access-token:${phantom}`).toString("base64");
+    const scopes =
+      Array.isArray(repositories) && repositories.length > 0
+        ? repositories.map((repo) => {
+            if (
+              typeof repo !== "string" ||
+              !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/u.test(repo)
+            ) {
+              throw new Error("Invalid Strands Box managed Git repository");
+            }
+            return `https://github.com/${repo}.git`;
+          })
+        : ["https://github.com/"];
+    for (const scope of scopes) {
+      lines.push(`[http "${scope}"]`, `\textraHeader = Authorization: Basic ${basicAuth}`);
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
 }

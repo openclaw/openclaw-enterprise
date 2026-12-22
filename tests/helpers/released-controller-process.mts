@@ -1,10 +1,13 @@
 // Runs inside the selected controller image; all product modules come from /app.
 // Passive Compute covers namespace queue settlement, not real workload execution.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
+import type { ControllerOptions } from "../../packages/occ/src/index.ts";
 import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
 import type { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import type {
@@ -52,6 +55,7 @@ const { createControllerWorker }: typeof import("../../apps/controller/src/worke
   await import(`${controllerPath}/worker.ts`);
 const occPackage = "/app/packages/occ";
 const iamPackage = "/app/packages/iam";
+const contractsPackage = "/app/packages/contracts";
 const {
   PostgresPlatformState,
   OpenClawController,
@@ -66,26 +70,74 @@ const pool = new Pool({ connectionString: databaseUrl });
 const state = new PostgresPlatformState(pool);
 const installation = await state.loadInstallation();
 assert.ok(installation, "The selected image must load the bootstrapped Installation.");
-const candidate = process.env.OCC_TEST_CONTROLLER_ROLE === "candidate";
-const configuredIAM = process.env.OCC_TEST_CONTROLLER_IAM === "1";
+const configuredIAM = process.env.OCC_TEST_CONTROLLER_IAM;
+const policy = defaultUsersIAM();
+if (configuredIAM === "legacy") {
+  // This fixture is mounted from the candidate checkout even in the old image.
+  for (const role of policy.roles) {
+    role.permissions = role.permissions.filter((permission) => permission !== "agent:interact");
+  }
+}
+const writesConnection = process.env.OCC_TEST_CONTROLLER_ROLE === "candidate" && !configuredIAM;
 const baseURL = process.env.OCC_AUTH_BASE_URL;
 const agentDomain = process.env.OCC_AGENT_NATIVE_ADMIN_DOMAIN;
 assert.ok(
   baseURL && agentDomain,
   "The image must receive its selected browser origin and Agent domain.",
 );
-const {
-  TokenService,
-}: Partial<typeof import("../../apps/controller/src/backends/token-service/service.ts")> = candidate
-  ? await import(`${controllerPath}/backends/token-service/service.ts`)
-  : {};
-const preparedTokens = TokenService === undefined ? undefined : new TokenService();
+const issuer = "https://issuer.example.test";
+const tokenUrl = issuer + "/token";
+const { origin: publicOrigin, host } = new URL(baseURL);
+const consentCode = randomUUID();
+// Use the candidate's own OAuth operations. Only the remote issuer is synthetic.
+const transport: import("../../apps/controller/src/connections/mcp-discovery.ts").OAuthTransportOptions =
+  {
+    resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
+    async fetchMetadata(input, init) {
+      if (String(input) === issuer + "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer,
+          authorization_endpoint: issuer + "/authorize",
+          token_endpoint: tokenUrl,
+          response_types_supported: ["code"],
+          token_endpoint_auth_methods_supported: ["none"],
+        });
+      }
+      assert.equal(String(input), tokenUrl);
+      const params = new URLSearchParams(String(init?.body));
+      assert.equal(params.get("grant_type"), "authorization_code");
+      assert.ok(params.get("code") === consentCode);
+      return Response.json({
+        access_token: randomUUID(),
+        refresh_token: randomUUID(),
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: "read",
+      });
+    },
+  };
+async function fixtureIssuer() {
+  const {
+    oauthIssuerOperations: ops,
+  }: typeof import("../../apps/controller/src/connections/oauth-issuer.ts") = await import(
+    `${controllerPath}/connections/oauth-issuer.ts`
+  );
+  const verify = "verifyTemplate" in ops ? ops.verifyTemplate : undefined;
+  const owner: ControllerOptions["oauthIssuer"] = {
+    revalidate: (v, signal) => ops.revalidate(v, signal, transport),
+    fetchToken: (v, request) => ops.fetchToken(v, request, transport),
+    ...(typeof verify === "function"
+      ? { verifyTemplate: (v: unknown, signal: AbortSignal) => verify(v, signal, transport) }
+      : {}),
+  };
+  return owner;
+}
 const controller = new OpenClawController(installation, {
   state,
   ...(configuredIAM
     ? {
         iamConfiguration: controllerIAMConfiguration({
-          ...defaultUsersIAM(),
+          ...policy,
           roleBindings: [
             {
               group: "default-user",
@@ -96,8 +148,11 @@ const controller = new OpenClawController(installation, {
         }),
       }
     : {}),
-  ...(preparedTokens === undefined ? {} : { preparedTokens }),
+  ...(writesConnection ? { oauthIssuer: await fixtureIssuer() } : {}),
 });
+// As in production API startup, initialize the ceiling before starting a worker.
+// Older images predate the Installation network policy.
+await controller.initializeSandboxNetworkPolicyCeiling?.();
 const iamDriver = new NativeIAMDriver(state, { id: "compatibility-iam" });
 controller.registerDriver(iamDriver);
 controller.selectDriver("iam", iamDriver.id);
@@ -128,21 +183,42 @@ const computeDriver = createReadyComputeDriver("compatibility-compute", {
 });
 controller.registerDriver(computeDriver);
 controller.selectDriver("compute", computeDriver.id);
-if (preparedTokens !== undefined) {
+if (writesConnection) {
   const { createTestSecretDriver } = await import("./secret-driver.ts");
   const secretDriver = createTestSecretDriver();
   controller.registerDriver(secretDriver);
   controller.selectDriver("secret", secretDriver.id);
-  const { OAuthAccountTokens } = await import(
-    `${controllerPath}/backends/token-service/oauth-connection.ts`
+  // This helper also runs against candidate images built before the token manager rename.
+  type TokenManager =
+    typeof import("../../apps/controller/src/backends/token-service/oauth-connection.ts").RenewableAccessTokens;
+  const backend: { RenewableAccessTokens?: TokenManager; OAuthAccountTokens?: TokenManager } =
+    await import(`${controllerPath}/backends/token-service/oauth-connection.ts`);
+  const RenewableAccessTokens = backend.RenewableAccessTokens ?? backend.OAuthAccountTokens;
+  assert.ok(RenewableAccessTokens);
+  // The selected candidate image can predate the move into the occ directory.
+  const driver = `${controllerPath}/drivers/token-service/occ/driver.ts`;
+  const {
+    OCCTokenServiceDriver,
+  }: typeof import("../../apps/controller/src/drivers/token-service/occ/driver.ts") = await import(
+    existsSync(driver) ? driver : `${controllerPath}/drivers/token-service/occ.ts`
   );
-  preparedTokens.registerIssuer(
-    new OAuthAccountTokens(
+  const id = "compatibility-token-service";
+  const instanceId = await controller.activateTokenServiceInstance(id, randomUUID());
+  const owner = new OCCTokenServiceDriver(
+    id,
+    installation.id,
+    secretDriver,
+    instanceId,
+    state,
+    undefined,
+    new RenewableAccessTokens(
       state,
       secretDriver,
       controller.resolveConnectionClient.bind(controller),
     ),
   );
+  controller.registerDriver(owner);
+  controller.selectDriver("token_service", id);
 }
 if (configuredIAM) {
   // This is the same configured-policy write the production composition makes at startup.
@@ -163,7 +239,7 @@ const app = createFastifyApp({
   resolveHarness: resolveApprovedHarness,
   auditSink: state.auditSink,
   auth,
-  publicOrigin: "https://occ-connections.test",
+  publicOrigin,
   development: { enabled: false },
 });
 const inputLines = createInterface({ input: process.stdin });
@@ -171,12 +247,12 @@ try {
   const login = await app.inject({
     method: "POST",
     url: "/api/auth/sign-in/email",
-    headers: { host: "127.0.0.1" },
+    headers: { host },
     payload: { email: "postgres-admin@openclaw.local", password: "postgres-development-password" },
   });
   assert.equal(login.statusCode, 200, login.body);
   const cookie = liveCookie(login.headers["set-cookie"]);
-  const headers = { host: "127.0.0.1", origin: baseURL, cookie };
+  const headers = { host, origin: baseURL, cookie };
   const session = await app.inject({ method: "GET", url: "/api/auth/session", headers });
   assert.equal(session.statusCode, 200, session.body);
   const { data: sessionData } = session.json<{
@@ -227,7 +303,7 @@ try {
       const signedIn = await app.inject({
         method: "POST",
         url: "/api/auth/sign-in/email",
-        headers: { host: "127.0.0.1" },
+        headers: { host },
         payload: credentials,
       });
       assert.equal(signedIn.statusCode, 200, signedIn.body);
@@ -253,6 +329,24 @@ try {
         }),
       );
     } else if (input.op === "connection") {
+      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
+        await import(`${contractsPackage}/src/api/routes.ts`);
+      // Use the selected image's contract, including releases before OAuth metadata was nested.
+      const createTemplate = occApiRoutes.find((r) => r.operationId === "createConnectionTemplate");
+      assert.ok(createTemplate);
+      const manual = createTemplate.schema.body.anyOf.find(
+        (c) =>
+          "oauthMetadata" in c.properties &&
+          "authorizationUrl" in c.properties.oauthMetadata.properties,
+      );
+      const nested =
+        manual && "oauthMetadata" in manual.properties && manual.properties.oauthMetadata;
+      const fields = {
+        issuer,
+        authorizationUrl: issuer + "/authorize",
+        tokenUrl,
+        scopes: ["read"],
+      };
       const template = await app.inject({
         method: "POST",
         url: "/connection-templates",
@@ -260,45 +354,83 @@ try {
         payload: {
           namespaceId: input.namespaceId,
           displayName: "Compatibility",
-          mode: "manual",
-          issuer: "https://issuer.example.test",
-          authorizationUrl: "https://issuer.example.test/authorize",
-          tokenUrl: "https://issuer.example.test/token",
+          ...(nested
+            ? {
+                mode: "oauth",
+                oauthMetadata: {
+                  setup: "manual",
+                  ...fields,
+                  ...("grantType" in nested.properties && { grantType: "authorization_code" }),
+                },
+              }
+            : { mode: "manual", ...fields }),
           destinations: [{ host: "api.example.test", port: 443, path: "/" }],
-          scopes: ["read"],
         },
       });
-      assert.equal(template.statusCode, 201, template.body);
+      assert.equal(template.statusCode, 201, "Create connection template");
       const data = template.json<{ data: ConnectionTemplate }>().data;
+      // Read the candidate's client schema before registering. Some releases verify
+      // the endpoint through issuer metadata and reject the newer URL list.
+      const route = occApiRoutes.find((r) => r.operationId === "createCredentialClient");
+      assert.ok(route);
+      const client = route.schema.body.anyOf.find((c) => c.properties.kind.const === "oauth2");
+      assert.ok(client);
       const registration = await app.inject({
         method: "POST",
-        url: "/oauth-clients",
+        url: "/credential-clients",
         headers,
         payload: {
-          connectionTemplateId: data.id,
-          connectionTemplateVersion: data.current.version,
+          kind: "oauth2",
+          ...(Object.hasOwn(client.properties, "allowedTokenUrls")
+            ? { allowedTokenUrls: [tokenUrl] }
+            : {}),
+          namespaceId: input.namespaceId,
+          issuer,
           displayName: "Compatibility client",
           clientId: "compatibility-public-client",
           tokenEndpointAuthMethod: "none",
         },
       });
-      assert.equal(registration.statusCode, 201, registration.body);
+      assert.equal(registration.statusCode, 201, "Register credential client");
+      const oauthClientId = registration.json<{ data: { id: string } }>().data.id;
       const started = await app.inject({
         method: "POST",
         url: `/namespaces/${input.namespaceId}/connections`,
         headers,
-        payload: { connectionTemplateId: data.id },
+        payload: { connectionTemplateId: data.id, oauthClientId },
       });
-      assert.equal(started.statusCode, 201, started.body);
-      // The released image uses its historical consent response, not the current API contract.
-      const sourceId = started.json<{ data: { credentialSourceId: string } }>().data
-        .credentialSourceId;
+      assert.equal(started.statusCode, 201, "Start connection");
+      const authorization = new URL(
+        started.json<{ data: { authorizationUrl: string } }>().data.authorizationUrl,
+      );
+      const stateParam = authorization.searchParams.get("state");
+      const redirectUri = authorization.searchParams.get("redirect_uri");
+      assert.ok(stateParam && redirectUri);
+      const callbackUrl = new URL(redirectUri);
+      assert.equal(callbackUrl.origin, publicOrigin);
+      callbackUrl.search = new URLSearchParams({
+        state: stateParam,
+        code: consentCode,
+        iss: issuer,
+      }).toString();
+      const callback = await app.inject({
+        method: "GET",
+        url: callbackUrl.pathname + callbackUrl.search,
+        headers: { host, cookie },
+      });
+      assert.equal(callback.statusCode, 303, "Complete connection");
+      assert.equal(typeof callback.headers.location, "string");
+      const location = new URL(String(callback.headers.location), publicOrigin);
+      assert.equal(location.origin, publicOrigin);
+      assert.equal(location.searchParams.get("connection"), "connected", "Publish connection");
+      const sourceId = location.searchParams.get("sourceId");
+      assert.ok(sourceId);
       const current = await app.inject({
         method: "GET",
         url: `/namespaces/${input.namespaceId}/credential-sources`,
         headers,
       });
-      assert.equal(current.statusCode, 200, current.body);
+      assert.equal(current.statusCode, 200, "List saved credential sources");
       const listedSourceIds = current.json<CredentialSourceListResponse>().data.map(({ id }) => id);
       assert.ok(listedSourceIds.includes(sourceId));
       console.log(

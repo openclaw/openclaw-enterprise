@@ -23,7 +23,6 @@ export function supervisorPeerLabels(revisionId) {
 }
 
 export function providerReadinessFixture({
-  credentialGatewayDriver,
   provisionHarness,
   harnessEndpoint,
   providerNetwork = {
@@ -41,6 +40,7 @@ export function providerReadinessFixture({
     expirationSeconds: 900,
   },
   gatewayRouting,
+  credentialDeliveryRegistration,
   sandboxDriver,
   workspaceNodePeerLabels = async ({ revision }) => supervisorPeerLabels(revision.id),
 } = {}) {
@@ -76,12 +76,12 @@ export function providerReadinessFixture({
     }),
     {
       lifecycleDrivers,
-      credentialGatewayDriver,
       nodeEnrollment: nodeEnrollment ?? {
         async isConnected() {
           return true;
         },
       },
+      credentialDeliveryRegistration,
       sandboxDriver: sandbox,
     },
   );
@@ -109,7 +109,7 @@ export function providerReadinessFixture({
     namespace: { name: namespace, plane: "execution" },
     images: { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
     serviceAccountName: agentName,
-    role: "agent",
+    program: { kind: "codex-app-server" },
     environment: {},
     loggingLevel: "info",
     harnessAuth: preparedAuth(driver, namespace, false),

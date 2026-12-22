@@ -47,6 +47,10 @@
                       {
                         "page": "guides/deploy/eks-openshell-setup",
                         "label": "Amazon EKS"
+                      },
+                      {
+                        "page": "guides/deploy/argocd",
+                        "label": "Argo CD"
                       }
                     ]
                   },
@@ -102,6 +106,8 @@
             ],
             "hidden": [
               "guides/deploy/eks-openshell-installation",
+              "guides/deploy/argocd-control-plane",
+              "guides/deploy/argocd-sync",
               "guides/README",
               "guides/repository-credentials/openshell-git-renewal",
               "guides/kubernetes-setup",
@@ -173,6 +179,10 @@
                     "label": "Workspace Files"
                   },
                   {
+                    "page": "guides/topics/repository-development",
+                    "label": "Repository Development"
+                  },
+                  {
                     "page": "guides/topics/agent-logs",
                     "label": "Runtime Logs"
                   },
@@ -202,7 +212,11 @@
                   },
                   {
                     "page": "guides/console/secrets",
-                    "label": "Manage Secrets"
+                    "label": "Manage Credentials"
+                  },
+                  {
+                    "page": "guides/console/google-workload-identity",
+                    "label": "Vertex AI Workload Identity"
                   },
                   {
                     "page": "guides/console/agent-sharing",
@@ -288,7 +302,7 @@
                   },
                   {
                     "page": "guides/topics/secrets",
-                    "label": "Secrets"
+                    "label": "Credentials"
                   },
                   {
                     "page": "design/credential-proxy",
@@ -311,6 +325,14 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/jwt-bearer",
+                    "label": "JWT Bearer Grants"
+                  },
+                  {
+                    "page": "reference/credential-sources/openshell",
+                    "label": "OpenShell Custody"
+                  },
+                  {
                     "page": "guides/credential-proxy",
                     "label": "Set Up Credential Proxy"
                   },
@@ -319,8 +341,29 @@
                     "label": "Credential Withdrawal"
                   },
                   {
-                    "page": "guides/topics/audit-log",
-                    "label": "Audit Log"
+                    "group": "Audit Log",
+                    "pages": [
+                      {
+                        "page": "guides/topics/audit-log",
+                        "label": "Overview"
+                      },
+                      {
+                        "page": "guides/topics/audit-storage",
+                        "label": "Manage Audit Storage"
+                      },
+                      {
+                        "page": "guides/topics/audit-export",
+                        "label": "Audit Export"
+                      },
+                      {
+                        "page": "guides/topics/agent-runtime-audit",
+                        "label": "Tool, Approval, and Send Audit"
+                      },
+                      {
+                        "page": "guides/topics/openshell-audit",
+                        "label": "OpenShell Network Audit"
+                      }
+                    ]
                   }
                 ]
               },
@@ -374,10 +417,12 @@
               "reference/credential-sources/protected-repository-metadata",
               "reference/security/credential-proxy",
               "reference/configuration/secrets",
+              "reference/configuration/runtime-schema",
               "reference/security/runtime-isolation",
               "reference/agents",
               "reference/agents/workspace-files",
               "reference/agent-plugins",
+              "reference/namespace-plugin-releases",
               "reference/presets"
             ]
           },
@@ -486,6 +531,10 @@
                     "group": "Sandbox",
                     "pages": [
                       {
+                        "page": "guides/integrations/build-strands-box-companion",
+                        "label": "Build Strands Box Companion"
+                      },
+                      {
                         "page": "reference/drivers/openshell-sandbox",
                         "label": "OpenShell"
                       },
@@ -505,6 +554,14 @@
                       {
                         "page": "reference/drivers/kubernetes-secret",
                         "label": "Kubernetes"
+                      },
+                      {
+                        "page": "reference/drivers/vault-private-store",
+                        "label": "Vault KV v2"
+                      },
+                      {
+                        "page": "guides/vault-private-store",
+                        "label": "Configure Vault"
                       }
                     ]
                   },
@@ -514,6 +571,10 @@
                       {
                         "page": "reference/drivers/slack-channel",
                         "label": "Slack Directory"
+                      },
+                      {
+                        "page": "reference/drivers/teams-channel",
+                        "label": "Teams Directory"
                       }
                     ]
                   },
@@ -555,6 +616,10 @@
                         "label": "Setup"
                       },
                       {
+                        "page": "guides/repository-credentials/repository-token",
+                        "label": "GitHub Repository Tokens"
+                      },
+                      {
                         "page": "guides/repository-credentials/installation",
                         "label": "Installation"
                       },
@@ -569,6 +634,10 @@
                       {
                         "page": "reference/repository-credentials/gitea",
                         "label": "Gitea Policy"
+                      },
+                      {
+                        "page": "reference/repository-credentials/public-git-reads",
+                        "label": "Public Git Reads"
                       },
                       {
                         "page": "reference/repository-credentials/prepared-native-git",
@@ -601,6 +670,10 @@
                   {
                     "page": "guides/integrations/slack",
                     "label": "Slack"
+                  },
+                  {
+                    "page": "guides/integrations/teams",
+                    "label": "Microsoft Teams"
                   }
                 ]
               }
@@ -610,8 +683,6 @@
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",
-              "guides/repository-credentials/development-token",
-              "reference/repository-credentials/development-token",
               "reference/repository-credentials/openshell-git",
               "reference/repository-credentials/openshell-git-refusals",
               "reference/repository-credentials/openshell-git-restarts",
@@ -653,6 +724,10 @@
                         "label": "Install the Control Plane"
                       },
                       {
+                        "page": "guides/deploy/strands-box-installation",
+                        "label": "Strands Box"
+                      },
+                      {
                         "page": "guides/deploy/openshift",
                         "label": "OpenShift"
                       },
@@ -669,6 +744,10 @@
                   {
                     "page": "guides/deploy/private-registry-images",
                     "label": "Private Images"
+                  },
+                  {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
                   },
                   {
                     "page": "guides/deploy/eks-private-access",
@@ -691,8 +770,16 @@
                     "label": "OIDC Sign-in"
                   },
                   {
+                    "page": "guides/deploy/scim-users",
+                    "label": "SCIM Provisioning"
+                  },
+                  {
                     "page": "guides/deploy/oidc-keycloak",
                     "label": "Keycloak Sign-in"
+                  },
+                  {
+                    "page": "guides/deploy/external-openshell-gateway",
+                    "label": "External OpenShell Gateway"
                   },
                   {
                     "group": "Settings",
@@ -763,6 +850,10 @@
                     "label": "Metrics Scraping"
                   },
                   {
+                    "page": "guides/observability/agent-tracing",
+                    "label": "Agent Tracing"
+                  },
+                  {
                     "page": "guides/observability/demo",
                     "label": "Demo Stack"
                   },
@@ -802,6 +893,10 @@
                   {
                     "page": "guides/deploy/production-upgrade-credentials",
                     "label": "Credential Upgrade"
+                  },
+                  {
+                    "page": "guides/deploy/gateway-routing-upgrade",
+                    "label": "Gateway Routing Changes"
                   },
                   {
                     "page": "guides/deploy/one-off-upgrades",
@@ -870,6 +965,7 @@
             "hidden": [
               "guides/quickstart",
               "guides/deploy/production-installation-preparation",
+              "guides/deploy/production-upgrade-console",
               "guides/deploy/service-keys",
               "guides/deploy/oidc-upgrade",
               "guides/deploy/local-operations",
@@ -973,6 +1069,10 @@
                     "label": "Manual Tests"
                   },
                   {
+                    "page": "testing/scenario-taxonomy",
+                    "label": "Scenario Taxonomy"
+                  },
+                  {
                     "page": "testing/fixtures-and-scenarios",
                     "label": "Fixtures and Scenarios"
                   }
@@ -1031,10 +1131,12 @@
               "testing/docker",
               "testing/ssh",
               "testing/kubernetes",
+              "testing/openshift-restricted-v2",
               "testing/harness-restart-recovery",
               "testing/native-agent-browser",
               "testing/populated-controller-return",
               "testing/slack",
+              "testing/teams",
               "testing/plugins",
               "testing/openshell",
               "testing/openshell-git-replacement",
@@ -1046,7 +1148,9 @@
               "testing/repository-credentials",
               "testing/static-egress",
               "testing/static-egress-upgrade",
-              "testing/protected-repository-custody"
+              "testing/protected-repository-custody",
+              "testing/sandbox-github-actions",
+              "testing/sandbox-network-policy"
             ]
           },
           {
@@ -1139,6 +1243,7 @@
                         "page": "reference/drivers/plugin",
                         "label": "Plugin"
                       },
+                      { "page": "reference/drivers/platform", "label": "Platform" },
                       {
                         "page": "reference/drivers/sandbox",
                         "label": "Sandbox"
@@ -1216,24 +1321,33 @@
                     "label": "Configuration"
                   },
                   {
-                    "page": "release/containers",
-                    "label": "Containers"
+                    "page": "release/receipts",
+                    "label": "Release Receipts"
                   },
                   {
-                    "page": "release/chart-publication",
-                    "label": "Helm Chart"
-                  },
-                  {
-                    "page": "release/cli-publication",
-                    "label": "OCC CLI"
-                  },
-                  {
-                    "page": "release/staging-qualification",
-                    "label": "Staging Qualification"
-                  },
-                  {
-                    "page": "release/container-promotion",
-                    "label": "Docker Hub Promotion"
+                    "group": "Advanced",
+                    "pages": [
+                      {
+                        "page": "release/containers",
+                        "label": "Publish Images"
+                      },
+                      {
+                        "page": "release/chart-publication",
+                        "label": "Publish Helm Chart"
+                      },
+                      {
+                        "page": "release/cli-publication",
+                        "label": "Publish OCC CLI"
+                      },
+                      {
+                        "page": "release/staging-qualification",
+                        "label": "Standalone Release Checks"
+                      },
+                      {
+                        "page": "release/container-promotion",
+                        "label": "Copy to Docker Hub"
+                      }
+                    ]
                   }
                 ]
               },
@@ -1288,6 +1402,7 @@
               "guides/deploy/local-sandbox-network-policy",
               "guides/deploy/local-openshell-images",
               "guides/deploy/local-kubernetes-tools",
+              "guides/deploy/local-kubernetes-podman",
               "guides/operate/local-setup-troubleshooting",
               "guides/deploy/protected-egress-development",
               "reference/settings/development",
@@ -1306,8 +1421,11 @@
               "flows/docker-compose-development/startup",
               "flows/docker-compose-development/keycloak",
               "flows/docker-compose-development/agent-execution",
+              "flows/local-k3d-launcher",
               "flows/common-logging",
+              "flows/agent-turn-tracing",
               "flows/audit-ledger",
+              "flows/audit-otlp-export",
               "flows/controller-worker",
               "flows/agent-deployment-diagnostics",
               "flows/agent-runtime-logs",
@@ -1322,7 +1440,9 @@
               "flows/platform-console/observability-link",
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
+              "flows/agent-configuration-schema",
               "flows/local-password-authentication",
+              "flows/scim-provisioning",
               "flows/namespace-iam-policy",
               "flows/native-service-account-credential-delivery",
               "flows/secret-storage-and-delivery",
@@ -1341,6 +1461,7 @@
               "flows/agent-plugins",
               "flows/agent-channel-directory",
               "flows/channel-egress",
+              "flows/agent-channel-ingress",
               "flows/agent-plugin-approvals",
               "flows/agent-provisioning",
               "flows/agent-native-admin",
@@ -1368,7 +1489,9 @@
               "flows/credential-source-egress",
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
-              "flows/agent-sandbox-policy"
+              "flows/agent-sandbox-policy",
+              "reference/settings/installation-network-policy-ceiling",
+              "testing/vault"
             ]
           }
         ]

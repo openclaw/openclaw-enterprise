@@ -2,6 +2,9 @@
 
 Follow the [production upgrade preparation](production-upgrade.md#prepare-the-release), including the backup and exclusive maintenance window.
 
+Before migration 0163, [qualify the installed controller and prepare the Agent chat policy](one-off-upgrades.md#agent-chat-permissions).
+Keep the reviewed configuration and evidence through SQL, resume and startup.
+
 By default Helm migrates, bootstraps and restores Deployments. To deploy the
 database separately, set `database.upgradeMigration: separate` in the reviewed
 candidate values. Use a controller image that supports `--check-for-installation`,
@@ -70,7 +73,7 @@ original Job, Pod, and database history. Preserve both evidence locations,
 including the lock and any retained kubeconfig snapshot.
 
 For pending migrations, `--apply-for-installation` takes PostgreSQL
-`SHARE` locks on existing tables in `occ` and `drizzle` and rechecks
+`EXCLUSIVE` locks on existing tables in `occ` and `drizzle` and rechecks
 the Installation ID. The migration transaction holds these locks through
 commit or rollback. Read-only checks and unguarded apply are unchanged.
 

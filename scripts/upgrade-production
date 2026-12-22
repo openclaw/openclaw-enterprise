@@ -254,6 +254,7 @@ def report_status(parser, directory, *, standalone=False):
         info = os.fstat(fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o077:
             parser.error("evidence must be an owner-only directory, not a symbolic link")
+        return info
 
     def observe_markers(fd):
         observed = {}
@@ -297,9 +298,10 @@ def report_status(parser, directory, *, standalone=False):
             return False, True
         return populated, dispatch_version(item) != dispatch_version(current)
 
+    path = Path(directory)
     try:
         try:
-            fd = os.open(Path(directory), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY)
+            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY)
         except FileNotFoundError:
             if not standalone:
                 parser.error("this operation requires the original native evidence directory; inspect RUN and reconcile the outcome")
@@ -313,13 +315,18 @@ def report_status(parser, directory, *, standalone=False):
             if standalone and observed["helm-started"] and not observed["completed"]:
                 populated, dispatch_changed = observe_dispatch(fd)
             repeated = observe_markers(fd)
-            check_directory(fd)
+            # Both scans can agree on the old directory after a restore replaces it.
+            opened = check_directory(fd)
+            try:
+                replaced = not os.path.samestat(opened, path.lstat())
+            except FileNotFoundError:
+                replaced = True
         finally:
             os.close(fd)
     except OSError:
         parser.error("cannot inspect private local evidence directory")
 
-    if observed != repeated or dispatch_changed:
+    if observed != repeated or dispatch_changed or replaced:
         print("Local evidence changed during this read. Run status again to inspect the attempt.")
         return
     if observed[blocker] and not observed[startup]:
@@ -354,6 +361,12 @@ def report_status(parser, directory, *, standalone=False):
             "Keep writes paused and preserve this evidence. On the original cluster, check the API and "
             "Worker replica counts and readiness, then check the Helm release status."
         )
+        if standalone:
+            print(
+                "If a startup check failed during resume, look for private logs such as preflight-api.log "
+                "in this run's upgrade-preflight-resume.* directories. "
+                "Use a log only if you can match it to that attempt."
+            )
     elif observed[startup] and not (observed[".upgrade-lock"] or observed["native-command-failures.tsv"]):
         if observed[blocker]:
             print("Candidate startup and migration checks passed and temporary resources were removed in this attempt.")
@@ -593,15 +606,18 @@ def changed_categories(before, after, categories, prefix=()):
 
 VALUES_CHANGES = {
     ("database", "upgradeMigration"): "migration mode",
-    ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
     ("installation", "secretName"): "Installation Secret reference",
 }
 RETIRED_COOKIE = "sharedCookieDomain"
 PLUGIN = ("drivers", "plugin")
+COMPUTE = ("drivers", "compute", "configuration")
+EXCLUSIONS = "excludedCidrs"
 
 
 def protected_values(values):
     projected = deepcopy(values)
+    if projected.get("api") == {}:
+        del projected["api"]
     for section, key in VALUES_CHANGES:
         fields = projected.get(section)
         if isinstance(fields, dict):
@@ -611,7 +627,23 @@ def protected_values(values):
     return projected
 
 
+def without_added_exclusions(before, candidate):
+    # The first release that accepts network.excludedCidrs also requires it, so only
+    # the upgrade can add it. Existing exclusions, including the channel egress list
+    # that OpenShell falls back to, stay protected.
+    network = setting(before, *COMPUTE, "network")
+    selected = setting(candidate, *COMPUTE, "network")
+    if (not isinstance(network, dict) or EXCLUSIONS in network
+            or setting(before, *COMPUTE, "runtime", "channelEgress", EXCLUSIONS) is not None
+            or not isinstance(selected, dict) or EXCLUSIONS not in selected):
+        return candidate
+    candidate = deepcopy(candidate)
+    del setting(candidate, *COMPUTE, "network")[EXCLUSIONS]
+    return candidate
+
+
 def installation_candidate_allowed(before, candidate):
+    candidate = without_added_exclusions(before, candidate)
     if settings_equal(before, candidate):
         return True
     normalized = deepcopy(before)
@@ -641,21 +673,69 @@ def installation_candidate_allowed(before, candidate):
             return False
     codex = [item for item in registrations if item["id"] == "codex-plugin"]
     if not codex:
-        registrations.append({"id": "codex-plugin", "configuration": {"catalogSource": "openai-curated"}})
+        registrations.append({"id": "codex-plugin", "configuration": {"catalogSource": "hosted"}})
     for item in codex:
         if item.get("configuration") is None:
             item["configuration"] = {}
         if not isinstance(item["configuration"], dict):
             return False
-        item["configuration"]["catalogSource"] = "openai-curated"
+        item["configuration"]["catalogSource"] = "hosted"
     drivers["plugin"] = sorted(registrations, key=lambda item: item["id"])
     expected = deepcopy(candidate)
     expected["drivers"]["plugin"] = sorted(selected, key=lambda item: item["id"])
     return settings_equal(normalized, expected)
 
 
-def validate_candidate_inputs(parser, before_values, values, before_installation, installation):
+def separate_stock_box_images(installation):
+    sandbox = setting(installation, "drivers", "sandbox")
+    images = setting(installation, "drivers", "compute", "configuration", "images")
+    return (
+        setting(sandbox, "id") == "strands-box-sandbox"
+        and "package" not in sandbox
+        and isinstance(setting(sandbox, "configuration", "kubernetes", "stockLauncher"), dict)
+        and setting(images, "gateway") != setting(images, "agent")
+    )
+
+
+def retired_channel_setting(values):
+    if "slackProxy" in values:
+        return "slackProxy"
+    api = values.get("api")
+    if isinstance(api, dict) and "channelDirectoryProxyUrl" in api:
+        return "api.channelDirectoryProxyUrl"
+    return None
+
+
+def has_retired_box_grants(installation):
+    sandbox = setting(installation, "drivers", "sandbox")
+    launcher = setting(sandbox, "configuration", "kubernetes", "stockLauncher")
+    return (
+        setting(sandbox, "id") == "strands-box-sandbox"
+        and isinstance(launcher, dict)
+        and "agentGrants" in launcher
+    )
+
+
+def validate_candidate_inputs(parser, before_values, values, before_installation, installation, profile):
     # The native script still owns validation against the live release.
+    retired = retired_channel_setting(before_values)
+    if retired:
+        parser.error(
+            f"baseline Helm values contain retired {retired}. "
+            "Check docs/guides/deploy/one-off-upgrades.md for supported channel transitions."
+        )
+    retired = retired_channel_setting(values)
+    if retired:
+        parser.error(f"candidate Helm values contain retired {retired}. Remove it from the candidate.")
+    # TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
+    # callers when no supported upgrade or recovery starts from flat Gateway settings.
+    validate = runpy.run_path("scripts/upgrade-gateway-routing.py")["validated_baseline"]
+    try:
+        before_values, before_installation = validate(
+            before_values, before_installation, values, installation, profile["namespace"], profile["release"]
+        )
+    except ValueError as error:
+        parser.error(str(error))
     baseline = protected_values(before_values)
     candidate = protected_values(values)
     native_admin = candidate.get("agentNativeAdmin")
@@ -666,8 +746,37 @@ def validate_candidate_inputs(parser, before_values, values, before_installation
             baseline["agentNativeAdmin"].pop(RETIRED_COOKIE, None)
     if not settings_equal(baseline, candidate):
         parser.error("candidate Helm values change a protected setting; use the chart-owned upgrade procedure")
+    plugins = setting(installation, *PLUGIN)
+    for plugin in plugins if isinstance(plugins, list) else [plugins]:
+        if (setting(plugin, "id") == "codex-plugin" and
+                setting(plugin, "configuration", "catalogSource") == "openai-curated"):
+            parser.error("Retired Codex catalog. Review hosted discovery access and pass "
+                         "--candidate-installation with catalogSource: hosted.")
+    controller = setting(profile, "images", "controller")
+    if controller and controller != setting(before_values, "images", "controller"):
+        if has_retired_box_grants(before_installation):
+            parser.error(
+                "baseline Installation contains retired stockLauncher.agentGrants. "
+                "Review Agent and Source permissions. Keep the current controller running "
+                "until you verify a migration and rollback procedure."
+            )
+        if has_retired_box_grants(installation):
+            parser.error(
+                "candidate Installation contains retired stockLauncher.agentGrants. "
+                "Correct the candidate and run plan again."
+            )
+    policy = "unchanged"
+    if "iam" in before_installation or "iam" in installation:
+        try:
+            compare = runpy.run_path("scripts/upgrade-evidence.py")["agent_chat_policy"]
+            policy = compare(before_installation, installation)
+        except ValueError as error:
+            parser.error(str(error))
+        if policy == "converted":
+            before_installation = {**before_installation, "iam": installation["iam"]}
     if not installation_candidate_allowed(before_installation, installation):
         parser.error("candidate Installation changes a protected setting; use the chart-owned upgrade procedure")
+    return policy
 
 
 def preview_target(parser, profile, resolve_path):
@@ -715,13 +824,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         elif check_compatibility:
             try:
                 evidence = runpy.run_path("scripts/upgrade-evidence.py")
-                if evidence["validate_compatibility_preview"](content, controller):
-                    effects.extend([
-                        "The released controller rejected the upgraded migration history in at least one reported check.",
-                        "Helm rollback leaves committed migrations in place. Restoring an earlier backup can discard later writes.",
-                        "Before maintenance, test the recovery controller. Its migrator must accept the upgraded "
-                        "history, and the controller must be able to read later writes.",
-                    ])
+                effects.extend(evidence["validate_compatibility_preview"](content, controller))
             except (OSError, AttributeError, TypeError, ValueError, RecursionError):
                 parser.error(
                     "Supply a passing PostgreSQL compatibility report for the selected controller and retry."
@@ -740,7 +843,21 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
     before_installation = mappings["baseline Installation"]
     installation = mappings.get("candidate Installation", before_installation)
     if operation not in ("resume", "migration-apply"):
-        validate_candidate_inputs(parser, before_values, values, before_installation, installation)
+        policy = validate_candidate_inputs(parser, before_values, values, before_installation, installation, profile)
+        if policy == "converted":
+            if COMPATIBILITY_RECEIPT not in paths:
+                parser.error("The Agent chat conversion requires --controller-compatibility-results.")
+            effects.append("Apply can add agent:interact only while the Agent chat migration is pending.")
+        elif policy == "omitted":
+            effects.append("If the Agent chat migration is pending, append agent:interact to every Role "
+                           "that grants agent:operate and supply --controller-compatibility-results.")
+        if "runtime" in profile.get("images", {}) and separate_stock_box_images(before_installation):
+            parser.error(
+                "The local stock Strands Box baseline has separate Gateway and Agent images. "
+                "A runtime upgrade would replace both with one image. Omit the runtime for a "
+                "controller-only upgrade, or follow docs/guides/deploy/production-installation-changes.md "
+                "to update the image pair and keep the admission policy in sync."
+            )
 
     migration = setting(values, "database", "upgradeMigration")
     if migration is None:
@@ -758,6 +875,8 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         )
     values_changes = changed_categories(before_values, values, {
         **VALUES_CHANGES,
+        ("gatewayRouting",): "Gateway routing",
+        ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
         ("agentNativeAdmin", RETIRED_COOKIE): "retired native admin cookie domain",
     })
     effects.extend(f"Helm values change: {name}" for name in sorted(values_changes))
@@ -769,6 +888,9 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
             effects.append(f"Candidate Installation Secret: {secret}")
     installation_changes = changed_categories(before_installation, installation, {
         PLUGIN: "Plugin Driver registration",
+        ("iam",): "Agent chat permissions",
+        ("drivers", "compute", "configuration", "gatewayRouting"): "remove Compute Gateway routing",
+        (*COMPUTE, "network", EXCLUSIONS): "Kubernetes Compute cluster exclusions",
     })
     effects.extend(f"Installation change: {name}" for name in sorted(installation_changes))
     if installation_changes or "runtime" in profile.get("images", {}) or "Installation Secret reference" in values_changes:
@@ -841,8 +963,10 @@ def show_plan(parser, profile, profile_relative_path, input_names, effects, oper
     elif "runtime" in images:
         print("  Agents: redeploy those running at the start of the upgrade")
         print(
-            "  For each dedicated Codex Harness, pause workspace writes before comparing files.\n"
+            "  For each dedicated Codex Harness, pause workspace writes and wait for active writes to finish.\n"
             "  Compare every edited file on the persistent volume with an independent copy of its latest version.\n"
+            "  If a save response is missing, compare the file with both the last confirmed version and the submitted draft.\n"
+            "  Keep all copies. If the result is unclear, stop. Have an authorized operator reconcile the files before approving or resuming the upgrade.\n"
             "  If any edit is unverified, do not approve the upgrade. Keep the original Gateway Pod running if it still exists.\n"
             "  Keep writes paused until you verify the edits through the replacement Gateway."
         )

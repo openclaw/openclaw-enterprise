@@ -90,6 +90,9 @@ const observationSchema = Type.Object({
       }),
     ]),
   ),
+  modelProbeCause: Type.Optional(
+    Type.Object({ kind: Type.String(), detail: Type.Optional(Type.String()) }),
+  ),
   modelProbe: Type.Optional(
     Type.Union([
       unavailable,
@@ -123,6 +126,9 @@ function reportedFailure(message: string) {
     const { message: retained } = redactFailure({ message }, [], repoRoot);
     assert.ok(retained, "Expected CI to retain the native failure message");
     assert.ok(retained.includes(category), retained);
+    if (observation.modelProbeCause) {
+      assert.ok(retained.includes(JSON.stringify(observation.modelProbeCause)), retained);
+    }
     for (const [key, value] of Object.entries(observation.modelProbe)) {
       assert.ok(retained.includes(`"${key}":${JSON.stringify(value)}`), retained);
     }
@@ -202,13 +208,13 @@ export function registerNativeTerminalFailureCases(): void {
       podUid: randomUUID(),
       restartCount: 0,
     } satisfies RuntimeLogStream;
-    const probeLog = (fields: ProbeFields) =>
+    const probeLog = (fields: ProbeFields, cause?: unknown) =>
       sanitizeRuntimeLogChunk({
         stream: probeStream,
         lines: [
           {
             time: null,
-            raw: JSON.stringify({ event: "openclaw.model_probe", elapsedMs: 5, ...fields }),
+            raw: JSON.stringify({ event: "openclaw.model_probe", elapsedMs: 5, ...fields, cause }),
           },
           { time: null, raw: "private-sentinel" },
         ],
@@ -647,6 +653,36 @@ export function registerNativeTerminalFailureCases(): void {
           },
         },
       );
+      // Preserve the held deployment cause even when another probe reports a different result.
+      const held = { kind: "INVALID_OUTPUT", detail: "shape" };
+      const logged = { kind: "PROBE_STATUS", detail: "rate_limit" };
+      const probePage = replacementPage(probeLog({ code: "MODEL_PROBE_FAILED" }, logged));
+      const withCause = (cause: unknown) => ({
+        ...probeFailed,
+        error: {
+          ...probeFailed.error,
+          data: {
+            runtimeFailure: {
+              component: "agent",
+              check: "model-probe",
+              code: "MODEL_PROBE_FAILED",
+              checkedAt: "2026-01-01T00:00:00.000Z",
+              cause,
+            },
+          },
+        },
+      });
+      const paths = [replacementPath, replacementLogPath];
+      assert.deepEqual((await redeploy([withCause(held), probePage], paths)).modelProbeCause, held);
+      assert.deepEqual((await redeploy([probeFailed, probePage], paths)).modelProbeCause, logged);
+      const tainted = { kind: "PROBE_STATUS", detail: "private-sentinel" };
+      const unsafePage = replacementPage(probeLog({ code: "MODEL_PROBE_FAILED" }, tainted));
+      assert.equal(
+        (await redeploy([withCause(tainted), unsafePage], paths)).modelProbeCause,
+        undefined,
+      );
+      const mixed = replacementPage([...probePage.records, ...probePage.records]);
+      assert.equal((await redeploy([probeFailed, mixed], paths)).modelProbeCause, undefined);
       // Both the deployment table and the existing provisioning vocabulary contain safe codes.
       // Neither of these failures warrants a model log read.
       for (const code of ["SANDBOX_GATEWAY_UNAVAILABLE", "PROVISIONING_DEPLOYMENT_FAILED"]) {

@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { ErrorDetail, Meta } from "./common.ts";
 
 const ConfigurationAction = Type.Object(
@@ -44,27 +44,52 @@ export const DriverConfigurationsResponse = Type.Object(
   { additionalProperties: false },
 );
 
-export const ConfigurationValidationResponse = Type.Object(
+const InstallationDriverConfigurationDescriptor = Type.Object(
   {
-    data: Type.Union([
-      Type.Object(
-        { success: Type.Literal(true), data: Type.Unknown() },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          success: Type.Literal(false),
-          error: Type.Object(
-            {
-              details: Type.Array(ErrorDetail, { minItems: 1, maxItems: 32 }),
-            },
-            { additionalProperties: false },
-          ),
-        },
-        { additionalProperties: false },
-      ),
-    ]),
+    ...DriverConfigurationDescriptorSchema.properties,
+    configuredDriverId: Type.Optional(
+      Type.String({
+        description:
+          "Installation selector ID when it differs from the ID saved in Agent revisions.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export const InstallationDriverConfigurationsResponse = Type.Object(
+  {
+    data: Type.Object(
+      { configurations: Type.Array(InstallationDriverConfigurationDescriptor) },
+      { additionalProperties: false },
+    ),
     meta: Meta,
   },
   { additionalProperties: false },
 );
+
+export function configurationValidationResponse<T extends TSchema>(data: T) {
+  return Type.Object(
+    {
+      data: Type.Union([
+        Type.Object({ success: Type.Literal(true), data }, { additionalProperties: false }),
+        Type.Object(
+          {
+            success: Type.Literal(false),
+            error: Type.Object(
+              {
+                details: Type.Array(ErrorDetail, { minItems: 1, maxItems: 32 }),
+              },
+              { additionalProperties: false },
+            ),
+          },
+          { additionalProperties: false },
+        ),
+      ]),
+      meta: Meta,
+    },
+    { additionalProperties: false },
+  );
+}
+
+export const ConfigurationValidationResponse = configurationValidationResponse(Type.Unknown());

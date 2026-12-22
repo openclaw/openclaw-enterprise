@@ -11,15 +11,40 @@ Enter to open. Use the keyboard, not the mouse.
    address keeps its `tab=`.
 3. Press End, then Enter. **Access** opens, the address shows
    `tab=access`, and the strip marks it selected. To open **Workspace files**
-   from Access, press Left four times, then Enter; the address shows `tab=workspace`.
+   from Access, press Left five times, then Enter. The address shows `tab=workspace`.
 4. Go Back once for each tab you opened. **Configuration** is selected again
    and focus moves to it.
 5. Press End, then Tab and Shift+Tab. Focus returns to the selected tab, not
    the one the arrows last reached.
-6. Narrow the frame to phone width. The strip scrolls sideways. Its right edge
-   fades while more tabs are past it, and after scrolling to the end only the
-   left edge fades. Press End: the focused tab scrolls into view clear of the
-   fade, and stays in view if you resize again.
+6. Narrow the frame to phone width. The strip scrolls sideways. Both edges can
+   show a scroll cue while tabs remain past each side. After scrolling to the
+   end only the left edge shows a cue; after scrolling to the start only the
+   right edge shows a cue. Press End: the focused tab scrolls into view clear
+   of the cue, and stays in view if you resize again.
+
+Open **Pages / Agent detail / Phone tab overflow**. The selected **Logs** tab
+starts near the end. Both cues can be visible on entry while **Access** remains
+clipped on the right. Scroll both ways and check that each cue disappears at
+its edge.
+
+## Keep Refresh in view when deployment fails
+
+Open **Pages / Agent detail / Refresh stays in view when deployment fails**
+in its own tab. Follow the story at desktop and phone widths. With the pointer
+over **Plugins**, keyboard focus on **Refresh** must stay visible when the
+failure appears. Repeat with only the pointer. Click without moving to open
+**Plugins**.
+
+## Keep keyboard focus during a Configuration save
+
+Open **Pages → Agent detail → Edit Configuration** in its own tab. Change
+a setting. Press Enter on **Save Configuration**. Focus returns to
+**Edit Configuration**.
+
+Repeat, but Shift+Tab to the model key link while saving. Focus stays
+there after the save. Press Enter. In Storybook, verify the new tab
+requests that key’s Credentials page. In the signed-in Console, verify
+the page opens the key’s dialog and lists the Agent.
 
 ## Return to a scrolled draft in the signed-in Console
 

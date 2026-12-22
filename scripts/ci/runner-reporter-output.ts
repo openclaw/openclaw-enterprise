@@ -1,14 +1,11 @@
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 
-import { failureSecrets, redactFailure } from "./failure-redaction.ts";
+import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-failure-steps.ts";
+import { failureSecrets, redactFailure, visibleFailureCategory } from "./failure-redaction.ts";
 import { exercisedAssertionFailures, recordsCoverage } from "./full-integration-coverage.ts";
-import {
-  credentialReplacementCase,
-  credentialReplacementDiagnostic,
-  openShellReplacementCheckpoints,
-  upstreamOutageCase,
-} from "./openshell-progress.mjs";
+import { openShellReplacementCheckpoints, upstreamOutageCase } from "./openshell-progress.ts";
 import {
   failureDetails,
   optionalReporterField,
@@ -17,6 +14,28 @@ import {
 import { absoluteInputPath, issue, repoRelativePath } from "./runner-inputs.ts";
 import { isRecord } from "./records.ts";
 import { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
+import { baselineLanes } from "./test-suites.ts";
+
+// A superseded revision can change the CLI's selection while it waits. Report
+// only its final category. Neither progress nor the previous serving ID proves
+// which revision failed.
+function reportedDeploymentCode(message: string) {
+  const wait = "\nWaiting for the selected revision and Kubernetes gateway...\n";
+  const duplicated = (marker: string) => message.indexOf(marker) !== message.lastIndexOf(marker);
+  if (
+    !message.includes(wait) ||
+    duplicated(wait) ||
+    duplicated("first-agent:") ||
+    duplicated("The Agent deployment failed") ||
+    message.includes("Locating the Kubernetes gateway and waiting for a real response")
+  ) {
+    return undefined;
+  }
+  const code = /\nfirst-agent: The Agent deployment failed \(([A-Z0-9_]+)\)\. \S[^\r\n]*\n$/.exec(
+    message,
+  )?.[1];
+  return code && Object.hasOwn(DEPLOYMENT_FAILURE_STEPS, code) ? code : undefined;
+}
 
 // Only the split failure notice consumes this value; symbols stay out of result JSON.
 export const splitCaseFailure = Symbol("failed declared split case");
@@ -36,6 +55,7 @@ type TerminalEvent = Parameters<typeof exercisedAssertionFailures>[1][number] & 
 type TestStatus = "passed" | "failed" | "skipped" | "todo";
 type TestCase = {
   name: unknown;
+  scenario?: string | undefined;
   status: TestStatus;
   assertionFailure?: true;
   file: string;
@@ -64,9 +84,7 @@ export type FileEvidence = {
   measurements: unknown[];
   unfinishedStage?: "installation" | "replacement" | undefined;
   openShellReplacement?: OpenShellReplacement | undefined;
-  [splitCaseFailure]?:
-    | ReturnType<typeof nativeFirstAgentProofDiagnostic>
-    | ReturnType<typeof credentialReplacementDiagnostic>;
+  [splitCaseFailure]?: ReturnType<typeof nativeFirstAgentProofDiagnostic>;
   testRunExercised: boolean;
   tests: TestCase[];
   skippedSuites: { name: unknown; source: SuiteSource | undefined }[];
@@ -307,6 +325,89 @@ function assertionFailures(
   );
 }
 
+// Only baseline jobs with computed titles need the TypeScript parser.
+// Installed runners can run without development dependencies.
+function generatedCases(root: string, keys: string[]) {
+  const { isTestSource, testModule } = createRequire(import.meta.url)(
+    "./test-declarations.ts",
+  ) as typeof import("./test-declarations.ts");
+  const sources = new Map<string, Map<string, string>>();
+  return (data: TerminalEvent["data"]) => {
+    const source = suiteSource(root, data);
+    if (
+      !source ||
+      !isTestSource(source.file) ||
+      !keys.some((key) => key.startsWith(`generated: ${source.file} :: `))
+    ) {
+      return;
+    }
+    const { file, line, column } = source;
+    let registrations = sources.get(file);
+    if (!registrations) {
+      registrations = testModule(file, readFileSync(join(root, file), "utf8")).read().generated;
+      sources.set(file, registrations);
+    }
+    return registrations.get(`${line}:${column}`);
+  };
+}
+
+// Node reports children before their parent. Walk those same events backwards
+// so a baseline subtest inherits its nearest caller. Installed tests can
+// name a second flow that shares that setup and reports its own scenario.
+// A describe() suite groups independent tests and cannot supply an owner.
+function scenarioOwners(
+  events: TerminalEvent[],
+  ownership: Record<string, unknown> | undefined,
+  root: string,
+  lane: string,
+  path: string,
+  issues: Issue[],
+) {
+  if (!ownership) {
+    return;
+  }
+  const cases = isRecord(ownership.cases) ? ownership.cases : {};
+  const baseline = baselineLanes.has(lane);
+  const families = baseline
+    ? Object.keys(cases).filter((key) => key.startsWith("generated: "))
+    : [];
+  const generated = families.length ? generatedCases(root, families) : undefined;
+  const owners = new Map<TerminalEvent, string>();
+  const parents = new Map<number, string>();
+  for (const event of events.toReversed()) {
+    const { name, parentId, testId, testType } = event.data;
+    const inherited = typeof parentId === "number" ? parents.get(parentId) : undefined;
+    let scenario: unknown = inherited;
+    if (testType !== "suite" && !(baseline && inherited)) {
+      const family = generated?.(event.data);
+      const direct =
+        typeof name === "string" && Object.hasOwn(cases, name) ? cases[name] : undefined;
+      if (family && Object.hasOwn(cases, family) && direct && direct !== cases[family]) {
+        issues.push(
+          issue("ambiguous-scenario-owner", `${path}: conflicting owners for ${String(name)}`, {
+            file: path,
+          }),
+        );
+        continue;
+      }
+      scenario = ownership.scenario ?? (family ? cases[family] : direct) ?? inherited;
+    }
+    if (typeof scenario === "string" && scenario) {
+      owners.set(event, scenario);
+      if (typeof testId === "number") {
+        parents.set(testId, scenario);
+      }
+    } else if (testType !== "suite") {
+      issues.push(
+        issue("missing-scenario-owner", `${path}: missing owner for ${String(name)}`, {
+          file: path,
+        }),
+      );
+    }
+  }
+  return owners;
+}
+
 export function readFileEvidence(
   output: {
     stdout: string;
@@ -320,6 +421,7 @@ export function readFileEvidence(
     relativePath: string;
     laneName: string;
     expectedTests: readonly string[];
+    ownership?: Record<string, unknown> | undefined;
     env: NodeJS.ProcessEnv;
     focused: boolean;
   },
@@ -356,7 +458,39 @@ export function readFileEvidence(
   // The job env holds OCC_TEST_* values the child never got; the child env
   // holds prepared values (database URLs) the job never had. Redact both.
   const secrets = failureSecrets([process.env, env]);
-  const failureError = (error: unknown) => redactFailure(error, secrets, root);
+  const failureError = (error: unknown, event?: TerminalEvent) => {
+    if (
+      !isRecord(error) ||
+      !isRecord(error.diagnostic) ||
+      error.diagnostic.kind !== "owner-first-agent"
+    ) {
+      return redactFailure(error, secrets, root);
+    }
+    const { diagnostic, ...failure } = error;
+    const { invocation, complete } = diagnostic;
+    if (
+      relativePath !== "tests/integration/dev-up-openshell-k3d-real.test.mjs" ||
+      event?.type !== "test:fail" ||
+      event.data.testType !== "test" ||
+      event.data.nesting !== 0 ||
+      event.data.file !== absolutePath ||
+      event.data.name !== "dev-up installs the pinned OpenShell profile in its owned k3d cluster" ||
+      (invocation !== "initial" && invocation !== "repeat")
+    ) {
+      return redactFailure(failure, secrets, root);
+    }
+    const code =
+      complete === true
+        ? visibleFailureCategory(failure.message, secrets, root, reportedDeploymentCode)
+        : undefined;
+    // Keep the existing advice, but never bring more child output into the
+    // job log. Apply the ordinary limit again after adding the fixed summary.
+    const prior = redactFailure(failure, secrets, root).message;
+    const reason = code ? `The CLI reported ${code}.` : "Deployment code unavailable.";
+    const summary = `First-Agent setup failed on the ${invocation} call. ${reason}`;
+    const message = prior ? `${summary}\n${prior}` : summary;
+    return redactFailure({ ...failure, message }, secrets, root);
+  };
   evidence.details = failureDetails(events, absolutePath, secrets, root);
   const rootFailure = events.find((event) => {
     if (reporterField(event, "type") !== "test:fail") {
@@ -446,7 +580,7 @@ export function readFileEvidence(
   }
   let coverageAssertions: ReturnType<typeof assertionFailures>;
   if (
-    recordsCoverage(process.env.GITHUB_WORKFLOW) &&
+    recordsCoverage(process.env) &&
     !output.error &&
     !output.signal &&
     !rootFailure &&
@@ -455,6 +589,14 @@ export function readFileEvidence(
     coverageAssertions = assertionFailures(events, terminalEvents, output.status);
     evidence.testRunExercised = coverageAssertions !== undefined;
   }
+  const owners = scenarioOwners(
+    terminalEvents,
+    context.ownership,
+    root,
+    laneName,
+    relativePath,
+    issues,
+  );
   evidence.tests = caseEvents.map((event) => {
     const { name, file, line, column, skip, todo, error, durationMs } = event.data;
     let caseFile = relativePath;
@@ -469,13 +611,14 @@ export function readFileEvidence(
     return {
       name,
       status: testStatus(event),
+      ...(owners && { scenario: owners.get(event) }),
       ...(coverageAssertions?.has(event) ? { assertionFailure: true } : {}),
       file: caseFile,
       line,
       column,
       skip,
       todo,
-      error: failureError(error),
+      error: failureError(error, event),
       durationMs,
     };
   });
@@ -483,45 +626,28 @@ export function readFileEvidence(
     laneName === "openshell-installers" &&
     nativeFirstAgentWrappers.has(relativePath) &&
     expectedTests.filter((name) => name === nativeRedeploymentCase).length === 1;
-  const credentialReplacementEntry =
-    laneName === "openshell-policy" &&
-    relativePath === credentialReplacementCase.entry &&
-    expectedTests.length === 1 &&
-    expectedTests[0] === credentialReplacementCase.name;
   if (
-    (nativeProofEntry || credentialReplacementEntry) &&
+    nativeProofEntry &&
     output.status === 1 &&
     !output.error &&
     !output.signal &&
     !rootFailure &&
     !events.some((event) => reporterField(event, "type") === "test:interrupted")
   ) {
-    // The native case is nested alongside other proofs. Policy must have no
-    // siblings at all. In both cases require the actual declaration's terminal.
-    const [terminal, duplicate] = nativeProofEntry
-      ? terminalEvents.filter(({ data }) => data.name === nativeRedeploymentCase)
-      : terminalEvents;
-    const declaration = nativeProofEntry
-      ? "tests/integration/local-first-agent-real.test.mjs"
-      : credentialReplacementCase.declaration;
+    const [terminal, duplicate] = terminalEvents.filter(
+      ({ data }) => data.name === nativeRedeploymentCase,
+    );
     if (
       !duplicate &&
       terminal?.type === "test:fail" &&
       terminal.data.testType === "test" &&
-      terminal.data.file === join(root, declaration) &&
-      terminal.data.nesting === (nativeProofEntry ? 1 : 0)
+      terminal.data.file === join(root, "tests/integration/local-first-agent-real.test.mjs") &&
+      terminal.data.nesting === 1
     ) {
-      if (nativeProofEntry) {
-        evidence[splitCaseFailure] = nativeProofFailure(
-          evidence.tests,
-          relativePath === nativeFirstAgentComposeEntry,
-        );
-      } else if (terminal.data.name === credentialReplacementCase.name) {
-        const diagnostic = optionalReporterField(evidence.tests[0]?.error, "diagnostic");
-        if (isRecord(diagnostic) && diagnostic.kind === "openshell-credential-replacement") {
-          evidence[splitCaseFailure] = credentialReplacementDiagnostic(diagnostic.stage);
-        }
-      }
+      evidence[splitCaseFailure] = nativeProofFailure(
+        evidence.tests,
+        relativePath === nativeFirstAgentComposeEntry,
+      );
     }
   }
   // A skipped describe() never registers its tests, so only its suite event shows the skip.

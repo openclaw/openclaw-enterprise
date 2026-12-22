@@ -1,6 +1,7 @@
 import {
   type ConfigurationValidationOptions,
   isAllowedSecretBindingDestination,
+  normalizeOpenClawConfigEnvironmentKey,
   type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -397,6 +398,33 @@ const PROVIDER_ENVIRONMENT =
   "the Agent's Harness authentication binding owns model provider environment";
 const MODEL_CREDENTIAL_ENVIRONMENT =
   /^(?:OPENAI_|ANTHROPIC_|OCE_MODEL_API_KEY$|CODEX_(?:ACCESS_TOKEN|CHATGPT_WORKSPACE_ID|LOGIN_MODE)$)/i;
+// OpenClaw reads its proxy URL, loopback mode, CA file and active marker from `OPENCLAW_PROXY_*`.
+const CHANNEL_PROXY_ENVIRONMENT =
+  /^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy|openclaw_proxy_\w+)$/i;
+
+/** Only trusted Compute configuration can select the proxy and delegate guarded-fetch checks. */
+export function requireChannelProxyEnvironment(
+  configuration: Readonly<OpenClawConfigurationDocument>,
+  createError: SettingError,
+): void {
+  const env = asRecord(configuration.env);
+  for (const [parent, values] of [
+    ["env", env],
+    ["env.vars", asRecord(env?.vars)],
+  ] as const) {
+    const name = Object.keys(values ?? {}).find((key) =>
+      normalizeOpenClawConfigEnvironmentKey(key).some((variable) =>
+        CHANNEL_PROXY_ENVIRONMENT.test(variable),
+      ),
+    );
+    if (name !== undefined) {
+      throw createError(
+        keyedSettingPath(parent, name),
+        "must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust",
+      );
+    }
+  }
+}
 // The refusal names the header, so it explains itself whatever word the rule matched; never its
 // value. A header name is not a secret. A long one is cut so the message fits its cap.
 const credentialHeaderRequirement = (name: string): string =>
@@ -835,13 +863,12 @@ export function requireHarnessCredentialBinding(
 export type KubernetesHarnessTopology =
   "embedded OpenClaw" | "Dedicated OpenClaw" | "Dedicated Codex";
 
-// The Harness authentication methods Kubernetes Compute delivers to each topology. What a
-// method also needs from the Installation (credential_source needs its paired Sandbox)
-// is checked after this, with a fixed refusal.
+// The Harness authentication methods Kubernetes Compute delivers to each topology.
+// Admission checks the selected delivery dependencies separately.
 const HARNESS_AUTH_METHODS: Readonly<Record<KubernetesHarnessTopology, readonly string[]>> = {
-  "embedded OpenClaw": ["api_key"],
-  "Dedicated OpenClaw": ["api_key", "credential_source"],
-  "Dedicated Codex": ["api_key", "codex_pat", "credential_source"],
+  "embedded OpenClaw": ["credential_source"],
+  "Dedicated OpenClaw": ["credential_source"],
+  "Dedicated Codex": ["codex_pat", "credential_source"],
 };
 
 /** The `requireHarnessAuthMethod` rule for an Agent's topology on Kubernetes Compute. */

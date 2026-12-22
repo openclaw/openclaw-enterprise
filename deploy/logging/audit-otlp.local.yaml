@@ -1,0 +1,35 @@
+# Standalone disposable receiver for validating OCC audit export.
+# Use a separate authenticated logs pipeline and an approved exporter in production.
+extensions:
+  bearertokenauth/audit:
+    filename: ${env:OCC_AUDIT_OTLP_TOKEN_FILE}
+
+receivers:
+  otlp/audit:
+    protocols:
+      http:
+        endpoint: ${env:OCC_AUDIT_OTLP_LOCAL_LISTEN}
+        auth:
+          authenticator: bearertokenauth/audit
+        tls:
+          cert_file: ${env:OCC_AUDIT_OTLP_LOCAL_CERT_FILE}
+          key_file: ${env:OCC_AUDIT_OTLP_LOCAL_KEY_FILE}
+          min_version: "1.2"
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 96
+    spike_limit_mib: 16
+
+exporters:
+  debug/audit:
+    verbosity: basic
+
+service:
+  extensions: [bearertokenauth/audit]
+  pipelines:
+    logs/audit:
+      receivers: [otlp/audit]
+      processors: [memory_limiter]
+      exporters: [debug/audit]

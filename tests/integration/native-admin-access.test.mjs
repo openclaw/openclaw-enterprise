@@ -20,11 +20,11 @@ import {
 import { grantRole } from "../helpers/iam-grants.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
 import { createConsoleAppFixture, denialsDuring } from "../helpers/console-app.mjs";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import {
   createHarnessConfiguration,
   withNativeAdminGateway,
-} from "../helpers/harness-configuration.mjs";
+} from "../helpers/harness-configuration.ts";
 import { sharedRsaPrivateKeyPem } from "../fixtures/repository-credentials/shared-keys.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
@@ -471,7 +471,7 @@ async function assertSiblingStatusDenied(context, session, deniedText) {
   );
   assertApiError(response, 403, "FORBIDDEN");
   assert.equal(errorRecord(response.body).message, deniedText(`Agent ${sibling.id}`));
-  assert.deepEqual(denials, [{ action: "operate", kind: "agent", id: sibling.id }]);
+  assert.deepEqual(denials, [{ action: "interact", kind: "agent", id: sibling.id }]);
 }
 
 /** @param {import("node:test").TestContext} t @param {string} cert */

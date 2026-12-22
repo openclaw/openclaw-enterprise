@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { sanitizeError } from "./failure-redaction.ts";
 import { exercisedLaneStatus, runsFullIntegration } from "./full-integration-coverage.ts";
@@ -14,6 +15,7 @@ import {
 import { isRecord } from "./records.ts";
 import { validateExpectedTests } from "./runner-reporter-output.ts";
 import { projectSkipperRunnerReceipt, qualifySkipperRelease } from "./skipper-release.ts";
+import { scheduledFullLanes } from "./suite-selection.ts";
 
 type RunnerManifest = ReturnType<typeof loadRunnerManifest>;
 type RunnerLane = NonNullable<ReturnType<RunnerManifest["lanes"]["get"]>>;
@@ -165,7 +167,34 @@ function validateLaneEvidence(
   }
 }
 
-// A verified test-only selection aggregates only its lanes, all from the group.
+// The download step merges <lane>.json files into a single directory.
+// Reading only the expected paths would miss an unscheduled lane.
+async function checkScheduledResults(
+  resultsDir: string,
+  needsPath: string | null,
+  lanes: readonly string[],
+  issues: RunnerIssue[],
+) {
+  const expected = new Set(lanes.map((name) => `${name}.json`));
+  try {
+    const files = await readdir(resultsDir, { recursive: true });
+    if (
+      files.some(
+        (file) =>
+          file.endsWith(".json") && !expected.has(file) && resolve(resultsDir, file) !== needsPath,
+      )
+    ) {
+      issues.push(issue("unexpected-lane-output", "found a result outside the scheduled lanes"));
+    }
+  } catch (error) {
+    issues.push(
+      issue("invalid-results-directory", "scheduled results could not be read", {
+        error: sanitizeError(error),
+      }),
+    );
+  }
+}
+
 export async function aggregateGroup(
   root: string,
   manifest: RunnerManifest,
@@ -181,15 +210,19 @@ export async function aggregateGroup(
   let laneNames = laneNamesForTarget(manifest, groupName);
   const lanes: LaneOutcome[] = [];
   const exercised = new Map<string, "passed" | "failed">();
-  const recordFullCoverage =
-    runsFullIntegration(process.env.GITHUB_WORKFLOW) &&
+  const scheduled =
+    groupName === "full" &&
+    process.env.GITHUB_WORKFLOW === "QA Matrix Requests" &&
+    process.env.GITHUB_EVENT_NAME === "schedule";
+  const trustedFullRun =
+    runsFullIntegration(process.env) &&
     process.env.OCC_CI_SUITE_VIEW === "full-integration" &&
     groupName === "full" &&
-    selection === undefined &&
     Boolean(needsPath) &&
     process.env.GITHUB_REF === "refs/heads/main" &&
     process.env.GITHUB_RUN_ATTEMPT === "1" &&
     source.sha === process.env.GITHUB_SHA;
+  const recordFullCoverage = trustedFullRun && !scheduled && selection === undefined;
   const currentSha = source.sha;
 
   if (!laneNames) {
@@ -202,7 +235,33 @@ export async function aggregateGroup(
     laneNames = selectedLaneNames(laneNames, selection, issues);
   }
 
-  if (releaseSelection && !laneNames?.includes("skipper-prepared-git-installed")) {
+  if (scheduled) {
+    // Recompute the physical lanes from the tested manifest. The schedule
+    // must never fall back to an explicit full run or qualify a release.
+    const full = manifest.groups.get("full");
+    const ci = manifest.groups.get("ci");
+    if (
+      !trustedFullRun ||
+      !selection ||
+      releaseSelection ||
+      !full ||
+      !ci ||
+      !laneNames ||
+      !isDeepStrictEqual(laneNames, scheduledFullLanes(full, ci))
+    ) {
+      issues.push(
+        issue(
+          "invalid-scheduled-selection",
+          "expected the scheduled Full Integration lanes and job results",
+        ),
+      );
+      laneNames = null;
+    } else {
+      await checkScheduledResults(resultsDir, needsPath, laneNames, issues);
+    }
+  }
+
+  if (!scheduled && releaseSelection && !laneNames?.includes("skipper-prepared-git-installed")) {
     issues.push(
       issue(
         "release-selection-lane-missing",
@@ -210,6 +269,7 @@ export async function aggregateGroup(
       ),
     );
   }
+  const scheduledLanes = scheduled && laneNames ? new Set(laneNames) : undefined;
   let needs: unknown = null;
   if (needsPath) {
     try {
@@ -230,11 +290,17 @@ export async function aggregateGroup(
           }
           const jobLanes = job?.lanes;
           if (
-            jobLanes !== undefined &&
-            (!Array.isArray(jobLanes) ||
-              jobLanes.length === 0 ||
-              new Set<unknown>(jobLanes).size !== jobLanes.length ||
-              !jobLanes.every((lane: unknown) => typeof lane === "string" && lane.length > 0))
+            (scheduledLanes && manifest.lanes.has(needName) && !scheduledLanes.has(needName)) ||
+            (jobLanes !== undefined &&
+              (!Array.isArray(jobLanes) ||
+                jobLanes.length === 0 ||
+                new Set<unknown>(jobLanes).size !== jobLanes.length ||
+                !jobLanes.every(
+                  (lane: unknown) =>
+                    typeof lane === "string" &&
+                    lane.length > 0 &&
+                    (!scheduledLanes || scheduledLanes.has(lane)),
+                )))
           ) {
             issues.push(
               issue("invalid-need-lanes", `needs JSON has invalid lanes for ${needName}`, {
@@ -323,9 +389,9 @@ export async function aggregateGroup(
           }),
         );
       }
-      if (recordFullCoverage && lane) {
-        let outcome = exercisedLaneStatus(summary, lane.files);
-        if (outcome && laneName === "skipper-prepared-git-installed") {
+      if (recordFullCoverage || scheduled) {
+        let outcome = lane && exercisedLaneStatus(summary, lane.files);
+        if (outcome && lane && laneName === "skipper-prepared-git-installed") {
           try {
             const projected = projectSkipperRunnerReceipt(summary);
             outcome = exercisedLaneStatus({ ...projected, cleanup: summary.cleanup }, lane.files);
@@ -336,6 +402,14 @@ export async function aggregateGroup(
         }
         if (outcome) {
           exercised.set(laneName, outcome);
+        } else if (scheduled) {
+          issues.push(
+            issue(
+              "incomplete-lane-output",
+              `scheduled lane ${laneName} lacks complete test and cleanup evidence`,
+              { lane: laneName },
+            ),
+          );
         }
       }
       if (lane && summary.status === "passed") {

@@ -13,6 +13,10 @@ minimumReleaseAgeStrict: true
 minimumReleaseAgeIgnoreMissingTime: false
 verifyDepsBeforeRun: error
 
+overrides:
+  ws: 8.23.0
+  "@esbuild-kit/core-utils@3.3.2>esbuild": 0.25.12
+
 allowBuilds:
   esbuild: true
   protobufjs: true

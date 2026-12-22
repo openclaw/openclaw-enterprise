@@ -24,42 +24,47 @@ function jqSkipReason(): false | string {
 }
 
 export const openShellWorkspaceChartSkip = jqSkipReason();
+export const quickstartExcludedCidrs = ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"];
 
 const installation = fileURLToPath(
   new URL("../../docs/snippets/openshell-quickstart/kubernetes/installation.jq", import.meta.url),
 );
 
-// Read the resources the quickstart installs. Packaged-chart parity is checked
-// independently by the openshell_chart_integration Go test in occdev.
-export function openShellWorkspaceChartResources(): WorkspaceResource[] {
+export function renderOpenShellQuickstartInstallation(): unknown {
   const document = execFileSync(
     "jq",
     [
       "-n",
-      "--argjson",
+      "--arg",
       "cluster",
-      "{}",
+      "quickstart",
       "--argjson",
       "proxyCidrs",
-      "[]",
+      '["127.0.0.1/32"]',
+      "--argjson",
+      "excludedCidrs",
+      JSON.stringify(quickstartExcludedCidrs),
       "--arg",
       "runtime",
-      "",
+      "registry.example/runtime@sha256:" + "a".repeat(64),
       "--arg",
       "openshellIP",
-      "",
-      "--arg",
-      "hostname",
-      "",
+      "10.43.0.50",
       "--arg",
       "storageClass",
-      "",
+      "gp3",
       "-f",
       installation,
     ],
     { encoding: "utf8" },
   );
-  const parsed: unknown = JSON.parse(document);
+  return JSON.parse(document);
+}
+
+// Read the resources the quickstart installs. Packaged-chart parity is checked
+// independently by the openshell_chart_integration Go test in occdev.
+export function openShellWorkspaceChartResources(): WorkspaceResource[] {
+  const parsed = renderOpenShellQuickstartInstallation();
   const drivers = asRecord(asRecord(parsed)?.drivers);
   const sandbox = asRecord(drivers?.sandbox);
   const configuration = asRecord(sandbox?.configuration);

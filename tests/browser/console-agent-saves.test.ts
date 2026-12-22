@@ -21,17 +21,18 @@ import type {
   ConfigurationWire,
   CredentialSourceWire,
   NamespaceWire,
-  SecretWire,
 } from "../../packages/contracts/src/api/resources.ts";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { refocus } from "./console-refocus-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   accessBindingPostRequests,
   apiRequests,
   CHANNEL_SECRETS_SAVED_DEPLOY,
+  memberWriteWithout,
   createSlackSourceConsoleFixture,
   detailUrl,
   expectNoText,
@@ -42,16 +43,15 @@ import {
   newPage,
   nonAuthWriteRequests,
   pathRequests,
+  revokeAdministratorGrant,
   recordFocusTrail,
   recordLayoutShifts,
-  selectSecret,
-  setSlackSelection,
+  setDirectorySelection,
   stopFocusTrail,
   takeLayoutShifts,
   waitForEnabled,
+  waitForFocusFrames,
   waitForInputValue,
-  waitForShownInputValue,
-  secretOptionLabel,
 } from "./console-agents-browser-helpers.ts";
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
@@ -84,11 +84,6 @@ type Draft = {
 type Requests = ReturnType<typeof apiRequests>;
 type Viewport = NonNullable<ReturnType<Page["viewportSize"]>>;
 
-declare global {
-  // recordFocusTrail()'s record in the page.
-  var focusFrames: { trail: string[]; frames: number; loadingShown: boolean; stopped: boolean };
-}
-
 const scrollY = (page: Page) => page.evaluate(() => globalThis.scrollY);
 // A refresh in place rereads the Agent's permission answer, so a grant applies to the rebuilt
 // editors (finding 1538); a page load also rereads the Namespace's.
@@ -98,8 +93,8 @@ const pageReloadReads = (requests: Requests) =>
     .map((request) => request.path)
     .filter((path) => /\/api\/auth\/session|\/revisions|\/permissions|\/deployments/.test(path))
     // The permission answers are read again by an in-place refresh too: the draft's Deploy gate
-    // follows the Secret operate answer (finding 2546).
-    .filter((path) => !/\/agents\/[^/]+\/permissions(\/secrets)?$/.test(path));
+    // follows the Source operate answer (finding 2546).
+    .filter((path) => !/\/agents\/[^/]+\/permissions$/.test(path));
 
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
@@ -162,8 +157,8 @@ async function plainAgent(
 }
 
 // A credential binding as the API stores it.
-const envBinding = (secret: Pick<SecretWire | CredentialSourceWire, "ref">) => ({
-  source: secret.ref,
+const envBinding = (source: Pick<CredentialSourceWire, "ref">) => ({
+  source: source.ref,
   delivery: { type: "env" },
 });
 
@@ -189,8 +184,14 @@ type SlackAgent = Draft & {
   bot: CredentialSourceWire;
   enroll: Awaited<ReturnType<typeof createSlackSourceConsoleFixture>>["enroll"];
 };
-async function slackAgent(t: TestContext, name: string): Promise<SlackAgent> {
-  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, name);
+async function slackAgent(
+  t: TestContext,
+  name: string,
+  stateOwnedIAM = false,
+): Promise<SlackAgent> {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, name, {
+    stateOwnedIAM,
+  });
   const app = (await enroll(`${name} app token`, "xapp")).source;
   const bot = (await enroll(`${name} bot token`)).source;
   const agent = await fixture.createAgent(namespace.id, name, slackValues(), {
@@ -329,9 +330,9 @@ test("collaboration and safety toggles stage their settings in the Configuration
   assert.equal(await source("collaborative-steering").textContent(), "Default: on. ");
 });
 
-// Configuration save refuses an enabled channel's token reference without a Secret binding
+// Configuration save refuses an enabled channel's token reference without a credential binding
 // (finding 2319). The Slack drawer names the missing token under its picker and sends nothing; the
-// JSON editor, which cannot bind Secrets, shows the API's refusal, naming the setting and the
+// JSON editor, which cannot bind credentials, shows the API's refusal, naming the setting and the
 // binding, under the Configuration JSON.
 test("an unbound Slack token is refused at save, under its picker and under the Configuration JSON", async (t) => {
   // The bundled Kubernetes Compute's implementation, under which OCC applies the rule.
@@ -350,7 +351,7 @@ test("an unbound Slack token is refused at save, under its picker and under the 
   await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure Slack" });
   await dialog.getByLabel("Direct-message policy").selectOption("disabled");
-  await setSlackSelection(
+  await setDirectorySelection(
     dialog.getByRole("combobox", { name: "Channels", exact: true }),
     "CUNBOUND123",
   );
@@ -547,6 +548,7 @@ const inPlaceCases: {
           response.request().method() === "POST" &&
           response.url().endsWith(`/namespaces/${c.namespace.id}/agents/${c.agent.id}/deploy`),
       );
+      await page.getByLabel("Development mode").check();
       await page.getByRole("button", { name: "Deploy new version" }).click();
       assert.equal((await deploying).status(), 202);
     },
@@ -660,21 +662,35 @@ for (const c of inPlaceCases) {
 // the saved Agent, and a second save checks against that saved state instead of the page's
 // first read. Reload authentication source keeps focus too (finding 1446).
 test("saving and reloading the authentication source update the Agent page in place", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Authentication in place");
-  const first = await fixture.createSecret(namespace.id, "First harness Secret", "hidden-first");
-  const second = await fixture.createSecret(namespace.id, "Second harness Secret", "hidden-second");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Authentication in place", {
+    dedicatedModelDelivery: () => "direct",
+  });
+  const first = await fixture.createStaticSource(
+    namespace.id,
+    "First model credential",
+    "synthetic-first",
+  );
+  const second = await fixture.createStaticSource(
+    namespace.id,
+    "Second model credential",
+    "synthetic-second",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Authentication In Place",
     nativeValues("auth", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: first.ref }, executionMode: "dedicated" },
+    {
+      harnessAuth: { method: "credential_source", sourceId: first.id },
+      credentialSources: [{ sourceId: first.id }],
+      executionMode: "dedicated",
+    },
   );
   const page = await openTab(t, fixture, namespace, agent, "credentials", {
     viewport: { width: 390, height: 844 },
   });
   await page.getByRole("heading", { name: "Authentication In Place" }).waitFor();
-  const secretField = page.getByLabel("API key Secret");
-  await waitForInputValue(secretField, secretOptionLabel(first));
+  const sourceField = page.getByLabel("Model credential", { exact: true });
+  await waitForInputValue(sourceField, first.id);
   // The card starts at its padding, and Save and Reload keep the shared action gap instead of
   // touching (finding 2386).
   assert.deepEqual(
@@ -704,17 +720,17 @@ test("saving and reloading the authentication source update the Agent page in pl
     (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).data
       .harnessAuth;
 
-  for (const secret of [second, first]) {
-    await selectSecret(page, "API key Secret", secret);
+  for (const source of [second, first]) {
+    await sourceField.selectOption(source.id);
     await saveAuthentication.scrollIntoViewIfNeeded();
     assert.ok((await scrollY(page)) > 0, "the Save button sits below the first screen");
     await saveAuthentication.click();
     await page.getByRole("status").filter({ hasText: "Authentication source saved." }).waitFor();
-    await waitForInputValue(secretField, secretOptionLabel(secret));
+    await waitForInputValue(sourceField, source.id);
     assert.deepEqual(await kept(), { marker: "kept", reloadedText: [] });
     assert.equal(await focusedText(page), "Save authentication source");
     assert.equal(await focusedDescription(page), "Authentication source saved.");
-    // The staged Secret hint can disappear after save. Keep the action in view as the card shrinks.
+    // Keep the action in view as the authentication card rebuilds after save.
     assert.ok(
       await saveAuthentication.evaluate((button) => {
         const { top, height } = button.getBoundingClientRect();
@@ -723,13 +739,13 @@ test("saving and reloading the authentication source update the Agent page in pl
       }),
       "the Save button stays in the viewport after the authentication source is saved",
     );
-    assert.deepEqual(await savedAgent(), { method: "api_key", source: secret.ref });
+    assert.deepEqual(await savedAgent(), { method: "credential_source", sourceId: source.id });
   }
 
   const reload = page.getByRole("button", { name: "Reload authentication source" });
-  await selectSecret(page, "API key Secret", second);
+  await sourceField.selectOption(second.id);
   await reload.click();
-  await waitForInputValue(secretField, secretOptionLabel(first));
+  await waitForInputValue(sourceField, first.id);
   assert.deepEqual(await kept(), { marker: "kept", reloadedText: [] });
   assert.equal(await focusedText(page), "Reload authentication source");
 
@@ -743,7 +759,7 @@ test("saving and reloading the authentication source update the Agent page in pl
   read.release();
   await page.unroute(agentPath);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  await waitForInputValue(secretField, secretOptionLabel(first));
+  await waitForInputValue(sourceField, first.id);
   await saveAuthentication.waitFor();
   await waitForEnabled(saveAuthentication);
   await waitForEnabled(reload);
@@ -753,16 +769,24 @@ test("saving and reloading the authentication source update the Agent page in pl
 // repository access nested the picker's card inside the tab's card (finding 2402).
 test("the Credentials and Repositories tabs are one card each with a heading gap", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "One card");
-  const first = await fixture.createSecret(namespace.id, "First harness Secret", "hidden-first");
+  const first = await fixture.createStaticSource(
+    namespace.id,
+    "First model credential",
+    "synthetic-first",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "One Card",
     nativeValues("card", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: first.ref }, executionMode: "dedicated" },
+    {
+      harnessAuth: { method: "credential_source", sourceId: first.id },
+      credentialSources: [{ sourceId: first.id }],
+      executionMode: "dedicated",
+    },
   );
   const page = await openTab(t, fixture, namespace, agent, "credentials");
-  const secretField = page.getByLabel("API key Secret");
-  await waitForShownInputValue(secretField, secretOptionLabel(first));
+  const sourceField = page.getByLabel("Model credential", { exact: true });
+  await waitForInputValue(sourceField, first.id);
   const gap = await page
     .locator("fieldset.harness-auth-fields")
     .evaluate(
@@ -798,9 +822,9 @@ test("the Credentials and Repositories tabs are one card each with a heading gap
   );
 });
 
-// Refresh sharing, the Configuration editor's Cancel and the Create Agent shortcuts replaced or
+// Retry sharing, the Configuration editor's Cancel and the Create Agent shortcuts replaced or
 // disabled the control the reader used, dropping keyboard focus to the document (finding 1446).
-test("Refresh sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus", async (t) => {
+test("Retry sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus", async (t) => {
   const preset = JSON.parse(
     await readFile(new URL("../../deploy/presets/default-codex.json", import.meta.url), "utf8"),
   );
@@ -809,16 +833,22 @@ test("Refresh sharing, the Configuration editor and the Create Agent shortcuts k
   });
   const agent = await fixture.createAgent(namespace.id, "Kept Focus", nativeValues("focus"));
   const { page } = await newPage(t, fixture, { browser });
+  await page.route("**/iam/access-bindings?*", (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access").href);
   await page.getByRole("heading", { name: "Kept Focus" }).waitFor();
 
   const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
-  await sharing.getByText("Current policy loaded.", { exact: false }).waitFor();
-  await sharing.getByRole("button", { name: "Refresh sharing" }).focus();
+  const retry = sharing.getByRole("button", { name: "Retry", exact: true });
+  await retry.focus();
   await page.keyboard.press("Enter");
-  await sharing.getByRole("button", { name: "Refresh sharing", disabled: false }).waitFor();
-  await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
-  assert.equal(await focusedText(page), "Refresh sharing");
+  await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+  assert.equal(await retry.count(), 0);
+  assert.equal(
+    await page.evaluate(() => globalThis.document.activeElement?.id),
+    "share-principal-id",
+  );
 
   // Edit Configuration opens the editor in place of the pressed button; the editor takes
   // focus instead of the document, without scrolling the page to fit it (finding 1620).
@@ -839,22 +869,15 @@ test("Refresh sharing, the Configuration editor and the Create Agent shortcuts k
   await page.getByRole("button", { name: "Edit Configuration" }).waitFor();
   assert.equal(await focusedText(page), "Edit Configuration");
 
-  for (const shortcut of ["Start with default Preset", "Start without Preset"]) {
-    await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-    const start = page.getByRole("button", { name: shortcut });
-    await page
-      .getByRole("button", { name: "Start with default Preset", disabled: false })
-      .waitFor();
-    await start.focus();
-    await page.keyboard.press("Enter");
-    await page.getByLabel("Agent name").waitFor();
-    await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
-    assert.equal(
-      await page.evaluate(() => globalThis.document.activeElement?.tagName),
-      "H1",
-      shortcut,
-    );
-  }
+  // Use Preset replaces the form, and with it the button that had focus: focus goes to the page
+  // heading, not the document.
+  await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: "default-codex" });
+  await page.getByRole("button", { name: "Use Preset", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
+  assert.equal(await page.evaluate(() => globalThis.document.activeElement?.tagName), "H1");
 });
 
 test("saving and reloading plugin selections update the Agent page in place", async (t) => {
@@ -1109,18 +1132,18 @@ async function changeElsewhere(c: Draft) {
   assert.equal(changed.status, 200);
 }
 
-// Another browser binds `secret` to the Slack token `token`, and may change the values too.
+// Another browser binds `source` to the Slack token `token`, and may change the values too.
 async function rebindElsewhere(
   c: Draft,
   token: "SLACK_APP_TOKEN" | "SLACK_BOT_TOKEN",
-  secret: Pick<SecretWire | CredentialSourceWire, "ref">,
+  source: Pick<CredentialSourceWire, "ref">,
   values: (current: SlackValues) => SlackValues = (current) => current,
 ) {
   const current = (await c.fixture.request("GET", configurationPath(c))).data;
   const changed = await c.fixture.request("PATCH", configurationPath(c), {
     body: {
       values: values(current.values),
-      secretBindings: { ...current.secretBindings, [token]: envBinding(secret) },
+      secretBindings: { ...current.secretBindings, [token]: envBinding(source) },
     },
   });
   assert.equal(changed.status, 200, JSON.stringify(changed.body));
@@ -1311,8 +1334,8 @@ test("a Channels conflict offers Reload draft, which recovers in place", async (
 });
 
 // A Channels conflict closed the editor and dropped its edits with no warning: DM policy,
-// allowlists and a Secret chosen there (finding 1504). The conflict now names the chosen
-// Secret, and Reload draft reopens only the reader's edits over the reread settings, so the
+// allowlists and a Source chosen there (finding 1504). The conflict now names the chosen
+// Source, and Reload draft reopens only the reader's edits over the reread settings, so the
 // other browser's changes are kept too.
 test("a Channels conflict keeps the editor's edits for Reload draft", async (t) => {
   const context = await slackAgent(t, "Channels Carry");
@@ -1325,12 +1348,12 @@ test("a Channels conflict keeps the editor's edits for Reload draft", async (t) 
   const dialog = page.getByRole("dialog", { name: "Edit Slack" });
   await edit.click();
   await dialog.getByLabel("Direct-message policy").selectOption("allowlist");
-  await setSlackSelection(
+  await setDirectorySelection(
     dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
     "UCARRY123",
   );
   await dialog.getByLabel("Slack bot token", { exact: true }).selectOption(carriedBot.id);
-  // Another browser turns off mentions and swaps the app token Secret.
+  // Another browser turns off mentions and swaps the app token Source.
   await rebindElsewhere(context, "SLACK_APP_TOKEN", otherApp, (values) => ({
     ...values,
     channels: { slack: { ...values.channels.slack, requireMention: false } },
@@ -1360,9 +1383,9 @@ test("a Channels conflict keeps the editor's edits for Reload draft", async (t) 
   assert.deepEqual(saved.secretBindings.SLACK_BOT_TOKEN, envBinding(carriedBot));
 });
 
-// A Secret picked and then picked back is no edit: carrying it would put the old binding back
+// A Source picked and then picked back is no edit: carrying it would put the old binding back
 // over another browser's change.
-test("a Channels conflict does not carry a Secret picked back to the saved one", async (t) => {
+test("a Channels conflict does not carry a Source picked back to the saved one", async (t) => {
   const context = await slackAgent(t, "Channels Pick Back");
   const { fixture, namespace, agent } = context;
   const original = (await fixture.request("GET", configurationPath(context))).data.secretBindings
@@ -1462,7 +1485,7 @@ test("a carried Slack list adds the reader's entry without undoing another brows
     "Carried List",
     { channels: { C0000AAA: { requireMention: true, users: ["U0000AAA", "U0000BBB"] } } },
     (opened) =>
-      setSlackSelection(
+      setDirectorySelection(
         opened.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
         "U0000AAA, U0000BBB, U0000CCC",
       ),
@@ -1518,7 +1541,7 @@ test("a carried DM user is named as not applied when another browser opened DMs"
     "Carried Off",
     { dmPolicy: "allowlist", allowFrom: ["U0000AAA"] },
     (opened) =>
-      setSlackSelection(
+      setDirectorySelection(
         opened.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
         "U0000AAA, U0000BBB",
       ),
@@ -1713,7 +1736,7 @@ for (const [c, generic] of configurationSaveCases.flatMap((c) => [
     }
     assert.equal(await page.getByText(RESOURCE_CONFLICT).count(), 0);
     if (c.tab === "credentials") {
-      // The refused write did not bind these Secrets. Keep both choices in the rebuilt form.
+      // The refused write did not bind these Sources. Keep both choices in the rebuilt form.
       await waitForInputValue(page.getByLabel("Slack app token"), context.secondApp.id);
       await waitForInputValue(page.getByLabel("Slack bot token"), context.secondBot.id);
       assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
@@ -1730,13 +1753,68 @@ for (const [c, generic] of configurationSaveCases.flatMap((c) => [
   });
 }
 
+test("a saved Slack Source receipt follows refreshed Deploy permission", async (t) => {
+  const { fixture, namespace, agent, enroll } = await slackAgent(t, "Slack deploy advice", true);
+  const replacement = (await enroll("Replacement bot token")).source;
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await page.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
+  await page.getByRole("button", { name: "Save channel credentials" }).click();
+  const receipt = page
+    .getByRole("status")
+    .filter({ hasText: "Channel credential bindings saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  // The binding stays saved when the caller loses Deploy while away from the window.
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.getByLabel("Slack bot token", { exact: true }).inputValue(),
+    replacement.id,
+  );
+});
+
+test("a member without Deploy gets a recovery step after saving a Slack Source", async (t) => {
+  const { fixture, namespace, agent, secondBot } = await slackAgentWithNewSources(
+    t,
+    "Member Slack",
+  );
+  const editor = await fixture.createNamespaceMember(
+    "channel-editor",
+    namespace.id,
+    memberWriteWithout(["deploy", "agent"]),
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
+    editor.credentials,
+  );
+  await page.getByLabel("Slack bot token", { exact: true }).selectOption(secondBot.id);
+  await page.getByRole("button", { name: "Save channel credentials" }).click();
+
+  // Native IAM reads a separate policy here. Neither the member nor deployment can give the
+  // Agent access, even though this editor can save the binding.
+  await page.getByText(CHANNEL_SECRETS_SAVED_DEPLOY, { exact: true }).waitFor();
+  assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.deepEqual(saved.data.secretBindings.SLACK_BOT_TOKEN, envBinding(secondBot));
+});
+
 // Deploy delivers saved bindings, so an unsaved Source choice blocks it until saved or discarded (finding 1640).
 test("an unsaved channel Source choice blocks Deploy new version until it is saved", async (t) => {
-  const context = await slackAgent(t, "Unsaved Secrets");
+  const context = await slackAgent(t, "Unsaved Sources");
   const { fixture, namespace, agent, bot } = context;
   const secondBot = (await context.enroll("Second bot token")).source;
   const page = await openTab(t, fixture, namespace, agent, "credentials");
-  await page.getByRole("heading", { name: "Unsaved Secrets" }).waitFor();
+  await page.getByRole("heading", { name: "Unsaved Sources" }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await page.getByRole("button", { name: "Deploy new version", disabled: false }).waitFor();
   await page.getByLabel("Slack bot token", { exact: true }).selectOption(secondBot.id);
@@ -1907,8 +1985,8 @@ test("a Configuration conflict merges the JSON edits over the reread document", 
   );
 });
 
-// Picks a second bot token Secret on the Credentials tab, lets another browser save first, and
-// saves into the conflict. By default the other browser binds a new app token Secret.
+// Picks a second bot token Source on the Credentials tab, lets another browser save first, and
+// saves into the conflict. By default the other browser binds a new app token Source.
 // `agentRead` may answer the page's Agent reads, and returns true when it did.
 async function channelCredentialsConflict(
   t: TestContext,
@@ -1954,7 +2032,7 @@ async function channelCredentialsConflict(
 // (finding 1512), applying them over the reread bindings so another
 // browser's change to the other token stays.
 test("a channel credentials conflict carries the chosen Source over the reread bindings", async (t) => {
-  const { context, page } = await channelCredentialsConflict(t, "Carried Secrets");
+  const { context, page } = await channelCredentialsConflict(t, "Carried Sources");
   const { fixture, secondBot, otherApp } = context;
   assert.ok(otherApp);
   // The choice stays visible while the panel waits for Reload draft.
@@ -1989,7 +2067,7 @@ test("Reload draft does not reapply Slack Source choices after another actor dis
   await page.getByRole("button", { name: "Reload draft" }).click();
   await page
     .getByText(
-      "Your Credential Source choices were not reapplied: Slack is off in the reloaded Configuration.",
+      "Your Credential Source choices were not reapplied: channels are off in the reloaded Configuration.",
       { exact: true },
     )
     .waitFor();
@@ -2004,7 +2082,7 @@ test("Reload draft does not reapply Slack Source choices after another actor dis
 test("carried channel Source choices survive the page load after a failed reread", async (t) => {
   let failAgentRead = false;
   let failedReads = 0;
-  const { context, page } = await channelCredentialsConflict(t, "Reloaded Secrets", {
+  const { context, page } = await channelCredentialsConflict(t, "Reloaded Sources", {
     async agentRead(route) {
       if (!failAgentRead) {
         return false;
@@ -2037,59 +2115,6 @@ test("carried channel Source choices survive the page load after a failed reread
   const saved = (await fixture.request("GET", configurationPath(context))).data;
   assert.deepEqual(saved.secretBindings.SLACK_BOT_TOKEN, envBinding(secondBot));
   assert.deepEqual(saved.secretBindings.SLACK_APP_TOKEN, envBinding(otherApp));
-});
-
-// After Save Configuration the rebuilt summary showed "Bound Secret · sec_… · Loading
-// metadata…" on two lines until the Secret was reread, then collapsed to its name and moved the
-// cards below (CLS 0.073, finding 1482). It now keeps the name it already showed.
-test("a saved Configuration's summary keeps the Secret name while it rereads it", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Summary Name");
-  const model = await fixture.createSecret(namespace.id, "Summary model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Summary Name", nativeValues("before"), {
-    harnessAuth: { method: "api_key", source: model.ref },
-  });
-  let reads = 0;
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  const { promise: rereading, resolve: markRereading } = Promise.withResolvers<void>();
-  t.after(() => release());
-  const page = await openTab(t, fixture, namespace, agent, "configuration", {
-    // The rebuilt summary's metadata read waits, as on a slow link (a hand-written count, not
-    // Playwright's { times }).
-    beforeLogin: (routed) =>
-      routed.route(`**/namespaces/${namespace.id}/secrets/${model.id}`, async (route) => {
-        reads += 1;
-        if (reads === 2) {
-          markRereading();
-          await held;
-        }
-        await route.continue().catch(() => {});
-      }),
-  });
-  await page.getByRole("heading", { name: "Summary Name" }).waitFor();
-  const name = page.getByRole("link", { name: "Summary model key", exact: true });
-  await name.waitFor();
-  const metadataLoading = await page.evaluateHandle(() => {
-    const seen: string[] = [];
-    new globalThis.MutationObserver(() => {
-      for (const node of globalThis.document.querySelectorAll(".secret-reference")) {
-        if (node.textContent.includes("Loading metadata")) {
-          seen.push(node.textContent);
-        }
-      }
-    }).observe(globalThis.document.body, { childList: true, subtree: true, characterData: true });
-    return seen;
-  });
-  await page.getByRole("button", { name: "Edit Configuration" }).click();
-  await openAdvancedSettings(page);
-  await page.getByLabel("Configuration JSON").fill(JSON.stringify(nativeValues("after"), null, 2));
-  await page.getByRole("button", { name: "Save Configuration" }).click();
-  await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
-  // The reread can reach this route after the status shows, so wait for it rather than count
-  // (finding 2223); the name must stay while the reread is held.
-  await within(rereading, "the rebuilt summary's held Secret reread");
-  assert.ok(reads >= 2, "the rebuilt summary rereads the Secret");
-  assert.equal(await name.isVisible(), true);
-  assert.deepEqual(await metadataLoading.jsonValue(), []);
 });
 
 // A channel save's own state clears before the saved draft refreshes, so only the refresh keeps
@@ -2221,8 +2246,7 @@ test("a keyboard Configuration save keeps focus on its status while the save is 
   await recordFocusTrail(page, [], { until: "^BUTTON#\\d+: Edit Configuration$" });
   await page.keyboard.press("Enter");
   await reread.requested;
-  const held = await page.evaluate(() => globalThis.focusFrames.frames);
-  await page.waitForFunction((held) => globalThis.focusFrames.frames >= held + 12, held);
+  await waitForFocusFrames(page, 12);
   reread.release();
   await page.waitForFunction(() => globalThis.focusFrames.stopped);
   const { trail } = await stopFocusTrail(page);
@@ -2469,6 +2493,18 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
         }),
       }),
   );
+  // A serving Agent with browser chat turned off offers a context link to the draft.
+  await page.route(
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/native-admin`,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: { status: "unsupported", reason: "not-enabled" },
+          meta: { requestId: "req_test_edit_kept_chat" },
+        },
+      }),
+  );
   await page.clock.install({ time: new Date("2026-10-20T12:00:00Z") });
   await login(
     page,
@@ -2480,25 +2516,102 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
   await start.click();
   await page.waitForURL(/revision=draft/);
   await draftEditorInView(page);
-  // The kept draft is the same node when it comes back.
-  await page.locator(".agent-version-detail").evaluate((node) => {
-    node.dataset.kept = "";
-  });
-  // The editor can be in view before the draft's other reads land (its Secret's name, say); a
-  // draft left with one still pending is rebuilt on return, not kept.
-  await waitForIdleFetches(page);
-  await page.goBack();
-  await page.waitForURL((next) => next.searchParams.get("revision") === revision.id);
-  await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-  await page.evaluate(() => {
-    const active = globalThis.document.activeElement;
-    if (active instanceof HTMLElement) {
-      active.blur();
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const original = await editor.elementHandle();
+  const requests = apiRequests(page, fixture.origin);
+  const hasFocus = (control: Locator) =>
+    control.evaluate((node) => node === document.activeElement);
+  async function reopenDraft(via: "button" | "picker" | "header" | "link") {
+    // A draft left with a read still pending is rebuilt on return.
+    await waitForIdleFetches(page);
+    await page.goBack();
+    await page.waitForURL((next) => next.searchParams.get("revision") === revision.id);
+    await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
+    await page.evaluate(() => {
+      const active = globalThis.document.activeElement;
+      if (active instanceof HTMLElement) {
+        active.blur();
+      }
+    });
+    if (via === "button") {
+      await start.scrollIntoViewIfNeeded();
+      await start.click();
+      await page.waitForURL(/revision=draft/);
+      await draftEditorInView(page);
+    } else {
+      if (via === "link") {
+        await page.getByRole("link", { name: "Open draft", exact: true }).press("Enter");
+      } else if (via === "header") {
+        await page.getByRole("button", { name: "Open draft", exact: true }).press("Enter");
+      } else {
+        await page.getByRole("combobox", { name: "Viewing version", exact: true }).press("Home");
+      }
+      await page.waitForURL(/revision=draft/);
+      await editor.waitFor();
+      if (via === "link") {
+        const tab = page.getByRole("tab", { name: "Configuration", exact: true });
+        assert.ok(await hasFocus(tab));
+      } else {
+        await page.waitForFunction(() => document.activeElement?.tagName === "H1");
+      }
+      for (let i = 0; i < 20 && !(await hasFocus(editor)); i++) {
+        await page.keyboard.press("Tab");
+      }
+      assert.ok(await hasFocus(editor));
     }
-  });
-  await start.scrollIntoViewIfNeeded();
-  await start.click();
-  await page.waitForURL(/revision=draft/);
-  await draftEditorInView(page);
-  assert.equal(await page.locator(".agent-version-detail[data-kept]").count(), 1);
+    assert.ok(await editor.evaluate((node, previous) => node === previous, original));
+  }
+  await reopenDraft("button");
+
+  // Returning to this same textarea must leave an insertion point at the active end.
+  const draft = '{ "note": "first draft here" }';
+  const left = draft.indexOf("draft");
+  const right = left + "draft".length;
+  for (const via of ["button", "picker", "header", "link"] as const) {
+    for (const [direction, caret, expected] of [
+      ["backward", left, "first Xdraft here"],
+      ["forward", right, "first draftX here"],
+    ] as const) {
+      await t.test(via + " with a " + direction + " selection", async () => {
+        await editor.fill(draft);
+        const selection = await editor.evaluate(
+          (node: HTMLTextAreaElement, { left, right, direction }) => {
+            node.setSelectionRange(left, right, direction);
+            return [node.selectionStart, node.selectionEnd, node.selectionDirection];
+          },
+          { left, right, direction },
+        );
+        assert.deepEqual(selection, [left, right, direction]);
+        await reopenDraft(via);
+        const range = await editor.evaluate((node: HTMLTextAreaElement) => [
+          node.selectionStart,
+          node.selectionEnd,
+        ]);
+        await page.keyboard.type("X");
+        assert.deepEqual(
+          { range, text: await editor.inputValue() },
+          { range: [caret, caret], text: draft.replace("first draft here", expected) },
+        );
+      });
+    }
+  }
+  await original.dispose();
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("an Edit Slack save receipt follows Deploy permission", async (t) => {
+  const { fixture, namespace, agent, enroll } = await slackAgent(t, "Edit Slack receipt", true);
+  const replacement = (await enroll("Replacement bot")).source;
+  const page = await openTab(t, fixture, namespace, agent, "channels");
+  await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Edit Slack" });
+  await drawer.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
+  await drawer.getByRole("button", { name: "Save configuration" }).click();
+  const receipt = page.getByRole("status").filter({ hasText: "Channels saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
 });

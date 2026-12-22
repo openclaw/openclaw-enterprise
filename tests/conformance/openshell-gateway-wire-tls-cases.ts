@@ -21,7 +21,7 @@ import { boundPort, grpc } from "./openshell-gateway-wire-fixture.ts";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClientOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 const selfSignedCertificate = (directory: string, name: string, subjectAltName: string) =>
   selfSigned(directory, { name, commonName: "openshell-gateway", subjectAltName });

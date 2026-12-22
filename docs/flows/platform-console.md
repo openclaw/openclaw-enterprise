@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-30
-last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
+updated: "2026-12-22"
+last_updated_session: "authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0"
 ---
 
 # Platform console request flow
@@ -27,7 +27,8 @@ last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
 graph TD
   THEME["API startup loads optional theme bundle"] -->|valid snapshot| ASSET["Serve branded HTML, CSS and images"]
   THEME -->|invalid| FAIL["Refuse API startup"]
-  ASSET --> A
+  ASSET --> APPEARANCE["Apply browser appearance"]
+  APPEARANCE --> A
   subgraph Browser["Browser"]
     A["Open console or change page"] --> B["Restore scoped preview or show first-load state"]
     B --> B1["Recheck session and Namespace access"]
@@ -43,9 +44,9 @@ graph TD
     D --> E["Request current page resource"]
     E --> NC["Create Namespace"]
     E --> ND["Confirm deletion"]
-    E --> SEC["Manage Namespace Secret metadata and values"]
+    E --> SEC["Manage Credential Sources"]
     E --> E1["Edit starter JSON and select associations"]
-    E1 --> S1["Select Secret or open creation modal"]
+    E1 --> S1["Select or create a Credential Source"]
     S1 -->|select| S3["Stage binding until Apply"]
     S3 -->|apply| E1
     E --> E2["Open new version draft or admitted version by URL"]
@@ -59,9 +60,9 @@ graph TD
     F -->|Agents or Namespaces| G["OCC reads and filters by IAM"]
     F -->|Backends and Installation admin| H["Project loaded Backend IDs and types"]
     NC --> NPOST["POST authorizes, persists and queues provisioning"]
-    S1 -->|create| S2["POST stores Namespace Secret immediately"]
+    S1 -->|create| S2["POST creates a reusable Source"]
     S2 --> S3
-    SEC --> SAPI["Authorize Secret list, read, create, replace or delete"]
+    SEC --> SAPI["Authorize Source discovery and each exact operation"]
     SAPI -->|metadata or confirmed mutation| I
     SAPI -->|unconfirmed write| SU["Erase input and block resubmission"]
     SU -->|manual inspection| SEC
@@ -69,9 +70,9 @@ graph TD
     E1 -->|supported Dedicated and valid repository selection| M3["POST queues provisioning with inline Configuration"]
     M3 --> M4["Worker creates resources, grants and first deployment"]
     M1 -->|returned Configuration ID| M["POST creates Agent draft only"]
-    M --> M2["Console grants Agent use of selected Secrets"]
+    M --> M2["Check Agent access to the model Source"]
     E2 --> N["GET draft Configuration or Agent revision"]
-    E3 --> O["PATCH Configuration, then grant selected Secret access"]
+    E3 --> O["PATCH Configuration with Source references"]
     E4 --> P["DELETE exact Agent"]
     E5 --> P2["POST exact Agent stop"]
   end
@@ -105,28 +106,33 @@ graph TD
 
 ### 1. Compose discovery metadata and serve public assets
 
-`apps/controller/src/api-startup.ts:startApi` loads the [theme bundle](../reference/console/theming.md) once. Invalid bundles stop startup;
-ConfigMap links stay inside the bundle. `renderConsoleThemeShell` escapes branding;
-`console/shell.mts:brandContents` renders names as text. `/console/theme/` serves
-images and generated CSS with `no-store`; missing assets return 404.
+`registerConsoleAndCallbackRoutes` redirects `GET /` and `HEAD /` to `/console`
+after the native Agent host hook.
 
-Startup passes Backend `{id,type}` to `createFastifyApp`.
-[Backend-managed delivery](service-account-driver-credential-delivery.md) owns activation.
+`api-startup.ts:startApi` snapshots the [theme bundle](../reference/console/theming.md)
+or stops startup on invalid input. ConfigMap links stay in the bundle.
+`renderConsoleThemeShell` escapes branding. `shell.mts:brandContents` renders
+text. `/console/theme/` serves assets with `no-store` or returns 404.
 
-`apps/controller/src/console-assets.ts:readConsoleAsset` serves allowlisted HTML and assets with MIME types and same-origin CSP. Unknown paths return HTML 404s; API errors stay JSON. `encodedAsset` caches brotli/gzip output
-according to `Accept-Encoding` and `Vary`; higher-weight `identity` wins.
-HTML, including sign-in, stays uncompressed.
+`createFastifyApp` receives Backend `{id,type}` for
+[Backend-managed delivery](service-account-driver-credential-delivery.md).
 
-`scripts/build-console-metadata.mjs` stamps `OCC_BUILD_REVISION` into HTML.
-`internal/occdev/openshell_k3d.go:importDevelopmentController` resolves Git `HEAD`
-and runs the engine directly for cancellation and timing. Missing metadata
-stops builds; the SHA excludes uncommitted edits.
-`shell.mts:renderShell` displays it in Debug mode.
+`console-assets.ts:readConsoleAsset` serves allowlisted HTML and assets with
+same-origin CSP and specific MIME types. Unknown paths return HTML 404s. API
+errors use JSON. `encodedAsset` caches brotli and gzip by `Accept-Encoding`;
+higher-weight `identity` wins. HTML stays uncompressed.
 
-`console.mts:readDebugPreference` enables diagnostics only for local-storage
-`oce.console.debug=true`. Storage failures default to off. `settingsView` saves,
-clears retained views, and rebuilds the shell; failures show an error.
-`navigation.mts` removes the old query flag.
+The loading and recovery screens paint in System while
+`console/appearance.mts:loadAppearance` loads and applies a stored override.
+`settingsView` applies changes, clears storage for System, and reports save failures.
+
+`scripts/build-console-metadata.mjs` stamps the required `OCC_BUILD_REVISION`
+into HTML. `importDevelopmentController` resolves Git `HEAD` and runs the engine
+directly for cancellation and timing. `renderShell` shows the commit in Debug mode.
+
+`console.mts:readDebugPreference` reads `oce.console.debug=true` from local storage,
+defaulting to off. `settingsView` saves it, clears retained views, and rebuilds
+the shell. Save failures show an error. `navigation.mts` removes the old query flag.
 
 `runtime-images.mts:renderRuntimeImages` allows three concurrent reads in the
 selected Namespace. `packages/occ/src/agent-runtime-observations.ts:AgentRuntimeObservations.getAgentRuntimeImages`
@@ -138,7 +144,9 @@ Disabling Debug mode stops new reads. See the
 
 `agents/collection.mts:renderAgentList` focuses the Agent link on plain row clicks.
 Interactive targets, modified clicks and selected text retain behavior. Search
-arrows visit visible names. Enter opens the sole match for a nonempty query.
+arrows visit visible names. Enter opens a nonempty query's sole match.
+
+`dom.mts:collectionSearch` clears and refocuses.
 
 On return to focused **Search Agents**, a 5xx without `Retry-After` hides rows
 and focuses **Retry**. Enter retries. Success restores focus and selection if
@@ -149,16 +157,17 @@ for a successful foreground check.
 details…** and **Back to Agents**. Back cancels once. Refocus waits. Other Agent routes delay loading
 400 ms, other visits and Refresh 250 ms. Loading stays visible at least 300 ms.
 
-Return and refocus hold views inert. **Still checking…** appears after one
-second. Up to 16 views retain drafts and disclosures by route, Namespace and
-session. Changed reads, newly readable Namespaces and Refresh rebuild. Cancelled
-returns preserve views. Cancelled Refresh discards them. Discovery, passwords,
-mutations and pending or failed reads prevent reuse. Read-only POSTs permit it.
+Retained views stay inert during rechecks. **Still checking…** appears after
+one second. Up to 16 views retain drafts and disclosures by route, Namespace
+and session. Changed reads, newly readable Namespaces and Refresh rebuild.
+Cancelled returns preserve views. Cancelled Refresh discards them.
+Discovery, passwords, mutations and pending or failed
+reads prevent reuse. Read-only POSTs permit it.
 
-When Back or Forward reopens an unchanged Agent draft, the **Configuration**
-tab, **Edit Configuration** button or **Configuration JSON** editor can regain
-focus unless the user moved it elsewhere. When the editor regains focus, it
-also restores its scroll position. The **Open Configuration draft** link still focuses the tab.
+In unchanged drafts, Back and Forward can refocus **Configuration**,
+**Edit Configuration** or **Configuration JSON** unless you moved focus.
+Refocusing the editor also restores its scroll position.
+**Open Configuration draft** focuses the tab.
 
 `console.mts:revalidateMountedAgent` checks session, Namespace, Agent, and detail
 reads. Focus and visibility share checks. Navigation cancels it. Detail errors
@@ -192,10 +201,12 @@ Changed users or session keys clear private state. Missing sessions
 Unreadable IDs stay unavailable. Unscoped Agent URLs require matching requested
 Agent and selected or probed Namespace IDs plus a nonempty Configuration ID.
 Malformed replies cannot establish absence. Back restarts interrupted lookups.
-`shell.mts:namespaceSelector` hides choices during admission. Widening past 760 px
-closes the drawer without focusing its toggle. An open drawer blocks scrolling.
-`createShell` preserves navigation presses across renders. Namespace switches
-return Agent detail and creation to Agents.
+`shell.mts:namespaceSelector` hides choices while `loadPage` checks access.
+Widening past 760 px closes the drawer without focusing its toggle. An open
+drawer blocks scrolling.
+`createShell` preserves navigation presses across renders. Switching Namespaces
+from Agent details or creation opens **Agents**. Agent details disappear
+immediately. Visible rows retain their Namespace label.
 
 ### 3. Authorize the selected page resource
 
@@ -203,88 +214,77 @@ return Agent detail and creation to Agents.
 
 `packages/occ/src/namespace-operations.ts:listNamespaces`, `packages/occ/src/agent-queries.ts:listAgents`
 
-Agent, Secret and Source requests use the selected readable Namespace; OCC filters exact reads.
+Agent and Source requests use the selected readable Namespace; OCC filters exact reads.
 `GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
 The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
-[`secrets.mts:renderSecrets`](../guides/console/secrets.md) lists metadata.
-Actions read `consumers` and advisory `callerPermissions`. Only readable Agents
-show names. References disable Delete. The server rechecks.
-`console.mts:takeLinkedSecret` retains linked IDs until shown. Creation and
-replacement require Namespace readiness. Tracked writes use the Secret API.
+`credential-clients.mts` refreshes the list after successful or uncertain
+registration or rotation. Canceling registration keeps the list. Response
+status confirms rotation because approval changes can alter token URLs.
+After a lost GitHub App discovery registration reply,
+`oauth-client-registration.mts` looks up the registration ID.
 
-After revalidation or Back, `console.mts:loadPage` restores scoped, session-owned
-Namespace and Secret searches, filtering readable names and IDs locally.
-`focusInShownView` restores selection or row focus by ID unless focus moved.
-Missing Secrets refocus search. Back reveals the opened Namespace. Back from an
-Agent consumer revalidates, restores scroll, and focuses the visible Secret row
-by key (Credentials heading if absent), unless focus moved. **Refresh** clears search.
-
-`secrets.mts:editValue` masks input, preserves whitespace (CRLF to LF), and
-clears input after request, dismissal, or retention (`console.mts:clearPasswordInputs`).
-Pending requests block navigation and dismissal. Denial disables submission.
-The dialog cannot replay unconfirmed writes. `secrets.mts:confirmDelete` offers
-an exact status read after uncertain deletion. Denial never confirms removal.
-Replacement requires explicit Agent deployment or CredentialSource
-update under the [Secret delivery contract](../reference/drivers/kubernetes-secret.md#update-and-redeploy).
+`console.mts:loadPage` restores Namespace search on revalidation or Back.
+`focusInShownView` restores selection or row focus unless it moved.
+**Refresh** clears the local filter of readable names and IDs.
 
 [`namespaces.mts:renderNamespaces`](../guides/console/create-namespace.md) validates names.
 `OpenClawController.createNamespace` authorizes `POST /namespaces` and queues
-provisioning. `perform` audits. After 201, `namespaces.mts:confirmCreation`
-keeps **Done** available. Exact list membership adds **Open Agents**.
-Omission or denial leaves only **Done**. Inconclusive reads allow another GET.
-Closing refocuses the opener. Create 403 disables creation account-wide until Refresh.
+provisioning. `perform` audits. After 201, `namespaces.mts:confirmCreation` shows
+**Done** and adds **Open Agents** when the list includes the Namespace.
+Inconclusive reads allow retry. Closing focuses the opener. Create 403 blocks
+creation account-wide until Refresh.
 
 `namespace-deletion.mts` blocks navigation and dismissal during writes. OCC
-rechecks IAM and contents (20 blocker IDs per kind). After 202, polling runs
-every three seconds. A 404 removes the row and repairs selection. If the focused
-search toolbar disappears, the result receives focus. A 403 signals lost access.
-`readStatus` requires the exact ID and scalar [NamespaceSchema status](../../packages/contracts/src/api/resources.ts).
-Failed or invalid reads close confirmation. For **Status unknown**,
-[**Refresh status**](../guides/console/delete-namespace.md) restores confirmed actions.
+rechecks IAM and contents (20 blocker IDs per kind). After 202, it polls every
+three seconds. A 404 removes the row and repairs selection. Search toolbar
+removal moves its focus to the result. A 403 signals lost access.
+`readStatus` requires the exact ID and scalar [Namespace status](../../packages/contracts/src/api/resources.ts).
+Failed reads close confirmation. [**Refresh status**](../guides/console/delete-namespace.md)
+restores actions after **Status unknown**.
 
-Agents, Secrets and Create Agent read Namespace permissions. False `agents.create` or an Agent-refusing
-[Namespace status](../reference/namespaces.md#lifecycle) explains why, rechecking on return; failed reads keep creation open.
-Refused `GET /installation` saves only drafts. `agents/collection.mts` polls provisioning Namespaces;
-omission disables Create (`NAMESPACE_MISSING`), clears rows and feedback, closes
-confirmations, and ends polling. Its note replaces empty states. Late outcomes are
-generic, without replay; 401 expires the session. Focus: Search. Failed reads retry.
+Agents, Credentials and Create Agent recheck Namespace permissions on return.
+`agents/collection.mts:renderAgentList` hides **Create Agent** on false
+`agents.create`. Failed reads leave it available. The form explains refusals.
+Refused `GET /installation` limits creation to drafts.
 
-See [Agent setup and provisioning](platform-console/agent-creation.md).
+The list polls [provisioning Namespaces](../reference/namespaces.md#lifecycle)
+and retries failures. Readiness updates the live region. Rebuilds restore
+focus to help or Search Agents. Omission stops polling, disables Create,
+clears rows and feedback, and closes confirmations. Search receives displaced
+focus. Late outcomes show generic feedback. A 401 expires the session.
+
+`model-providers.mts` shows administrators the Installation catalog.
+`agents/named-provider-choices.mts:usableProviders` supplies sidebar and
+[Create Agent](platform-console/agent-creation.md) choices. OCC checks
+`agent:create` and Template approval per Namespace.
 
 ### 4–6. Edit the Agent and access runtime files
 
-[Agent editing](platform-console/agent-editing.md) traces version rendering,
-channels and credentials; [workspace files](platform-console/agent-workspace-files.md) and
-[stop and deletion](platform-console/agent-stop-and-deletion.md) trace those operations;
-[Agent sharing](platform-console/agent-sharing.md) traces policy writes.
+[Agent editing](platform-console/agent-editing.md) covers revisions and credentials.
+`supportSlack` rejects shapes the editor cannot preserve. Admission saves native
+Slack settings. Kubernetes `prepareRevision` writes them to `openclaw.json`.
+See [workspace files](platform-console/agent-workspace-files.md),
+[stop and deletion](platform-console/agent-stop-and-deletion.md), and
+[sharing policy](platform-console/agent-sharing.md).
 
-`channels/slack.mjs:supportSlack` rejects shapes the editor cannot preserve. The
-[editing flow](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-owns DM policies and channel-only reply defaults. Admission snapshots native values;
-Kubernetes `prepareRevision` carries them into `openclaw.json` without adding defaults.
+`agents/detail.mts:renderAgentDetail` keeps the shell and version controls
+mounted between tab visits. Tabs share Configuration and revision reads.
+Workspace URLs skip those reads. `updateDetailAccess` uses confirmed Agent permissions
+and readable revision data to hide tabs and discard a panel that loses access.
+The first available tab takes its place. Callers who cannot edit or deploy the
+draft see an access badge. The native access check separately controls chat.
 
-`apps/controller/src/console/agents/detail.mts:renderAgentDetail` registers tabs
-with `console.mjs:loadPage`. Within one Agent, Namespace and version, tabs replace
-content; shell, native-admin and version controls remain mounted. Configuration
-and revision reads are shared; direct Workspace URLs start neither. Refresh,
-version changes and successful channel/authentication edits reload fully.
-`console.mjs:deniedReadsFor` remembers audited Configuration/revision `403` paths
-in owner-scoped tab `sessionStorage`. Later views show **Configuration unavailable**
-without rereading; **Retry** forgets and rereads. Logout clears denials.
+`console.mjs:deniedReadsFor` stores audited Configuration and revision denials in
+account-scoped tab storage. **Retry** clears the denial and repeats the read.
+Agent **Refresh** clears that Agent's draft Configuration denial. Logout clears all denials.
 
-`agents/detail.mts:renderTab` reveals clipped tabs horizontally without changing
-focus or vertical scroll. Its ResizeObserver repeats on resize, disconnects for
-inactive/detached views, and re-arms on resume.
-Tabs retain DOM/drafts except during pending/failed reads, passwords or mutations;
-unmounted responses are ignored.
+`agents/detail.mts:renderTab` scrolls clipped tabs into view and keeps focus in
+place. Tabs retain drafts across visits except during pending or failed reads,
+password entry, or mutations. The Console ignores responses for unmounted tabs.
 [Draft captures](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-exclude passwords. Secret saves update the shared snapshot.
-`agents/detail.mts:boundSecretsDenied` reuses Deploy's authorized names.
-Configuration excludes Harness-only Secrets; Plugins/Credentials include them.
-Epochs fence publication; rechecks clear names and refresh authorized reads.
-Deploy keeps its last Secret operate answer until the refreshed one lands.
-Late names preserve state/focus; metadata failures keep IDs; unknown grants stay generic.
+exclude passwords. Console saves Source references in the draft. Deployment
+checks current permissions even if the editor previously showed access.
 
 [Save handling](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version)
 owns receipts and draft retirement.
@@ -298,7 +298,8 @@ Recovery focuses and scrolls to Logs, smoothly unless rebuilding or motion is re
 Direct navigation focuses and scrolls to output. Tab selection preserves it. Stop and Delete stay put.
 
 [Runtime logs](agent-runtime-logs.md) explains access and row handling.
-`readLogs: false` skips the audited text read. Refresh and sign-out clear remembered denials.
+`readLogs: false` skips the audited text read. Switching to **Runtime** discards
+pending log downloads. Refresh and logout clear remembered denials.
 Status `403` hides Pods but preserves authorized logs. Newly granted `operate` permits one retry.
 Revoking readable text triggers a fresh status check. Back rebuilds refused
 views. Rate notices update without rereading.
@@ -370,10 +371,9 @@ gateway startup and file availability.
   with Fastify, Better Auth, Native IAM, and in-memory storage. PostgreSQL
   persistence, Backend health, runtime dispatch, worker leases, and Compute
   effects need runtime tests.
-- `node --test tests/browser/console-secrets.test.ts` covers Secret writes, Agent
-  references, denials, and lost replies with passive test storage. The
-  [`console-secrets` QA scenario](../testing/ci/qa-advisory.md) exercises shipped
-  storage with runtime and credential setup.
+- `console-credential-clients.test.ts` covers Client and Template management.
+  `console-create-agent-provisioning-400.test.ts` covers Source enrollment,
+  replacement, access refusals and lost replies.
 - API tests cover discovery, permissions, wiring, static MIME and allowlisting,
   and JSON errors. See [Testing](../testing/README.md) for commands and image smoke coverage.
 
@@ -387,6 +387,16 @@ gateway startup and file availability.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 10:06: Trace browser appearance during startup. (authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0 - 195994586771382fe45f552c7574e384efa431cc)
+- 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
+- 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
+- 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
+- 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
+- 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
+- 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
+
+- 2026-12-04 23:33: Trace the single Credentials inventory and its Source requests. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 
 - 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
 

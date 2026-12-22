@@ -106,6 +106,7 @@ test(
         "POST",
         `/namespaces/${topology.agent.namespaceId}/channel-directory/lookup`,
         {
+          provider: "slack",
           agentId: topology.agent.id,
           sourceId: topology.slackSources.bot.id,
           kind,
@@ -328,6 +329,7 @@ test(
       const refused = await topology.adminRequest(
         "POST",
         `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/deploy`,
+        { development: true },
       );
       assert.equal(refused.status, 503);
       assert.equal(refused.error.code, "CHANNEL_CREDENTIAL_UNAVAILABLE");
@@ -364,6 +366,7 @@ test(
           "POST",
           `/namespaces/${topology.agent.namespaceId}/channel-directory/lookup`,
           {
+            provider: "slack",
             agentId: topology.agent.id,
             sourceId: topology.slackSources.bot.id,
             kind: "users",

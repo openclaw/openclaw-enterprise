@@ -1,13 +1,29 @@
-name: Run CI lane
-description: Set up tools, run one CI lane, clean up owned resources, and upload results.
+name: Run QA Matrix lane
+description: Resolve the selected job, prepare its tools, run its tests, clean up and upload results.
 inputs:
   lane:
     description: Lane name passed to the CI runner.
     required: true
+  qa-request:
+    description: QA Matrix request from ordinary CI, QA Advisory, Full Integration or the observability demo.
+    required: false
+    default: ""
   test-file:
     description: Exact manifest file for focused proof. Empty runs the complete lane.
     required: false
     default: ""
+  advisory-paths:
+    description: Resolved QA Advisory scenarios to check against the completed lane and its cleanup.
+    required: false
+    default: ""
+  ci-impact:
+    description: Selected rows and scope from CI Impact. Only ordinary CI supplies this input.
+    required: false
+    default: ""
+  qa-index:
+    description: Zero-based position in the selected CI or Advisory matrix. Single jobs use zero.
+    required: false
+    default: "0"
   suite-view:
     description: Suite registry view used by selection, preparation, and execution.
     required: false
@@ -21,6 +37,10 @@ inputs:
   artifact-prefix:
     description: Prefix for the uploaded result artifact.
     required: true
+  require-runtime-artifact:
+    description: Fail before setup if the planned shared image is missing or belongs to another run.
+    required: false
+    default: "false"
   runtime-artifact-id:
     description: Exact same-run artifact ID from the shared runtime producer.
     required: false
@@ -65,7 +85,7 @@ runs:
       shell: bash
       env:
         JOB_TIMEOUT_MINUTES: ${{ inputs.job-timeout-minutes }}
-        QA_TIMING: ${{ inputs.lane == 'qa-matrix' }}
+        QA_TIMING: ${{ inputs.lane == 'qa-matrix' || inputs.advisory-paths != '' }}
         OPENSHELL_TIMING: ${{ (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers') }}
         STARTUP_TIMING: >-
           ${{ inputs.lane == 'images-runtime-startup' && github.repository == 'openclaw/openclaw-enterprise' &&
@@ -81,16 +101,47 @@ runs:
         fi
         printf 'ms=%s\n' "$(( $(date +%s%3N) + (JOB_TIMEOUT_MINUTES - 5) * 60000 ))" >> "$GITHUB_OUTPUT"
         if [[ "$QA_TIMING" == true ]]; then
-          node scripts/ci/qa-phase-timing.ts entry 2>/dev/null >> "$GITHUB_OUTPUT" || true
+          # The runner's default Node may not load TypeScript before setup-node.
+          node -p '"qa-start-ns=" + process.hrtime.bigint()' >> "$GITHUB_OUTPUT"
         fi
         # OpenShell has not set up pinned Node yet. All its marks use Linux uptime.
         if [[ "$OPENSHELL_TIMING" == true ]] && read -r uptime _ </proc/uptime; then
           printf 'openshell-uptime=%s\n' "$uptime" >> "$GITHUB_OUTPUT" || true
         fi
-    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
       id: setup-node
       with:
         node-version: ${{ inputs.node-version }}
+    - name: Verify Landlock support
+      id: verify-landlock
+      if: inputs.lane == 'openshell' && inputs.advisory-paths != ''
+      shell: bash
+      run: |
+        python3 - <<'PYTHON'
+        import ctypes
+        import os
+        import platform
+        assert platform.machine() == "x86_64", "This probe requires the x86_64 runner."
+        # x86_64 __NR_landlock_create_ruleset, LANDLOCK_CREATE_RULESET_VERSION.
+        libc = ctypes.CDLL(None, use_errno=True)
+        abi = libc.syscall(444, 0, 0, 1)
+        if abi < 3:
+            raise SystemExit(f"OpenShell requires Landlock ABI >=3; got {abi}, errno={ctypes.get_errno()}")
+        print(f"Kernel {os.uname().release}: Landlock ABI {abi}")
+        PYTHON
+    - name: Resolve the QA Matrix job before preparing resources
+      id: qa-matrix-job
+      if: inputs.qa-request != ''
+      shell: bash
+      env:
+        CI_QA_REQUEST: ${{ inputs.qa-request }}
+        CI_QA_IMPACT: ${{ inputs.ci-impact }}
+        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
+        CI_QA_INDEX: ${{ inputs.qa-index }}
+        CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
+      run: node scripts/ci/qa-matrix-jobs.mjs
     - name: Validate focused test selection
       id: validate-selection
       if: inputs.test-file != ''
@@ -100,6 +151,24 @@ runs:
         OCC_CI_SUITE_VIEW: ${{ inputs.suite-view }}
         CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
       run: node scripts/ci/run-tests.ts check-selection "$CI_SELECTED_LANE" --file "$CI_SELECTED_TEST_FILE"
+    - name: Require the selected same-run runtime artifact
+      id: require-runtime-artifact
+      if: inputs.require-runtime-artifact == 'true'
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.runtime-artifact-id }}
+        ARCHIVE_SHA256: ${{ inputs.runtime-artifact-sha256 }}
+        SOURCE_SHA: ${{ inputs.runtime-artifact-source-sha }}
+        PRODUCER_RUN: ${{ inputs.runtime-artifact-run-id }}
+        PRODUCER_ATTEMPT: ${{ inputs.runtime-artifact-attempt }}
+      run: |
+        # A consumer rerun can still use the successful producer's earlier attempt.
+        if ! [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARCHIVE_SHA256" =~ ^[a-f0-9]{64}$ &&
+                "$SOURCE_SHA" == "$GITHUB_SHA" && "$PRODUCER_RUN" == "$GITHUB_RUN_ID" &&
+                "$PRODUCER_ATTEMPT" =~ ^[1-9][0-9]*$ && "$PRODUCER_ATTEMPT" -le "$GITHUB_RUN_ATTEMPT" ]]; then
+          echo "::error::Missing or mismatched shared runtime artifact outputs." >&2
+          exit 1
+        fi
     - name: Select installer image preparation
       id: image-mode
       shell: bash
@@ -149,6 +218,7 @@ runs:
         inputs.lane != 'docker-model' && inputs.lane != 'logging-collector' &&
         !(inputs.lane == 'repository-credentials-container' && steps.image-mode.outputs.source-build == 'false' && steps.image-mode.outputs.first-agent == 'false') &&
         !startsWith(inputs.lane, 'k3d-fixture-') && !startsWith(inputs.lane, 'k3d-observability') &&
+        inputs.lane != 'keycloak-oidc-k3d' &&
         (inputs.runtime-artifact-id == '' || !contains(fromJSON('["images-runtime-startup","images-runtime-startup-2","images-runtime-startup-3"]'), inputs.lane))
       with:
         # GitHub-hosted and Blacksmith runners are per-job VMs, so skip the builder
@@ -172,7 +242,7 @@ runs:
       run: bash scripts/ci/setup-registry-transport.sh "$CI_SELECTED_LANE"
     - name: Enable Kubernetes bridge packet filtering
       id: kubernetes-bridge
-      if: inputs.lane == 'dev-up-k3d' || inputs.lane == 'qa-matrix' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || startsWith(inputs.lane, 'k3d-fixture-') || startsWith(inputs.lane, 'k3d-observability')
+      if: inputs.lane == 'dev-up-k3d' || inputs.lane == 'dev-up-podman' || inputs.lane == 'qa-matrix' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || startsWith(inputs.lane, 'k3d-fixture-') || startsWith(inputs.lane, 'k3d-observability') || inputs.lane == 'keycloak-oidc-k3d'
       shell: bash
       run: |
         # k3d nodes share the runner kernel; K3s cannot load absent host modules.
@@ -206,12 +276,12 @@ runs:
         key: ${{ steps.pnpm-store.outputs.store-cache-primary-key }}
     - name: Install browser dependencies
       id: install-browser
-      if: inputs.lane == 'dev-up-k3d' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || inputs.lane == 'qa-matrix' || startsWith(inputs.lane, 'checks-browser') || inputs.lane == 'gateway-routing' || inputs.lane == 'k3d-observability-demo' || inputs.lane == 'postgres-auth' || inputs.lane == 'keycloak-oidc'
+      if: inputs.lane == 'dev-up-k3d' || ((inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') && steps['image-mode'].outputs['skip-browser'] != 'true') || inputs.lane == 'qa-matrix' || startsWith(inputs.lane, 'checks-browser') || inputs.lane == 'gateway-routing' || inputs.lane == 'k3d-observability-demo' || inputs.lane == 'postgres-auth' || inputs.lane == 'keycloak-oidc' || inputs.lane == 'keycloak-oidc-k3d'
       shell: bash
       run: bash scripts/ci/setup-tools.sh browser
     - name: Set up Go toolchain
       id: setup-go
-      if: inputs.lane == 'dev-up-k3d' || inputs.lane == 'helper-timeout' || inputs.lane == 'qa-matrix' || inputs.lane == 'images-packaging' || startsWith(inputs.lane, 'checks-baseline-') || inputs.lane == 'postgres-platform' || inputs.lane == 'docker-model' || inputs.lane == 'production-tui' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || inputs.lane == 'k3d-fixture-configuration' || inputs.lane == 'k3d-observability' || (inputs.lane == 'checks-browser' && (inputs.test-file == '' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.mjs' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.ts'))
+      if: inputs.lane == 'dev-up-k3d' || inputs.lane == 'dev-up-podman' || inputs.lane == 'helper-timeout' || inputs.lane == 'qa-matrix' || inputs.lane == 'images-packaging' || startsWith(inputs.lane, 'checks-baseline-') || inputs.lane == 'postgres-platform' || inputs.lane == 'docker-model' || inputs.lane == 'production-tui' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || inputs.lane == 'k3d-fixture-configuration' || inputs.lane == 'k3d-observability' || (inputs.lane == 'checks-browser' && (inputs.test-file == '' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.mjs' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.ts'))
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: go.mod
@@ -256,7 +326,7 @@ runs:
       id: docs-check
       if: inputs.lane == 'checks-baseline-1' && inputs.static-checks != 'false'
       shell: bash
-      run: pnpm docs:install && pnpm openapi:lint && pnpm exec tsc --project scripts/docs-site/tsconfig.json --pretty false && pnpm docs:check-length && node scripts/check-specs.mjs && pnpm docs:build
+      run: pnpm docs:install && pnpm openapi:lint && pnpm exec tsc --project scripts/docs-site/tsconfig.json --pretty false && pnpm docs:check-length && node scripts/check-specs.ts && pnpm docs:build
     - name: Install documentation browser dependencies
       id: install-docs-browser
       # Only browser part 1 runs docs-compute-matrix. Baseline part 1's docs-site
@@ -301,7 +371,7 @@ runs:
         fi
     - name: Build Go CLI for development installation proof
       id: build-go-cli
-      if: inputs.lane == 'checks-baseline-2' || inputs.lane == 'dev-up-k3d' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || inputs.lane == 'qa-matrix'
+      if: inputs.lane == 'checks-baseline-2' || inputs.lane == 'dev-up-k3d' || inputs.lane == 'dev-up-podman' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || inputs.lane == 'qa-matrix'
       shell: bash
       run: pnpm cli:build
     - name: Precompile controller route schemas
@@ -312,6 +382,9 @@ runs:
       # to repay the 2-4 CPU-s it takes.
       if: inputs.lane == 'checks-baseline-1' || startsWith(inputs.lane, 'checks-browser') || inputs.lane == 'postgres-auth' || inputs.lane == 'postgres-platform'
       shell: bash
+      env:
+        # Warm shared controller imports before the browser files start in parallel.
+        NODE_COMPILE_CACHE: ${{ startsWith(inputs.lane, 'checks-browser') && format('{0}/node-compile-cache', runner.temp) || '' }}
       run: node apps/controller/src/precompile-route-schemas.ts
     - name: Prepare hosted platform disk capacity
       id: prepare-disk
@@ -322,7 +395,16 @@ runs:
       run: node scripts/ci/repository-platform-headroom.ts
     - name: Expose image cache credentials
       id: image-cache
-      if: (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || steps.image-mode.outputs.source-build == 'true' || inputs.lane == 'gateway-routing' || inputs.lane == 'k3d-otel' || inputs.lane == 'slack' || inputs.lane == 'production-tui' || inputs.lane == 'images-packaging' || inputs.lane == 'images-runtime-startup' || inputs.lane == 'images-runtime-startup-2' || inputs.lane == 'images-runtime-startup-3'
+      # Startup lanes import the shared runtime when supplied. Packaging still builds the controller.
+      if: >-
+        inputs.profile != 'podman' && (
+          inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration' ||
+          steps.image-mode.outputs.source-build == 'true' || inputs.lane == 'gateway-routing' ||
+          inputs.lane == 'k3d-otel' || inputs.lane == 'slack' || inputs.lane == 'production-tui' ||
+          inputs.lane == 'images-packaging' ||
+          (inputs['runtime-artifact-id'] == '' &&
+            (inputs.lane == 'images-runtime-startup' || inputs.lane == 'images-runtime-startup-2' || inputs.lane == 'images-runtime-startup-3'))
+        )
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       with:
         script: |
@@ -355,21 +437,22 @@ runs:
       id: prepare-lane
       shell: bash
       env:
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.qa-index) || '' }}
         # Image builds keep a few minutes of it for the lane's tests (prepare.ts).
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
-        OCC_CI_IMAGE_CACHE: ${{ ((inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || steps.image-mode.outputs.source-build == 'true' || inputs.lane == 'gateway-routing' || inputs.lane == 'k3d-otel' || inputs.lane == 'slack' || inputs.lane == 'production-tui' || inputs.lane == 'images-packaging' || inputs.lane == 'images-runtime-startup' || inputs.lane == 'images-runtime-startup-2' || inputs.lane == 'images-runtime-startup-3') && '1' || '' }}
+        OCC_CI_IMAGE_CACHE: ${{ steps['image-cache'].outcome == 'success' && '1' || '' }}
         BUILDX_BUILDER: ${{ steps.image-mode.outputs.source-build == 'true' && steps.builder.outputs.name || '' }}
         OCC_CI_FIRST_AGENT_BUILDER: ${{ steps.image-mode.outputs.first-agent == 'true' && steps.builder.outputs.name || '' }}
         ACTIONS_RUNTIME_TOKEN: ${{ steps.image-cache.outputs.token }}
         ACTIONS_RESULTS_URL: ${{ steps.image-cache.outputs.url }}
         OCC_CI_SUITE_VIEW: ${{ inputs.suite-view }}
-        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_SELECTED_TEST_FILE: ${{ steps.qa-matrix-job.outputs.file || inputs.test-file }}
         OCC_CI_RUNTIME_ARTIFACT_DIRECTORY: ${{ inputs.runtime-artifact-id != '' && format('{0}/runtime-artifact', runner.temp) || '' }}
         OCC_CI_RUNTIME_ARTIFACT_SHA256: ${{ inputs.runtime-artifact-sha256 }}
         OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: ${{ inputs.runtime-artifact-source-sha }}
         OCC_CI_RUNTIME_ARTIFACT_RUN_ID: ${{ inputs.runtime-artifact-run-id }}
         OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: ${{ inputs.runtime-artifact-attempt }}
-        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_LANE: ${{ steps.qa-matrix-job.outputs.lane || inputs.lane }}
         STARTUP_ENTRY_UPTIME: ${{ steps.deadline.outputs.startup-entry-uptime }}
       run: |
         if [[ -n "$STARTUP_ENTRY_UPTIME" ]] && { read -r uptime _ </proc/uptime; } 2>/dev/null; then
@@ -379,7 +462,7 @@ runs:
         if [[ -n "$CI_SELECTED_TEST_FILE" ]]; then
           selection=(--selected-file "$CI_SELECTED_TEST_FILE")
         fi
-        node scripts/ci/prepare.ts --lane "${{ inputs.lane }}" --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --github-env "$GITHUB_ENV" "${selection[@]}"
+        node scripts/ci/prepare.ts --lane "$CI_SELECTED_LANE" --state "$RUNNER_TEMP/state/$CI_SELECTED_LANE.json" --github-env "$GITHUB_ENV" "${selection[@]}"
     - name: Mark OpenShell preparation end
       id: openshell-prepare-end
       if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers') && steps.openshell-prepare-start.outputs.uptime != ''
@@ -395,7 +478,7 @@ runs:
       run: node scripts/ci/logging-setup-timing.ts finish image-pulls
     - name: Install trusted browser certificate tooling
       id: install-browser-certificates
-      if: inputs.lane == 'qa-matrix' || inputs.lane == 'dev-up-k3d' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || (inputs.lane == 'checks-browser' && (inputs.test-file == '' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.mjs' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.ts'))
+      if: inputs.lane == 'keycloak-oidc' || inputs.lane == 'keycloak-oidc-k3d' || inputs.lane == 'qa-matrix' || inputs.lane == 'dev-up-k3d' || ((inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') && steps['image-mode'].outputs['skip-browser'] != 'true') || (inputs.lane == 'checks-browser' && (inputs.test-file == '' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.mjs' || inputs.test-file == 'tests/browser/console-agent-detail-2.test.ts'))
       shell: bash
       run: |
         if ! command -v certutil >/dev/null 2>&1; then
@@ -406,10 +489,12 @@ runs:
     # monotonic clock and leave the lane and cleanup commands in their own steps.
     - name: Mark QA run start
       id: qa-run-start
-      if: inputs.lane == 'qa-matrix'
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
       continue-on-error: true
       shell: bash
-      run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
+      env:
+        QA_SETUP_OUTCOME: ${{ github.action_status }}
+      run: node scripts/ci/qa-phase-timing.ts run-start 2>/dev/null >> "$GITHUB_OUTPUT"
     - name: Mark OpenShell run start
       id: openshell-run-start
       if: (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
@@ -420,6 +505,7 @@ runs:
       id: run-lane
       shell: bash
       env:
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.qa-index) || '' }}
         # Each file's timeout is CI_RUNNER_TEST_TIMEOUT_MS (60 minutes when unset), cut to what
         # is left before the lane deadline.
         CI_RUNNER_DEADLINE_MS: ${{ steps.deadline.outputs.ms }}
@@ -437,7 +523,8 @@ runs:
         # container.
         NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
         OCC_CI_SUITE_VIEW: ${{ inputs.suite-view }}
-        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_SELECTED_LANE: ${{ steps.qa-matrix-job.outputs.lane || inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ steps.qa-matrix-job.outputs.file || inputs.test-file }}
       run: |
         launch=()
         selection=()
@@ -462,7 +549,7 @@ runs:
           # runner receive it directly so it can stop its detached test processes.
           launch=(exec)
         fi
-        "${launch[@]}" node scripts/ci/run-tests.ts run "${{ inputs.lane }}" --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --results "$RUNNER_TEMP/results/${{ inputs.lane }}.json" "${selection[@]}"
+        "${launch[@]}" node scripts/ci/run-tests.ts run "$CI_SELECTED_LANE" --state "$RUNNER_TEMP/state/$CI_SELECTED_LANE.json" --results "$RUNNER_TEMP/results/$CI_SELECTED_LANE.json" "${selection[@]}"
     - name: Show last memory samples
       if: (failure() || cancelled()) && inputs.lane == 'k3d-fixture-configuration'
       continue-on-error: true
@@ -470,7 +557,7 @@ runs:
       run: tail -n 120 "$RUNNER_TEMP/memory/${{ inputs.lane }}.log" || true
     - name: Mark QA cleanup start
       id: qa-cleanup-start
-      if: always() && inputs.lane == 'qa-matrix'
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -484,6 +571,8 @@ runs:
       id: cleanup-lane
       if: always()
       shell: bash
+      env:
+        OCC_CI_ADVISORY_OWNER: ${{ inputs.advisory-paths != '' && format('{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, github.job, inputs.qa-index) || '' }}
       run: node scripts/ci/cleanup.ts --state "$RUNNER_TEMP/state/${{ inputs.lane }}.json" --results "$RUNNER_TEMP/results/${{ inputs.lane }}.json"
     - name: Stop memory sampling
       if: always() && steps.memory-sampler.outputs.pid != ''
@@ -498,7 +587,7 @@ runs:
         tail -n 20 "$RUNNER_TEMP/memory/${{ inputs.lane }}.summary.log" || true
     - name: Mark QA cleanup end
       id: qa-cleanup-end
-      if: always() && inputs.lane == 'qa-matrix'
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
       continue-on-error: true
       shell: bash
       run: node scripts/ci/qa-phase-timing.ts mark 2>/dev/null >> "$GITHUB_OUTPUT"
@@ -575,6 +664,45 @@ runs:
         overwrite: true
         if-no-files-found: ignore
         retention-days: 3
+    - name: Require the three Grafana views
+      id: verify-demo-dashboard
+      if: inputs.lane == 'k3d-observability-demo' && inputs.test-file == ''
+      shell: bash
+      run: |
+        for view in all-events details worker-filter; do
+          image="$RUNNER_TEMP/observability-demo/logs-$view.png"
+          if [[ ! -f "$image" || -L "$image" || "$(od -An -tx1 -N8 "$image" | tr -d '[:space:]')" != 89504e470d0a1a0a ]]; then
+            echo "::error::Missing or invalid Grafana view logs-$view.png" >&2
+            exit 1
+          fi
+        done
+    - name: Upload rendered log dashboard
+      id: retain-demo-dashboard
+      if: always() && inputs.lane == 'k3d-observability-demo' && inputs.test-file == ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: demo-log-dashboard
+        path: |
+          ${{ runner.temp }}/observability-demo/logs-all-events.png
+          ${{ runner.temp }}/observability-demo/logs-details.png
+          ${{ runner.temp }}/observability-demo/logs-worker-filter.png
+          ${{ runner.temp }}/observability-demo/logs-failure.png
+          ${{ runner.temp }}/observability-demo/logs-failure.json
+        if-no-files-found: ${{ steps.verify-demo-dashboard.outcome == 'success' && 'error' || 'ignore' }}
+        overwrite: true
+        retention-days: 7
+    - name: Upload regenerated configuration schema
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # The runtime image printed another Agent configuration schema than the
+      # committed file; the author commits this one. Passing runs write nothing.
+      if: failure() && inputs.lane == 'images-runtime-startup'
+      continue-on-error: true
+      with:
+        name: config-schema-${{ inputs.artifact-prefix }}-${{ inputs.lane }}
+        path: ${{ runner.temp }}/config-schema/openclaw-config-schema.json
+        overwrite: true
+        if-no-files-found: ignore
+        retention-days: 7
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: aggregate-results
       if: always()
@@ -596,9 +724,21 @@ runs:
         path: ${{ runner.temp }}/results/${{ inputs.lane }}.json
         if-no-files-found: ignore
         retention-days: 7
+    - name: Verify selected QA Advisory cases and cleanup
+      id: verify-advisory
+      if: always() && inputs.advisory-paths != ''
+      shell: bash
+      env:
+        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
+        CI_QA_INDEX: ${{ inputs.qa-index }}
+        CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
+      run: node scripts/ci/qa-advisory-results.ts
     - name: Summarize QA phase timing
-      if: always() && inputs.lane == 'qa-matrix'
-      continue-on-error: true
+      id: qa-phase-timing
+      if: always() && (inputs.lane == 'qa-matrix' || inputs.advisory-paths != '')
+      continue-on-error: ${{ inputs.advisory-paths == '' }}
       shell: bash
       env:
         QA_ENTRY_NS: ${{ steps.deadline.outputs.qa-start-ns }}
@@ -607,8 +747,22 @@ runs:
         QA_CLEANUP_END_NS: ${{ steps.qa-cleanup-end.outputs.ns }}
         QA_RUN_OUTCOME: ${{ steps.run-lane.outcome }}
         QA_CLEANUP_OUTCOME: ${{ steps.cleanup-lane.outcome }}
-        QA_SELECTION: ${{ inputs.test-file == '' && 'full' || 'focused' }}
-      run: node scripts/ci/qa-phase-timing.ts summarize 2>/dev/null
+        QA_SETUP_OUTCOME: ${{ steps.qa-run-start.outputs.setup }}
+        QA_LANE: ${{ inputs.lane }}
+        QA_JOB_INDEX: ${{ inputs.qa-index }}
+        QA_VERIFY_OUTCOME: ${{ steps.verify-advisory.outcome }}
+        QA_ACTION_OUTCOME: ${{ github.action_status }}
+        QA_SELECTION: ${{ inputs.advisory-paths != '' && 'advisory' || inputs.test-file == '' && 'full' || 'focused' }}
+      run: node scripts/ci/qa-phase-timing.ts summarize "$RUNNER_TEMP/qa-phase-timing.json"
+    - name: Retain Advisory lane timing
+      id: retain-qa-timing
+      if: always() && inputs.advisory-paths != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: qa-timing-${{ github.job }}-${{ inputs.qa-index }}-attempt-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/qa-phase-timing.json
+        if-no-files-found: error
+        retention-days: 7
     - name: Summarize OpenShell phase timing
       id: openshell-phase-timing
       if: always() && (inputs.lane == 'openshell' || inputs.lane == 'openshell-policy' || inputs.lane == 'openshell-installers')
@@ -645,7 +799,10 @@ runs:
         CI_LANE_CONCLUSIONS: |-
           deadline=${{ steps.deadline.conclusion }}
           setup-node=${{ steps.setup-node.conclusion }}
+          verify-landlock=${{ steps.verify-landlock.conclusion }}
+          qa-matrix-job=${{ steps.qa-matrix-job.conclusion }}
           validate-selection=${{ steps.validate-selection.conclusion }}
+          require-runtime-artifact=${{ steps.require-runtime-artifact.conclusion }}
           image-mode=${{ steps.image-mode.conclusion }}
           pnpm-store=${{ steps.pnpm-store.conclusion }}
           test-docker=${{ steps.test-docker.conclusion }}
@@ -682,8 +839,13 @@ runs:
           retain-native-browser-receipt=${{ steps.retain-native-browser-receipt.conclusion }}
           upload-cluster-diagnostics=${{ steps.upload-cluster-diagnostics.conclusion }}
           upload-browser-diagnostics=${{ steps.upload-browser-diagnostics.conclusion }}
+          verify-demo-dashboard=${{ steps.verify-demo-dashboard.conclusion }}
+          retain-demo-dashboard=${{ steps.retain-demo-dashboard.conclusion }}
           aggregate-results=${{ steps.aggregate-results.conclusion }}
           attempt-results=${{ steps.attempt-results.conclusion }}
+          verify-advisory=${{ steps.verify-advisory.conclusion }}
+          qa-phase-timing=${{ steps.qa-phase-timing.conclusion }}
+          retain-qa-timing=${{ steps.retain-qa-timing.conclusion }}
       run: |
         declare -A conclusions
         first=unavailable

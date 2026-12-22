@@ -4,10 +4,18 @@ import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import assert from "node:assert/strict";
 import type { RequestListener } from "node:http";
 import { createServer } from "node:https";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
+import {
+  currentComputeAbortSignal,
+  withComputeAbortSignal,
+} from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture.ts";
 import {
   KubernetesObjectApi,
   type KubernetesObject,
@@ -121,7 +129,7 @@ test("a replacement at the same readiness endpoint receives no bearer or request
   assert.equal(requests, 0);
 });
 
-function strandsDriver() {
+function strandsDriver(authentication: KubernetesAuthentication = { mode: "inCluster" }) {
   return new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -129,11 +137,12 @@ function strandsDriver() {
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
       },
-      policy: { network: { endpoints: [] } },
+      policy: { networkPolicies: [] },
     },
     {
+      excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
       id: "strands",
-      authentication: { mode: "inCluster" },
+      authentication,
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
       routing: gatewayRouting,
     },
@@ -170,7 +179,7 @@ test("Box bounds listener startup retries to a missing Pod or an owned initializ
   const driver = strandsDriver();
   const revision = routedRevision(
     { id: "kubernetes", implementation: "kubernetes" },
-    { sandboxDriverId: driver.id },
+    { sandboxDriverId: driver.id, sandboxPolicy: driver.admitNetworkPolicy([], 1) },
   );
   const namespace = { ...tenant, name: "execution", status: "ready" } as const;
   const { resourceName } = driver.harnessResource({ revision, namespace });
@@ -279,6 +288,7 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
     core,
   } = providerEndpointFixture({
     sandboxDriver: sandbox,
+    revisionOverrides: { sandboxPolicy: sandbox.admitNetworkPolicy([], 1) },
   });
   const namespace = { ...tenant, name: namespaceName, status: "ready" } as const;
   const { resourceName } = sandbox.harnessResource({ revision, namespace });
@@ -627,4 +637,210 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
     await assert.rejects(endpoint(), /receipt ownership changed/);
     assert.equal(receipts.length, 1);
   });
+});
+
+test("Box observer recovers after a transient Kubernetes client initialization failure", async (t) => {
+  const directory = await temporaryDirectory(t, "strands-observer-recovery-");
+  const kubeconfigPath = join(directory, "kubeconfig");
+  const sandbox = strandsDriver({ mode: "kubeconfig", kubeconfigPath, context: "target" });
+  const {
+    driver: compute,
+    revision,
+    namespace: namespaceName,
+    core,
+  } = providerEndpointFixture({
+    sandboxDriver: sandbox,
+    revisionOverrides: { sandboxPolicy: sandbox.admitNetworkPolicy([], 1) },
+  });
+  const deployments = `/apis/apps/v1/namespaces/${namespaceName}/deployments`;
+  const api = await recordingApiServer(t, directory, (request, response) => {
+    const pathname = new URL(request.url ?? "/", "https://127.0.0.1").pathname;
+    response.setHeader("content-type", "application/json");
+    if (pathname === "/apis/apps/v1") {
+      response.end(
+        JSON.stringify({
+          kind: "APIResourceList",
+          groupVersion: "apps/v1",
+          resources: [
+            { name: "deployments", namespaced: true, kind: "Deployment", verbs: ["get", "list"] },
+          ],
+        }),
+      );
+      return;
+    }
+    if (request.method === "GET" && pathname === deployments) {
+      response.end(
+        JSON.stringify({ apiVersion: "apps/v1", kind: "DeploymentList", metadata: {}, items: [] }),
+      );
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ kind: "Status", status: "Failure", code: 404 }));
+  });
+  Object.defineProperty(compute, "apiClients", { value: Promise.resolve({ core }) });
+
+  const signal = new AbortController().signal;
+  // First observation fails client setup while the kubeconfig is absent.
+  assert.deepEqual(await compute.observeRevision(revision, signal), { state: "unknown" });
+  assert.equal(api.requests.length, 0);
+
+  // A successful authenticated list with no Deployment is a definite loss.
+  await writeKubeconfig(directory, api, "fixture-token");
+  assert.deepEqual(await compute.observeRevision(revision, signal), {
+    state: "lost",
+    code: "SANDBOX_MISSING",
+  });
+  const listed = api.requests.filter(({ path }) => path.split("?")[0] === deployments);
+  assert.deepEqual(
+    listed.map(({ authorization }) => authorization),
+    ["Bearer fixture-token"],
+  );
+});
+
+test("nudgeLauncher swallows best-effort Pod patch failures and propagates caller cancellation", async (t) => {
+  const driver = strandsDriver({ mode: "inCluster" });
+  const makeTarget = (
+    patch: (body: KubernetesObject) => Promise<unknown>,
+  ): Parameters<StrandsBoxSandboxDriver["nudgeLauncher"]>[0] => ({
+    client: Object.assign(Object.create(KubernetesObjectApi.prototype), { patch }),
+    namespace: "oce-ns",
+    podName: "launcher-pod",
+  });
+
+  await t.test("applies the projection annotation on success", async () => {
+    const calls: KubernetesObject[] = [];
+    const target = makeTarget(async (body) => {
+      calls.push(body);
+      return body;
+    });
+    await driver.nudgeLauncher(target, "release", new AbortController().signal);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.kind, "Pod");
+    assert.equal(calls[0]!.metadata?.name, "launcher-pod");
+    assert.equal(calls[0]!.metadata?.namespace, "oce-ns");
+    assert.equal(
+      calls[0]!.metadata?.annotations?.["openclaw.dev/strands-box-projection"],
+      "release",
+    );
+  });
+
+  await t.test("swallows 404, 409, and transient patch errors while caller is active", async () => {
+    for (const error of [
+      Object.assign(new Error("not found"), { code: 404 }),
+      Object.assign(new Error("conflict"), { code: 409 }),
+      Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+    ]) {
+      const target = makeTarget(async () => {
+        throw error;
+      });
+      await driver.nudgeLauncher(target, "material", new AbortController().signal);
+    }
+  });
+
+  await t.test("swallows a per-request timeout while caller is active", async (t) => {
+    const deadlines: AbortController[] = [];
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      if (ms !== 10_000) {
+        return originalTimeout(ms);
+      }
+      const controller = new AbortController();
+      deadlines.push(controller);
+      return controller.signal;
+    });
+    let started!: () => void;
+    const patching = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const target = makeTarget(() => {
+      const signal = currentComputeAbortSignal();
+      started();
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+    const pending = driver.nudgeLauncher(target, "release", new AbortController().signal);
+    await patching;
+    assert.equal(deadlines.length, 1);
+    deadlines[0]!.abort(new DOMException("timed out", "TimeoutError"));
+    await pending;
+  });
+
+  await t.test("propagates an already-aborted explicit signal without patching", async () => {
+    let called = false;
+    const target = makeTarget(async () => {
+      called = true;
+    });
+    const abort = new AbortController();
+    const cause = new Error("caller cancelled before nudge");
+    abort.abort(cause);
+    await assert.rejects(
+      driver.nudgeLauncher(target, "release", abort.signal),
+      (error) => error === cause,
+    );
+    assert.equal(called, false);
+  });
+
+  await t.test(
+    "propagates an already-aborted ambient compute signal without patching",
+    async () => {
+      let called = false;
+      const target = makeTarget(async () => {
+        called = true;
+      });
+      const abort = new AbortController();
+      const cause = new Error("ambient cancelled before nudge");
+      abort.abort(cause);
+      await assert.rejects(
+        withComputeAbortSignal(abort.signal, () => driver.nudgeLauncher(target, "material")),
+        (error) => error === cause,
+      );
+      assert.equal(called, false);
+    },
+  );
+
+  await t.test("propagates cancellation when explicit signal aborts during patch", async () => {
+    let started!: () => void;
+    const patching = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const target = makeTarget(() => {
+      const signal = currentComputeAbortSignal();
+      started();
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+    const abort = new AbortController();
+    const cause = new Error("explicit abort mid-patch");
+    const pending = driver.nudgeLauncher(target, "release", abort.signal);
+    await patching;
+    abort.abort(cause);
+    await assert.rejects(pending, (error) => error === cause);
+  });
+
+  await t.test(
+    "propagates cancellation when ambient compute signal aborts during patch",
+    async () => {
+      let started!: () => void;
+      const patching = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const target = makeTarget(() => {
+        const signal = currentComputeAbortSignal();
+        started();
+        return new Promise((_resolve, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+      });
+      const abort = new AbortController();
+      const cause = new Error("ambient abort mid-patch");
+      const pending = withComputeAbortSignal(abort.signal, () =>
+        driver.nudgeLauncher(target, "material"),
+      );
+      await patching;
+      abort.abort(cause);
+      await assert.rejects(pending, (error) => error === cause);
+    },
+  );
 });

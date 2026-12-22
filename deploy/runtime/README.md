@@ -1,7 +1,6 @@
 # Runtime image recipe
 
-Build the OpenClaw Enterprise runtime image for local quickstart and integration
-tests. The image provides these entrypoints.
+The runtime image provides three entrypoints.
 
 - OpenClaw gateway: `node /app/openclaw.mjs`.
 - Dedicated OpenClaw node: `node /app/openclaw.mjs connect --target-file <private-file> --ephemeral --pair-or-reconnect`.
@@ -11,12 +10,14 @@ tests. The image provides these entrypoints.
 Package installation and explicit network requests still use the configured
 network policy.
 
+Managed Gateways load the [OCE plugin](managed-runtime-audit/) when [runtime audit](../../docs/guides/topics/audit-log.md#agent-runtime-activity) is on.
+
 The Dockerfile uses a verified public OpenClaw archive, its pinned package
 manager, frozen lockfile, and upstream Docker assembly. A registry mirror
 requires [separate Corepack and pnpm build secrets](../../docs/guides/deploy/production-installation.md#build-through-a-package-registry-mirror).
 Both Codex entrypoints use stock Codex `0.164.0`, unpatched;
 `stock-codex-0.164.0-dependency-pin.patch` holds the lockfile there and sets
-`CODEX_APP_SERVER_VERSION` back to it while OpenClaw bundles 0.172.0. Verify native startup and
+`CODEX_APP_SERVER_VERSION` back to it while OpenClaw bundles 0.179.0. Verify native startup and
 sandbox behavior with the image's seccomp rules. Codex and Slack come from the same source, whose
 restricted workspace-node commands and persistent device identity support
 split storage. That contract requires a newer source than `2026.9.5`.
@@ -57,6 +58,7 @@ and pairing recovery. Remove this bridge once the source provides that contract.
 OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
+
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 
@@ -99,7 +101,7 @@ enrollment, containment, workspace access, or model execution.
 | Dedicated Codex CLI (`OPENAI_CODEX_VERSION`)          | `0.164.0`                                                                                                         |
 | Matrix crypto native library                          | `@matrix-org/matrix-sdk-crypto-nodejs` `v0.6.6`, SHA-256 per architecture                                         |
 
-The upstream package version is `2026.11.10`. Identify the custom build by
+The upstream package version is `2026.12.14`. Identify the custom build by
 `/opt/oce/runtime/provenance.json`. It records
 the source commit, archive, patch and lockfile hashes, package manager, plugins,
 architecture, Codex package identity, and SHA-256 of `contents.json`. That file
@@ -112,13 +114,17 @@ compilers. Selecting Cargo adds the Rust compiler and a system linker. The slim-
 client compiles only its own sources without typechecking. The service builds
 and typechecks the workspace.
 
+To use a base other than Debian, see
+[Build images on another base](../../docs/guides/deploy/image-bases.md).
+
 Building requires registry access. A disposable stage installs plugin build
-dependencies. The production stage selects required upstream plugins plus Codex
-and Slack, installs dependencies for the target architecture with lifecycle
-scripts enabled, and runs upstream postinstall, pruning, import-closure, and
-native filesystem-addon checks. Pruning removes tests, QA source, documentation
-media, and unreachable pnpm entries. It keeps help, skills, templates,
-importer-specific versions, and installed optional dependencies.
+dependencies. The production stage selects required upstream plugins plus Codex,
+Slack, Teams, and `diagnostics-otel`. It installs dependencies for the target
+architecture with lifecycle scripts enabled and runs upstream postinstall,
+pruning, import-closure, and native filesystem-addon checks. Pruning removes
+tests, QA source, documentation media, and unreachable pnpm entries. It keeps
+help, skills, templates, importer-specific versions, and installed optional
+dependencies.
 
 ## Resolve OpenClaw build arguments
 
@@ -149,6 +155,8 @@ Local assembly omits broad suites. Run [source verification](../../docs/flows/co
 
 See the [JIT-free ARM64 Harness](code-mode/README.md).
 
+`openclaw-config-schema.json` is generated: see [Agent configuration schema](../../docs/reference/configuration/runtime-schema.md#keep-the-schema-current).
+
 ## Build a local runtime image
 
 For paired builds, see [QA prebuilds and caching](../../docs/testing/ci/qa-advisory.md#prebuild-local-qa-images).
@@ -178,9 +186,9 @@ retain local file access.
 `/app/openclaw.mjs` and `/app/dist` link into `/app/node_modules/openclaw`.
 Keep `/app/dist` intact for package-root dependency resolution. Each Kubernetes
 runtime initializes its own copied `/app/skills` directory. Gateway and Harness
-do not share a runtime-assets volume. Codex and Slack load from `/app/dist/extensions/`
-in a fresh runtime home without startup downloads or installations. Keep Slack
-credentials in operator-owned runtime Secrets.
+do not share a runtime-assets volume. Codex, Slack, and Teams load from
+`/app/dist/extensions/` in a fresh runtime home without startup downloads or
+installations. Keep channel credentials in operator-owned runtime Secrets.
 
 The `matrix-sdk-crypto` stage fetches the Matrix crypto library with the retrying,
 checksum-verifying download helper, and both installs read it from a loopback server
@@ -188,7 +196,7 @@ instead of GitHub. When an OpenClaw update changes the locked
 `@matrix-org/matrix-sdk-crypto-nodejs` version, update that stage's version, URL and
 both SHA-256 values. Until then the install fails with a "no pinned file" message.
 The [source manifest](openclaw-source.json) selects the commit OCE builds. Its
-[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/Dockerfile)
+[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/Dockerfile)
 keeps plugin dependencies separate when their versions differ from core.
 Plugin chunks emitted directly under `dist` also need package-root resolution.
 The assembly links missing plugin dependencies into that root without replacing
@@ -226,40 +234,6 @@ configure the Kubernetes Compute Driver with immutable `@sha256:` image
 references. Follow [Build and publish production images](../../docs/guides/deploy/production-installation.md#build-and-publish-production-images)
 for the controller and runtime build commands, registry publishing, and digest
 configuration.
-
-## Review the managed Google plugin pin
-
-The [managed Google release](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json)
-links Peter Steinberger's [gog skill on ClawHub](https://clawhub.ai/steipete/skills/gog)
-to its reviewed `SKILL.md` bytes at an immutable OpenClaw commit.
-When updating the pin, check the publisher, read the selected version, and compare
-its file digest with the manifest from the repository root.
-
-```bash
-manifest=apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json
-clawhub inspect "$(jq -r .clawhub.skill "$manifest")" \
-  --version "$(jq -r .clawhub.version "$manifest")" --files --json |
-  jq -e --arg sha "$(jq -r .clawhub.skillSha256 "$manifest")" \
-    'any(.version.files[]; .path == "SKILL.md" and .sha256 == $sha)'
-```
-
-The build verifies the upstream skill pin, the packaged `oce-google` instructions, the
-[gog CLI archive](https://github.com/openclaw/gogcli/releases/tag/v0.46.0) for the
-image architecture, and the executable’s checksum and reported version. The binary
-lives under `/usr/local/lib/oce/plugins/google/bin`, outside the image’s default PATH.
-
-A selected dedicated OpenClaw worker verifies the bundled release and binary before
-enrollment, then adds that directory to its PATH. The Gateway verifies the bundled
-skill and adds it to native skill discovery. OpenClaw’s usual precedence applies if
-the workspace contains another skill with the same name. Run `gog --version` in the
-worker to check the installation.
-
-For account selection and deployment, see [Configure Agent plugins](../../docs/guides/topics/plugins-configure.md#use-the-console).
-
-OCE grants its workspace node read access to the selected skill. If you supply a
-custom file-transfer policy for that node, allow reads of
-`/usr/local/lib/oce/plugins/google/skills`, its `oce-google` directory and
-`oce-google/SKILL.md`.
 
 ## Select a storage-split test image
 
@@ -333,7 +307,7 @@ OPENCLAW_ENTERPRISE_CI_STATE=/tmp/images-runtime-startup.json \
     tests/integration/runtime-image-state-migration.test.ts \
     tests/integration/runtime-image-managed-files.test.ts \
     tests/integration/runtime-image-native-listener.test.ts \
-    tests/integration/runtime-image-startup-probe.test.mjs \
+    tests/integration/runtime-image-startup-probe.test.ts \
     tests/integration/runtime-image-startup-termination.test.ts \
     tests/integration/runtime-image-gateway-unclean-restart.test.ts \
     tests/integration/runtime-image-gateway-retained-state.test.ts \
@@ -348,7 +322,7 @@ tmpfs-backed runtime directories. The private broker endpoint smoke requires the
 reviewed Codex 0.164.0 seccomp profile above so the nested bubblewrap sandbox can
 start without broadening to an unconfined Docker seccomp profile.
 Passing means an embedded OpenClaw gateway reaches `/readyz` from a fresh home,
-the bundled Codex and Slack plugins load without missing package dependencies,
+the bundled Codex, Slack, and Teams plugins load without missing package dependencies,
 the installed Codex plugin successfully initializes the image's real Codex
 app-server, and the Kubernetes dedicated-gateway startup path publishes the
 bundled skills directory into `/home/node/openclaw-runtime-assets`. These checks
@@ -357,7 +331,7 @@ enrolls a real restricted workspace node under the production supervisor with an
 inert Codex sibling. It requires exactly seven commands, retained identity across
 redeemed/expired-code restarts and file/envelope setup replacement, and one
 completion per setup. These checks do not exercise
-all workspace command payloads, make a model call, or establish a Slack connection.
+all workspace command payloads, make a model call, or establish a Slack or Teams connection.
 When running this suite from inside another container that talks to a host Docker
 daemon, mount the repository and any temporary fixture directory at the same
 absolute host path and set `TMPDIR` inside that shared path; otherwise nested
@@ -383,3 +357,8 @@ The `org.openclaw.image.revision` label records the same upstream commit for
 Docker inspection; the build checks that it matches packaged provenance. Local builds
 can pass `--build-arg OCC_BUILD_REVISION=<full-lowercase-git-sha>`; omitted metadata
 remains unknown. Rebuild the runtime image to include this metadata.
+
+## Microsoft Teams plugin
+
+See [Teams verification](../../docs/testing/teams.md) for the bundled `msteams`
+checks.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type, type TSchema, type Static } from "typebox";
 import { Check } from "typebox/value";
@@ -10,6 +11,9 @@ import type {
   kubernetesNamespaceName as namespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { parseProductionChart, renderProductionChart } from "../helpers/production-chart.ts";
+import { gatewayRoutingValues } from "../helpers/production-chart-network-fixture.ts";
+import { namedChartResource } from "../helpers/production-chart-resource.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentDeploymentStatusResponse,
@@ -21,20 +25,20 @@ import {
   AgentRevisionReadResponse,
   AgentRevisionResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   IAMRoleResponse,
   NamespaceResponse,
-  SecretResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import {
   createScopedController,
   deleteNamespaces,
+  fixtureImage,
   gatewayName,
   harnessWorkspaceClaimName,
   hash,
   kubectl,
   missing,
   resource,
-  resources,
   revisionName,
   waitFor,
 } from "../helpers/kubernetes-compute-real.mjs";
@@ -49,14 +53,6 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 const Uid = Type.Object({ uid: Type.String({ minLength: 1 }) });
 const StringRecord = Type.Record(Type.String(), Type.String());
 const Secret = Type.Object({ metadata: Uid, data: StringRecord });
-const SecretMetadataList = Type.Array(
-  Type.Object({
-    metadata: Type.Object({
-      name: Type.String({ minLength: 1 }),
-      labels: Type.Optional(StringRecord),
-    }),
-  }),
-);
 const ConfigurationMetadata = Type.Object({
   metadata: Type.Object({ annotations: StringRecord }),
 });
@@ -111,7 +107,7 @@ function observePreparationFailures(
 function observeDriverCall(
   driver: KubernetesComputeDriver,
   method: "reconcile" | "deleteGatewayPrivateStateClaim",
-  observe: (args: readonly unknown[], error?: unknown) => void,
+  observe: (args: readonly unknown[], error?: unknown) => void | Promise<void>,
 ): () => void {
   const original: unknown = driver[method];
   assert.ok(typeof original === "function");
@@ -123,10 +119,10 @@ function observeDriverCall(
       try {
         result = await Reflect.apply(original, driver, args);
       } catch (error) {
-        observe(args, error);
+        await observe(args, error);
         throw error;
       }
-      observe(args);
+      await observe(args);
       return result;
     },
   });
@@ -139,6 +135,298 @@ function observeDriverCall(
   };
 }
 
+async function installTenantBindingReconciler(
+  context: ProvisioningContext,
+  platformNamespace: string,
+  gateway: string,
+) {
+  assert.ok(fixtureImage);
+  const release = "tenant-" + hash(platformNamespace, 8);
+  const reconciler = "openclaw-enterprise-tenant-bindings";
+  const clusterName = release + "-openclaw-tenant-bindings";
+  const markerWriter = clusterName + "-namespace-writer";
+  const slices = JSON.parse(
+    await kubectl(
+      "get",
+      "endpointslices",
+      "-n",
+      "default",
+      "-l",
+      "kubernetes.io/service-name=kubernetes",
+      "-o",
+      "json",
+    ),
+  ).items;
+  const endpoint = slices[0];
+  assert.ok(endpoint?.endpoints[0]?.addresses[0] && endpoint.ports[0]?.port);
+  const address = endpoint.endpoints[0].addresses[0];
+  const port = endpoint.ports[0].port;
+  // Render the actual chart, including the limited API egress policy. The fixture
+  // substitutes its local Node image for the pinned controller image only.
+  const rendered = await renderProductionChart(
+    {
+      ...gatewayRoutingValues,
+      "gatewayRouting.gatewayName": gateway,
+      "gatewayRouting.envoyNamespace": platformNamespace,
+      "tenantRoleBindings.enabled": true,
+      "cluster.cidrs[0]": address + (address.includes(":") ? "/128" : "/32"),
+      "cluster.port": port,
+    },
+    { release, namespace: platformNamespace },
+  );
+  const tenantApi = release + "-openclaw-tenant-api";
+  const tenantConfiguration = release + "-openclaw-tenant-configuration";
+  const tenantWorker = release + "-openclaw-tenant-worker";
+  const tenantRoles = [tenantApi, tenantConfiguration, tenantWorker];
+  const objects = (await parseProductionChart(rendered.stdout)).filter(
+    (object) =>
+      Check(namedChartResource, object) &&
+      (object.metadata.name === reconciler ||
+        object.metadata.name === clusterName ||
+        object.metadata.name === clusterName + "-markers" ||
+        (object.kind === "ClusterRole" && tenantRoles.includes(object.metadata.name)) ||
+        (object.kind === "ServiceAccount" && object.metadata.name === "openclaw-enterprise-api") ||
+        (object.kind === "NetworkPolicy" &&
+          object.metadata.name === "openclaw-enterprise-default-deny")),
+  );
+  const cronJob = objects.find(
+    (object) => Check(namedChartResource, object) && object.kind === "CronJob",
+  );
+  const cronSpec = asRecord(asRecord(cronJob)?.spec);
+  assert.ok(cronSpec);
+  cronSpec.suspend = true;
+  const directory = await mkdtemp(join(tmpdir(), "oce-tenant-bindings-"));
+  const manifest = join(directory, "resources.json");
+  context.after(async () => {
+    // Revoke the bind privilege before removing its admission policies.
+    await kubectl(
+      "delete",
+      "clusterrolebinding",
+      clusterName,
+      markerWriter,
+      "--ignore-not-found=true",
+    );
+    await kubectl("delete", "clusterrole", markerWriter, "--ignore-not-found=true");
+    await kubectl("delete", "-f", manifest, "-n", platformNamespace, "--ignore-not-found=true");
+    await rm(directory, { recursive: true, force: true });
+  });
+  await writeFile(manifest, JSON.stringify({ apiVersion: "v1", kind: "List", items: objects }));
+  await kubectl("apply", "-f", manifest, "-n", platformNamespace);
+  await kubectl(
+    "set",
+    "image",
+    "cronjob/" + reconciler,
+    "reconcile=" + fixtureImage,
+    "-n",
+    platformNamespace,
+  );
+
+  const actor = "system:serviceaccount:" + platformNamespace + ":" + reconciler;
+  const apiSecrets = "openclaw-enterprise-api-secrets";
+  const apiConfiguration = "openclaw-enterprise-api-configuration";
+  const createBinding = (
+    namespace: string,
+    name: string,
+    role: string,
+    account: string,
+    ...flags: string[]
+  ) =>
+    kubectl(
+      "create",
+      "rolebinding",
+      name,
+      "--clusterrole=" + role,
+      "--serviceaccount=" + platformNamespace + ":" + account,
+      "--namespace",
+      namespace,
+      ...flags,
+    );
+  return async (placement: string, otherPlacement: string) => {
+    // Prove the policies deny requests while the reconciler is still unprivileged.
+    await assert.rejects(
+      kubectl("auth", "can-i", "create", "rolebindings", "-n", platformNamespace, "--as=" + actor),
+      { code: 1, stdout: "no\n" },
+    );
+    await waitFor("tenant binding admission policy", async () => {
+      try {
+        await createBinding(
+          platformNamespace,
+          clusterName + "-admission-probe",
+          tenantApi,
+          "openclaw-enterprise-api",
+          "--dry-run=server",
+        );
+        return undefined;
+      } catch (error) {
+        return String(error).includes("ValidatingAdmissionPolicy '" + clusterName + "'")
+          ? true
+          : undefined;
+      }
+    });
+    await waitFor("managed Namespace identity admission policy", async () => {
+      try {
+        await kubectl(
+          "label",
+          "namespace",
+          placement,
+          "app.kubernetes.io/managed-by=foreign",
+          "--overwrite",
+          "--dry-run=server",
+        );
+        return undefined;
+      } catch (error) {
+        return String(error).includes(
+          "Only the OCC Worker can change managed Namespace identity markers",
+        )
+          ? true
+          : undefined;
+      }
+    });
+    await kubectl(
+      "create",
+      "clusterrolebinding",
+      clusterName,
+      "--clusterrole=" + clusterName,
+      "--serviceaccount=" + platformNamespace + ":" + reconciler,
+    );
+
+    // A namespace controller with only subresource permissions can update metadata
+    // unrelated to OCC ownership. The same identity must preserve the OCC markers.
+    await kubectl(
+      "create",
+      "clusterrole",
+      markerWriter,
+      "--verb=update",
+      "--resource=namespaces/status,namespaces/finalize",
+      "--resource-name=" + placement,
+    );
+    await kubectl(
+      "create",
+      "clusterrolebinding",
+      markerWriter,
+      "--clusterrole=" + markerWriter,
+      "--user=" + markerWriter,
+    );
+    const namespaceManifest = join(directory, "namespace.json");
+    for (const subresource of ["status", "finalize"]) {
+      // The finalize endpoint accepts PUT. Send the full Namespace on each
+      // dry-run so the only changes under test are the submitted annotations.
+      const replace = async (annotations: Record<string, string>) => {
+        const current = await resource("namespace", placement);
+        Object.assign(current.metadata.annotations, annotations);
+        await writeFile(namespaceManifest, JSON.stringify(current));
+        await kubectl(
+          "replace",
+          "--raw=/api/v1/namespaces/" + placement + "/" + subresource + "?dryRun=All",
+          "-f",
+          namespaceManifest,
+          "--as=" + markerWriter,
+        );
+      };
+      await replace({ "openclaw.dev/admission-test": "allowed" });
+      await assert.rejects(
+        replace({ "openclaw.dev/namespace-id": "ns_invalid" }),
+        /Only the OCC Worker can change managed Namespace identity markers/,
+      );
+    }
+
+    await assert.rejects(
+      createBinding(
+        placement,
+        apiSecrets,
+        tenantApi,
+        reconciler,
+        "--as=" + actor,
+        "--dry-run=server",
+      ),
+      /The reconciler can bind only the chart tenant roles/,
+    );
+    const bindingManifest = join(directory, "binding.json");
+    await writeFile(
+      bindingManifest,
+      JSON.stringify({
+        apiVersion: "rbac.authorization.k8s.io/v1",
+        kind: "RoleBinding",
+        metadata: {
+          name: apiSecrets,
+          namespace: placement,
+          finalizers: ["openclaw.dev/admission-test"],
+        },
+        roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: tenantApi },
+        subjects: [
+          { kind: "ServiceAccount", name: "openclaw-enterprise-api", namespace: platformNamespace },
+        ],
+      }),
+    );
+    await assert.rejects(
+      kubectl("create", "-f", bindingManifest, "--as=" + actor, "--dry-run=server"),
+      /The reconciler cannot add or change RoleBinding finalizers/,
+    );
+
+    const runJob = async (condition: "complete" | "failed") => {
+      const job = "tenant-bindings-" + hash(randomUUID(), 8);
+      await kubectl("create", "job", job, "--from=cronjob/" + reconciler, "-n", platformNamespace);
+      await kubectl(
+        "wait",
+        "job/" + job,
+        "--for=condition=" + condition,
+        "--timeout=120s",
+        "-n",
+        platformNamespace,
+      );
+      return job;
+    };
+    // A conflicting immutable role reference blocks one API grant. The Worker
+    // must still lack its grant there, even as a later Namespace gets all three.
+    await createBinding(placement, apiSecrets, tenantApi, "openclaw-enterprise-api");
+    await createBinding(placement, apiConfiguration, tenantApi, "openclaw-enterprise-api");
+    const existingSecrets = await resource("rolebinding", apiSecrets, placement);
+    const failedJob = await runJob("failed");
+    assert.match(
+      await kubectl("logs", "job/" + failedJob, "-n", platformNamespace),
+      new RegExp(`Tenant binding failed: ${placement}/${apiConfiguration}:`),
+    );
+    assert.equal(await missing("rolebinding", "openclaw-enterprise-worker", placement), true);
+    assert.equal(await missing("rolebinding", "openclaw-enterprise-worker", otherPlacement), false);
+    assert.equal(
+      (await resource("rolebinding", apiSecrets, placement)).metadata.resourceVersion,
+      existingSecrets.metadata.resourceVersion,
+    );
+    await kubectl("delete", "rolebinding", apiConfiguration, "-n", placement);
+    await runJob("complete");
+    await assert.rejects(
+      kubectl(
+        "patch",
+        "rolebinding",
+        apiSecrets,
+        "-n",
+        placement,
+        "--as=" + actor,
+        "--type=merge",
+        '--patch={"metadata":{"finalizers":["openclaw.dev/admission-test"]}}',
+        "--dry-run=server",
+      ),
+      /The reconciler cannot add or change RoleBinding finalizers/,
+    );
+    const expected = [
+      [apiSecrets, tenantApi, "openclaw-enterprise-api"],
+      [apiConfiguration, tenantConfiguration, "openclaw-enterprise-api"],
+      ["openclaw-enterprise-worker", tenantWorker, "openclaw-enterprise-worker"],
+    ] as const;
+    for (const [name, role, account] of expected) {
+      const observed = await resource("rolebinding", name, placement);
+      assert.deepEqual(observed.roleRef, {
+        apiGroup: "rbac.authorization.k8s.io",
+        kind: "ClusterRole",
+        name: role,
+      });
+      assert.deepEqual(observed.subjects, [
+        { kind: "ServiceAccount", name: account, namespace: platformNamespace },
+      ]);
+    }
+  };
+}
+
 export async function runProvisioningApiCase(
   context: ProvisioningContext,
   {
@@ -146,18 +434,42 @@ export async function runProvisioningApiCase(
     kubernetesNamespaceName,
     controller,
     platformNamespace,
+    gatewayName: gateway,
   }: {
     driver: KubernetesComputeDriver;
     kubernetesNamespaceName: typeof namespaceName;
     controller: Awaited<ReturnType<typeof createScopedController>>;
     platformNamespace: string;
+    gatewayName: string;
   },
 ) {
   let handoffWorkerStop: Promise<void> | undefined;
+  // OCC TokenService custody is installation-owned and stays outside tenant placement.
+  const installationSecretNamespace = `oce-provisioning-secrets-${hash(randomUUID())}`;
+  let sourcesRetired = true;
+  context.after(async () => {
+    if (!sourcesRetired) {
+      throw new Error(
+        `Provisioning Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
+      );
+    }
+    await deleteNamespaces(installationSecretNamespace);
+  });
+  await kubectl("create", "namespace", installationSecretNamespace);
+  await kubectl(
+    "create",
+    "rolebinding",
+    "openclaw-controller",
+    "--namespace",
+    installationSecretNamespace,
+    `--clusterrole=${controller.tenantRole}`,
+    `--serviceaccount=${platformNamespace}:${controller.account}`,
+  );
   const fixture = await createProvisioningApiFixture(
     context,
     driver,
     controller.authentication,
+    installationSecretNamespace,
     (event) => {
       if (event.code === "PROVISIONING_DEPLOYMENT_PENDING" && handoffWorkerStop === undefined) {
         handoffWorkerStop = fixture.stopWorker();
@@ -176,34 +488,43 @@ export async function runProvisioningApiCase(
       const work = await fixture.readWork(workKey);
       return work?.state === "failed_permanent" ? work : undefined;
     });
-  const namespaceResponse = await fixture.requestChecked(
-    NamespaceResponse,
-    201,
-    "POST",
-    "/namespaces",
-    {
+  // Use two real API-created Namespaces so a failed first grant cannot hide
+  // progress for a later Namespace in Kubernetes list order.
+  const namespaces = [];
+  for (let index = 0; index < 2; index++) {
+    const response = await fixture.requestChecked(NamespaceResponse, 201, "POST", "/namespaces", {
       name: `k8s-provision-${randomUUID().slice(0, 8)}`,
-    },
-  );
-
-  const namespaceOwner = namespaceResponse.data;
-  const placement = kubernetesNamespaceName(namespaceOwner.id);
+    });
+    const name = kubernetesNamespaceName(response.data.id);
+    namespaces.push({ name, owner: response.data });
+    context.after(() => deleteNamespaces(name));
+  }
+  namespaces.sort((a, b) => a.name.localeCompare(b.name));
+  const [first, second] = namespaces;
+  assert.ok(first && second);
+  const { name: placement, owner: namespaceOwner } = first;
+  const { name: otherPlacement } = second;
   const namespacePath = `/namespaces/${namespaceOwner.id}`;
-  context.after(() => deleteNamespaces(placement));
-
+  const reconcileBindings = await installTenantBindingReconciler(
+    context,
+    platformNamespace,
+    gateway,
+  );
   await fixture.startWorker();
-  await waitFor(`worker to create provisioning namespace ${placement}`, async () =>
-    (await missing("namespace", placement)) ? undefined : true,
+  for (const { name } of namespaces) {
+    await waitFor(`worker to create provisioning namespace ${name}`, async () =>
+      (await missing("namespace", name))
+        ? undefined
+        : (await resource("namespace", name)).status.phase === "Active",
+    );
+  }
+  // The scoped Worker has only namespace authority until the rendered job
+  // grants the chart roles. A normal OCC Namespace stays in provisioning.
+  assert.equal(
+    (await fixture.requestChecked(NamespaceResponse, 200, "GET", namespacePath)).data.status,
+    "provisioning",
   );
-  await kubectl(
-    "create",
-    "rolebinding",
-    "openclaw-controller",
-    "--namespace",
-    placement,
-    `--clusterrole=${controller.tenantRole}`,
-    `--serviceaccount=${platformNamespace}:${controller.account}`,
-  );
+  await reconcileBindings(placement, otherPlacement);
   await waitFor("provisioning tenant Namespace to become ready", async () => {
     const observed = await fixture.requestChecked(
       NamespaceResponse,
@@ -217,25 +538,29 @@ export async function runProvisioningApiCase(
   await fixture.stopWorker();
 
   const modelPat = `at-kubernetes-fixture-${randomUUID()}`;
-  const modelSecret = await fixture.requestChecked(
-    SecretResponse,
+  sourcesRetired = false;
+  const modelSource = await fixture.requestChecked(
+    CredentialSourceResponse,
     201,
     "POST",
-    `${namespacePath}/secrets`,
+    `${namespacePath}/credential-sources`,
     {
       name: `Provisioning model key ${randomUUID().slice(0, 8)}`,
-      value: modelPat,
+      type: "static",
+      config: { provider_preset: "codex-pat" },
+      secret: modelPat,
     },
   );
 
-  const slackBotSecret = await fixture.requestChecked(
-    SecretResponse,
+  const slackBotSource = await fixture.requestChecked(
+    CredentialSourceResponse,
     201,
     "POST",
-    `${namespacePath}/secrets`,
+    `${namespacePath}/credential-sources`,
     {
       name: `Provisioning Slack bot token ${randomUUID().slice(0, 8)}`,
-      value: `xoxb-${randomUUID()}`,
+      type: "static",
+      secret: `xoxb-${randomUUID()}`,
     },
   );
 
@@ -256,9 +581,8 @@ export async function runProvisioningApiCase(
     },
   };
   const requestedBody = provisioningRequestBody({
-    modelSecretRef: modelSecret.data.ref,
-    slackBotSecretRef: slackBotSecret.data.ref,
-    authMethod: "codex_pat",
+    modelSourceId: modelSource.data.id,
+    slackBotSourceRef: slackBotSource.data.ref,
     gatewayAuth,
   });
   // This fixture proves provisioning and retained storage. Enabled channels
@@ -278,12 +602,12 @@ export async function runProvisioningApiCase(
   assert.equal(
     JSON.stringify(body).includes(modelPat),
     false,
-    "provisioning must carry only saved Secret references, not Secret values",
+    "provisioning must carry only Source references, not Secret values",
   );
   assert.equal(
     JSON.stringify(body).includes("xoxb-"),
     false,
-    "provisioning must carry only saved Secret references, not Slack token values",
+    "provisioning must carry only Source references, not Slack token values",
   );
   // Reject unsafe legacy enrollment and malformed human grants at the real
   // provisioning boundary, before committing an Agent or queuing deployment.
@@ -404,7 +728,12 @@ export async function runProvisioningApiCase(
 
   assert.ok("compute" in exactRevision.data);
   assert.equal(exactRevision.data.compute.id, driver.id);
+  assert.partialDeepStrictEqual(exactRevision.data.harnessAuth, body.harnessAuth);
   assert.equal(exactRevision.data.compute.implementation, driver.implementation);
+  assert.deepEqual(
+    exactRevision.data.secretBindings?.SLACK_BOT_TOKEN?.source,
+    slackBotSource.data.ref,
+  );
   assert.deepEqual(
     asRecord(asRecord(exactRevision.data.configuration)?.gateway)?.auth,
     gatewayAuth,
@@ -422,19 +751,6 @@ export async function runProvisioningApiCase(
   );
   assert.equal(configuration.metadata.annotations["openclaw.dev/configuration-generation"], "1");
 
-  const secretList: unknown = await resources("secrets", placement);
-  assert.ok(Check(SecretMetadataList, secretList), "Malformed Kubernetes Secret list");
-  const provisionedSecrets = secretList.filter(
-    ({ metadata }) =>
-      metadata.labels?.["app.kubernetes.io/managed-by"] === "openclaw-enterprise" &&
-      metadata.labels?.["openclaw.dev/namespace"] === namespaceOwner.id &&
-      metadata.labels?.["openclaw.dev/secret"] !== undefined,
-  );
-  assert.equal(
-    provisionedSecrets.length,
-    2,
-    "Console-saved Secrets must be stored through the real Kubernetes Secret Driver",
-  );
   const transportName = `transport-${hash(provisioned.agentId)}`;
   const passwordName = `gateway-password-${hash(provisioned.agentId)}`;
   const transport = await readResource(Secret, "secret", transportName, placement);
@@ -449,15 +765,6 @@ export async function runProvisioningApiCase(
     ["gateway-password"],
     "the Gateway password must be a separate canonical credential",
   );
-  const canonicalNames = [
-    transportName,
-    passwordName,
-    ...provisionedSecrets.map(({ metadata }) => metadata.name),
-  ];
-  for (const name of canonicalNames) {
-    await readResource(Secret, "secret", name, placement);
-  }
-
   // Seed an owned pre-upgrade RWX workspace without altering any supported Agent.
   // No RWX provisioner is needed: rejection must happen before mounting the claim.
   const legacyConfiguration = await fixture.requestChecked(
@@ -484,6 +791,7 @@ export async function runProvisioningApiCase(
       configurationId: legacyConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: body.harnessAuth,
+      credentialSources: [{ sourceId: modelSource.data.id }],
     },
   );
 
@@ -494,8 +802,8 @@ export async function runProvisioningApiCase(
     "POST",
     `${namespacePath}/iam/roles`,
     {
-      name: `legacy-rwx-secrets-${randomUUID()}`,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: `legacy-rwx-sources-${randomUUID()}`,
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     },
   );
 
@@ -503,8 +811,8 @@ export async function runProvisioningApiCase(
     subjectKind: "identity",
     subjectId: legacy.data.servicePrincipalId,
     roleId: role.data.id,
-    resourceKind: "secret",
-    resourceId: modelSecret.data.id,
+    resourceKind: "credential_source",
+    resourceId: modelSource.data.id,
   });
   assert.equal(legacyGrant.status, 201, JSON.stringify(legacyGrant.body));
   const credentials = await fixture.request("POST", `${legacyPath}/runtime-credentials`, {});
@@ -569,7 +877,41 @@ export async function runProvisioningApiCase(
     202,
     "POST",
     `${legacyPath}/deploy`,
+    { development: true },
   );
+
+  // The fixture cannot reach runtime readiness. The Worker retires this Source-backed
+  // candidate before reporting failure, so read the real ConfigMap while it exists.
+  const gatewayConfigName = `${gatewayName(provisioned.agentId)}-rev-${hash(provisioned.revisionId)}`;
+  const provisionedClaimName = `gateway-state-${hash(provisioned.agentId)}`;
+  let renderedGatewayConfiguration: Static<typeof RenderedConfiguration> | undefined;
+  let claimReconciliations = 0;
+  const restoreReconciliation = observeDriverCall(
+    driver,
+    "reconcile",
+    async ([desired, ownership], error) => {
+      if (error !== undefined || asRecord(ownership)?.agentId !== provisioned.agentId) {
+        return;
+      }
+      const object = asRecord(desired);
+      const metadata = asRecord(object?.metadata);
+      if (metadata?.namespace !== placement) {
+        return;
+      }
+      if (object?.kind === "ConfigMap" && metadata.name === gatewayConfigName) {
+        renderedGatewayConfiguration ??= await readResource(
+          RenderedConfiguration,
+          "configmap",
+          gatewayConfigName,
+          placement,
+        );
+      }
+      if (object?.kind === "PersistentVolumeClaim" && metadata.name === provisionedClaimName) {
+        claimReconciliations += 1;
+      }
+    },
+  );
+  context.after(restoreReconciliation);
 
   await fixture.startWorker();
   const failedDeployment = await waitForFailedWork(
@@ -599,15 +941,8 @@ export async function runProvisioningApiCase(
   );
   assert.equal(initialFailure.agentId, provisioned.agentId);
   assert.equal(initialFailure.revisionId, provisioned.revisionId);
-  // Inspect the actual immutable document rendered by Compute through the API/worker
-  // path. OCC's saved input alone cannot catch a renderer that drops human grants.
-  // Fixture runtime qualification fails later; it does not undo this rendered snapshot.
-  const renderedGatewayConfiguration = await readResource(
-    RenderedConfiguration,
-    "configmap",
-    `${gatewayName(provisioned.agentId)}-rev-${hash(provisioned.revisionId)}`,
-    placement,
-  );
+  assert.ok(renderedGatewayConfiguration, "Compute must write the immutable Gateway ConfigMap");
+  assert.equal(await missing("configmap", gatewayConfigName, placement), true);
   assert.equal(renderedGatewayConfiguration.immutable, true);
   const renderedGateway: unknown = JSON.parse(renderedGatewayConfiguration.data["openclaw.json"]);
   assert.deepEqual(
@@ -619,7 +954,6 @@ export async function runProvisioningApiCase(
     "the provisioning worker must preserve human identities and grants in the rendered Gateway ConfigMap",
   );
   const provisionedPath = `${namespacePath}/agents/${provisioned.agentId}`;
-  const provisionedClaimName = `gateway-state-${hash(provisioned.agentId)}`;
   const originalClaim = await readResource(
     Claim,
     "persistentvolumeclaim",
@@ -635,29 +969,13 @@ export async function runProvisioningApiCase(
     "original fixture deployment work to finish",
     `agent_revision:${provisioned.revisionId}:reconcile`,
   );
-  // No other work for this unique Agent is queued during this observation.
-  const reconciledClaims: { name: unknown; namespace: unknown }[] = [];
-  const restoreReconciliation = observeDriverCall(
-    driver,
-    "reconcile",
-    ([desired, ownership], error) => {
-      const claim = asRecord(desired);
-      if (
-        error === undefined &&
-        claim?.kind === "PersistentVolumeClaim" &&
-        asRecord(ownership)?.agentId === provisioned.agentId
-      ) {
-        const metadata = asRecord(claim.metadata);
-        reconciledClaims.push({ name: metadata?.name, namespace: metadata?.namespace });
-      }
-    },
-  );
-  context.after(restoreReconciliation);
+  const previousReconciliations = claimReconciliations;
   const replacement = await fixture.requestChecked(
     AgentRevisionResponse,
     202,
     "POST",
     `${provisionedPath}/deploy`,
+    { development: true },
   );
 
   assert.notEqual(replacement.data.id, provisioned.revisionId);
@@ -669,9 +987,8 @@ export async function runProvisioningApiCase(
   // ConfigMap creation precedes PVC verification. Only a successful real
   // reconciliation proves this replacement accepted the retained claim.
   assert.ok(
-    reconciledClaims.some(
-      ({ name, namespace }) => name === provisionedClaimName && namespace === placement,
-    ),
+    claimReconciliations > previousReconciliations,
+    "the replacement must reuse the Gateway state claim",
   );
   const retainedClaim = await readResource(
     Claim,
@@ -760,6 +1077,7 @@ export async function runProvisioningApiCase(
       configurationId: legacyConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: body.harnessAuth,
+      credentialSources: [{ sourceId: modelSource.data.id }],
     },
   );
 
@@ -768,8 +1086,8 @@ export async function runProvisioningApiCase(
     subjectKind: "identity",
     subjectId: mismatched.data.servicePrincipalId,
     roleId: role.data.id,
-    resourceKind: "secret",
-    resourceId: modelSecret.data.id,
+    resourceKind: "credential_source",
+    resourceId: modelSource.data.id,
   });
   assert.equal(grant.status, 201, JSON.stringify(grant.body));
   const sizeCredentials = await fixture.request(
@@ -791,6 +1109,7 @@ export async function runProvisioningApiCase(
     202,
     "POST",
     `${mismatchedPath}/deploy`,
+    { development: true },
   );
 
   await fixture.startWorker();
@@ -847,19 +1166,41 @@ export async function runProvisioningApiCase(
   assert.deepEqual(untouchedClaim.spec, wrongSizeClaim.spec);
   assert.equal(untouchedClaim.metadata.deletionTimestamp, undefined);
 
-  // Compatible configured state still follows ordinary Agent deletion. The
-  // deliberately incompatible claim is left to this fixture's namespace cleanup.
-  const compatibleDeletion = await fixture.request("DELETE", provisionedPath);
-  assert.equal(compatibleDeletion.status, 202, JSON.stringify(compatibleDeletion.body));
-  await waitFor("configured Agent deletion to complete", async () => {
-    const work = await fixture.readWork(`agent:${provisioned.agentId}:reconcile:deleted`);
-    assert.notEqual(work?.state, "failed_permanent", JSON.stringify(work));
-    // Successful deletion removes the Agent and its Work rows atomically.
-    const agent = await fixture.request("GET", provisionedPath);
-    assert.ok([200, 404].includes(agent.status), JSON.stringify(agent.body));
-    return agent.status === 404 ? true : undefined;
-  });
+  // The two failed deletions still hold the model Source. After proving that
+  // Compute preserved both incompatible test claims, remove just those claims
+  // and retry deletion through OCC before retiring the shared Source.
+  await kubectl(
+    "delete",
+    "persistentvolumeclaim",
+    workspaceName,
+    mismatchedClaimName,
+    "--namespace",
+    placement,
+  );
+  for (const agentId of [legacy.data.id, mismatched.data.id, provisioned.agentId]) {
+    const path = `${namespacePath}/agents/${agentId}`;
+    const deletion = await fixture.request("DELETE", path);
+    assert.equal(deletion.status, 202, JSON.stringify(deletion.body));
+    await waitFor(`Agent ${agentId} deletion to complete`, async () => {
+      const work = await fixture.readWork(`agent:${agentId}:reconcile:deleted`);
+      assert.notEqual(work?.state, "failed_permanent", JSON.stringify(work));
+      const agent = await fixture.request("GET", path);
+      assert.ok([200, 404].includes(agent.status), JSON.stringify(agent.body));
+      return agent.status === 404 ? true : undefined;
+    });
+  }
   await waitFor("configured Gateway state claim cleanup", async () =>
     (await missing("persistentvolumeclaim", provisionedClaimName, placement)) ? true : undefined,
   );
+  // Release both Sources before teardown removes their private TokenService store.
+  const configurationDeletion = await fixture.request(
+    "DELETE",
+    `${namespacePath}/configurations/${provisioned.configurationId}`,
+  );
+  assert.equal(configurationDeletion.status, 204, JSON.stringify(configurationDeletion.body));
+  for (const id of [slackBotSource.data.id, modelSource.data.id]) {
+    const deletion = await fixture.request("DELETE", `${namespacePath}/credential-sources/${id}`);
+    assert.equal(deletion.status, 204, JSON.stringify(deletion.body));
+  }
+  sourcesRetired = true;
 }

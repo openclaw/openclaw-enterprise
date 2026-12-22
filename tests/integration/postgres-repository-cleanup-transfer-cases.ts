@@ -120,7 +120,7 @@ export function registerRepositoryCleanupTransferCases(): void {
     "batch recovery coalesces multiple failed Agent stops without losing audit attribution",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context, { maxAttempts: 1 });
+      const { pool, queue, waitForAudit } = await dependencies(context, { maxAttempts: 1 });
       const {
         namespaceId,
         agents: [agentId, otherAgentId],
@@ -171,6 +171,7 @@ export function registerRepositoryCleanupTransferCases(): void {
         ["closing", "invalidated"],
       );
       assert.deepEqual(await readRepositoryAttempts(pool, sibling.revisionId), siblingBefore);
+      await waitForAudit();
       const evidence = await pool.query<{ actor_id: string }>(
         `SELECT actor_id FROM occ.audit_events
        WHERE resource_id = $1 AND details->>'reasonCode' = 'MAX_ATTEMPTS_EXHAUSTED'`,
@@ -193,7 +194,7 @@ export function registerRepositoryCleanupTransferCases(): void {
         `repository cleanup transfers exact revision obligations atomically on ${transition} with ${sessionState} sessions`,
         requiresPostgres,
         async (context) => {
-          const { pool, queue, WorkClaimLostError } = await dependencies(context, {
+          const { pool, queue, waitForAudit, WorkClaimLostError } = await dependencies(context, {
             maxAttempts: 1,
           });
           const {
@@ -287,6 +288,7 @@ export function registerRepositoryCleanupTransferCases(): void {
             cleanupKey,
             `agent_revision:${owner.revisionId}:repository_cleanup:retire:${digest.rows[0]?.hash}`,
           );
+          await waitForAudit();
           const evidence = await pool.query<{ actor_id: string }>(
             "SELECT actor_id FROM occ.audit_events WHERE resource_id = $1 AND outcome = 'failure'",
             [owner.revisionId],
@@ -702,7 +704,7 @@ export function registerRepositoryCleanupTransferCases(): void {
     "deleted Agent repository cleanup audit retains the exact revision target",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context);
+      const { pool, queue, waitForAudit } = await dependencies(context);
       const {
         namespaceId,
         agents: [agentId],
@@ -729,7 +731,13 @@ export function registerRepositoryCleanupTransferCases(): void {
       assert.equal(registered.agentId, agentId);
       assert.equal(registered.revisionId, owner.revisionId);
 
-      assert.equal(await queue.completeAgentDeletion(deletion, namespaceId, agentId), "completed");
+      const finalized = await queue.completeAgentDeletion(deletion, namespaceId, agentId);
+      assert.ok(finalized !== "cleanup-pending");
+      assert.equal(finalized.status, "completed");
+      const tombstones = finalized.rows.filter((row) => row.deleted_at !== null);
+      assert.equal(tombstones.length, 1);
+      assert.equal(tombstones[0]?.deleted_by_actor_id, actorId);
+      assert.equal(tombstones[0]?.audit_disposition, "keep");
       const removedOwner = await pool.query<{ agent_exists: boolean; revision_exists: boolean }>(
         `SELECT
          EXISTS (SELECT 1 FROM occ.agents WHERE namespace_id = $1 AND id = $2) AS agent_exists,
@@ -750,6 +758,7 @@ export function registerRepositoryCleanupTransferCases(): void {
       assert.equal(cleanup.agentId, undefined);
       assert.equal(cleanup.revisionId, undefined);
       await queue.defer(cleanup, { code: "REPOSITORY_CLEANUP_PENDING" });
+      await waitForAudit();
       const evidence = await pool.query<{
         namespace_id: string;
         resource_kind: string;

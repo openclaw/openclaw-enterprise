@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellSandboxLogLine,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createOpenShellGitDenial } from "../helpers/openshell-git-denial.ts";
 import {
   addWireService,

@@ -38,7 +38,6 @@ import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-account
 import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 import { confirmAgentAction, responseTo } from "./console-action-helpers.ts";
 import {
-  focusedLabel,
   fulfillMethod,
   heldView,
   refocus,
@@ -52,16 +51,24 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { waitForResult, within } from "../helpers/wait-for.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
-import { deleteRefused, VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
+import { VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
 import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
 
+const namedProvider = {
+  key: "partner",
+  route: "oidc/partner",
+  label: "Partner SSO",
+  authorizationUrl: "https://partner.example.test/authorize",
+};
+
 test("a pending sign-in keeps keyboard focus without taking it back after a refusal", async (t) => {
   const fixture = await createConsoleAppFixture(t);
-  for (const attempt of ["password", "provider", "move", "late OIDC"] as const) {
-    const provider = attempt === "provider";
+  for (const attempt of ["password", "provider", "named", "move", "late OIDC"] as const) {
+    const named = attempt === "named";
+    const provider = attempt === "provider" || named;
     const lateDiscovery = attempt === "late OIDC";
     const { page } = await newPage(t, fixture, {
       browser,
@@ -76,10 +83,21 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
       outsideOrigins.push(origin);
       return route.abort();
     });
-    // Only discovery is simulated. The local Controller refuses Google start with no provider
-    // configured, and it rejects the wrong password through the real sign-in route.
+    // Model named discovery and its start refusal. The Controller still handles
+    // the unconfigured Google route and wrong passwords.
     await page.route("**/api/auth/providers", (route) =>
-      route.fulfill({ json: { data: { password: true, google: true }, meta: {} } }),
+      route.fulfill({
+        json: {
+          data: {
+            password: true,
+            google: true,
+            oidc: false,
+            oidcProviders: [namedProvider],
+            sessionBinding: true,
+          },
+          meta: {},
+        },
+      }),
     );
     const discovery = lateDiscovery
       ? await holdRequests(t, page, `${fixture.origin}/api/auth/providers`, {
@@ -117,24 +135,36 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     if (provider) {
       await page.keyboard.press("Tab");
     }
-    const trigger = provider ? google : submit;
+    const partner = page.getByRole("button", { name: "Continue with Partner SSO", exact: true });
+    if (named) {
+      await page.keyboard.press("Tab");
+    }
+    const providerButton = named ? partner : google;
+    const trigger = provider ? providerButton : submit;
     const sibling = provider ? submit : google;
     assert.equal(await hasFocus(trigger), true, `${attempt}: keyboard reaches the control`);
 
-    const path = provider ? "/api/auth/providers/google/start" : "/api/auth/sign-in/email";
+    const providerRoute = named ? "oidc/partner" : "google";
+    const path = provider
+      ? `/api/auth/providers/${providerRoute}/start`
+      : "/api/auth/sign-in/email";
     const url = `${fixture.origin}${path}`;
     const requests = apiRequests(page, fixture.origin);
     const held = await holdRequests(t, page, url, {
       once: true,
       method: "POST",
-      afterServer: true,
+      ...(named
+        ? { fulfill: apiErrorResponse(403, "FORBIDDEN", "Partner SSO sign-in is unavailable.") }
+        : { afterServer: true }),
     });
     const answered = responseTo(page, "POST", url);
     await page.keyboard.press("Enter");
     const upstream = await held.requested;
-    assert.ok(upstream, "the real Controller must answer before the hold");
     const expectedStatus = provider ? 403 : 401;
-    assert.equal(upstream.status(), expectedStatus);
+    if (!named) {
+      assert.ok(upstream, "the real Controller must answer before the hold");
+      assert.equal(upstream.status(), expectedStatus);
+    }
     assert.equal(await hasFocus(trigger), true, `${attempt}: focus stays during the request`);
     const oidc = page.getByRole("button", { name: "Continue with Example SSO", exact: true });
     if (discovery) {
@@ -146,6 +176,9 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     }
     assert.equal(await trigger.getAttribute("aria-disabled"), "true");
     assert.notEqual(await sibling.getAttribute("disabled"), null);
+    if (named) {
+      assert.notEqual(await google.getAttribute("disabled"), null);
+    }
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     if (attempt === "move") {
@@ -156,12 +189,15 @@ test("a pending sign-in keeps keyboard focus without taking it back after a refu
     held.release();
     assert.equal((await answered).status(), expectedStatus);
     const refusal = provider
-      ? "Google sign-in is unavailable. Try again or use your password."
+      ? `${named ? "Partner SSO" : "Google"} sign-in is unavailable. Try again or use your password.`
       : "Could not sign in. Check your email and password.";
     await page.getByText(refusal, { exact: true }).waitFor();
     assert.equal(await hasFocus(attempt === "move" ? password : trigger), true);
     assert.equal(await trigger.isEnabled(), true);
     assert.equal(await sibling.isEnabled(), true);
+    if (named) {
+      assert.equal(await google.isEnabled(), true);
+    }
     if (discovery) {
       assert.equal(await oidc.isEnabled(), true);
     }
@@ -1050,7 +1086,7 @@ for (const movement of [
     const link = cell.getByRole("link");
     const pending = cell.locator("[data-return-focus-href]");
     const above = view.getByRole("link", { name: "Apricot Agent", exact: true });
-    const stop = row.getByRole("button", { name: `Stop ${agentName}`, exact: true });
+    const nextAgent = view.getByRole("link", { name: "Zebra 0", exact: true });
     const table = view.locator(".table-scroll");
     const position = () =>
       table.evaluate((node) => ({ x: window.scrollX, y: window.scrollY, left: node.scrollLeft }));
@@ -1115,7 +1151,7 @@ for (const movement of [
       const restored = await position();
       if (movement === "tabs away") {
         await page.keyboard.press("Tab");
-        assert.equal(await hasFocus(stop), true);
+        assert.equal(await hasFocus(nextAgent), true);
       } else if (movement === "pans the table") {
         assert.equal(await table.evaluate((node) => node.scrollWidth > node.clientWidth), true);
         await table.evaluate((node) => {
@@ -1182,7 +1218,7 @@ for (const movement of [
         "the late read respects the reader's scroll position",
       );
     }
-    assert.equal(await hasFocus(movement === "tabs away" ? stop : name), true);
+    assert.equal(await hasFocus(movement === "tabs away" ? nextAgent : name), true);
     if (reveal) {
       await assertFocusRingInViewport(name, "Fallback Agent name");
       await page.keyboard.press("Enter");
@@ -1213,11 +1249,8 @@ test("refocusing the Agents list after a row read failed keeps the reader's plac
   await cell.getByRole("link", { name: "v1 · Completed", exact: true }).waitFor();
 });
 
-// A row write makes the list one a refocus never reuses, so the refocus after a refused Delete
-// rebuilds it, and keyboard focus on the row's icon fell to the body, though the re-grant the
-// recheck picked up made the icon usable again (finding D814). Focus now returns to the same
-// icon in the rebuilt row.
-test("refocusing an Agents list that rebuilds keeps focus on the row's icon", async (t) => {
+// A refocus rebuild after a grant restores Delete and keeps focus on the Agent link.
+test("refocusing an Agents list after a grant restores Delete and keeps focus on the Agent link", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Refocus rebuilt row");
   const agent = await fixture.createAgent(namespace.id, "Regranted Row", nativeValues("row"));
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
@@ -1238,31 +1271,21 @@ test("refocusing an Agents list that rebuilds keeps focus on the row's icon", as
   await waitForEnabled(remove);
   await remove.click();
   await confirmAgentAction(page, "Delete Regranted Row?", "Delete");
-  const alert = page.getByRole("alert").filter({ hasText: deleteRefused("Regranted Row") });
+  const alert = page.getByRole("alert").filter({ hasText: /Could not delete Regranted Row/ });
   await alert.waitFor();
-  // Focus returns to Delete in the confirmation's close event, a task after the alert renders
-  // (finding 3112).
-  await waitForFocusedLabel(page, "Delete Regranted Row");
-  assert.equal(await remove.getAttribute("aria-disabled"), "true");
+  await remove.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => globalThis.document.activeElement?.textContent === "Regranted Row",
+  );
   await tagView(page);
   grantMember(fixture, member, [["delete", "agent"]]);
   await refocusHeld(t, page);
   assert.equal(await viewTag(page), null, "the refocus rebuilds the list");
-  // The rebuilt row's permission answer can replace its icons at any moment, keeping focus on the
-  // new Delete. A locator resolved before that replacement names the old, detached icon, so the
-  // check reads the focused control in one step (finding 2970: 2 of 50 runs failed that way).
-  assert.equal(
-    await focusedLabel(page),
-    "Delete Regranted Row",
-    "focus returns to the row's Delete",
-  );
-  // That answer, read after the grant, keeps Delete usable and focused. The reader still lacks
-  // operate, so the row's note names it once the answer applies.
-  const row = page.locator(settledView).getByRole("row").filter({ hasText: "Regranted Row" });
-  await row.getByText("Needs Agent operate", { exact: true }).waitFor();
   await waitForEnabled(remove);
+  const row = page.locator(settledView).getByRole("row").filter({ hasText: "Regranted Row" });
+  await row.getByRole("button", { name: "Stop Regranted Row" }).waitFor({ state: "detached" });
   assert.equal(await alert.count(), 0);
-  assert.equal(await hasFocus(remove), true);
+  assert.equal(await hasFocus(row.getByRole("link", { name: "Regranted Row" })), true);
 });
 
 // A rebuilt row whose focused control is gone dropped focus to the body (finding 2967). Here
@@ -1443,9 +1466,10 @@ test("refocusing at phone width with the navigation drawer open focuses the draw
 // brings it back to the page's first. That lap is not the reader coming back: the refocus recheck
 // it started held the page inert, so the next lap went from the header straight back to the
 // sidebar (finding 2879). Each recheck's session read is held here, so a held page stays held
-// while the lap runs. A refocus from elsewhere still rechecks.
+// while the lap runs. A refocus from elsewhere still rechecks the Agent page. Create Agent is a
+// form from the start, and a refocus never reloads a form, which would discard it.
 for (const view of ["Agent page", "Create Agent"] as const) {
-  test(`a Tab lap past the end of ${view} reaches its content again, and a refocus still rechecks`, async (t) => {
+  test(`a Tab lap past the end of ${view} reaches its content again, and a refocus ${view === "Agent page" ? "still rechecks" : "keeps its form"}`, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, `Tab lap ${view}`);
     const agent = await fixture.createAgent(namespace.id, "Tab lap Agent", nativeValues("v1"));
     const { page } = await newPage(t, fixture, { browser });
@@ -1521,6 +1545,16 @@ for (const view of ["Agent page", "Create Agent"] as const) {
     assert.equal(sessionReads, 0, "a Tab lap starts no recheck");
     assert.equal(await page.locator(heldView).count(), 0);
 
+    if (view === "Create Agent") {
+      // No refocus holds or reloads the form, so the lap is the only way focus returns to it.
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      await page.evaluate(() => globalThis.dispatchEvent(new Event("blur")));
+      await refocus(page);
+      assert.equal(await page.locator(heldView).count(), 0);
+      assert.equal(sessionReads, 0, "a refocus does not reload the form");
+      assert.equal(await page.locator("#create-agent-form").count(), 1);
+      return;
+    }
     // A refocus that no Tab started is the reader coming back: it rechecks and holds the page.
     await refocus(page);
     await page.locator(heldView).waitFor();
@@ -1541,25 +1575,19 @@ for (const view of ["Agent page", "Create Agent"] as const) {
     await page.locator(settledView).waitFor();
 
     // Nor is a Tab out that comes back after the lap window (10 s): the reader may have been
-    // elsewhere meanwhile, so the return rechecks. One page is enough for this shared handler.
-    if (view === "Agent page") {
-      holdSession();
-      assert.equal(await tabUntil("outside"), true, "Tab leaves the page");
-      await new Promise((resolve) => setTimeout(resolve, 10_500));
-      await page.keyboard.press("Tab");
-      await page.locator(heldView).waitFor();
-      await sessionReadsReach(3, "a return after the lap window rechecks");
-      releaseSession();
-      await page.locator(settledView).waitFor();
-    }
+    // elsewhere meanwhile, so the return rechecks.
+    holdSession();
+    assert.equal(await tabUntil("outside"), true, "Tab leaves the page");
+    await new Promise((resolve) => setTimeout(resolve, 10_500));
+    await page.keyboard.press("Tab");
+    await page.locator(heldView).waitFor();
+    await sessionReadsReach(3, "a return after the lap window rechecks");
+    releaseSession();
+    await page.locator(settledView).waitFor();
     // Each stage's exact count can absorb a late duplicate read from the stage before it, and
     // the last stage has no stage after it: once the last recheck has settled, no further
     // session read has been sent (finding 3120).
-    assert.equal(
-      sessionReads,
-      view === "Agent page" ? 3 : 2,
-      "the last recheck sends no duplicate session read",
-    );
+    assert.equal(sessionReads, 3, "the last recheck sends no duplicate session read");
   });
 }
 
@@ -1677,7 +1705,13 @@ test("recovery-only discovery preserves explicitly opened recovery sign-in", asy
     fulfill: {
       status: 200,
       json: {
-        data: { google: true, password: false, sessionBinding: true },
+        data: {
+          google: false,
+          oidc: false,
+          oidcProviders: [namedProvider],
+          password: false,
+          sessionBinding: true,
+        },
         meta: { requestId: "req_00000000-0000-4000-8000-000000000001" },
       },
     },
@@ -1691,14 +1725,13 @@ test("recovery-only discovery preserves explicitly opened recovery sign-in", asy
   assert.equal(await email.isVisible(), false);
   await page.getByRole("button", { name: "Recovery sign-in", exact: true }).click();
   assert.equal(await hasFocus(email), true);
-  assert.equal(await email.inputValue(), "");
+  await page.keyboard.type("recovery@example.com");
 
   discovery.release();
   assert.equal((await response).status(), 200);
-  await page.getByRole("button", { name: "Continue with Google", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Continue with Partner SSO", exact: true }).waitFor();
   assert.equal(await hasFocus(email), true);
   await page.getByText("Use the recovery account's email.", { exact: true }).waitFor();
-  await page.keyboard.type("recovery@example.com");
   assert.equal(await email.inputValue(), "recovery@example.com");
   assert.equal(
     requests.some(({ method, path }) => method === "POST" && path === "/api/auth/sign-in/email"),
@@ -2383,23 +2416,26 @@ test("a failed sharing refresh retains permissions confirmed on Agent refocus", 
   assert.equal(await viewTag(page), "kept");
   await save.click({ trial: true });
 
+  await page.route("**/iam/access-bindings?*", (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
   await page.getByRole("tab", { name: "Access", exact: true }).click();
   const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
-  const refresh = sharing.getByRole("button", { name: "Refresh sharing", exact: true });
-  await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+  const retry = sharing.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor();
   await waitForIdleFetches(page);
   assert.equal(readCount(permissionsPath), 1);
 
   // Only the Agent permission summary probes Delete. The Controller reports that decision's
-  // outage while Refresh sharing runs as an ordinary reread after foreground admission.
+  // outage while Retry runs as an ordinary reread after foreground admission.
   await fixture.withIamOutage(
     ({ action, resource }) =>
       action === "delete" && resource.kind === "agent" && resource.id === agent.id,
     async () => {
       const reread = responseTo(page, "GET", permissionsUrl);
-      await refresh.click();
+      await retry.click();
       assert.equal((await reread).status(), 503);
-      await waitForEnabled(refresh);
+      await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
       await waitForIdleFetches(page);
     },
   );

@@ -4,6 +4,7 @@ import type {
   Driver,
   DriverCapability,
   SandboxFacet,
+  SourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
   DRIVER_CAPABILITIES,
@@ -11,6 +12,13 @@ import {
   SANDBOX_FACETS,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
+
+const SOURCE_REGISTRATION_TYPES = {
+  static: true,
+  "oauth2-refresh-token": true,
+  "github-app-installation": true,
+  "gcp-workload-identity": true,
+} satisfies Record<SourceRegistrationInput["type"], true>;
 
 const COMPUTE_LIFECYCLE_PHASES = [
   "beforeWorkloadStart",
@@ -26,7 +34,10 @@ function validClientScopes(value: unknown): boolean {
   return (
     scopes !== undefined &&
     Object.entries(scopes).every(([purpose, supported]) => {
-      if ((purpose !== "oauth2" && purpose !== "github-app") || !Array.isArray(supported)) {
+      if (
+        !["oauth2-public", "oauth2", "github-app", "oauth2-signing"].includes(purpose) ||
+        !Array.isArray(supported)
+      ) {
         return false;
       }
       return (
@@ -66,13 +77,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "secret") {
-    return (
-      ["create", "update", "delete", "resolve"].every(
-        (operation) => typeof candidate[operation] === "function",
-      ) &&
-      (candidate.withValue === undefined || typeof candidate.withValue === "function") &&
-      (candidate.readCredentialInput === undefined ||
-        typeof candidate.readCredentialInput === "function")
+    return ["create", "update", "compareAndSwap", "delete", "withValue"].every(
+      (operation) => typeof candidate[operation] === "function",
     );
   }
   if (driver.capability === "token_service") {
@@ -89,69 +95,30 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
         "getRefreshStatus",
         "removeSource",
       ].every((operation) => typeof candidate[operation] === "function") &&
+      ((candidate.prepareClientSecret === undefined &&
+        candidate.recoverClientSecret === undefined) ||
+        (typeof candidate.prepareClientSecret === "function" &&
+          typeof candidate.recoverClientSecret === "function")) &&
+      Array.isArray(candidate.sourceRegistrationTypes) &&
+      candidate.sourceRegistrationTypes.every(
+        (type) => typeof type === "string" && Object.hasOwn(SOURCE_REGISTRATION_TYPES, type),
+      ) &&
       validClientScopes(candidate.clientScopes)
     );
   }
-  if (driver.capability === "credential_proxy_delivery") {
+  if (driver.capability === "credential_proxy") {
     return (
-      ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
-        (operation) => typeof candidate[operation] === "function",
-      ) &&
+      [
+        "deployProxy",
+        "configureDeployment",
+        "getDeploymentStatus",
+        "removeDeployment",
+        "retireSource",
+      ].every((operation) => typeof candidate[operation] === "function") &&
+      (candidate.requiresRuntimeRetirementForStaticUpdate === undefined ||
+        candidate.requiresRuntimeRetirementForStaticUpdate === true) &&
       (candidate.notifyCredentialUpdated === undefined ||
         typeof candidate.notifyCredentialUpdated === "function")
-    );
-  }
-  if (driver.capability === "credential_proxy") {
-    const control = asRecord(candidate.sourceControl);
-    const reduction = asRecord(candidate.policyReduction);
-    return (
-      (candidate.bindExchange === undefined || typeof candidate.bindExchange === "function") &&
-      (candidate.bindRepositoryGit === undefined ||
-        typeof candidate.bindRepositoryGit === "function") &&
-      (candidate.policyReduction === undefined ||
-        ((reduction?.version === 1 ||
-          (reduction?.version === 2 && typeof reduction.assertAvailable === "function")) &&
-          typeof reduction.apply === "function" &&
-          typeof reduction.observe === "function")) &&
-      control !== undefined &&
-      typeof control.assertAvailable === "function" &&
-      Array.isArray(control.providers) &&
-      (control.providers.length > 0 || typeof candidate.bindRepositoryGit === "function") &&
-      control.providers.every((value) => {
-        const provider = asRecord(value);
-        return (
-          provider !== undefined &&
-          [
-            "normalizeConfig",
-            "normalizeGrant",
-            "routes",
-            "classify",
-            "inject",
-            "protectResponse",
-          ].every((operation) => typeof provider[operation] === "function")
-        );
-      }) &&
-      ["configureRevision", "wiringStatus", "verifyInstallation", "removeRevision"].every(
-        (operation) => typeof candidate[operation] === "function",
-      )
-    );
-  }
-  if (driver.capability === "credential_gateway") {
-    return [
-      "listSourceTypes",
-      "validateSourceConfig",
-      "registerSource",
-      "updateSource",
-      "sourceStatus",
-      "removeSource",
-      "attachForRevision",
-      "attachmentStatus",
-      "withdraw",
-    ].every((operation) => typeof candidate[operation] === "function");
-  }
-  if (driver.capability === "credential_refresh") {
-    return ["configureRefresh", "rotate", "refreshStatus", "removeRefresh"].every(
-      (operation) => typeof candidate[operation] === "function",
     );
   }
   if (driver.capability === "service_account") {
@@ -209,9 +176,18 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       typeof candidate.listCatalog === "function"
     );
   }
+  if (driver.capability === "platform") {
+    return (
+      typeof candidate.enableRouting === "function" &&
+      typeof candidate.prepareRevision === "function"
+    );
+  }
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&
+      (candidate.publicCallbackPath === undefined ||
+        typeof candidate.publicCallbackPath === "function") &&
+      typeof candidate.directoryContextSchema === "function" &&
       typeof candidate.lookupDirectory === "function" &&
       (candidate.validateCredentials === undefined ||
         typeof candidate.validateCredentials === "function")
@@ -258,7 +234,6 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
 function sandboxPolicyContract(candidate: Record<string, unknown>): boolean {
   const policy = candidate.networkPolicy;
   const methods = [
-    "admitProtectedCodexArtifactPolicy",
     "admitNetworkPolicy",
     "observeNetworkPolicy",
     "applyNetworkPolicy",
@@ -281,7 +256,9 @@ function sandboxPolicyContract(candidate: Record<string, unknown>): boolean {
   }
   const support = policy as Record<string, unknown>;
   return (
-    ["wildcards", "portRanges", "live"].every((key) => typeof support[key] === "boolean") &&
+    ["wildcards", "portRanges", "live", "distinguishesExecutable"].every(
+      (key) => typeof support[key] === "boolean",
+    ) &&
     typeof candidate.admitNetworkPolicy === "function" &&
     (support.live !== true ||
       (typeof candidate.observeNetworkPolicy === "function" &&
@@ -323,7 +300,12 @@ export function validNamespaceLifecycleHooks(value: unknown): value is Namespace
   return (
     typeof hooks.ensureNamespace === "function" &&
     (hooks.deleteNamespace === undefined || typeof hooks.deleteNamespace === "function") &&
-    Object.keys(hooks).every((key) => key === "ensureNamespace" || key === "deleteNamespace")
+    (hooks.cleanupIdentity === undefined ||
+      (typeof hooks.cleanupIdentity === "function" &&
+        typeof hooks.deleteNamespace === "function")) &&
+    Object.keys(hooks).every(
+      (key) => key === "ensureNamespace" || key === "deleteNamespace" || key === "cleanupIdentity",
+    )
   );
 }
 
