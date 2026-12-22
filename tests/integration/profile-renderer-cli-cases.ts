@@ -289,17 +289,28 @@ export function registerCliCases(): void {
   });
 
   test("stock-box CLI binds only the managed tenant and loads the paired production drivers", async () => {
-    const rendered = ([undefined, [], ["github-public-git"]] as const).flatMap((selection) => {
-      const defaults = selection === undefined ? {} : { sandboxNetworkPolicyDefaults: selection };
-      const before = renderCli("stock-box", { ...stockInput(bootstrap), ...defaults });
-      const after = renderCli("stock-box", { ...stockInput(bound), ...defaults });
-      assert.notEqual(before.installation, after.installation);
-      return [
-        { output: before, target: bootstrap.bootstrapNamespace, selection, phase: "bootstrap" },
-        { output: after, target: bound.namespaceName, selection, phase: "bound" },
-      ];
-    });
-    for (const { output, target, selection, phase } of rendered) {
+    const rendered = ([undefined, [], ["github-public-git"]] as const).flatMap((selection) =>
+      ([undefined, false, true] as const).flatMap((github) => {
+        const defaults = selection === undefined ? {} : { sandboxNetworkPolicyDefaults: selection };
+        const before = renderCli("stock-box", {
+          ...stockInput({ ...bootstrap, github }),
+          ...defaults,
+        });
+        const after = renderCli("stock-box", { ...stockInput({ ...bound, github }), ...defaults });
+        assert.notEqual(before.installation, after.installation);
+        return [
+          {
+            output: before,
+            target: bootstrap.bootstrapNamespace,
+            selection,
+            github,
+            phase: "bootstrap",
+          },
+          { output: after, target: bound.namespaceName, selection, github, phase: "bound" },
+        ];
+      }),
+    );
+    for (const { output, target, selection, github, phase } of rendered) {
       const installation = loadYaml(output.installation);
       const values = loadYaml(output.values);
       const compute = objectAt(installation, "drivers", "compute", "configuration");
@@ -352,8 +363,30 @@ export function registerCliCases(): void {
         propertyAt(values, "controlPlane", "installationChecksum"),
         createHash("sha256").update(output.installation).digest("hex"),
       );
-      assert.equal(propertyAt(installation, "repository"), undefined);
-      assert.deepEqual(propertyAt(installation, "backend"), []);
+      assert.deepEqual(
+        propertyAt(installation, "repository"),
+        github
+          ? {
+              id: "repository-credentials",
+              configuration: { sessionDurationSeconds: 600 },
+            }
+          : undefined,
+      );
+      assert.deepEqual(
+        propertyAt(installation, "backend"),
+        github
+          ? [
+              {
+                id: "github-primary",
+                type: "github",
+                configuration: {},
+                drivers: { repo: "repository-credentials" },
+              },
+            ]
+          : [],
+      );
+      assert.equal(propertyAt(installation, "repositoryNetworkPolicyCeiling"), undefined);
+      assert.equal(propertyAt(values, "repositoryCredentials", "enabled"), false);
       assert.match(output.preflight.warnings.join("\n"), /File validation only/);
       // The lock validates both the old and new Namespace. Bound Compute
       // refuses Restricted, so moving Helm ahead of the flip breaks startup.
@@ -447,6 +480,12 @@ export function registerCliCases(): void {
       assert.ok(runtime?.nativeCredentialDelivery?.kind === "strands-box");
       assert.equal(runtime.nativeCredentialDelivery.sandbox, runtime.sandboxDriver);
       assert.equal(runtime.nativeCredentialDelivery.sandbox.modelDelivery, "proxy");
+      assert.equal(runtime.repositoryAdmission?.backendId, github ? "github-primary" : undefined);
+      if (github) {
+        assert.equal(typeof runtime.repositoryAdmission?.live, "function");
+      }
+      assert.equal(runtime.nativeRepositorySender, undefined);
+      assert.equal(runtime.preparedRepositoryGit, undefined);
       assert.deepEqual(propertyAt(installation, "drivers", "credential_proxy"), {
         id: "strands-box-sandbox",
         implementation: "strands-box",
@@ -551,6 +590,14 @@ export function registerCliCases(): void {
         assert.equal(propertyAt(mount, "readOnly"), true);
       }
     }
+    save(site, stockInput({ ...bootstrap, github: true }));
+    const githubDir = join(root, "github");
+    const githubFixture = invoke(githubDir);
+    assert.equal(githubFixture.status, 0, githubFixture.stderr);
+    const githubDeployment: unknown = JSON.parse(
+      readPrivateOutput(join(githubDir, "approved-deployment.json")).toString("utf8"),
+    );
+    assert.deepEqual(objectAt(githubDeployment, "spec", "template", "spec"), spec);
     save(site, stockInput(bootstrap));
 
     const refused = join(root, "refused");
@@ -1168,6 +1215,47 @@ export function registerCliCases(): void {
       publicStages.successor,
       publicProfiles,
     );
+    for (const [index, defaults] of [undefined, [], ["github-public-git"]].entries()) {
+      const githubSite = {
+        ...site,
+        stockBox: { ...bootstrap, github: true },
+        ...(defaults !== undefined && { sandboxNetworkPolicyDefaults: defaults }),
+      };
+      const githubProfiles = {
+        original: renderCli("stock-box", githubSite),
+        commissioned: renderCli("stock-box", {
+          ...githubSite,
+          stockBox: { ...bound, github: true },
+        }),
+      };
+      save("bootstrap.json", githubSite);
+      const githubValues = structuredClone(initial);
+      objectAt(githubValues, "worker").replicaCount = "1";
+      objectAt(githubValues, "controlPlane").installationChecksum = sha(
+        githubProfiles.original.installation,
+      );
+      const githubSecret = { ...startup, data: data(githubProfiles.original.installation) };
+      const stages = transition(
+        "bind",
+        `github-${index}`,
+        githubValues,
+        githubSecret,
+        githubProfiles,
+      );
+      transition("unbind", `github-recover-${index}`, stages.api, stages.successor, githubProfiles);
+      transition(
+        "unbind",
+        `github-retire-${index}`,
+        stages.worker,
+        stages.successor,
+        githubProfiles,
+      );
+      // Enabling/disabling GitHub is not part of unbind; the mounted predecessor must match.
+      save("bootstrap.json", { ...githubSite, stockBox: { ...bootstrap, github: false } });
+      const refused = join(root, `github-mismatch-${index}`);
+      invoke(refused, "predecessor and transition", "changed GitHub selection");
+      assert.equal(existsSync(refused), false);
+    }
   });
 
   test("stock-box CLI rejects mixed phases, unsafe inputs and stale deployment files", async (t) => {
@@ -1188,6 +1276,9 @@ export function registerCliCases(): void {
     assert.equal(existsSync(join(dir, "values.yaml")), false);
     const invalid: readonly (readonly [unknown, RegExp])[] = [
       [baseInput(), /stockBox is required/],
+      ...["git", "git-and-api", "true", 1, null, {}, []].map(
+        (github) => [stockInput({ ...bound, github }), /stockBox.github/] as const,
+      ),
       [
         stockInput({ ...bootstrap, namespaceUid: bound.namespaceUid }),
         /stockBox.namespaceUid is not supported/,

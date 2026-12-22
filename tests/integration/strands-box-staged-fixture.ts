@@ -230,6 +230,7 @@ export async function attachStagedBoxKubernetesHarness(
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
     retainedPods?: V1Pod[];
     heldStartup?: boolean;
+    gatewayHostname?: string;
     core: SecretCore;
   },
 ) {
@@ -263,7 +264,7 @@ export async function attachStagedBoxKubernetesHarness(
 
   const { state: nodeState, nodeEnrollment } = createDedicatedDeployEnrollmentFixture();
   nodeState.gatewayAppliesBinding = true;
-  const setupUrl = `wss://agents.example.test/namespaces/${namespaceId}/agents/${agentId}/node`;
+  const setupUrl = `wss://${options.gatewayHostname ?? "agents.example.test"}/namespaces/${namespaceId}/agents/${agentId}/node`;
   nodeEnrollment.createSetup = async () => {
     nodeState.setupCalls += 1;
     return {

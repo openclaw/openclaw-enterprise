@@ -22,8 +22,9 @@ All three profiles select OCC TokenService.
 `stock-box` requires `stockBox.credentialDelivery: "managed"`; omission and
 `"dedicated-key"` are invalid. It selects the paired Proxy. Top-level
 `sandboxNetworkPolicyDefaults` accepts omission, `[]`, or `["github-public-git"]`,
-without GitHub enrollment. Keep it unchanged through bind/unbind. The profile
-creates no authenticated GitHub access and converts no existing deployments.
+without GitHub enrollment. [Optional GitHub setup](../repository-credentials/strands-box.md)
+uses `stockBox.github`. Keep selections unchanged through bind/unbind;
+unsupported deployments need manual deletion.
 See [stock installation](strands-box-installation.md) for prerequisites, grants,
 verification and recovery.
 

@@ -35,6 +35,7 @@ import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/pl
 import type { SandboxNetworkPolicyDefault } from "../packages/contracts/src/index.ts";
 import { sha256ImageReferenceProblem } from "../packages/occ/src/image-reference.ts";
 import {
+  REPOSITORY_DRIVER_ID,
   preparedRepositoryBackend,
   preparedRepositoryInstallation,
 } from "./lib/prepared-repository-installation.ts";
@@ -216,7 +217,7 @@ interface RenderedInstallation {
     service_account?: Driver;
     sandbox?: Driver;
   };
-  repository?: ReturnType<typeof preparedRepositoryInstallation>;
+  repository?: Driver | ReturnType<typeof preparedRepositoryInstallation>;
 }
 
 // Site JSON stays unknown until the owning field validator consumes it. Invalid
@@ -1905,7 +1906,7 @@ function configureStockBox(
 ) {
   const compute = installation.drivers.compute.configuration;
   const phase = stock.phase;
-  const common = ["phase", "companionImage", "policyVersion", "credentialDelivery"];
+  const common = ["phase", "companionImage", "policyVersion", "credentialDelivery", "github"];
   if (phase !== "bootstrap" && phase !== "bound") {
     diagnostics.errors.push("stockBox.phase must be bootstrap or bound.");
   } else {
@@ -1925,6 +1926,7 @@ function configureStockBox(
     validate: (mode) => mode === "managed",
     description: "managed",
   });
+  const github = asBoolean(stock, ["stockBox", "github"], diagnostics, false);
   if (stock.policyVersion !== "v1.36") {
     diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
   }
@@ -2013,6 +2015,21 @@ function configureStockBox(
     baseUrl: "https://api.openai.com/v1",
     supportsStandaloneWebSearch: false,
   };
+  if (github) {
+    installation.backend.push({
+      id: "github-primary",
+      type: "github",
+      configuration: {},
+      drivers: { repo: REPOSITORY_DRIVER_ID },
+    });
+    installation.repository = {
+      id: REPOSITORY_DRIVER_ID,
+      configuration: { sessionDurationSeconds: 600 },
+    };
+    diagnostics.prerequisites.push(
+      "Register the GitHub App in Console, approve repositories and assign Agent access. Deployment derives authenticated Git and API routes from reviewed grants.",
+    );
+  }
   installation.drivers.sandbox = {
     id: "strands-box-sandbox",
     configuration: {

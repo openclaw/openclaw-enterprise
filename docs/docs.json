@@ -680,6 +680,7 @@
             ],
             "hidden": [
               "guides/repository-credentials/team-runbook",
+              "guides/repository-credentials/strands-box",
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",

@@ -1,7 +1,7 @@
 ---
 created: "2026-12-22"
 updated: "2026-12-22"
-last_updated_session: "authoring-run/cd632b74-2adc-4288-a981-cfca0a5b42c5"
+last_updated_session: "authoring-run/d822d910-8907-4cb1-b2a0-5677812d79b4"
 ---
 
 # Render and bind a managed stock Box installation
@@ -46,6 +46,13 @@ failed preflight diagnostics without deployment YAML. The profile selects the
 paired Strands Box Credential Proxy and OCC TokenService. It emits
 `policy.networkPolicies: []`; OCC derives model requests from approved grants.
 
+`stockBox.github` accepts only a boolean. Omission or `false` leaves GitHub
+unconfigured. `true` registers the built-in `github-primary` Backend and
+`repository-credentials` Driver with no registry file or prepared sender.
+It creates no Client, Source or grant. Console enrollment and reviewed Agent
+grants determine authenticated Git and API requests at deployment; the profile
+adds no endpoint rules or repository ceiling.
+
 `scripts/render-installation-profile.ts:buildInput` uses the shared
 `parseSandboxNetworkPolicyDefaults` validator. Omitted defaults, `[]` and
 `["github-public-git"]` remain distinct in the Installation. They need no
@@ -58,7 +65,7 @@ loader errors propagate.
 `scripts/prepare-stock-box-transition.ts:run` renders both phases and compares
 the full `controlPlane.controllerImage` with Helm `images.controller`.
 `scripts/lib/stock-box-transition.ts:prepareStockBoxTransition` compares the
-mounted bytes with the expected predecessor, including the Proxy and defaults.
+mounted bytes with the expected predecessor, including the Proxy, GitHub selection and defaults.
 Mismatch or unsupported state produces no staged values. There is no conversion
 or compatibility path for unsupported deployments.
 
@@ -71,6 +78,7 @@ checks must establish the live release and guards; offline comparisons cannot.
 
 `tests/fixtures/render-stock-box-admission.ts:deployment` obtains the Compute
 handoff from `stagedStockFixture` and renders the site's image and placement.
+Enabling GitHub does not enroll credentials or change this model-only Pod.
 Only the trusted launcher receives Pod UID, material and release projections.
 The model-only baseline has no refresh projection.
 
@@ -85,7 +93,12 @@ Run `node --test tests/integration/profile-renderer.test.ts tests/conformance/st
 with Helm installed. The profile cases load rendered configuration in OCC and
 preview transitions with `--is-upgrade --kube-version 1.36.0`. They check stale
 controllers, predecessor mismatch, zero-Worker recovery, and all three public
-default selections without authenticated GitHub setup.
+default selections both with and without GitHub setup.
+
+The staged PostgreSQL GitHub suite feeds the production-rendered Installation
+through the API and Worker. It checks model-only save/retry before enrollment,
+reviewed Git/API permissions, public-default opt-out and withdrawal. Its
+Kubernetes, Gateway and GitHub transports remain synthetic.
 
 Inspect failed preflight diagnostics or the transition's refusal stage. Retain
 the original capture on uncertainty. Live admission, model turns and recovery
@@ -101,6 +114,10 @@ remain separate installation proofs.
 
 ## Changelog
 
+- 2026-12-22 22:50: Trace optional GitHub registration and rendered deployment proof in the accompanying changes. (authoring-run/d822d910-8907-4cb1-b2a0-5677812d79b4 - 645ec82b247a9fe46fa90e4441e7491a332f8ed7)
+
 - 2026-12-22 22:15: Report missing validation dependencies without hiding loader faults. (authoring-run/cd632b74-2adc-4288-a981-cfca0a5b42c5 - 662042299a92b12be02f51e6be9e1cbd642d74f2)
 
 - 2026-12-22 21:34: Trace explicit managed profiles and transition checks. (authoring-run/04c1febe-c997-49dc-bb2e-e1feb3268b8c - 807e303c6a021e7f08022bc3b80d17068788cd17)
+
+- 2026-12-11 14:56: Trace managed Box GitHub settings. (authoring-run/a0a883ba-c0d6-437c-843e-9878031527b6 - 5bc2268cdcfd5f743dd5952b3d21f1963a741d2e)
