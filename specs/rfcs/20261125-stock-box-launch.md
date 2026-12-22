@@ -261,9 +261,8 @@ Restricted. Record production upgrades and additional node images separately.
 
 ## Managed Strands Box in a guarded Namespace
 
-**Decision pending.** Security and platform maintainers must review the startup
-trust choice before #8410 can merge. This proposal does not approve a managed
-guarded launch. Installed qualification remains pending.
+**Startup decision:** use Kubernetes RBAC and operator verification.
+Installed qualification remains pending.
 
 Under this proposal,
 [drivers.compute.configuration.stockTenantAdmission](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
@@ -285,16 +284,17 @@ retains independent renewal, Stop and withdrawal.
 
 ### Startup authority and recovery
 
-For guarded Strands Box, this amendment proposes replacing two requirements in the
+For guarded Strands Box, this amendment replaces two requirements in the
 [deployment RFC](20261208-strands-deployment-policy.md#at-startup) and
 [step 2 of its plan](../plans/20261208-strands-deployment-policy.md#2-keep-launch-approval-and-credential-selection-separate).
-Under this proposal, OCC requires no independent startup SHA-256 digest, and
+OCC requires no independent startup configuration SHA-256 digest, and
 AC-4 does not require rejection of a startup file solely because of its age.
+Helm rollout checksums and image digests remain unchanged.
 
 Use Kubernetes role-based access control to limit writes to the startup
 Secret to authorized control plane operators. An operator can restore an
-older, compatible Secret without OCC detecting the rollback. Accepting this
-proposal accepts that risk. Before rollout or restore, compare the Secret UID,
+older, still-valid Secret without OCC detecting the rollback. This decision
+accepts that risk. Before every rollout or restore, compare the Secret UID,
 contents, tenant binding and recorded Driver selections with the reviewed
 configuration and live release. Keep both guards and the independent writer
 fence active. Follow [guarded recovery](../../docs/guides/deploy/strands-box-installation.md#6-retire-or-recover):
@@ -335,8 +335,8 @@ the Installation continue using Restricted enforcement unaffected.
   require a fresh authenticated request from its unchanged peer.
   Qualify Git and `-refresh` renewal separately.
 - Deny unauthorized startup Secret writes. Have an authorized operator
-  detect a stale Secret before enabling writers. Under the proposed RBAC choice,
-  verify startup without a digest only after reviewing the intended configuration.
+  detect a stale Secret before enabling writers. Verify startup without an
+  independent configuration digest after reviewing the intended configuration.
   Refuse an incompatible tenant binding and another Box's launch approval.
 - After both Stops, retain the managed revisions and remove the Proxy from
   startup configuration. Verify OCC refuses startup. Restore the recorded
