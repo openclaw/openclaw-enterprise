@@ -31,6 +31,12 @@
   "files": [
     {
       "path": "tests/integration/openshell-token-service-git-agent-real.test.ts",
+      "ownership": {
+        "cases": {
+          "Dedicated Codex Agents use separate Contributor and Read tokens and keep serving the model after Git withdrawal": "drivers/sandbox/openshell/git-access",
+          "Dedicated Codex Agent reads public metadata only for its selected Repository": "drivers/repo/read-public"
+        }
+      },
       "expectedTests": [
         "Dedicated Codex Agents use separate Contributor and Read tokens and keep serving the model after Git withdrawal"
       ]

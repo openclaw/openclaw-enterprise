@@ -124,7 +124,7 @@ test(
     const policy = `${namespacePath}/iam`;
     async function role(
       name: string,
-      actions: readonly ("read" | "operate" | "administer" | "read_logs")[],
+      actions: readonly ("read" | "operate" | "interact" | "administer" | "read_logs")[],
     ) {
       return text(
         (
@@ -136,7 +136,8 @@ test(
       );
     }
     const readRole = await role("Research support", ["read"]);
-    const chatRole = await role("Research chat", ["read", "operate"]);
+    // A migrated Role retains Stop and gains a distinct chat permission.
+    const chatRole = await role("Research chat", ["read", "operate", "interact"]);
     const adminRole = await role("Agent native administration", [
       "read",
       "administer",
@@ -301,14 +302,14 @@ test(
     const adminGrant = secondRow
       .getByRole("listitem")
       .filter({ hasText: "Agent native administration" });
-    await chat.getByText("View Agent in OCC · Chat access · Stop Agent", { exact: true }).waitFor();
+    await chat.getByText("View Agent in OCC · Stop Agent · Chat access", { exact: true }).waitFor();
     await adminGrant
       .getByText("View Agent in OCC · Administer Agent · Other permissions", { exact: true })
       .waitFor();
     assert.equal(await chat.getByRole("link").count(), 0);
     assert.equal(await chat.getByText(chatBinding, { exact: true }).isVisible(), false);
     assert.equal(await adminGrant.getByText(adminBinding, { exact: true }).isVisible(), false);
-    for (const permission of ["agent:read", "agent:operate"]) {
+    for (const permission of ["agent:read", "agent:operate", "agent:interact"]) {
       await chat.getByText(permission, { exact: true }).waitFor();
     }
     for (const permission of ["agent:read", "agent:administer", "agent:read_logs"]) {
@@ -338,7 +339,8 @@ test(
     const failed = page.waitForResponse(
       (response) => response.url() === `${origin}${url}` && response.status() === 503,
     );
-    await page.getByRole("button", { name: "Refresh sharing" }).click();
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+    await page.getByRole("tab", { name: "Access", exact: true }).click();
     await failed;
     await roster.locator("summary").getByText(first.principalId, { exact: true }).waitFor();
     await support.getByText(readBinding, { exact: true }).waitFor();

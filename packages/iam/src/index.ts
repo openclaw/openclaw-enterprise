@@ -4,10 +4,10 @@ import { randomUUID } from "node:crypto";
 import {
   AGENT_CHILD_RESOURCE_KINDS,
   CONFIGURED_IAM_ID_PREFIXES,
-  PERMISSION_ACTIONS,
   namespaceRoleMayGrant,
   RESOURCE_KINDS,
   isConfiguredRoleId,
+  isKnownPermissionAction,
   isSupportedPermission,
   type AccessBinding,
   type AuthorizationDecision,
@@ -31,7 +31,6 @@ import {
   type JSONSchema,
   type ManagedIAMResourceKind,
   type Permission,
-  type PermissionAction,
   type Principal,
   type ResourceKind,
   type Restriction,
@@ -221,6 +220,7 @@ export function createAuthPrincipalSeed(
           "delete",
           "deploy",
           "operate",
+          "interact",
           "administer",
           "manage_policy",
         ] as const
@@ -290,8 +290,6 @@ export function validateAuthAccountPrincipalSeed(
     }
   }
 }
-
-const ACTIONS: readonly PermissionAction[] = PERMISSION_ACTIONS;
 
 const MANAGED_RESOURCE_KINDS: readonly ManagedIAMResourceKind[] = [
   "namespace",
@@ -367,7 +365,7 @@ function validatedManagedPermissions(permissions: readonly Permission[]): readon
       "managed Role permissions must contain only action and resourceKind",
     );
     assertCondition(
-      ACTIONS.includes(permission.action),
+      isKnownPermissionAction(permission.action, permission.resourceKind),
       "managed Role permission action is invalid",
     );
     assertCondition(
@@ -660,7 +658,10 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
 
     const permissionKeys = new Set<string>();
     for (const permission of role.permissions) {
-      assertCondition(ACTIONS.includes(permission.action), `Role ${role.id} has an invalid action`);
+      assertCondition(
+        isKnownPermissionAction(permission.action, permission.resourceKind),
+        `Role ${role.id} has an invalid action`,
+      );
       assertCondition(
         RESOURCE_KINDS.includes(permission.resourceKind),
         `Role ${role.id} has an invalid resource kind`,
@@ -736,7 +737,7 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
   for (const restriction of state.restrictions) {
     assertScope(restriction, "restrictions");
     assertCondition(
-      ACTIONS.includes(restriction.action),
+      isKnownPermissionAction(restriction.action, restriction.resourceKind),
       `Restriction ${restriction.id} has an invalid action`,
     );
     assertCondition(
@@ -866,7 +867,7 @@ function validRequest(request: AuthorizationRequest): boolean {
       (isNonEmptyString(request.parentAgentId) &&
         isNonEmptyString(request.resource.namespaceId) &&
         AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === request.resource.kind))) &&
-    ACTIONS.includes(request.action) &&
+    isKnownPermissionAction(request.action, request.resource.kind) &&
     RESOURCE_KINDS.includes(request.resource.kind)
   );
 }

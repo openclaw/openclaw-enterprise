@@ -1,3 +1,4 @@
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -30,6 +31,7 @@ const store = createTestSecretDriver({ id: "default-users-store" });
 const OWNER_ROLE = "role_config_owner";
 const AGENT_CREATOR_ROLE = "role_config_agent_creator";
 const DEFAULT_USER_GROUP = "group_config_default-user";
+const chatTurn = { messages: [{ role: "user", content: "Hello" }] };
 
 type AgentApp = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
@@ -209,9 +211,8 @@ test(
     assert.deepEqual(accountAudit.rows, [{ group_ids: [DEFAULT_USER_GROUP] }]);
 
     // A Default user cannot read the Installation, so the console's Create Agent reads the
-    // capabilities it needs from the Namespace where the member may create Agents. Browser
-    // access remains available to ordinary creators; only guided provisioning requires
-    // Installation administration.
+    // capabilities it needs, browser access and guided provisioning included, from the
+    // Namespace where the member may create Agents.
     assert.equal((await alice.request("GET", "/installation")).status, 403);
     const memberCapabilities = await alice.request("GET", `${base}/agent-capabilities`);
     assert.equal(memberCapabilities.status, 200);
@@ -220,9 +221,7 @@ test(
     const installationCapabilities = administratorView.json().data.capabilities;
     assert.equal(installationCapabilities?.nativeAdmin, true);
     assert.equal(memberCapabilities.data.capabilities.nativeAdmin, true);
-    const { agentProvisioning: _administratorOnly, ...expectedCapabilities } =
-      installationCapabilities ?? {};
-    assert.deepEqual(memberCapabilities.data, { capabilities: expectedCapabilities });
+    assert.deepEqual(memberCapabilities.data, { capabilities: installationCapabilities });
 
     // Alice completes the Agent workflow in default with no administrator action. Each create
     // binds her to the configured Owner Role on exactly that resource, and her deploy gives the
@@ -267,6 +266,17 @@ test(
     );
     assert.equal(ownerAudit.rowCount, 3);
 
+    // The permission summary must predict the grant this deployment actually writes.
+    const permissions = await alice.request("GET", `${base}/agents/${agent.data.id}/permissions`);
+    assert.equal(permissions.status, 200);
+    assert.equal(permissions.data.deployGrantsSources, true);
+    assert.equal(permissions.data.operate, true);
+    assert.equal(permissions.data.interact, true);
+    // HTTP chat checks interact even for native administrators. Only an authorized caller
+    // discovers that the fixture Compute Driver has no HTTP endpoint.
+    const chat = `/agents/${agent.data.id}/chat`;
+    assert.equal((await alice.request("POST", chat, chatTurn)).status, 501);
+    assert.equal((await bob.request("POST", chat, chatTurn)).status, 404);
     const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`, {
       development: true,
     });
@@ -624,6 +634,24 @@ test(
     );
     await controller.handleNamespaceLifecycle(principal.id, namespace.id, "ready");
     assert.equal((await alice.request("GET", `/namespaces/${namespace.id}`)).status, 200);
+    // An Agent created by the administrator has no exact grant for Alice. Her Namespace
+    // ownership still grants chat, even after the Group loses Namespace creation.
+    const ownedBase = `/namespaces/${namespace.id}`;
+    const adminConfiguration = await agentApp.inject("POST", `${ownedBase}/configurations`, {
+      kind: "agent",
+      values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+    });
+    assert.equal(adminConfiguration.statusCode, 201, adminConfiguration.body);
+    const adminAgent = await agentApp.inject("POST", `${ownedBase}/agents`, {
+      name: `admin agent ${randomUUID()}`,
+      configurationId: adminConfiguration.json().data.id,
+      harnessAuth: { method: "runtime" },
+    });
+    assert.equal(adminAgent.statusCode, 201, adminAgent.body);
+    const chat = `/agents/${adminAgent.json().data.id}/chat`;
+    assert.equal((await alice.request("POST", chat, chatTurn)).status, 501);
+    assert.equal((await bob.request("POST", chat, chatTurn)).status, 404);
+
     // The updated Role takes effect at once: Configuration create is gone in default.
     const base = `/namespaces/${await defaultNamespace(agentApp)}`;
     const configuration = await alice.request("POST", `${base}/configurations`, {
@@ -658,16 +686,22 @@ test(
       const refused = await bob.request("POST", "/namespaces", { name: refusedName });
       assert.equal(refused.status, 403, JSON.stringify(refused.error));
       assert.equal(refused.error?.code, "FORBIDDEN");
-      await waitUntil(
-        "IAM audit delivery",
-        () => agentApp.state.auditDelivery.health().queuedEvents === 0,
-      );
-      const denial = await pool.query<{ authorization: AuthorizationRequest }>(
-        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
-           AND kind = 'authorization_denial' AND outcome = 'denied'
-           AND details->'__occAuditMetadata'->>'requestId' = $2`,
-        [bob.principalId, refused.meta.requestId],
+      const denial = await waitForAuditRows(
+        () =>
+          waitUntil("IAM audit delivery", () => state.auditDelivery.health().queuedEvents === 0),
+        "IAM authorization denial audit",
+        async () => {
+          const result = await pool.query<{
+            authorization: AuthorizationRequest;
+          }>(
+            `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+             FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
+               AND kind = 'authorization_denial' AND outcome = 'denied'
+               AND details->'__occAuditMetadata'->>'requestId' = $2`,
+            [bob.principalId, refused.meta.requestId],
+          );
+          return (result.rowCount ?? 0) > 0 ? result : undefined;
+        },
       );
       assert.equal(denial.rowCount, 1);
       const authorization = denial.rows[0]?.authorization;
@@ -739,6 +773,47 @@ async function ownedAgent(
   assert.equal(agent.status, 201);
   return { sourceId: source.data.id as string, agent: agent.data };
 }
+
+test(
+  "Agent Owners can lose chat without losing operations across restarts",
+  requiresPostgres,
+  async (t) => {
+    const iam = defaultUsersIAM();
+    const owner = iam.roles.find((role) => role.id === iam.ownerRole);
+    assert.ok(owner);
+    // Native administration would mask a missing browser chat grant.
+    owner.permissions = owner.permissions.filter((permission) => permission !== "agent:administer");
+    const app = await defaultUsersApp(t, "owner-chat", iam);
+    const base = `/namespaces/${await defaultNamespace(app)}`;
+    const alice = await app.account("alice");
+    const { agent } = await ownedAgent(base, alice);
+    const browser = `${base}/agents/${agent.id}/native-admin`;
+    const chat = `/agents/${agent.id}/chat`;
+    // The browser status and HTTP capability result both follow exact Agent authorization.
+    assert.equal((await alice.request("GET", browser)).status, 200);
+    assert.equal((await alice.request("POST", chat, chatTurn)).status, 501);
+
+    owner.permissions = owner.permissions.filter((permission) => permission !== "agent:interact");
+    for (let restart = 0; restart < 2; restart++) {
+      await restartedController(app.controller, app.state, iam).applyIAMConfiguration();
+      const advice = await alice.request("GET", `${base}/agents/${agent.id}/permissions`);
+      assert.equal(advice.status, 200);
+      assert.equal(advice.data.operate, true);
+      assert.equal(advice.data.interact, false);
+      assert.equal((await alice.request("GET", browser)).status, 403);
+      assert.equal((await alice.request("POST", chat, chatTurn)).status, 403);
+    }
+    const stopped = await alice.request("POST", `${base}/agents/${agent.id}/stop`);
+    assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
+
+    // New Owner bindings select the same operations-only Role without adding chat.
+    const next = await ownedAgent(base, alice);
+    assert.equal(
+      (await alice.request("POST", `/agents/${next.agent.id}/chat`, chatTurn)).status,
+      403,
+    );
+  },
+);
 
 test(
   "a session revoked while a Default user's deploy waits commits no Agent grant",
@@ -891,6 +966,9 @@ test(
     assert.equal(revoked.statusCode, 204, revoked.body);
     const deployed = await deploying;
     assert.equal(deployed.status, 403, JSON.stringify(deployed.error));
+    // Reapplying policy must not recreate a deleted Owner binding from Agent history.
+    await agentApp.controller.applyIAMConfiguration();
+    assert.equal((await alice.request("POST", `/agents/${agent.id}/chat`, chatTurn)).status, 404);
     const grants = await pool.query(
       "SELECT 1 FROM occ.iam_access_bindings WHERE identity_subject_id = $1 AND resource_id = $2",
       [agent.servicePrincipalId, sourceId],

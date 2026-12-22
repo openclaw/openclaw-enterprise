@@ -1,9 +1,10 @@
 import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-startup-cases.ts";
 import {
   stagedManagedMcpPolicy,
+  verifyWorkspaceMcpRoutes,
   verifyStagedHarnessActivation,
   verifyPluginDirectReader,
-  verifyManagedGoogleWithdrawal,
+  verifyManagedGraphWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
@@ -53,6 +54,11 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
   );
 });
 
+test(
+  "OpenShell compiles separate Google Workspace MCP routes for one shared Source",
+  verifyWorkspaceMcpRoutes,
+);
+
 test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {
   await t.test("bundled release", async () => {
     await stagedManagedMcpPolicy();
@@ -68,7 +74,10 @@ test(
 );
 
 test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
-  await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
+  await t.test(
+    "managed Graph withdrawal of literal and subtree grants",
+    verifyManagedGraphWithdrawal,
+  );
   await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
   await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
 });

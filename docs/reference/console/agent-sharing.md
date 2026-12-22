@@ -7,19 +7,24 @@ this page defines the grants, limits, and uncertain outcomes. See the
 
 ## Grants
 
-Installation administrators share an Agent using an existing person's Principal ID.
-The console reuses or creates Namespace-scoped Roles for `namespace:read` and,
-separately, `agent:read` plus `agent:administer`, bound to the exact Namespace and
-Agent. Role reuse requires matching scope and permissions, regardless of name.
-Namespace read enables discovery without granting child access. The console
-accepts only a `prn_` Principal ID and rejects an email address before any
-request; the API validates subjects and targets, and an unknown Principal ID is
-reported as such. Sharing does not provision or search for accounts.
+The Console grants `namespace:read` on the exact Namespace for discovery.
+It also grants a separate Role on the exact Agent. **Access level** selects that Role.
 
-The acknowledgment covers full native administration of the shared Agent,
-including its conversations, settings, tools and accessible credentials. This
-is not the restricted chat access granted by `agent:operate`. Sharing does not
-grant OCE Configuration, deployment, Secret or Agent stop permissions.
+| Access level              | Agent permissions                | Access                                                                                                                                                                      |
+| ------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Chat** (default)        | `agent:read`, `agent:interact`   | Open native chat and submit [HTTP turns](../agent-http-chat.md).                                                                                                            |
+| **Native administration** | `agent:read`, `agent:administer` | Administer native conversations, settings, tools and accessible credentials, subject to [Gateway managed mode](../agents/gateway-managed-mode.md). Requires acknowledgment. |
+
+Both options allow reading [permitted workspace files](../agents/workspace-files.md#live-file-access).
+Both can expose shared conversations, including HTTP turns. Tools can act with
+the Agent's permissions. Neither option grants direct OCE permission to update
+settings, deploy, stop the Agent, write files or manage automations.
+
+Sharing adds access. A native administrator who also receives **Chat** keeps
+native administration and gains HTTP chat. The Console reuses a Role only when
+its Namespace and permissions match exactly, regardless of its name. It accepts
+a `prn_` Principal ID and rejects an email address before any request. The API
+checks the subject and target and reports an unknown Principal ID.
 
 Sharing grants access to an existing OCC Principal. It does not create an OCC
 account or a Gateway profile. When an eligible signed-in person successfully
@@ -31,6 +36,11 @@ identifies the Principal but does not isolate tools, credentials, files, or
 execution.
 
 ## Direct grants and removal
+
+On opening or returning to **Access**, the console loads direct bindings for
+this Agent and requests only their distinct Roles. It skips the Role request
+when there are no bindings. Before sharing or removing a binding, it reads the
+full Namespace policy.
 
 **Direct Agent grants** groups explicit bindings to this Agent by subject. The
 console shows the OpenClaw Control Plane (OCC) human account display name when
@@ -48,8 +58,8 @@ email is not shown. The Console does not search for people or list accounts.
 A denied or failed name read does not change the grants or the available actions.
 
 For a Principal, **Open Agent UI · administer** means a listed Role grants
-exact-Agent `administer`. Otherwise **Chat access · operate** means a listed
-Role grants exact-Agent `operate`. With all Roles available and neither of
+exact-Agent `administer`. Otherwise **Chat access · interact** means a listed
+Role grants exact-Agent `interact`. With all Roles available and neither of
 those permissions, a listed Role with `agent:read` gives the **View Agent in
 OCC** badge, including when it grants other permissions. **Open chat**
 remains in the Agent header when available to the signed-in user. These labels
@@ -57,9 +67,9 @@ are not an effective-access report and do not confirm that the Agent UI is
 available.
 
 Each binding shows its Role name and exact Agent permissions. For a human
-Principal, a Role with both `agent:read` and `agent:operate` shows
-**View Agent in OCC**, **Chat access**, and **Stop Agent**. The **View Agent in
-OCC** label requires explicit Agent read. Listing the Agent also requires
+Principal, a Role with `agent:read` and `agent:operate` shows
+**View Agent in OCC** and **Stop Agent**. `agent:interact` adds **Chat access**.
+The **View Agent in OCC** label requires explicit Agent read. Listing the Agent also requires
 Namespace read access. `agent:update` shows **Edit Agent**. **Role and
 binding IDs** shows the IDs. **Other permissions** covers Agent actions without
 a specific label.
@@ -70,14 +80,15 @@ the Role grants.
 The binding’s **Actions** menu opens the removal confirmation. It shows the
 full Principal ID alongside the display name when available. Confirming
 **Remove binding** deletes the selected binding and preserves Namespace
-discovery. Other grants, groups, and Installation administration can still
-provide access; accounts, Roles, and Agents are retained.
+discovery. Other direct or inherited grants can still provide access.
+OCC retains the accounts, Roles and Agents.
 
 ## Failures and uncertain outcomes
 
 Policy mutations run sequentially. Confirmed steps remain visible after a later
-failure. After an uncertain response, **Refresh sharing** reads current Roles
-and bindings before another change is allowed; writes never retry automatically.
+failure. After a failed policy read or an uncertain change, **Retry** checks
+the caller's permissions and loads direct grants before another change is
+allowed. It never repeats a share or removal.
 A matching binding proves present configuration, not the outcome of an earlier
 request. While a share or removal runs, Agent detail stays on its page: other
 versions, ← Agents, the sidebar, the Namespace selector, Back and Refresh wait, and

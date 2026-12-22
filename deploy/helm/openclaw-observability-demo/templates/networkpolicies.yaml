@@ -98,6 +98,13 @@ spec:
         - protocol: TCP
           port: {{ if eq $component "prometheus" }}9090{{ else }}3100{{ end }}
     {{- end }}
+    {{- if .Values.tracing.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "demo.labels" (dict "root" . "component" "tempo") | nindent 14 }}
+      ports: [{port: 3200, protocol: TCP}]
+    {{- end }}
 {{- range $component := list "prometheus" "loki" }}
 ---
 apiVersion: networking.k8s.io/v1

@@ -1,53 +1,56 @@
 # Recover a partial production upgrade
 
-Keep one operator and the maintenance freeze. Use the original checkout and private
+Keep one operator, the maintenance freeze, the original checkout and private
 [evidence directory](production-upgrade.md). Aliases share its lock.
-Changed directory identity blocks live access.
+Live access requires unchanged directory identity and valid journals.
 
-Keep the original runtime journal `<evidence-directory>.dispatch-state` separate from
-evidence backups. Missing or invalid journals block live access.
+Separate the runtime journal `<evidence-directory>.dispatch-state` from evidence backups.
 For [separate migrations](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
-retain the journal and keep writers stopped through verification and cleanup.
+retain any `<evidence-directory>.migration-state.json` and keep writers
+stopped through verification and cleanup.
 
-Restored evidence can hide deployments. Check OCC history and audit records
-after possible restoration. Without `prepared`, preserve evidence and reconcile
-prior actions. Confirm preparation never finished before using fresh evidence.
+Restored evidence can hide deployments. Check OCC history and audit records.
+Without `prepared`, preserve evidence and reconcile prior actions. Confirm preparation
+never finished before using fresh evidence.
 
 `--preflight-only` keeps writers serving and cannot resume.
 For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
 or [preserve the prepared attempt](production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable).
 
-Reconcile processes, Helm, migration, rollout and dispatch. Resume
-with unchanged paths, kubeconfig, OCC URL, scripts, flow, chart and equivalent
-candidates. Resume checks images, nodes, live state, any selected
-`controller-compatibility-results.json` and both Secrets' UIDs and data on a
-[reference switch](immutable-installation-upgrade.md).
+Before [resuming](#resume-an-unfinished-prepared-upgrade), reconcile all process, Helm,
+migration, rollout and dispatch outcomes.
 
-Verify uncertain completion against live state. Preserve `completed` markers,
-which block resume before live access. Clean up without repeating rollout or
-Doctor. New upgrades need fresh evidence.
+Verify uncertain completion against live state. Preserve `completed`, which blocks
+resume before live access. Clean up without repeating rollout or Doctor.
+New upgrades need fresh evidence.
 
 ## Correct unusable comparison inputs
 
-`Cannot compare upgrade YAML` requires readable YAML mappings (including candidates)
-without empty documents and writable evidence. Correct inputs before retrying;
-this does not establish drift.
+`Cannot compare upgrade YAML` does not prove drift. Retry with writable evidence
+and readable YAML mappings (including candidates) without empty documents.
 
 ## Clean up preflight resources
 
-Follow [preflight cleanup](production-preflight-cleanup.md) to remove recorded
-Jobs and dependencies after an interrupted preflight. Preserve the original
-evidence and `.upgrade-lock`; first confirm the helper, children and accepted
-remote operations have settled. Successful cleanup does not authorize resume,
-unlock the upgrade or establish database state.
+After interruption, preserve evidence and `.upgrade-lock`. Once the helper, children
+and accepted remote operations settle, [remove recorded Jobs and dependencies](production-preflight-cleanup.md).
+Cleanup cannot authorize resume, unlock the upgrade or establish database state.
 
 ## Resume an unfinished prepared upgrade
+
+Older helpers can overwrite case-only edits to protected Helm values.
+Before `--resume`, confirm Bash starts the helper with `nocasematch` off.
+Check exported `BASHOPTS` and `BASH_ENV` startup scripts.
+
+Use unchanged paths, kubeconfig, OCC URL and chart with equivalent candidates.
+Resume checks images, nodes, live state, any selected
+`controller-compatibility-results.json` and both Secrets' UIDs and data on a
+[reference switch](immutable-installation-upgrade.md).
 
 Failed application identity or migration preflight blocks further stops and
 Helm submission. Inspect the latest `upgrade-preflight-resume.*/preflight-{api,worker,migration}.log`
 and `preflight-*-logs.err`. Reconcile connection or migration failures and
-unknown creates. Use the original, hash-matching checkout to run
-`--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
+unknown creates. For older `migration-preflight-resume.*` attempts, run
+`--cleanup-preflight` from the original checkout.
 
 For `--verify-agent`, keep `agent-continuity.json` and review
 `agent-continuity-after*.json`. Restore readiness for the recorded revision
@@ -85,31 +88,15 @@ Reconcile Agent state, revisions and audit records. Resolve permission or admiss
 
 ### Reconcile Helm and migration
 
-Helm failure or disconnection does not prove migration rollback. Inspect live
-Helm status/history, initialization Job/Pod outcomes and the database;
-`current-helm-status.json` may be stale. Keep the freeze. Reconcile the stopped
-Helm client before retry or recovery. Resolve `pending-*` releases with the
-release owner. Revision checks cannot fence concurrent clients.
+After Helm failure or disconnection, keep the freeze. Check live Helm history/status, initializer Job/Pod outcomes and database. `current-helm-status.json` may be stale. Confirm the client stopped. Resolve `pending-*` with the release owner. Revision checks cannot fence other clients.
 
-Ordinary resume skips Helm at the expected deployed revision with candidate
-values/Installation. It can retry the recorded prior or failed expected revision
-after the checks below. Invalid intents and other revisions refuse.
-For completed initialization, see [same-candidate Helm recovery](production-helm-recovery.md).
+Resume skips Helm when the expected revision is deployed with candidate values and Installation. Retry requires valid intent and the recorded prior or failed expected revision. For completed initialization, see [same-candidate recovery](production-helm-recovery.md). Outside that pair, preserve intent and evidence. The owner separately verifies the recovered manifest, values, Installation, hook outcomes and migration history.
 
-Outside this pair, preserve intent and evidence. The release owner must verify
-the recovered manifest, values, Installation, required hook outcomes and migration
-history, then finish verification separately.
+Keep writers stopped. After the initializer Job and Pods terminate, run the [read-only check](separate-database-upgrade.md#run-a-selected-image-migration) against the retained database with its migrator credential and CA. Use the **candidate controller image** for both check and maintenance Job. Require exit zero and `migration.checked`. For failed revisions use the selected-image check. `occ installation upgrade migration check` requires a deployed release. [Separate migrations](separate-database-upgrade.md) require `--require-current`.
 
-Never start old writers against a migrated database. For a retry within the recorded pair, wait
-until the initialization Job and Pods are terminal. Run the **candidate controller
-image** with the [selected-image read-only check](separate-database-upgrade.md#run-a-selected-image-migration)
-against the retained database. Use its migrator credential and required CA. Use the
-same image for the maintenance Job. Require exit-zero `migration.checked`.
-[Separate migrations](separate-database-upgrade.md) require `--require-current`.
-Pass `--resume --migration-history-checked`. If Helm still reports the original
-revision in separate mode, keep the original API and worker stopped and preserve
-`database-migration-handoff.json`. Prefer a reviewed forward fix. Helm rollback
-leaves committed SQL in place.
+For the [Helm 4 replica conflict](https://github.com/openclaw/openclaw-enterprise/issues/8777), retain the original checkout and private evidence. Resume pins the helper and flow hashes. Before retrying, have the release owner review and reconcile `kubectl-patch` ownership of `.spec.replicas` on both original, stopped Deployments.
+
+Resume with `--migration-history-checked`. At the original separate-mode revision, retain `database-migration-handoff.json` and keep writers stopped. Prefer a reviewed forward fix. Helm rollback preserves committed SQL.
 
 Before an image-only return, keep writers stopped, preserve the database and
 [reconcile accepted and uncertain operations](upgrade-baseline.md#restore-the-retained-candidate-database).

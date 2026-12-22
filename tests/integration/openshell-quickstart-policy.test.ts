@@ -6,14 +6,15 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index.ts";
+import {
+  admitRepositoryNetworkPolicy,
+  type SandboxNetworkPolicyRule,
+} from "../../packages/contracts/src/index.ts";
 
-import type {
-  OpenShellNetworkPolicyRule,
-  OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   openShellWorkspaceChartSkip,
+  quickstartExcludedCidrs,
   renderOpenShellQuickstartInstallation,
 } from "../fixtures/openshell-workspace-chart.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -30,7 +31,7 @@ const example = loadYaml(
     join(repository, "docs/snippets/openshell-quickstart/plugin-network-policy.yaml"),
     "utf8",
   ),
-) as { networkPolicies: OpenShellNetworkPolicyRule[] };
+) as { networkPolicies: SandboxNetworkPolicyRule[] };
 
 type OpenShellInstallationFixture = ReturnType<
   typeof createOpenShellTokenServiceInstallationConfiguration
@@ -45,10 +46,11 @@ type OpenShellInstallationFixture = ReturnType<
   };
 };
 
-function installation(artifactRules: readonly OpenShellNetworkPolicyRule[]) {
+function installation(artifactRules: readonly SandboxNetworkPolicyRule[]) {
   const image = "registry.example/runtime@sha256:" + "a".repeat(64);
   const base = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "inCluster" },
+    excludedCidrs: quickstartExcludedCidrs,
     platformNamespace: "oce-system",
     gatewayImage: image,
     codexImage: image,

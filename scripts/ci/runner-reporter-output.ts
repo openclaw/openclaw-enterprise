@@ -1,4 +1,5 @@
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 
 import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-failure-steps.ts";
@@ -13,6 +14,7 @@ import {
 import { absoluteInputPath, issue, repoRelativePath } from "./runner-inputs.ts";
 import { isRecord } from "./records.ts";
 import { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
+import { baselineLanes } from "./test-suites.ts";
 
 // A superseded revision can change the CLI's selection while it waits. Report
 // only its final category. Neither progress nor the previous serving ID proves
@@ -53,6 +55,7 @@ type TerminalEvent = Parameters<typeof exercisedAssertionFailures>[1][number] & 
 type TestStatus = "passed" | "failed" | "skipped" | "todo";
 type TestCase = {
   name: unknown;
+  scenario?: string | undefined;
   status: TestStatus;
   assertionFailure?: true;
   file: string;
@@ -322,6 +325,89 @@ function assertionFailures(
   );
 }
 
+// Only baseline jobs with computed titles need the TypeScript parser.
+// Installed runners can run without development dependencies.
+function generatedCases(root: string, keys: string[]) {
+  const { isTestSource, testModule } = createRequire(import.meta.url)(
+    "./test-declarations.ts",
+  ) as typeof import("./test-declarations.ts");
+  const sources = new Map<string, Map<string, string>>();
+  return (data: TerminalEvent["data"]) => {
+    const source = suiteSource(root, data);
+    if (
+      !source ||
+      !isTestSource(source.file) ||
+      !keys.some((key) => key.startsWith(`generated: ${source.file} :: `))
+    ) {
+      return;
+    }
+    const { file, line, column } = source;
+    let registrations = sources.get(file);
+    if (!registrations) {
+      registrations = testModule(file, readFileSync(join(root, file), "utf8")).read().generated;
+      sources.set(file, registrations);
+    }
+    return registrations.get(`${line}:${column}`);
+  };
+}
+
+// Node reports children before their parent. Walk those same events backwards
+// so a baseline subtest inherits its nearest caller. Installed tests can
+// name a second flow that shares that setup and reports its own scenario.
+// A describe() suite groups independent tests and cannot supply an owner.
+function scenarioOwners(
+  events: TerminalEvent[],
+  ownership: Record<string, unknown> | undefined,
+  root: string,
+  lane: string,
+  path: string,
+  issues: Issue[],
+) {
+  if (!ownership) {
+    return;
+  }
+  const cases = isRecord(ownership.cases) ? ownership.cases : {};
+  const baseline = baselineLanes.has(lane);
+  const families = baseline
+    ? Object.keys(cases).filter((key) => key.startsWith("generated: "))
+    : [];
+  const generated = families.length ? generatedCases(root, families) : undefined;
+  const owners = new Map<TerminalEvent, string>();
+  const parents = new Map<number, string>();
+  for (const event of events.toReversed()) {
+    const { name, parentId, testId, testType } = event.data;
+    const inherited = typeof parentId === "number" ? parents.get(parentId) : undefined;
+    let scenario: unknown = inherited;
+    if (testType !== "suite" && !(baseline && inherited)) {
+      const family = generated?.(event.data);
+      const direct =
+        typeof name === "string" && Object.hasOwn(cases, name) ? cases[name] : undefined;
+      if (family && Object.hasOwn(cases, family) && direct && direct !== cases[family]) {
+        issues.push(
+          issue("ambiguous-scenario-owner", `${path}: conflicting owners for ${String(name)}`, {
+            file: path,
+          }),
+        );
+        continue;
+      }
+      scenario = ownership.scenario ?? (family ? cases[family] : direct) ?? inherited;
+    }
+    if (typeof scenario === "string" && scenario) {
+      owners.set(event, scenario);
+      if (typeof testId === "number") {
+        parents.set(testId, scenario);
+      }
+    } else if (testType !== "suite") {
+      issues.push(
+        issue("missing-scenario-owner", `${path}: missing owner for ${String(name)}`, {
+          file: path,
+        }),
+      );
+    }
+  }
+  return owners;
+}
+
 export function readFileEvidence(
   output: {
     stdout: string;
@@ -335,6 +421,7 @@ export function readFileEvidence(
     relativePath: string;
     laneName: string;
     expectedTests: readonly string[];
+    ownership?: Record<string, unknown> | undefined;
     env: NodeJS.ProcessEnv;
     focused: boolean;
   },
@@ -493,7 +580,7 @@ export function readFileEvidence(
   }
   let coverageAssertions: ReturnType<typeof assertionFailures>;
   if (
-    recordsCoverage(process.env.GITHUB_WORKFLOW) &&
+    recordsCoverage(process.env) &&
     !output.error &&
     !output.signal &&
     !rootFailure &&
@@ -502,6 +589,14 @@ export function readFileEvidence(
     coverageAssertions = assertionFailures(events, terminalEvents, output.status);
     evidence.testRunExercised = coverageAssertions !== undefined;
   }
+  const owners = scenarioOwners(
+    terminalEvents,
+    context.ownership,
+    root,
+    laneName,
+    relativePath,
+    issues,
+  );
   evidence.tests = caseEvents.map((event) => {
     const { name, file, line, column, skip, todo, error, durationMs } = event.data;
     let caseFile = relativePath;
@@ -516,6 +611,7 @@ export function readFileEvidence(
     return {
       name,
       status: testStatus(event),
+      ...(owners && { scenario: owners.get(event) }),
       ...(coverageAssertions?.has(event) ? { assertionFailure: true } : {}),
       file: caseFile,
       line,

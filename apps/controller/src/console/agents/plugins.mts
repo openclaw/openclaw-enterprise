@@ -370,11 +370,7 @@ export function renderAgentPlugins(
         return "The account was saved, but the Agent changed. Reload its plugin selections before attaching it.";
       }
       const selection = savedPlugins[slot.pluginId];
-      if (
-        !selection?.enabled ||
-        (selection.driverPolicy?.releaseSha256 !== undefined &&
-          selection.driverPolicy.releaseSha256 !== slot.releaseSha256)
-      ) {
+      if (!selection?.enabled || selection.releaseSha256 !== slot.releaseSha256) {
         return "The account was saved, but the plugin release changed. Reload its plugin selections.";
       }
       if (!matchesSavedPlugin()) {
@@ -439,8 +435,6 @@ export function renderAgentPlugins(
       }
     },
   };
-  // Retire before the picker renders this edit, even if a later edit restores the same account.
-  input.addEventListener("input", () => retireChangedPluginConsent(slotConnection));
   const discovery = createPluginDiscovery({
     context,
     input,
@@ -448,6 +442,12 @@ export function renderAgentPlugins(
     isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
+    onAccountSelectionChange(slot) {
+      if (slot && slotConnection.feedback?.(slot)) {
+        connectionNotice = undefined;
+      }
+      retireChangedPluginConsent(slotConnection);
+    },
     renderAccountConnection: (slot, stage, canStage) =>
       pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>

@@ -167,7 +167,8 @@ API CIDRs and actual node placement in the shared profile.
 3. [Prepare workspace access](production-installation.md#prepare-workspace-access)
    and complete the prerequisite checks. Apply [namespaced ingress resources](native-admin.md#install-on-an-existing-cluster)
    only after the target Namespace exists.
-4. [Provision the system Secrets and install](production-installation.md#provision-system-secrets-and-install),
+4. [Prepare the private Secret Namespace](production-secret-namespace.md) when
+   it appears in the reviewed render. Then [provision the system Secrets and install](production-installation.md#provision-system-secrets-and-install),
    then authenticate to the API. The installer generates bootstrap credentials
    unless you select existing-Secret mode. For OIDC, verify the recovery
    administrator before [activating external sign-in](production-installation.md#enable-external-browser-sign-in).
@@ -178,6 +179,11 @@ API CIDRs and actual node placement in the shared profile.
    [`operate` on that Source](production-agents.md#grant-the-agent-access-to-its-model-source).
    Check a model reply and [browser access](native-admin.md#configure-each-agent).
    Browser sign-in does not grant repository access. Record the [operations handoff](production-handoff.md).
+
+Before later Helm configuration changes, [check the deployed revision, live images
+and candidate render](production-installation-changes.md#check-the-live-release).
+Stop on drift or missing evidence before patching Secrets or submitting Helm.
+Guarded Box releases use their separate recovery procedure linked there.
 
 ## If you need Strands Box
 
@@ -192,8 +198,9 @@ worker image before scheduling Box there.
 Managed EKS does not expose the RuntimeClass exemption used by the Restricted
 setup. On Kubernetes 1.36, follow the [guarded tenant procedure](../../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
 Bind one empty OCE-managed Namespace by its generated name and live UID.
-Use a dedicated API key and omit `kubernetes.stockLauncher.agentGrants`.
-The binding rejects adopted Namespaces and managed Source grants.
+The binding rejects adopted Namespaces. Select managed model delivery through
+the [stock Box installation profile](strands-box-installation.md#2-bootstrap-with-pod-security-restricted).
+Keep its Source grants, recipient restrictions and credential isolation checks.
 
 Leave the exemption off. Stop workload writers before changing labels.
 Keep enforcement Restricted until an independent administrator protects the
@@ -205,5 +212,7 @@ fail, keep writers stopped and restore Restricted.
 The binding does not install the guard. For a fresh installation, follow
 [Install OCE with Strands Box on EKS](strands-box-installation.md).
 Keep enrollment closed until the admission, workload and recovery checks
-pass. Upgrades of existing installations, managed model grants and private
-Git need separate qualification.
+pass. The guide covers staged upgrades and isolated synthetic managed model
+verification. Real provider credentials, two-Agent delivery, Git and production
+use need separate acceptance. These checks do not qualify arbitrary existing
+installations for upgrade.

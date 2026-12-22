@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
+import { resolveChannelRouting } from "../../apps/controller/src/drivers/channel/routing.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import { TeamsChannelDriver } from "../../apps/controller/src/drivers/channel/teams.ts";
 import {
   CHANNEL_EGRESS_IMAGE,
   channelEgressFilterChain,
@@ -34,7 +37,7 @@ async function request(port: number, authority: string): Promise<number> {
 }
 
 test(
-  "pinned channel Envoy enforces CIDR authority membership and excluded final-IP literals before an upstream proxy",
+  "pinned channel Envoy enforces CIDR and IP limits and isolates Slack, Teams and combined listeners before an upstream proxy",
   {
     skip:
       process.env.OCC_TEST_CHANNEL_ENVOY_REAL === "1"
@@ -71,7 +74,12 @@ test(
     });
     const address = proxy.address();
     assert.ok(address && typeof address !== "string");
-    const port = await availablePort();
+    const [port, slackPort, teamsPort, combinedPort] = await Promise.all([
+      availablePort(),
+      availablePort(),
+      availablePort(),
+      availablePort(),
+    ]);
     const options = {
       gatewayName: "fleet",
       gatewayNamespace: "platform",
@@ -84,6 +92,11 @@ test(
       excludedCidrs: ["11.42.0.0/16"],
     };
     // The upstream is a controlled loopback fixture. No asserted final destination is contacted.
+    const upstream = {
+      clusterName: "selected-proxy",
+      addresses: ["127.0.0.1"],
+      port: address.port,
+    };
     const chain = channelEgressFilterChain(
       "authority-proof",
       [
@@ -96,8 +109,26 @@ test(
         { destination: { kind: "dns", name: "0xa.0x.0x.1", match: "exact" }, ports: [443] },
       ],
       options,
-      { clusterName: "selected-proxy", addresses: ["127.0.0.1"], port: address.port },
+      upstream,
     );
+    // Use the same installed Drivers for all three listeners. Only enabled providers
+    // may contribute destinations to the filter chain that Envoy actually runs.
+    const drivers = [
+      { provider: "slack", driver: new SlackChannelDriver() },
+      { provider: "msteams", driver: new TeamsChannelDriver({ fileHosts: ["api.onedrive.com"] }) },
+    ];
+    const listener = (name: string, port: number, providers: string[]) => ({
+      name,
+      address: { socket_address: { address: "127.0.0.1", port_value: port } },
+      filter_chains: [
+        channelEgressFilterChain(
+          name,
+          resolveChannelRouting(providers, drivers).destinations,
+          options,
+          upstream,
+        ),
+      ],
+    });
     const config = {
       node: { id: "authority-proof", cluster: "authority-proof" },
       static_resources: {
@@ -107,6 +138,9 @@ test(
             address: { socket_address: { address: "127.0.0.1", port_value: port } },
             filter_chains: [chain],
           },
+          listener("slack", slackPort, ["slack"]),
+          listener("teams", teamsPort, ["msteams"]),
+          listener("combined", combinedPort, ["slack", "msteams"]),
         ],
         clusters: [
           {
@@ -185,6 +219,28 @@ test(
       const before = observed.length;
       assert.equal(await request(port, authority), status, authority);
       assert.equal(observed.length - before, status === 200 ? 1 : 0, `${authority} proxy contact`);
+    }
+
+    // Check both the client response and the upstream request. A refused host
+    // must never reach the proxy, even when another listener admits it.
+    for (const [authority, slack, teams, combined] of [
+      ["slack.com:443", 200, 403, 200],
+      ["graph.microsoft.com:443", 403, 200, 200],
+      ["api.onedrive.com:443", 403, 200, 200],
+      ["neighbor.onedrive.com:443", 403, 403, 403],
+    ] as const) {
+      for (const [listenerPort, status] of [
+        [slackPort, slack],
+        [teamsPort, teams],
+        [combinedPort, combined],
+      ] as const) {
+        const before = observed.length;
+        assert.equal(await request(listenerPort, authority), status, authority);
+        assert.deepEqual(
+          observed.slice(before),
+          status === 200 ? [`CONNECT ${authority} HTTP/1.1`] : [],
+        );
+      }
     }
   },
 );

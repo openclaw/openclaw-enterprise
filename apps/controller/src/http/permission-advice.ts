@@ -97,22 +97,13 @@ async function getAgentCallerPermissions({
     id: agent.configurationId,
     namespaceId,
   };
-  // The Agent's network policy and its suggestions authorize read on the Agent's own
-  // sandbox_policy resource, which no other answer covers; the console skips both reads
-  // for a caller without it (finding 2454).
-  const sandboxPolicy: ResourceRef = {
-    kind: "sandbox_policy",
-    id: `sbp_${agentId.slice(4)}`,
-    namespaceId,
-  };
   const [
     [
       update,
       deploy,
       operate,
+      interact,
       remove,
-      // Native admin UI access authorizes Agent administer on the exact Agent, so the console
-      // skips its audited probe for a caller without it.
       administer,
       configurationUpdate,
       configurationRead,
@@ -124,11 +115,13 @@ async function getAgentCallerPermissions({
       callerMay(actorId, "update", target),
       callerMay(actorId, "deploy", target),
       callerMay(actorId, "operate", target),
+      callerMay(actorId, "interact", target),
       callerMay(actorId, "delete", target),
       callerMay(actorId, "administer", target),
       callerMay(actorId, "update", configuration),
       callerMay(actorId, "read", configuration),
-      callerMay(actorId, "read", sandboxPolicy),
+      // The console skips both the policy and suggestions when this grant is absent.
+      controller.canReadAgentSandboxPolicy(actorId, agent),
     ]),
     callerDecision(actorId, "read_logs", target),
   ]);
@@ -197,6 +190,7 @@ async function getAgentCallerPermissions({
     update,
     deploy,
     operate,
+    interact,
     delete: remove,
     administer,
     configurationUpdate,
@@ -204,6 +198,7 @@ async function getAgentCallerPermissions({
     configurationSecretsOperate,
     configurationSecretsOperateDeniedBindings,
     agentSourcesOperate,
+    deployGrantsSources: controller.deployGrantsAgentSources(),
     sandboxPolicyRead,
     readLogs,
   };

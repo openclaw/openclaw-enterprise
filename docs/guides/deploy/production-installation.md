@@ -103,6 +103,10 @@ Render and validate changed inputs before provisioning below.
 
 ## Provision system Secrets and install
 
+First [prepare the private Secret Namespace](production-secret-namespace.md)
+if it appears in the reviewed render. This creates only the empty retained
+Namespace so its RBAC documents can pass the full server dry run below.
+
 Run this whole block only if you have not attempted any of the Secret creates
 below. If you have already attempted a create, follow the recovery instructions
 after the block. Use the Bash shell where validation succeeded and the Secret
@@ -251,6 +255,8 @@ occ installation install --release oce --chart deploy/helm/openclaw-enterprise \
   --kube-namespace openclaw-system --values "$OCC_INPUT_DIRECTORY/values.yaml" \
   --receipt "$INSTALL_RECEIPT_DIRECTORY" --wait-timeout 5m
 ```
+
+If you prepared the private Secret Namespace, [verify its recorded UID and ownership](production-secret-namespace.md#verify-before-creating-credentials) after installation.
 
 After a lost response or refused release name, use the read-only
 [`occ installation plan` or `doctor`](production-handoff.md#resume-an-installation-in-progress)

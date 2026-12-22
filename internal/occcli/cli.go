@@ -940,7 +940,9 @@ func (app *application) agentCommand() *cobra.Command {
 			agent, _ := client.GetAgent(namespace, args[0])
 			resource, _ := agent.(map[string]any)
 			if len(args) == 1 {
-				defaultDeploymentNotice(client, command.ErrOrStderr(), namespace, args[0], deploymentID, number, resource)
+				if err := defaultDeploymentNotice(client, command.ErrOrStderr(), namespace, args[0], deploymentID, number, resource); err != nil {
+					return err
+				}
 			}
 			return app.printDeploymentStatus(deployment, resource)
 		},
@@ -1169,28 +1171,25 @@ func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespa
 // defaultDeploymentNotice says which revision deployment-status chose without
 // an ID. Revision lists are permission-filtered, so the latest revision the
 // caller can read may be an old failed one while the active revision is hidden.
-func defaultDeploymentNotice(client *occclient.Client, notices io.Writer, namespace, agentID, latest string, number float64, resource map[string]any) {
+func defaultDeploymentNotice(client *occclient.Client, notices io.Writer, namespace, agentID, latest string, number float64, resource map[string]any) error {
 	active, _ := resource["activeRevisionId"].(string)
 	switch {
 	case resource == nil:
-		noticef(notices, "notice: showing revision %s, the latest revision you can read", latest)
-		return
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read", latest)
 	case active == "":
-		noticef(notices, "notice: showing revision %s, the latest revision you can read; agent %s has no active revision", latest, agentID)
-		return
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read; agent %s has no active revision", latest, agentID)
 	case active == latest:
-		noticef(notices, "notice: showing the active revision %s", latest)
-		return
+		return noticef(notices, "notice: showing the active revision %s", latest)
 	}
 	order, err := revisionOrder(client, namespace, agentID, active, number)
 	var apiErr *occclient.APIError
 	switch {
 	case order != "":
-		noticef(notices, "notice: showing revision %s, %s than the active revision %s; run \"occ --namespace %s agent deployment-status %s %s\" for the active revision", latest, order, active, namespace, agentID, active)
+		return noticef(notices, "notice: showing revision %s, %s than the active revision %s; run \"occ --namespace %s agent deployment-status %s %s\" for the active revision", latest, order, active, namespace, agentID, active)
 	case errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden:
-		noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision %s is not readable with your permissions", latest, active)
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision %s is not readable with your permissions", latest, active)
 	default:
-		noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision is %s", latest, active)
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision is %s", latest, active)
 	}
 }
 

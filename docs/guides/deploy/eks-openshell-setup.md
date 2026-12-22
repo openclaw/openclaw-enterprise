@@ -8,8 +8,7 @@ last_verified: "2026-11-02"
 
 Prepare Amazon Elastic Kubernetes Service (EKS) for OpenClaw Enterprise (OCE). Start in the matching OCE checkout on the operator’s laptop. Use Bash, AWS CLI, version-compatible kubectl, Helm, OpenSSL, jq, Node.js satisfying `engines.node` in the selected release checkout's `package.json`, Python 3, yq v4, PostgreSQL client tools and the [OCC CLI](../cli.md). Image selection needs Git and Docker; builds also need Buildx. Select compatible source, chart and image revisions.
 
-Use this quickstart for development and evaluation from one laptop. For shared
-HTTPS ingress, follow the [custom Helm path](aws.md#give-a-team-shared-https-access).
+For laptop evaluation, use this quickstart. For shared HTTPS, use the [custom Helm path](aws.md#give-a-team-shared-https-access).
 [OpenShell production qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
 
 After preparation, [install OCE](eks-openshell-installation.md) in the same protected Bash session. Then [deploy your first Agent](deploy-first-agent.md). Git and plugins are optional.
@@ -94,7 +93,6 @@ install -d -m 700 "$run_root"
 RUN_DIR=$(mktemp -d "$run_root/eks.XXXXXXXX")
 source docs/snippets/openshell-quickstart/stage-session.sh
 cp -R docs/snippets/openshell-quickstart/kubernetes "$RUN_DIR/kubernetes"
-install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh"
 PLATFORM=eks
 CLUSTER_NAME="${EKS_CLUSTER:?Set the target cluster name}"
 STORAGE_CLASS=encrypted-gp3
@@ -163,15 +161,18 @@ For a new installation, the EKS template uses `API_CIDRS` for Helm
 `cluster.cidrs`. If you use an installation profile, set
 `controlPlane.clusterCidrs` to the same list.
 
-For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
-`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
-the deployed values and any existing protected `values.yaml` in separate
+For an installed release, [check the live release](production-installation-changes.md#check-the-live-release)
+first. Compare `API_CIDRS` with `cluster.cidrs` from
+`helm get values oce --revision N --output yaml`, using the deployed revision
+number for `N`. Save those values and your local `values.yaml` in separate
 owner-only files.
-Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
-copy to the [`helm upgrade` step](production-installation-changes.md) for
-your release, namespace and context with the installed chart and unchanged
-images. This change needs no Installation Secret or checksum edit. Helm
-still runs the chart's upgrade hooks.
+
+If the addresses differ, schedule maintenance. Change only `cluster.cidrs`
+in a copy of the full deployed values. [Check the proposed images](production-installation-changes.md#check-the-proposed-images)
+with that copy. Use the same copy, installed chart, release, namespace and
+context for the [`helm upgrade` step](production-installation-changes.md#apply-the-installation-change).
+Skip the Installation Secret and checksum edits. Helm still runs the chart's
+upgrade hooks.
 
 After Helm succeeds, verify the live NetworkPolicies. Save the values you
 applied as `<installationDirectory>/values.yaml`, owned by the upgrade

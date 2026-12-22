@@ -255,7 +255,6 @@ test("Share Agent refusals", async (t) => {
     const [recipient] = fixture.provisionedAccounts;
     assert.ok(recipient, "Share recipient was provisioned");
     await panel.getByLabel("Existing person’s Principal ID").fill(recipient.principal.id);
-    await panel.getByRole("checkbox").check();
     return { page, panel };
   }
 
@@ -275,7 +274,7 @@ test("Share Agent refusals", async (t) => {
         // Every existing word is kept.
         assert.equal(
           await alert.textContent(),
-          `${SHARE_REFUSAL} Refresh sharing to inspect current policy before another change. Request ID: ${FORBIDDEN_REQUEST_ID}`,
+          `${SHARE_REFUSAL} Select Retry to read current policy before another change. Request ID: ${FORBIDDEN_REQUEST_ID}`,
         );
         assertPaint(await statusPaint(alert), "danger", "Share refusal");
       },
