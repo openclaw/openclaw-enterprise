@@ -1942,6 +1942,7 @@ test(
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4007,6 +4008,7 @@ test(
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -7071,6 +7073,7 @@ test(
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7327,6 +7330,7 @@ test(
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8186,6 +8190,7 @@ test(
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
       [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8266,6 +8271,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [162, "CREATE FUNCTION"],
                 [161, "ALTER TABLE"],
                 [160, "GRANT"],
                 [159, "CREATE FUNCTION"],
@@ -8440,6 +8446,9 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preRepositoryMetadataReads") {
+          rollbackEvent = "ddl_command_end";
+          failAt = "";
         } else if (history === "preAgentSystemPrompt") {
           // Abort the revision constraint replacement after the template table and its grants.
           failAt = "";

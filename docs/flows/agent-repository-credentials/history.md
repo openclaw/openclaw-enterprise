@@ -8,6 +8,10 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-22 11:16: Trace authenticated metadata reads for approved repositories. (authoring-run/66728a1d-e2be-411b-bca0-d8afe30a2b2f - 56b6ac8f7983951cd49f33872ed01d34618385f6)
+
+- 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
+
 - 2026-12-21 16:49: Trace repository access in Agent instructions. (authoring-run/da0a07b9-8922-4711-87ca-d83c5fa5d32b - 458aa9fd5e9af3a81d50ff3c6e3270100ed9840f)
 
 - 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)

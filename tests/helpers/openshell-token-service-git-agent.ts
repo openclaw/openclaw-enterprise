@@ -1,3 +1,4 @@
+import { metadataGlobs } from "../fixtures/github-metadata.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -759,7 +760,14 @@ export async function verifyNativeGitAgent(
   });
   assert.ok(
     credentialed.length > 0 &&
-      credentialed.every((entry) => asRecord(entry)?.host === "github.com"),
+      credentialed.every(
+        (entry) =>
+          asRecord(entry)?.host === "github.com" ||
+          (asRecord(entry)?.host === "api.github.com" &&
+            [`/repos/${allowedName}`, `/repos/${allowedName}/**`].includes(
+              String(asRecord(entry)?.path),
+            )),
+      ),
     "Only the GitHub destination may use the Git Provider.",
   );
   const policyText = JSON.stringify(credentialed);
@@ -912,17 +920,31 @@ export async function verifyNativeGitAgent(
           })
         : [];
     });
-    assert.equal(metadata.length, 1, "The loaded policy must have one GitHub metadata endpoint.");
-    const { binaries, route } = metadata[0]!;
-    assert.deepEqual(binaries, [{ path: ANY_EXECUTABLE }]);
-    assert.deepEqual(route.ports, [443]);
-    assert.equal(route.path, selectedPath);
-    assert.equal(route.protocol, "rest");
-    assert.deepEqual(route.rules, [{ allow: { method: "GET", path: selectedPath } }]);
-    assert.deepEqual(route.deny_rules, [{ method: "HEAD", path: selectedPath }]);
-    assert.equal(route.credential_binding, undefined, "Metadata must have no Provider binding.");
+    assert.deepEqual(metadata.map(({ route }) => route.path).sort(), [
+      selectedPath,
+      selectedPath + "/**",
+    ]);
+    for (const { binaries, route } of metadata) {
+      assert.deepEqual(binaries, [{ path: ANY_EXECUTABLE }]);
+      assert.deepEqual(route.ports, [443]);
+      assert.equal(route.protocol, "rest");
+      assert.deepEqual(
+        route.rules,
+        (route.path === selectedPath ? [selectedPath] : metadataGlobs(allowedName).slice(1)).map(
+          (path) => ({ allow: { method: "GET", path } }),
+        ),
+      );
+      assert.deepEqual(
+        route.deny_rules,
+        (route.path === selectedPath ? [selectedPath] : [selectedPath, route.path]).map((path) => ({
+          method: "HEAD",
+          path,
+        })),
+      );
+      assert.equal(asRecord(route.credential_binding)?.provider, gitProvider);
+    }
 
-    // The Harness sends no credentials and returns only a completion marker.
+    // Exercise the managed placeholder and a plain GET. Return only a completion marker.
     // Distinct Supervisor decisions distinguish Sandbox denials from GitHub errors.
     const { repositoryId } = selectedRepository;
     assert.match(repositoryId, /^\d+$/);
@@ -952,7 +974,12 @@ export async function verifyNativeGitAgent(
         runInHarness(
           reader,
           [
-            `${curl} 'https://${apiHost}${selectedPath}' | node -e '` +
+            "marker=${GITHUB_TOKEN:-}",
+            'if [ -n "${OPENCLAW_WORKER_TOOL_DATA:-}" ]; then',
+            `  marker=$(node -p 'JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA).gitPlaceholder ?? ""')`,
+            "fi",
+            'test -n "$marker"',
+            `${curl} -H "Authorization: token $marker" 'https://${apiHost}${selectedPath}' | node -e '` +
               'const repo = JSON.parse(require("node:fs").readFileSync(0, "utf8")); ' +
               verifyMetadata,
             `node --input-type=module -e 'const response = await fetch("https://${apiHost}${selectedPath}", ` +
@@ -961,7 +988,7 @@ export async function verifyNativeGitAgent(
               verifyMetadata,
             ...forbidden.map(
               ({ method, path }) =>
-                `code=0; ${curl}${method === "HEAD" ? " --head" : ""} -o /dev/null ` +
+                `code=0; ${curl} -H "Authorization: token $marker"${method === "HEAD" ? " --head" : ""} -o /dev/null ` +
                 `'https://${apiHost}${path}' 2>/dev/null || code=$?; test "$code" -eq 22`,
             ),
           ].join("\n"),
