@@ -179,7 +179,7 @@ RUN echo 'c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f  /tmp
     && git apply /tmp/openclaw-codex-read-only-paths.patch
 # TODO: Remove this bridge when OpenClaw confirms provider external sandbox policy.
 COPY deploy/runtime/openclaw-codex-provider-sandbox.patch /tmp/openclaw-codex-provider-sandbox.patch
-RUN echo 'c786fc4075eeaa13cc7ed365fe9911c9d6085cb23b6ba9647a48f37562ea0d04  /tmp/openclaw-codex-provider-sandbox.patch' | sha256sum --check --strict \
+RUN echo '452ab362f75147cbdf5c28934a8ff8f7084cfcba35e6613f1ccef52141861623  /tmp/openclaw-codex-provider-sandbox.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-codex-provider-sandbox.patch
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.

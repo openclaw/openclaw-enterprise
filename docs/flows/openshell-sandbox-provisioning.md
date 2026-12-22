@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
 updated: 2026-12-22
-last_updated_session: 01a29b8a-24a5-75a3-a659-ea3eee0ede43
+last_updated_session: 01a29f3e-3154-7401-b443-337ee08894f1
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -191,8 +191,13 @@ The packaged `provider-sandbox.ts:CodexProviderSandbox` client guard in
 and input admission. After read-only setup, it subscribes before sending the
 external policy update and verifies the matching settings notification. Loaded
 resume confirms read-only, then external policy, because Codex omits unchanged-settings notifications.
-Ordinary and side-question turns use the same guard. Disconnect or changed policy
-invalidates confirmation; timeout closes the connection before another attempt.
+The Gateway applies the same policy to ordinary turns, side questions and bound
+conversations. Bounded turns keep their tool limits and request the user reviewer.
+Remote attachment reads pass the external policy on each `command/exec`.
+A disconnect or policy change invalidates confirmation. If the Gateway cannot
+confirm a settings update, it closes the connection. A rejected input leaves
+other threads connected. If cancellation follows a write, the caller can still
+interrupt the remote turn.
 `gatewayConfigurationDocument` maps `/home/node/workspace` to the Sandbox root
 without Harness storage mounts. `gatewayNativeHookRelayConfiguration` uses
 `harnessHome` and Compute-owned relay URL/auth. Egress permits only the provider
@@ -269,6 +274,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 19:43: Clarify attachment policy, input cancellation and connection cleanup. (01a29f3e-3154-7401-b443-337ee08894f1 - d8ee0295b)
 
 - 2026-12-22 02:27: Trace confirmed provider external policy before Codex input. (01a29b8a-24a5-75a3-a659-ea3eee0ede43 - 7dbf570c9)
 

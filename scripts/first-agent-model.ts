@@ -71,29 +71,35 @@ export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection
   return existing;
 }
 
-// Only a prior PAT revision identified by the helper can have the former workspace-write
-// policy, which OpenShell's blocked nested namespaces turn into failing shell tools.
-export function firstAgentPriorPatPolicy(
+// Only compare legacy policies on an identified OpenShell revision. The Driver
+// must freeze the current policy for every new deployment.
+export function firstAgentPriorSandbox(
   values: unknown,
   record: unknown,
   revisionId: unknown,
   priorRevisionId?: unknown,
-): boolean {
+): "workspace-write" | "danger-full-access" | undefined {
   const saved = fields(record);
   if (
     saved.sandboxDriver !== "openshell" ||
     saved.harness !== "codex" ||
-    saved.authMethod !== "codex_pat" ||
-    priorRevisionId === undefined ||
+    typeof priorRevisionId !== "string" ||
     revisionId !== priorRevisionId
   ) {
-    return false;
+    return undefined;
   }
   const plugins = optionalFields(fields(values).plugins);
   const entries = optionalFields(plugins?.entries);
   const codex = optionalFields(entries?.codex);
   const config = optionalFields(codex?.config);
-  return optionalFields(config?.appServer)?.sandbox === "workspace-write";
+  const sandbox = optionalFields(config?.appServer)?.sandbox;
+  if (sandbox === "workspace-write" && saved.authMethod === "codex_pat") {
+    return sandbox;
+  }
+  return sandbox === "danger-full-access" &&
+    (saved.authMethod === "codex_pat" || saved.authMethod === "api_key")
+    ? sandbox
+    : undefined;
 }
 
 export function firstAgentPriorPatPolicyWarning(revisionId: unknown): string {
@@ -144,11 +150,11 @@ function snapshotValuesMatch(
     return isDeepStrictEqual(values, expected);
   }
 
-  const priorPatPolicy = firstAgentPriorPatPolicy(values, record, revisionId, priorRevisionId);
   const entries = fields(fields(expected.plugins).entries);
   const config = fields(fields(entries.codex).config);
   const appServer = fields(config.appServer);
-  appServer.sandbox = priorPatPolicy ? "workspace-write" : "read-only";
+  appServer.sandbox =
+    firstAgentPriorSandbox(values, record, revisionId, priorRevisionId) ?? "read-only";
   appServer.approvalsReviewer = "user";
   return isDeepStrictEqual(values, expected);
 }

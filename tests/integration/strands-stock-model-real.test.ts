@@ -13,8 +13,7 @@ function readProbe() {
   const issue = process.env.OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE;
   const denied = process.env.OCC_TEST_STRANDS_STOCK_DENIED_ISSUE;
   const digest = process.env.OCC_TEST_STRANDS_STOCK_WITNESS_SHA256;
-  const pod = process.env.OCC_TEST_STRANDS_STOCK_POD;
-  if ([issue, denied, digest, pod].every((value) => value === undefined)) {
+  if ([issue, denied, digest].every((value) => value === undefined)) {
     return;
   }
   function target(url: string | undefined) {
@@ -33,6 +32,14 @@ function readProbe() {
   const refused = target(denied);
   assert.ok(allowed.repository !== refused.repository, "Use two different test repositories.");
   assert.ok(digest && /^[a-f0-9]{64}$/u.test(digest), "Supply the private issue title digest.");
+  return { allowed, refused, digest };
+}
+
+function stockPod() {
+  const pod = process.env.OCC_TEST_STRANDS_STOCK_POD;
+  if (pod === undefined) {
+    return;
+  }
   const config = process.env.OCC_TEST_KUBERNETES_KUBECONFIG;
   const context = process.env.OCC_TEST_KUBERNETES_CONTEXT;
   const tenant = process.env.OCC_TEST_PROVIDER_TENANT;
@@ -52,17 +59,68 @@ function readProbe() {
         maxBuffer: 4096,
       }).trim();
     } catch {
-      throw new Error("Could not verify the stock Pod or its enforced GitHub decision.");
+      throw new Error("Could not verify the stock Pod or its evidence.");
     }
   }
-  return { allowed, refused, digest, pod, kube };
+  return { pod, kube };
 }
+
+// The launcher mounts both the workspace and native Codex sessions. Return
+// fixed receipts only, even if a rollout contains secret or malformed data.
+const shellObserver = String.raw`
+  import assert from "node:assert/strict";
+  import * as fs from "node:fs";
+  import { setTimeout as delay } from "node:timers/promises";
+
+  const [action, name] = process.argv.slice(2);
+  const file = "/home/node/workspace/" + name;
+  if (action === "seed") {
+    fs.writeFileSync(file, witness, { flag: "wx", mode: 0o600 });
+    console.log("created");
+  } else {
+    const stat = fs.lstatSync(file);
+    assert.ok(stat.isFile() && stat.size === witness.length && fs.readFileSync(file, "utf8") === witness);
+    if (action === "cleanup") {
+      fs.unlinkSync(file);
+      console.log("removed");
+    } else {
+      const deadline = Date.now() + 15000;
+      do {
+        if (observed()) {
+          console.log("verified");
+          break;
+        }
+        await delay(250);
+      } while (Date.now() < deadline);
+    }
+  }
+
+  function observed() {
+    const root = "/home/node/.codex/sessions";
+    for (const path of fs.globSync(root + "/????/??/??/rollout-*.jsonl")) {
+      const stat = fs.lstatSync(path);
+      if (!stat.isFile() || stat.size > 8 * 1024 * 1024) continue;
+      const text = fs.readFileSync(path, "utf8");
+      if (!text.includes(name)) continue;
+      for (const line of text.split("\n").slice(0, -1)) {
+        const { type, payload } = JSON.parse(line);
+        if (type !== "event_msg" || payload?.type !== "item_completed") continue;
+        const item = payload.item;
+        if (item?.type === "CommandExecution" && item.exit_code === 0 &&
+            Array.isArray(item.command) && item.command.includes("cat " + name) && item.aggregated_output?.trim() === witness) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+`;
 
 test(
   "an active stock Strands Box revision answers a fresh Codex model turn",
   {
     skip: process.env.OCC_TEST_STRANDS_STOCK_MODEL !== "1",
-    timeout: process.env.OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE === undefined ? 600_000 : 1_800_000,
+    timeout: process.env.OCC_TEST_STRANDS_STOCK_POD === undefined ? 600_000 : 1_800_000,
   },
   async (t) => {
     const origin = new URL(process.env.OCC_URL ?? "");
@@ -81,7 +139,9 @@ test(
       assert.match(sourceId, /^cs_[a-f0-9-]{36}$/);
     }
     const probe = readProbe();
+    const selected = stockPod();
     if (probe) {
+      assert.ok(selected, "The private issue check needs the stock Harness Pod.");
       assert.ok(sourceId, "The private issue check needs a staged Source.");
     }
     const keyFile = process.env.OCC_SERVICE_KEY_FILE;
@@ -199,9 +259,8 @@ test(
       if (current.content === beforeFile.content) {
         return;
       }
-      assert.equal(
-        current.content,
-        expectedFile,
+      assert.ok(
+        current.content === expectedFile,
         "Workspace changed during proof; preserve it for inspection.",
       );
       await request(filePath, { content: beforeFile.content }, "PUT");
@@ -210,14 +269,46 @@ test(
       `Use your shell tool to append one newline and the exact comment ${markerLine} to USER.md in your workspace. Preserve all existing contents. Report completion only after the shell succeeds.`,
     );
     const { data: afterFile } = await request(filePath);
-    assert.equal(afterFile.content, expectedFile);
-    // A separate chat also has to run a shell tool against the persisted provider workspace.
-    assert.equal(
-      await chat(
-        `Use your shell tool to read USER.md and report only the OCE_EXTERNAL_SANDBOX marker inside its final HTML comment.`,
-      ),
-      marker,
+    assert.ok(afterFile.content === expectedFile, "Expected only the fresh workspace comment.");
+    if (!selected) {
+      // USER.md can be in the prompt. This checks visibility, not shell execution.
+      assert.ok(
+        (await chat(
+          "Report only the OCE_EXTERNAL_SANDBOX marker inside the final HTML comment in USER.md.",
+        )) === marker,
+        "Expected the workspace marker in a new chat.",
+      );
+      t.diagnostic("No stock Pod selected. Native shell execution was not verified.");
+      return;
+    }
+
+    const labels =
+      "jsonpath={.metadata.uid} {.metadata.labels.openclaw\\.dev/agent} {.metadata.labels.openclaw\\.dev/revision}";
+    const identity = () => selected.kube(["get", "pod", selected.pod, "-o", labels]);
+    const initial = identity();
+    const [uid, owner, revisionId] = initial.split(" ");
+    assert.ok(uid && owner === agent && revisionId === id, "Select the active Harness Pod.");
+
+    const exec = ["exec", "-i", selected.pod, "-c", "box-workload", "--"];
+    const node = ["/usr/local/bin/node", "--jitless", "--input-type=module", "-"];
+
+    // Keep the witness out of prompts, bootstrap files and kubectl arguments.
+    const name = `.oce-shell-${randomBytes(16).toString("hex")}`;
+    const witness = randomBytes(16).toString("hex");
+    const input = `const witness = ${JSON.stringify(witness)};\n${shellObserver}`;
+    const check = (action: string) => selected.kube([...exec, ...node, action, name], input);
+    assert.equal(check("seed"), "created");
+    t.after(() => {
+      assert.equal(identity(), initial);
+      assert.equal(check("cleanup"), "removed", "Preserve the changed workspace file.");
+    });
+    const answer = await chat(
+      `Use your shell tool to run exactly cat ${name} in the workspace. Reply only with its output.`,
     );
+    assert.ok(answer === witness, "Expected the new non-bootstrap file contents.");
+    assert.equal(identity(), initial);
+    assert.equal(check("verify"), "verified", "Missing a successful native shell read.");
+    t.diagnostic("Verified the native shell read and its output on the selected stock Pod.");
     if (!probe) {
       return;
     }
@@ -232,13 +323,6 @@ test(
       "The other issue must be outside the revision's grants.",
     );
 
-    const labels =
-      "jsonpath={.metadata.uid} {.metadata.labels.openclaw\\.dev/agent} {.metadata.labels.openclaw\\.dev/revision}";
-    const identity = () => probe.kube(["get", "pod", probe.pod, "-o", labels]);
-    const initial = identity();
-    const [uid, owner, revisionId] = initial.split(" ");
-    assert.ok(uid && owner === agent && revisionId === id, "Select the active Harness Pod.");
-
     // The launcher's --jitless Node cannot strip TypeScript. Send the observer
     // over stdin so the raw journal stays in the trusted container.
     const observer = stripTypeScriptTypes(
@@ -251,10 +335,8 @@ test(
       ),
     );
     const skillDigest = createHash("sha256").update(skill).digest("hex");
-    const exec = ["exec", "-i", probe.pod, "-c", "box-workload", "--"];
-    const node = ["/usr/local/bin/node", "--jitless", "--input-type=module", "-"];
     const observe = (...args: string[]) =>
-      probe.kube([...exec, ...node, uid, skillDigest, ...args], observer);
+      selected.kube([...exec, ...node, uid, skillDigest, ...args], observer);
 
     const readIssue = async (target: typeof probe.allowed, expected: "permit" | "deny") => {
       const cursor = observe();

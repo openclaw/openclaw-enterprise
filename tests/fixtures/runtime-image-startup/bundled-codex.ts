@@ -7,7 +7,12 @@ type CodexClient = {
   request(
     method: string,
     params: OpenClawOptions,
-    options?: { timeoutMs: number },
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+      withCurrent?: (write: () => void) => Promise<void>;
+    },
   ): Promise<unknown>;
   initialize(): Promise<unknown>;
   close(): void;

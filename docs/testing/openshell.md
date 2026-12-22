@@ -329,7 +329,8 @@ node scripts/first-agent.ts my-agent --harness codex --control-ui
 
 `Model response verified:` proves a model turn; a selected version or ready
 Sandbox does not. Failures include [bounded runtime evidence](../flows/secret-storage-and-delivery.md#4-grant-the-first-local-agent-access-to-its-model-credential).
-Replace an invalid key with `--replace-key`. The starter disables tools.
+Use `--replace-key` to replace an invalid key and deploy a new revision with
+external isolation, including upgrades from `danger-full-access`. The starter disables tools.
 With either OpenShell control plane, `--control-ui` prints OCE console and
 OpenClaw Control UI URLs. Trust startup's browser CA first. Finish with
 `./scripts/dev-down` using the same state directory.

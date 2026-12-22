@@ -38,6 +38,7 @@ import { promisify } from "node:util";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { createGatewaySessionEvidence } from "./plugin-gateway-session-evidence.ts";
 import { assertNativeCronRunSucceeded } from "./native-cron-evidence.ts";
 import {
   assertNoSecretMaterial,
@@ -4935,9 +4936,44 @@ export async function runPrivateModelTest(testContext) {
     return pending.data;
   }
 
+  // The Gateway can reconstruct a session on a different native thread. Verify
+  // its current binding against the completed command in Codex itself.
+  async function nativeThread(sessionKey, marker) {
+    if (selectedHarness !== "codex") {
+      return;
+    }
+    const gatewayPod = await currentGatewayPod(topology);
+    const namespace = topology.gatewayPlacement;
+    const { readCodexSessionBinding } = createGatewaySessionEvidence({
+      proofMode: "codex",
+      execGateway: async (_agent, args) => ({
+        label: gatewayPod,
+        stdout: await kubectl("exec", gatewayPod, "-n", namespace, "-c", "gateway", "--", ...args),
+      }),
+    });
+    const { threadId } = await readCodexSessionBinding(agent, { sessionKey });
+    const thread = await readCodexThreadFromGatewayPod({ namespace, gatewayPod, threadId });
+    assert.ok(
+      thread.turns.some(
+        (turn) =>
+          turn.status === "completed" &&
+          turn.items.some(
+            (item) =>
+              item.type === "commandExecution" &&
+              item.status === "completed" &&
+              item.exitCode === 0 &&
+              item.aggregatedOutput?.trim() === marker.content,
+          ),
+      ),
+      "The bound Codex thread must contain this turn's successful shell command.",
+    );
+    return thread.id;
+  }
+
   const resumedSession = `agent:main:private-model-${randomUUID()}`;
   await sendTurn(resumedSession);
   const firstMarker = await assertWorkspaceMarker(privateModel.ipUrl, "static");
+  const firstThread = await nativeThread(resumedSession, firstMarker);
   const firstHarnessUid = topology.harnessPod?.metadata.uid;
   await stop();
 
@@ -4992,6 +5028,14 @@ export async function runPrivateModelTest(testContext) {
     firstMarker.name,
     "Resume must execute a fresh shell command.",
   );
+
+  if (selectedHarness === "codex") {
+    assert.equal(
+      await nativeThread(resumedSession, resumedMarker),
+      firstThread,
+      "The replacement Harness must resume the same native Codex thread.",
+    );
+  }
 
   // Wait for the proxy to install the renewed token in this exact running Sandbox.
   const {

@@ -402,10 +402,11 @@ const MODEL_CREDENTIAL_ENVIRONMENT =
 const CHANNEL_PROXY_ENVIRONMENT =
   /^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy|openclaw_proxy_\w+)$/i;
 
-/** The Sandbox endpoint, never Agent configuration, selects external execution. */
-export function requireProviderSandboxEnvironment(
+function rejectComputeOwnedEnvironment(
   configuration: Readonly<OpenClawConfigurationDocument>,
   createError: SettingError,
+  reserved: RegExp,
+  message: string,
 ): void {
   const env = asRecord(configuration.env);
   for (const [parent, values] of [
@@ -413,17 +414,25 @@ export function requireProviderSandboxEnvironment(
     ["env.vars", asRecord(env?.vars)],
   ] as const) {
     const name = Object.keys(values ?? {}).find((key) =>
-      normalizeOpenClawConfigEnvironmentKey(key).some((variable) =>
-        /^OPENCLAW_CODEX_PROVIDER_(?:SANDBOX|PERMISSION_PROFILE)$/i.test(variable),
-      ),
+      normalizeOpenClawConfigEnvironmentKey(key).some((variable) => reserved.test(variable)),
     );
     if (name !== undefined) {
-      throw createError(
-        keyedSettingPath(parent, name),
-        "must not be set: Kubernetes Compute owns the provider Codex sandbox selection",
-      );
+      throw createError(keyedSettingPath(parent, name), message);
     }
   }
+}
+
+/** Only the Sandbox endpoint can select external execution. */
+export function requireProviderSandboxEnvironment(
+  configuration: Readonly<OpenClawConfigurationDocument>,
+  createError: SettingError,
+): void {
+  rejectComputeOwnedEnvironment(
+    configuration,
+    createError,
+    /^OPENCLAW_CODEX_PROVIDER_(?:SANDBOX|PERMISSION_PROFILE)$/i,
+    "must not be set: Kubernetes Compute owns the provider Codex sandbox selection",
+  );
 }
 
 /** Only trusted Compute configuration can select the proxy and delegate guarded-fetch checks. */
@@ -431,24 +440,14 @@ export function requireChannelProxyEnvironment(
   configuration: Readonly<OpenClawConfigurationDocument>,
   createError: SettingError,
 ): void {
-  const env = asRecord(configuration.env);
-  for (const [parent, values] of [
-    ["env", env],
-    ["env.vars", asRecord(env?.vars)],
-  ] as const) {
-    const name = Object.keys(values ?? {}).find((key) =>
-      normalizeOpenClawConfigEnvironmentKey(key).some((variable) =>
-        CHANNEL_PROXY_ENVIRONMENT.test(variable),
-      ),
-    );
-    if (name !== undefined) {
-      throw createError(
-        keyedSettingPath(parent, name),
-        "must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust",
-      );
-    }
-  }
+  rejectComputeOwnedEnvironment(
+    configuration,
+    createError,
+    CHANNEL_PROXY_ENVIRONMENT,
+    "must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust",
+  );
 }
+
 // The refusal names the header, so it explains itself whatever word the rule matched; never its
 // value. A header name is not a secret. A long one is cut so the message fits its cap.
 const credentialHeaderRequirement = (name: string): string =>

@@ -46,7 +46,7 @@ const appliedPatches: readonly AppliedPatch[] = [
   },
   {
     file: "openclaw-codex-provider-sandbox.patch",
-    sha256: "c786fc4075eeaa13cc7ed365fe9911c9d6085cb23b6ba9647a48f37562ea0d04",
+    sha256: "452ab362f75147cbdf5c28934a8ff8f7084cfcba35e6613f1ccef52141861623",
   },
   {
     file: "stock-codex-0.164.0-dependency-pin.patch",

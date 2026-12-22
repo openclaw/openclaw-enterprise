@@ -32,16 +32,10 @@ export async function verifyOpenShellPolicy(image: string, historicalCodex: bool
   const policy = historicalCodex
     ? { sandbox: "danger-full-access", approvalsReviewer: "user" }
     : OPENSHELL_CODEX_APP_SERVER_POLICY;
-  const cases = [
-    { documented },
-    { documented: { ...documented, approvalPolicy: "never" } },
-    { documented: { ...documented, sandbox: "danger-full-access" } },
-    { documented: { ...documented, approvalsReviewer: "auto_review" } },
-  ].flatMap(({ documented: appServer }) =>
-    // The Gateway passes no provider for the documented `codex/<model>` ref; `openai` is a
-    // model it can verify for model-backed review.
+  // The provider sets sandbox and reviewer. Exercise the remaining approval and model inputs.
+  const cases = [documented.approvalPolicy, "never"].flatMap((approvalPolicy) =>
     [undefined, "openai"].map((modelProvider) => ({
-      appServer: { ...appServer, ...policy },
+      appServer: { ...documented, ...policy, approvalPolicy },
       modelProvider,
     })),
   );
