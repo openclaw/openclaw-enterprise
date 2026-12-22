@@ -140,8 +140,11 @@ async function resolveJob(env) {
     const jobs = scheduled
       ? scheduledFullJobs(suites, matrix)
       : fullIntegrationJobs(suites, matrix, request);
-    assert.notEqual(env.GITHUB_JOB, fullEnd2EndLane);
-    assert.ok(jobs[env.GITHUB_JOB]?.includes(lane));
+    const job = Object.keys(jobs).find((name) => jobs[name].includes(lane));
+    assert.ok(job && job !== fullEnd2EndLane, "No QA Matrix job for this Full lane");
+    // Ordinary CI and Quality own the unprefixed IDs in the same workflow.
+    const sharedName = job === "openshell" || job === "runtime-image-fixture";
+    assert.equal(env.GITHUB_JOB, sharedName ? "full-" + job : job);
   } else if (env.CI_QA_REQUEST === "ci") {
     const { taggedGroups } = await import("./suite-selection.ts");
     return selectedRow(ciJobs(JSON.parse(env.CI_QA_IMPACT), taggedGroups(suites).ci), env);

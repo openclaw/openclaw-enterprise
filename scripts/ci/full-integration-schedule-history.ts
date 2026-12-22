@@ -1,7 +1,8 @@
 import { cooldownUntil, decideAdmission, type PreviousFull } from "./full-integration-admission.ts";
 
 const repositoryId = 1350208775;
-const workflowId = 351990468;
+const requestsWorkflow = 380151323;
+const retiredWorkflow = 351990468;
 const main = "refs/heads/main";
 const shaPattern = /^[a-f0-9]{40}$/;
 const pageSize = 100;
@@ -9,6 +10,8 @@ const maximumHistoryRuns = 1000;
 type UnmarkedEvent = "push" | "workflow_dispatch";
 const maximumRecentJobReads = 64;
 const legacyClockWindow = 60 * 60 * 1000;
+// GitHub includes waits for runners and approvals in its 35-day run limit.
+const maximumRunTime = 35 * 24 * 60 * 60 * 1000;
 const admissionName = "full-integration-admitted-v1";
 const preflight = "Dispatch Preflight";
 const admittedStep = "Confirm full admission marker";
@@ -17,6 +20,7 @@ const nonSuiteJobs = new Set([
   preflight,
   "Full Integration Aggregate",
   "Approve manual integration",
+  "Reject invalid manual request",
   "Reject missing or inconsistent selection",
   // Earlier runs can still affect cooldown. Their CI lookup did not run the suite.
   "Reuse successful same-SHA CI",
@@ -50,8 +54,8 @@ type FailureKind = "request-failed" | "invalid-metadata" | "incomplete-artifact-
 class HistoryError extends Error {
   readonly kind: FailureKind;
 
-  constructor(kind: FailureKind) {
-    super(kind);
+  constructor(kind: FailureKind, options?: ErrorOptions) {
+    super(kind, options);
     this.kind = kind;
   }
 }
@@ -185,7 +189,8 @@ async function readAdmissionMarkers(read: ReadGithub, currentRunId: number): Pro
 async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json | null> {
   const run = record(await read(`/actions/runs/${marker.runId}/attempts/1`));
   requireValid(run.id === marker.runId && run.run_attempt === 1);
-  if (id(run.workflow_id) !== workflowId) {
+  const workflow = id(run.workflow_id);
+  if (workflow !== retiredWorkflow && workflow !== requestsWorkflow) {
     return null;
   }
   requireValid(
@@ -193,7 +198,9 @@ async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json |
       run.head_branch === "main" &&
       record(run.repository).id === repositoryId &&
       record(run.head_repository).id === repositoryId &&
-      ["schedule", "push", "workflow_dispatch"].includes(String(run.event)),
+      (run.event === "schedule" ||
+        run.event === "workflow_dispatch" ||
+        (run.event === "push" && workflow === retiredWorkflow)),
   );
   return run;
 }
@@ -252,17 +259,45 @@ function requireAdmissionStep(jobs: Json[]) {
   return { job, completedAt: timestamp(step.completed_at) };
 }
 
-async function workflowRuns(read: ReadGithub, event: UnmarkedEvent): Promise<Json[]> {
+async function workflowRuns(
+  read: ReadGithub,
+  workflow: number,
+  event: UnmarkedEvent,
+  now: number,
+): Promise<Json[]> {
   const runs: Json[] = [];
+  // A long-running request can finish inside the cooldown even if it was
+  // created weeks ago. Keep the whole run lifetime plus the longest cooldown.
+  const oldest = new Date(now - maximumRunTime - legacyClockWindow).toISOString().slice(0, 10);
+  let endpoint = `/actions/workflows/${workflow}/runs`;
   let total = 0;
   for (let page = 1; ; page += 1) {
     const query = new URLSearchParams({
       branch: "main",
       event,
+      created: `>=${oldest}`,
       per_page: String(pageSize),
       page: String(page),
     });
-    const response = record(await read(`/actions/workflows/${workflowId}/runs?${query}`));
+    let response: Json;
+    try {
+      response = record(await read(`${endpoint}?${query}`));
+    } catch (error) {
+      // The old workflow file is gone. Only a missing retired index permits
+      // a repository lookup. Never mix pages from different indexes.
+      const cause = error instanceof HistoryError ? error.cause : undefined;
+      const missing = cause instanceof Error && "status" in cause && cause.status === 404;
+      if (workflow !== retiredWorkflow || page !== 1 || !missing) {
+        throw error;
+      }
+      // cdd1e754e removed the push trigger on 2026-11-10 UTC. Once all
+      // possible clocks expire, a repository-wide push scan cannot help.
+      if (event === "push" && oldest > "2026-11-10") {
+        return [];
+      }
+      endpoint = "/actions/runs";
+      response = record(await read(`${endpoint}?${query}`));
+    }
     const count = response.total_count;
     const records = response.workflow_runs;
     requireValid(
@@ -281,7 +316,43 @@ async function workflowRuns(read: ReadGithub, event: UnmarkedEvent): Promise<Jso
     }
   }
   requireValid(new Set(runs.map((run) => id(run.id))).size === runs.length);
+  if (endpoint === "/actions/runs") {
+    return runs.filter((run) => id(run.workflow_id) === retiredWorkflow);
+  }
+  requireValid(runs.every((run) => run.workflow_id === workflow));
   return runs;
+}
+
+function qualityDispatch(jobs: Json[]): boolean {
+  // The shared workflow also serves Quality. Only its own selection job
+  // can exclude a dispatch. A skipped job or missing receipt proves nothing.
+  const selector = jobs.find(
+    (job) =>
+      (job.name === "Quality / Select advisory QA" || job.name === "Select advisory QA") &&
+      job.conclusion !== "skipped" &&
+      job.started_at != null,
+  );
+  if (!selector) {
+    return false;
+  }
+  const prefix = selector.name === "Select advisory QA" ? "" : "Quality / ";
+  timestamp(selector.started_at);
+  requireValid(
+    (selector.status === "completed" && typeof selector.conclusion === "string") ||
+      (selector.status === "in_progress" && selector.conclusion === null),
+  );
+  // Reject a mixed job list even when a reusable caller prefixes both
+  // Quality and Full jobs with the same name.
+  requireValid(
+    jobs.every(
+      (job) =>
+        job === selector ||
+        (job.status === "completed" && job.conclusion === "skipped") ||
+        job.name === prefix + "runtime-artifact / Build ordinary CI runtime" ||
+        (typeof job.name === "string" && job.name.startsWith(prefix + "QA ")),
+    ),
+  );
+  return true;
 }
 
 async function readUnmarkedClock(
@@ -290,10 +361,13 @@ async function readUnmarkedClock(
   now: number,
   markedManualRuns?: ReadonlySet<number>,
 ): Promise<PreviousFull> {
-  const recent = (await workflowRuns(read, event)).filter((run) => {
+  const runs = await workflowRuns(read, retiredWorkflow, event, now);
+  if (event === "workflow_dispatch") {
+    runs.push(...(await workflowRuns(read, requestsWorkflow, event, now)));
+  }
+  const recent = runs.filter((run) => {
     requireValid(
-      run.workflow_id === workflowId &&
-        run.head_branch === "main" &&
+      run.head_branch === "main" &&
         run.event === event &&
         record(run.repository).id === repositoryId &&
         record(run.head_repository).id === repositoryId,
@@ -307,9 +381,7 @@ async function readUnmarkedClock(
   let latestStart: number | undefined;
   let latestFinish: number | undefined;
   for (const indexed of recent) {
-    // A legacy partial rerun can carry forward old job clocks under new job IDs.
-    // Only bootstrap from exact original attempts with verified timing.
-    requireValid(indexed.run_attempt === 1);
+    const attempt = id(indexed.run_attempt);
     const marker = {
       id: id(indexed.id),
       runId: id(indexed.id),
@@ -317,8 +389,9 @@ async function readUnmarkedClock(
       createdAt: 0,
     };
     const run = await officialAttempt(read, marker);
-    requireValid(run && run.event === event);
+    requireValid(run && run.workflow_id === indexed.workflow_id && run.event === event);
     if (markedManualRuns?.has(marker.runId)) {
+      requireValid(attempt === 1);
       continue;
     }
     const jobs = await attemptJobs(read, marker);
@@ -326,6 +399,12 @@ async function readUnmarkedClock(
       String(run.status),
     );
     requireValid(live || (run.status === "completed" && typeof run.conclusion === "string"));
+    if (run.workflow_id === requestsWorkflow && qualityDispatch(jobs)) {
+      continue;
+    }
+    // Only an original Full attempt provides a reliable clock. A partial
+    // rerun can carry forward old jobs under new IDs.
+    requireValid(attempt === 1);
     const occupied = jobs.filter(
       (job) =>
         !nonSuiteJobs.has(executionJobName(job)) &&
@@ -489,6 +568,7 @@ async function readSkipFromShortPages(
   const fresh = await officialAttempt(request, marker);
   if (
     fresh?.event !== "schedule" ||
+    fresh.workflow_id !== run.workflow_id ||
     fresh.status !== run.status ||
     fresh.conclusion !== run.conclusion
   ) {
@@ -593,8 +673,8 @@ export async function readScheduleHistory(
   async function request(path: string) {
     try {
       return await read(path);
-    } catch {
-      throw new HistoryError("request-failed");
+    } catch (error) {
+      throw new HistoryError("request-failed", { cause: error });
     }
   }
   async function readMain() {

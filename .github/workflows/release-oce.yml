@@ -198,8 +198,10 @@ jobs:
       contents: read
       actions: read
       deployments: read
-    uses: ./.github/workflows/qa-matrix-full.yml
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
     with:
+      request: full-integ
       lane: all
       source_sha: ${{ needs.source.outputs.sha }}
       patch_base: ${{ needs.source.outputs.patch_base }}

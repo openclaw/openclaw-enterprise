@@ -68,8 +68,8 @@ versions unchanged.
    Verify the exact remote branch before publication. A branch name or
    checkbox alone grants no exception to the source checks.
 
-   - [QA Matrix](../../.github/workflows/qa-matrix-full.yml),
-     [End2End](../../.github/workflows/end2end-full.yml) and
+   - [QA Matrix](../../.github/workflows/ci.yml),
+     [End2End](../../.github/workflows/end2end.yml) and
      [test checkout](../../.github/actions/select-integration-source/action.yml)
      must test and aggregate R.
    - [Native images](../../scripts/ci/container-release/admission.ts),
@@ -126,6 +126,8 @@ merging it does not publish again.
 
 - 2026-12-22 01:29 UTC — Avoid the existing `release` branch when creating a patch branch
   (`01a299dc-cd26-79c2-8971-4e873a38258c`, `183b4c3b4c2e315fec8dd026a79c3b6f7a82b914`).
+- 2026-12-22 01:27 UTC — Link the shared workflows that verify patch releases.
+  (authoring-run/241a2eab-0bec-4a6f-add5-9ca5baa5fab9 - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 - 2026-12-22 01:10 UTC — Open the version PR with OpenClaw Barnacle so CI starts automatically
   (`01a299dc-cd26-79c2-8971-4e873a38258c`, `d4865a7077d45867f9adc4c4e6cb6f81ea00b6d6`).
 - 2026-12-22 00:48 UTC — Verify the version change with Git and recover the release inputs from the protected run

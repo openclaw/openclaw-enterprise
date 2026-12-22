@@ -406,7 +406,8 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   );
 
   const integration = present(release.jobs.integration);
-  assert.equal(integration.uses, "./.github/workflows/qa-matrix-full.yml");
+  assert.equal(integration.uses, "./.github/workflows/ci.yml");
+  assert.equal(record(integration.with).request, "full-integ");
   assert.equal(record(integration.with).lane, "all");
   for (const id of ["prepare", "integration", "cli", "publish-images", "publish"]) {
     const job = present(release.jobs[id]);
@@ -429,7 +430,22 @@ test("only approved publish runs can enter the shared lock and move aliases afte
     }
   }
   assert.equal(release.jobs.approve?.environment, "integration-main-approval");
+  assert.ok(present(source.needs).includes("approval"));
   assert.equal(integration.needs, "source");
+  // Recovery reads the original run's job names. Keep the aggregate directly
+  // under the release caller and pass its proof to the qualification step.
+  const matrix = await readWorkflow("ci");
+  const aggregate = present(matrix.jobs["full-aggregate"]);
+  const aggregateName = `${text(integration.name)} / ${text(aggregate.name)}`;
+  assert.ok(
+    jobs.some(({ name }) => name === aggregateName),
+    aggregateName,
+  );
+  const matrixOutputs = record(record(record(matrix.on).workflow_call).outputs);
+  assert.equal(
+    record(matrixOutputs.full_suite).value,
+    "${{ jobs.full-aggregate.outputs.full_suite }}",
+  );
   const cliPrepare = present(release.jobs.cli);
   assert.deepEqual(cliPrepare.needs, ["source", "prepare"]);
   assert.equal(

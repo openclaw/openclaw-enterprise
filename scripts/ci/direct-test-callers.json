@@ -268,7 +268,7 @@
   },
   "scheduled-openshell-upgrade": {
     "executor": "qa-matrix",
-    "source": ".github/workflows/qa-matrix-full.yml",
+    "source": ".github/workflows/ci.yml",
     "entry": "node scripts/ci/run-tests.ts run openshell-populated-upgrade",
     "selection": "Admitted automatic full run on main, with the previous controller and its runtime held across replacement",
     "tags": [],

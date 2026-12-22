@@ -1,27 +1,28 @@
 ---
 created: 2026-09-04
-updated: "2026-12-21 15:51"
-last_updated_session: "authoring-run/bff5f085-3fd7-42ab-a556-3d9f6b6cc2d5"
+updated: "2026-12-21 16:41"
+last_updated_session: "authoring-run/068d54be-a9c9-40e9-936c-41e8f9f3312b"
 ---
 
 # GitHub Actions testing flow
 
 ## Overview
 
-[CI](../testing/ci/required-checks.md) gates merge independently of schedules.
+Only [ordinary CI](../testing/ci/required-checks.md) gates merge.
 
 ## Entry Points
 
-- `.github/workflows/ci.yml:jobs`: PR, push, merge-group and manual checks.
-- `.github/workflows/qa-advisory.yml:jobs`: [Advisory triggers](../testing/ci/qa-advisory.md#trigger).
-- `.github/workflows/full-integration.yml:jobs`: scheduled and approved runs at `github.sha`.
+- `.github/workflows/ci.yml:jobs` runs ordinary or requested tests.
+- `.github/workflows/qa-advisory.yml:jobs` selects `request=advisory` or `request=full-integ`.
+- [Release OCE](release-oce.md#2-qualify-one-set-of-artifacts) calls CI directly.
 
 ## Flow
 
 ```mermaid
 graph TD
   A["CI event"] --> S["Select impact mode"]
-  AQ["Advisory"] -->|verified| B
+  AQ["QA Matrix Requests"] -->|advisory| B
+  AQ -->|mixed inputs| X
   A --> N["Audit and static checks"]
   S --> O["Check scenarios and setup"]
   O -->|full PR| Q["Report affected packages"]
@@ -29,7 +30,7 @@ graph TD
   O -->|invalid| G
   B -->|match| F["Prepare resources"]
   B -->|mismatch| J
-  F -->|prepared| H["Run and verify tests"]
+  F -->|prepared| H["Verify tests"]
   F -->|failure| J["Clean up"]
   H --> J
   H --> K["Sanitized lane results"]
@@ -38,19 +39,20 @@ graph TD
   S --> G
   N --> G
   K -->|CI| G
-  G -->|full or tests| L["Aggregate same-source lane results"]
-  G -->|docs| M["Documentation coverage result"]
-  L --> R["CI coverage"]
-  C["Scheduled or manual"] --> P["Preflight"]
+  G -->|full or tests| L["Aggregate results"]
+  G -->|docs| M["Docs result"]
+  AQ -->|Full schedule or approved dispatch| P["Preflight"]
   P -->|skip tick| D["Skip suite"]
   P -->|eligible| V["Recheck in queue"]
-  PR["full-integ PR label"] -->|OCE approval and verified merge| V
+  AQ -->|full-integ label| PR["Verify approval and merge"]
+  PR -->|approved| V
   PR -->|stale| X
   V -->|skip tick| D
   V -->|eligible schedule| SF["Select Full tier"]
   SF --> QF["Select lanes"]
   SF --> UP["Separate populated upgrade"]
   V -->|approved request| QF
+  REL["Approved release"] -->|all| QF
   QF -->|feature tests| E["QA Matrix jobs"]
   QF -->|installed Skipper Git| U["End2End job"]
   U --> T
@@ -68,7 +70,7 @@ graph TD
 
 ## Execution Trace
 
-`.github/workflows/end2end.yml:jobs` checks images before `.github/actions/setup-end2end/action.yml`.
+`.github/workflows/end2end.yml:jobs` checks images before direct setup.
 [Bootstrap](../testing/ci.md#run-a-bootstrap-check) uses `scripts/ci/end2end/k3d.sh`
 or `k8s.ts:install`. `result.sh` checks cleanup.
 [First Agent](../testing/ci.md#run-first-agent) shares the Slack queue.
@@ -91,32 +93,30 @@ or `k8s.ts:install`. `result.sh` checks cleanup.
 profiles and callers. In full CI, `ci.yml:matrix` verifies mandatory runners and the runtime fixture.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external credentials.
 
-PRs use first-parent policy and diff. Check the second parent against the PR head.
+PRs use first-parent policy and diff, checking the second parent against the PR head.
 Pushes use `before` policy for `before`→`after`. Preserve filename BOMs.
-`impact.ts:documentationPath` accepts approved Markdown, `docs/docs.json` and
-`specs/rfcs/**/*.png`. Generated API references, other images, executables,
-symlinks, force pushes, old policies and missing history require full CI.
+`impact.ts:documentationPath` checks the [docs allowlist](../testing/ci/required-checks.md#trigger).
+Force pushes, old policies and missing history require full CI.
 
 Test-only PRs allow docs and matching manifests. Possible exports in either
 tree require full CI for dynamic imports. `.export()` stays eligible.
 Combine both trees’ lanes. Add `checks-baseline-2` for TypeScript or
 `checks-baseline-1` for fixtures alone. Other edits and test-only main pushes require full CI.
 
-`CI Required` checks impact, static checks, skips and same-source results.
-Docs omits test artifacts.
-`affected-packages` reports dependents for verified full PRs.
+`CI Required` verifies impact, static checks, skips and same-source results.
+`affected-packages` reports dependents for full PRs.
 
-Quality repeats every six hours, even on unchanged `main`.
+Quality runs every six hours.
 `qa-advisory.mjs:planAdvisory` checks [paths](../testing/ci.md#select-qa-advisory-by-feature)
 before credentials. `qa-matrix-jobs.mjs:selectedRow` checks job and index.
 `selectedAdvisoryJob` rechecks after cleanup.
 
 For [PRs](../testing/ci/full-integration.md#run-the-full-suite-on-a-pr),
 `pr-request.ts:verifyFullIntegrationPrRequest` checks approval, label and parents.
-Preflight rechecks approval for `all`.
+Preflight rechecks approval.
 
 Every 12 hours [Full](../testing/ci/full-integration.md#trigger) rechecks
-`main`, active runs and cooldown under lock, regardless of prior coverage.
+`main`, active runs and cooldown under lock. Both schedules can repeat a commit.
 `full-integration-schedule-history.ts` validates workflow IDs and unique job IDs per attempt page.
 `readUnmarkedClock` excludes explicit live targets.
 
@@ -133,7 +133,7 @@ Retries require [fresh approval](../testing/ci/configuration.md#environments).
 `scheduledFullJobs` omits configurations covered by CI and Quality.
 The [preview](../testing/ci.md#compare-test-selections) checks whole fixtures,
 including `checks-baseline-2` with its first-parent upgrade.
-Skipper Git (`end2end-full.yml`) and Local Kubernetes Installation each allow
+Skipper Git (`end2end.yml`) and Local Kubernetes Installation each allow
 one job per ref. Slack Live shares its repository queue with release QA.
 
 Migration and application suites use separate PostgreSQL servers. Kubernetes fixtures
@@ -308,6 +308,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 16:41: Trace QA Matrix Requests. (authoring-run/068d54be-a9c9-40e9-936c-41e8f9f3312b - f685b33438913bd95471bef2292daadd0859ed23)
 
 - 2026-12-21 15:51: Trace automatic tiers and scheduled results. (authoring-run/bff5f085-3fd7-42ab-a556-3d9f6b6cc2d5 - 91a0d43f5996d6fd1354369dfdde82ac0211a6a7)
 

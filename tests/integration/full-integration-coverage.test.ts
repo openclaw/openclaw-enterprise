@@ -66,6 +66,13 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   const fixtureRoot = await temporaryDirectory(t, "full-coverage-receipts-");
   const policyPath = "tests/integration/coverage-policy.test.mjs";
   const runner = join(repositoryRoot, "scripts/ci/run-tests.ts");
+  const workflowRef = (name: string) =>
+    `openclaw/openclaw-enterprise/.github/workflows/${name}.yml@refs/heads/main`;
+  const fullRequest = {
+    GITHUB_WORKFLOW: "QA Matrix Requests",
+    GITHUB_WORKFLOW_REF: workflowRef("qa-advisory"),
+    OCC_CI_FULL_INTEGRATION: "true",
+  };
   const json = (path: string, value: object) => writeFile(path, JSON.stringify(value));
   const generate = async (path: string, names: string[], body: string, suite = "") => {
     const target = join(fixtureRoot, path);
@@ -92,6 +99,8 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
           ...process.env,
           GITHUB_SHA: sha,
           GITHUB_WORKFLOW: "Release OCE",
+          GITHUB_WORKFLOW_REF: workflowRef("release-oce"),
+          OCC_CI_FULL_INTEGRATION: "true",
           GITHUB_EVENT_NAME: "workflow_dispatch",
           OCC_CI_SUITE_VIEW: "full-integration",
           GITHUB_REF: "refs/heads/main",
@@ -117,13 +126,13 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
       ],
       { cwd: repositoryRoot, encoding: "utf8", timeout: 10_000 },
     );
-  const produce = (target: string) => {
-    const result = invoke("run", target, [
-      "--state",
-      `state/${target}.json`,
-      "--results",
-      `results/${target}.json`,
-    ]);
+  const produce = (target: string, env: NodeJS.ProcessEnv = {}) => {
+    const result = invoke(
+      "run",
+      target,
+      ["--state", `state/${target}.json`, "--results", `results/${target}.json`],
+      env,
+    );
     const cleanup = clean(target);
     assert.equal(cleanup.status, 0, cleanup.stderr);
     return result;
@@ -193,7 +202,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   const loggingReceipt = await readFile(loggingPath, "utf8");
   const policyReceipt = join(fixtureRoot, "results/openshell-policy.json");
   const needsPath = join(fixtureRoot, "needs.json");
-  const execution = await readWorkflow("qa-matrix-full");
+  const execution = await readWorkflow("ci");
   const aggregate = present(execution.jobs["full-aggregate"]);
   const qualified = present(aggregate.steps?.find((step) => step.id === "qualified"));
   let serial = 0;
@@ -261,9 +270,19 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   };
   await json(needsPath, needs);
   await generate(policyPath, ["sentinel"], "assert.equal(1, 1);");
-  assert.equal(produce("openshell-policy").status, 0);
+  // Quality dispatches share the workflow but cannot generate Full evidence.
+  const quality = { ...fullRequest, OCC_CI_FULL_INTEGRATION: "false" };
+  assert.equal(produce("openshell-policy", quality).status, 0);
+  assert.equal(mutableReceipt(await readFile(policyReceipt, "utf8")).first.exercised, undefined);
+  assert.equal(produce("openshell-policy", fullRequest).status, 0);
   await verify(0, true);
-  await verify(0, true, { GITHUB_WORKFLOW: "Full Integration" });
+  await verify(0, true, fullRequest);
+  await verify(0, false, quality);
+  await verify(0, false, { ...fullRequest, GITHUB_WORKFLOW: "Release OCE" });
+  await verify(0, false, {
+    GITHUB_WORKFLOW: "Full Integration",
+    GITHUB_WORKFLOW_REF: workflowRef("full-integration"),
+  });
 
   // Only the scheduled caller omits the ordinary CI fixture. It must prove
   // both OpenShell jobs and Skipper, even when every job reports success.
@@ -274,7 +293,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
       failure ? 1 : 0,
       false,
       {
-        GITHUB_WORKFLOW: "Full Integration",
+        ...fullRequest,
         GITHUB_EVENT_NAME: "schedule",
       },
       args,
@@ -704,7 +723,7 @@ test("release qualification runs and aggregates the selected ancestor after main
   env.GITHUB_SHA = dispatch;
   env.GITHUB_WORKFLOW_SHA = dispatch;
   env.DISPATCH_SOURCE = selected;
-  const workflow = await readWorkflow("qa-matrix-full");
+  const workflow = await readWorkflow("ci");
   const verify = text(
     present(workflow.jobs.preflight?.steps?.find((step) => step.id === "source")).run,
   );

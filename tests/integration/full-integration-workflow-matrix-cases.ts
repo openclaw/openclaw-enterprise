@@ -12,6 +12,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
 import {
+  fullRequest,
   jobStateProgram,
   parseWorkflow,
   workflowCondition,
@@ -109,7 +110,7 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
 export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   const directory = await temporaryDirectory(t, "full-integration-matrix-");
   const workflow = await readFile(
-    new URL("../../.github/workflows/qa-matrix-full.yml", import.meta.url),
+    new URL("../../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
   const execution = parseWorkflow(workflow);
@@ -245,7 +246,9 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   assert.equal(runnerFor("postgres"), "ubuntu-24.04");
 
   // The model job reads the artifact output directly. It must wait for the producer.
-  assert.ok(present(present(execution.jobs["docker-model"]).needs).includes("runtime-artifact"));
+  assert.ok(
+    present(present(execution.jobs["docker-model"]).needs).includes("full-runtime-artifact"),
+  );
 
   const aggregateJob = present(execution.jobs["full-aggregate"]);
   assert.deepEqual(
@@ -266,13 +269,8 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
           },
         },
       },
-      github: {
-        repository: "openclaw/openclaw-enterprise",
-        ref: "refs/heads/main",
-        ref_type: "branch",
-        run_attempt: "1",
-        event_name: event,
-      },
+      github: fullRequest(event),
+      inputs: { request: "full-integ", lane: event === "schedule" ? "" : "all", source_sha: "" },
       success: () => true,
       steps: {
         "aggregate-full": { outcome: "success", outputs: { full_coverage_exercised: "true" } },
@@ -321,6 +319,13 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
     freshRows.map((row) => text(row.lane)).sort(),
   );
   assert.ok(array(record(needs["image-lanes-same-sha"]).lanes).includes("images-packaging"));
+  // The shared workflow uses distinct job IDs. The aggregate and historical
+  // manifests still identify results by their original logical names.
+  for (const name of ["runtime-artifact", "runtime-image-fixture", "openshell"]) {
+    assert.ok(jobs.includes(`full-${name}`));
+    assert.ok(!jobs.includes(name));
+    assert.equal(record(needs[name]).result, "success", name);
+  }
 
   // Use the shipped runner and aggregator to check matrix failure even when
   // the individual receipts pass. These two small cases only exercise CI tooling.

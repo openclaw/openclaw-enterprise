@@ -212,10 +212,10 @@ export async function aggregateGroup(
   const exercised = new Map<string, "passed" | "failed">();
   const scheduled =
     groupName === "full" &&
-    process.env.GITHUB_WORKFLOW === "Full Integration" &&
+    process.env.GITHUB_WORKFLOW === "QA Matrix Requests" &&
     process.env.GITHUB_EVENT_NAME === "schedule";
   const trustedFullRun =
-    runsFullIntegration(process.env.GITHUB_WORKFLOW) &&
+    runsFullIntegration(process.env) &&
     process.env.OCC_CI_SUITE_VIEW === "full-integration" &&
     groupName === "full" &&
     Boolean(needsPath) &&

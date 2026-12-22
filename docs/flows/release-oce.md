@@ -30,7 +30,7 @@ graph TD
   Approval -->|patch bump| Branch["Commit the version change"]
   Branch --> Source["Select the release commit"]
   Approval -->|existing source or retry| Source
-  Source -->|full| Tests["Full Integration, lane all"]
+  Source -->|full| Tests["Call CI for Full Integration"]
   Tests --> Suites["QA Matrix and End2End"]
   Source -->|full| Build["Native images, chart and CLI"]
   Suites --> Check["Verify qualification and prepared bytes"]
@@ -82,13 +82,18 @@ mode, alias and producer run ID in the [job name](../release/receipts.md#patch-r
 Recovery and promotion use that selection to identify the source. Promotion
 checks the version tag so it can verify the commit after branch deletion.
 
+<a id="2-qualify-one-set-of-artifacts"></a>
+
 ### 3. Qualify one set of artifacts
 
+`.github/workflows/release-oce.yml:jobs.integration` calls `ci.yml` directly
+with `request=full-integ`, `lane=all` and the selected commit as `source_sha`.
+For a patch release, it also passes the approved base as `patch_base`.
 The trusted workflow reads the [Full Integration selection](../testing/ci/full-integration.md#scenarios)
-at the approved source SHA. Each test job uses that source's helpers.
-`.github/workflows/qa-matrix-full.yml:jobs.full-aggregate` checks the
-QA Matrix and End2End results for `lane=all` in this attempt.
-A coverage marker alone cannot qualify a release.
+at that commit. Each test job uses that source's helpers.
+`.github/workflows/ci.yml:jobs.full-aggregate` checks the QA Matrix and
+End2End results in this attempt. A scheduled result or coverage marker
+cannot qualify a release.
 `scripts/ci/release-oce.ts:validateQualification` requires evidence that the
 full aggregate passed for that source in this release run and attempt. The
 qualification record identifies the protected workflow commit separately
@@ -195,11 +200,15 @@ qualification record.
 
 - 2026-12-21 17:29: Use a flat patch branch name so the existing `release` branch can stay in place. (authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 
+- 2026-12-21 17:24: Trace the selected release commit and patch base through CI. (authoring-run/30882af4-c2ad-4360-be56-6e7699bf5271 - 40c336e49fdcdb545a9cddfb1e29c1f07d941454)
+
 - 2026-12-21 17:09: Open the version PR with OpenClaw Barnacle so checks start automatically. (authoring-run/20a1b5b0-0523-437d-8ee3-c095843fdbe9 - d4865a7077d45867f9adc4c4e6cb6f81ea00b6d6)
 
 - 2026-12-21 16:46: Trace the pinned patch commit and producer through the source selection job. (authoring-run/39594197-9867-4caa-a8ff-0a2c1f5b44c5 - 7d117ac3f7c2bf2ee6b1ea83d3008fcbfdc8be07)
 
 - 2026-12-21 16:43: Use the workflow token for the version PR and explain who starts its checks. (authoring-run/84614e2d-7738-42b6-ad1d-8de6098c1cd0 - e041ac3f0fe0a3f8984b6fc953b5cf7a281371b2)
+
+- 2026-12-21 16:41: Trace the direct CI call for release qualification. (authoring-run/068d54be-a9c9-40e9-936c-41e8f9f3312b - f685b33438913bd95471bef2292daadd0859ed23)
 
 - 2026-12-21 14:19: Open the version PR after publication and document manual PR recovery. (authoring-run/4324e7b3-a89b-46b1-91b6-0dca7d6bdf5c - c9aa9c4c9cca5d8543fd2104ed0268ad36e14062)
 

@@ -65,7 +65,7 @@ After partial publication it uses the retained artifacts. See
    Choose `image_tag` now: **blank selects `latest` for both images**;
    a custom alias leaves `latest` unchanged. See [alias rules](containers.md#prepare-and-publish).
 4. Check the version, SHA, and alias in the summary. Approve your dispatch through
-   `integration-main-approval`. Require **Full Integration Aggregate** for
+   `integration-main-approval`. Require **Full Integration / Full Integration Aggregate** for
    `lane=all`, native Linux amd64/arm64 image checks, CLI verification, and chart preparation.
 
 A successful rehearsal checks destinations and retains prepared artifacts and

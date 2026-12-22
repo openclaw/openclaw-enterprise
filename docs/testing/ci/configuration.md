@@ -24,8 +24,9 @@ permissions are set in the [workflow files](../../../.github/workflows);
 
 ## Environments
 
-Full Integration runs on `main` when a scheduled tick passes
-[admission](full-integration.md#trigger), or when the dispatcher approves a
+[QA Matrix Requests](../ci.md#when-do-separate-integration-workflows-run)
+starts Full Integration on `main` when the schedule passes
+[admission](full-integration.md#trigger) or when the dispatcher approves a
 manual run through `integration-main-approval`. The approval environment has
 no secrets or variables. Set its sole required reviewer to
 `@openclaw/maintainers-oce`, allow self-review, and disable administrator
@@ -132,7 +133,7 @@ the base branch SHA and the PR's base SHA. Its second parent must match both
 the PR's head SHA and the reviewed head. Add the label only when the checks
 agree.
 
-If **Select advisory QA** reports a parent mismatch, no runtime jobs start.
+If **Quality / Select advisory QA** reports a parent mismatch, no runtime jobs start.
 Remove the focused label. If the PR still reports an older base than the merge
 commit, update the branch through the normal non-force workflow. Reapply the
 label only after the source checks agree. This creates a new label event.

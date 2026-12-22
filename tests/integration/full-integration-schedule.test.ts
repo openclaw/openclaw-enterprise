@@ -25,6 +25,11 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   };
   const main = (head = sha) => ({ ref: "refs/heads/main", object: { type: "commit", sha: head } });
   const sentinel = "synthetic-history-response";
+  const retiredIndex = "/actions/workflows/351990468/runs?";
+  const requestsIndex = "/actions/workflows/380151323/runs?";
+  const runIndex = (path: string) =>
+    path.startsWith(retiredIndex) ||
+    (path.startsWith(requestsIndex) && path.includes("event=workflow_dispatch"));
   const fixtures = (
     mainReads: string[],
     artifactResponse?: () => { artifacts: string; total_count: number },
@@ -39,7 +44,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       if (request.path.startsWith("/actions/artifacts?")) {
         return artifactResponse ? artifactResponse() : { artifacts: [], total_count: 0 };
       }
-      if (request.path.startsWith("/actions/workflows/351990468/runs?")) {
+      if (runIndex(request.path)) {
         return { workflow_runs: [], total_count: 0 };
       }
       return authorized(request);
@@ -76,7 +81,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     const run = {
       id,
       run_attempt: 1,
-      workflow_id: 351990468,
+      workflow_id: split ? 380151323 : 351990468,
       head_sha: headSha,
       repository,
       head_repository: repository,
@@ -189,8 +194,10 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
           ],
         };
       }
-      if (path.startsWith("/actions/workflows/351990468/runs?")) {
-        return event === "workflow_dispatch" && path.includes("event=workflow_dispatch")
+      if (runIndex(path)) {
+        return event === "workflow_dispatch" &&
+          path.includes("event=workflow_dispatch") &&
+          path.startsWith(`/actions/workflows/${run.workflow_id}/`)
           ? { workflow_runs: [run], total_count: 1 }
           : { workflow_runs: [], total_count: 0 };
       }
@@ -311,7 +318,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       env,
       github: async (request) => {
         const { path } = request;
-        if (path.startsWith("/actions/workflows/351990468/runs?") && path.includes("event=push")) {
+        if (path.startsWith(retiredIndex) && path.includes("event=push")) {
           return { workflow_runs: [cancelledPush], total_count: 1 };
         }
         if (path === "/actions/runs/97/attempts/1") {
@@ -330,6 +337,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   const newerManual = previousRun({
     id: 99,
     event: "workflow_dispatch",
+    split: true,
     startedAgo: 110,
     finishedAgo: 80,
   });
@@ -361,6 +369,8 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   type ManualRun = {
     active?: boolean;
     finishedAgo?: number;
+    workflowId?: number;
+    attempt?: number;
     result?: { conclusion?: string | null };
   };
   const manualHistory = (
@@ -368,6 +378,8 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     {
       active = true,
       finishedAgo = 0,
+      workflowId = 380151323,
+      attempt = 1,
       result = { conclusion: active ? null : "success" },
     }: ManualRun = {},
   ): GithubReader => {
@@ -375,7 +387,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     const run = {
       id: 97,
       run_attempt: 1,
-      workflow_id: 351990468,
+      workflow_id: workflowId,
       head_sha: sha,
       repository,
       head_repository: repository,
@@ -389,10 +401,10 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     return async (request) => {
       const { path } = request;
       if (
-        path.startsWith("/actions/workflows/351990468/runs?") &&
+        path.startsWith(`/actions/workflows/${workflowId}/runs?`) &&
         path.includes("event=workflow_dispatch")
       ) {
-        return { total_count: 1, workflow_runs: [run] };
+        return { total_count: 1, workflow_runs: [{ ...run, run_attempt: attempt }] };
       }
       if (path === "/actions/runs/97/attempts/1") {
         return run;
@@ -428,6 +440,112 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   const imageName = "Execute / Shared Runtime Image / Build ordinary CI runtime";
   const approved = job("Approve manual integration", 125, 124);
   const preflight = job("Execute / Dispatch Preflight", 123, 122);
+  await t.test("Quality dispatches do not occupy the Full schedule", async () => {
+    // The same workflow ID served Advisory before it also served Full. A
+    // skipped Full approval does not turn a live Quality run into Full work.
+    for (const prefix of ["", "Quality / "]) {
+      const select = job(prefix + "Select advisory QA", 8, 7);
+      const lane = prefix + "QA matrix (agent/chat)";
+      const jobs = [
+        select,
+        job(prefix + "runtime-artifact / Build ordinary CI runtime", 7, 5),
+        ...(prefix ? [job("Approve manual integration", 8, 8, "skipped")] : []),
+      ];
+      for (const active of [true, false]) {
+        const github = manualHistory(
+          [...jobs, job(lane, 4, active ? null : 1, active ? null : "success")],
+          { active, attempt: active ? 1 : 2 },
+        );
+        assert.deepEqual(await validateFullIntegrationPreflight({ env, github }), admitted);
+      }
+      for (const conflict of [approved, job(prefix + "Runtime Image Fixture", 3, null, null)]) {
+        await assert.rejects(
+          validateFullIntegrationPreflight({ env, github: manualHistory([select, conflict]) }),
+          /manual-history: invalid-metadata/,
+        );
+      }
+    }
+    const skippedQuality = job("Quality / Select advisory QA", 9, 9, "skipped");
+    const full = [skippedQuality, approved, preflight, job(matrixName, 7, null, null)];
+    assert.deepEqual(
+      await validateFullIntegrationPreflight({ env, github: manualHistory(full) }),
+      skipped("active-full"),
+    );
+    await assert.rejects(
+      validateFullIntegrationPreflight({ env, github: manualHistory(full, { attempt: 2 }) }),
+      /manual-history: invalid-metadata/,
+    );
+  });
+
+  await t.test(
+    "a retired workflow index can disappear while its manual run still counts",
+    async (t) => {
+      const now = Date.parse("2026-12-22T12:00:00Z");
+      t.mock.method(Date, "now", () => now);
+      const legacy = manualHistory([approved, preflight, job(matrixName, 90, 3)], {
+        workflowId: 351990468,
+        active: false,
+        finishedAgo: 2,
+      });
+      const indexed = await legacy({
+        path: retiredIndex + "event=workflow_dispatch",
+        repository: env.GITHUB_REPOSITORY,
+        token: env.GITHUB_TOKEN,
+      });
+      assert.ok(indexed && typeof indexed === "object" && "workflow_runs" in indexed);
+      const legacyRuns = indexed.workflow_runs;
+      assert.ok(Array.isArray(legacyRuns));
+      let status = 404;
+      let missing = retiredIndex;
+      // Exercise the HTTP error classification, including a real 404 response.
+      // Unrelated dispatches in repository history carry no Full authority.
+      t.mock.method(globalThis, "fetch", async (url: string) => {
+        const { pathname, search, searchParams } = new URL(url);
+        const path = pathname.slice(`/repos/${env.GITHUB_REPOSITORY}`.length) + search;
+        if (path.startsWith(missing)) {
+          return new Response(null, { status });
+        }
+        if (path.startsWith("/actions/runs?")) {
+          assert.equal(searchParams.get("branch"), "main");
+          assert.equal(searchParams.get("event"), "workflow_dispatch");
+          assert.equal(searchParams.get("created"), ">=2026-11-17");
+          return Response.json({
+            total_count: 2,
+            workflow_runs: [{ id: 72, workflow_id: 42 }, ...legacyRuns],
+          });
+        }
+        return Response.json(
+          await legacy({ path, repository: env.GITHUB_REPOSITORY, token: env.GITHUB_TOKEN }),
+        );
+      });
+      assert.deepEqual(await validateFullIntegrationPreflight({ env }), skipped("cooldown"));
+      status = 403;
+      await assert.rejects(
+        validateFullIntegrationPreflight({ env }),
+        /push-history: request-failed/,
+      );
+      missing = requestsIndex;
+      status = 404;
+      await assert.rejects(
+        validateFullIntegrationPreflight({ env }),
+        /manual-history: request-failed/,
+      );
+    },
+  );
+
+  await t.test(
+    "history from one dispatcher cannot authorize a different workflow's attempt",
+    async () => {
+      const current = manualHistory([approved, preflight, job(matrixName, 6, null, null)]);
+      const other = manualHistory([], { workflowId: 351990468 });
+      const github: GithubReader = (request) =>
+        request.path.startsWith("/actions/runs/97/") ? other(request) : current(request);
+      await assert.rejects(
+        validateFullIntegrationPreflight({ env, github }),
+        /manual-history: invalid-metadata/,
+      );
+    },
+  );
   for (const lane of ["Gateway Routing", "Production TUI"]) {
     for (const active of [true, false]) {
       await t.test(
@@ -744,6 +862,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
           "finish changed on recheck",
           mutateRead(attempt, 2, { updated_at: new Date(now - 1).toISOString() }),
         ],
+        ["workflow changed on recheck", mutateRead(attempt, 2, { workflow_id: 351990468 })],
         [
           "final main is invalid",
           mutateRead(mainRef, 2, { object: { type: "commit", sha: "invalid" } }),
@@ -876,7 +995,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
           assert.ok(markdown.includes(sha));
           assert.ok(!markdown.includes(otherSha));
           assert.match(markdown, /Execute \/ Full Integration Aggregate/);
-          assert.match(markdown, /actions\/workflows\/full-integration\.yml/);
+          assert.match(markdown, /actions\/workflows\/qa-advisory\.yml/);
           assert.doesNotMatch(markdown, /success|passed/i);
           if (name === "cooldown after a failed attempt") {
             assert.match(
@@ -1384,6 +1503,20 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       github: clean.github,
     }),
     /Scheduled integration reruns are refused/,
+  );
+
+  await t.test("a recovered retired index 404 cannot mask invalid manual history", (t) =>
+    checkFailedRead(
+      t,
+      [
+        main(),
+        { total_count: 0, artifacts: [] },
+        { total_count: 0, workflow_runs: [] },
+        404,
+        "malformed",
+      ],
+      "manual-history-invalid-metadata",
+    ),
   );
 
   // Reach each read through the scheduled CLI. Its public failure step must distinguish
