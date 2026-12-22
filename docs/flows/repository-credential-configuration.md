@@ -1,7 +1,7 @@
 ---
 created: 2026-09-18
-updated: "2026-10-29"
-last_updated_session: "authoring-run/7a1b294d-61aa-4317-8c28-9089af17c0ae"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/d27859e2-5586-41e1-afe3-c56623e8bd9b"
 ---
 
 # Repository credential configuration flow
@@ -42,9 +42,9 @@ graph TD
   File -->|changed or invalid| Reject
   File -->|valid JSON| Backend["<b>Validate backend and registry</b><br/>Require compatible policy"]
   Backend -->|incompatible policy| Reject
-  Backend -->|compatible| Material["<b>Load selected authority and TLS</b><br/>Repeat protected reads"]
+  Backend -->|compatible| Material["<b>Load broker TLS</b><br/>Repeat protected reads"]
   Material -->|invalid material| Reject
-  Material -->|validated| Owner["<b>Construct selected owner</b><br/>Freeze configuration"]
+  Material -->|validated| Owner["<b>Create prepared sender</b><br/>Freeze configuration"]
   Owner -->|configuration check| Summary["<b>Return safe summary</b><br/>Close owned material"]
   Owner -->|service startup| Service["<b>Service composition</b><br/>Own material lifetime"]
   classDef input fill:#F1EEF5,stroke:#A091AD,color:#3A3243,stroke-width:1px
@@ -126,28 +126,26 @@ App key. The fixed error tells operators to stop admissions and drain accepted
 work on its original owner before switching. The replacement process cannot
 continue an old owner's uncertain issuance or replay its PR creation.
 
-Production native startup requires `github-prepared-git-registry`. Pure registry
-validation checks the Backend identity; the prepared factory requires one exact
-ref and an approved transport. Installation-wide access requires the protected
-Credential Proxy and fails native startup. Composition validates the private
-worker socket path and trusted upstream origins, then loads TLS. It constructs
-`warm-registry-factory.ts:createPreparedGitHubRegistryFactory`, which consumes
-READY material and has no App key or issuer capability. The worker Token Service
-retains issuance and cleanup ownership.
+The broker accepts only `github-prepared-git-registry`. It rejects
+`github-token` before reading a token file. The registry must match the
+Backend ID. Each policy must select one exact writable ref and an approved
+transport. The broker refuses installation-wide access.
 
-`github-token` is the explicit development alternative. It requires
-`--development-authority`, an eight-hour session cap, and the configured push
-input bound. The same protected reader loads its token; composition removes one
-trailing newline and constructs `GitHubStaticTokenOwner`. Failure clears owned
-buffers. The returned configuration owns its TLS and selected factory.
+The loader checks the private Worker socket path and loads TLS. It calls
+[`createPreparedGitHubRegistryFactory`](../../apps/controller/src/drivers/repo/github/access/warm-registry-factory.ts)
+to validate the upstream origins and configure the sender.
+The Worker prepares installation tokens and owns cleanup. The broker can
+request use of an existing token. It holds no App key and cannot mint a
+token. On failure, the loader clears its buffers.
 
 ### 4. Close validation material or hand it to service startup
 
 `apps/controller/src/composition/repository-credentials/check-config.ts:checkConfiguration`
 
 The check returns the gateway origin, configured profiles, maximum session
-duration, authority and, for the token kind, its token class. Its `finally` block closes the material owner, and the CLI prints only
-the safe summary. It creates no session, listener, or provider request.
+duration and authority. Its `finally` block closes the configuration. The CLI
+prints the summary without opening a listener, creating a session or calling
+GitHub.
 The Kubernetes check similarly closes the loaded owner before reporting success;
 it also rejects a shutdown grace beyond the Pod's allowed service cleanup window.
 Normal startup instead passes the owner to
@@ -158,8 +156,9 @@ which retains it until startup failure or process shutdown. The
 ## Debugging and Verification
 
 Follow the build and configuration commands in the
-[operator guide](../guides/repository-credentials.md). Success prints JSON with
-`valid: true`; failure prints `invalid-configuration`. Inspect every ancestor
+[sender guide](../guides/repository-credentials/standalone-service.md). Success
+prints JSON with `valid: true`. The CLI rejects the retired
+`--development-authority` flag. For `invalid-configuration`, inspect every ancestor
 when safe-looking files still fail validation. A shared writable deployment
 directory can permit substitution of an otherwise private configuration tree.
 
@@ -180,6 +179,8 @@ startup validation, not live GitHub behavior or platform integration.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 19:56: Describe the prepared registry as the only broker configuration. (authoring-run/d27859e2-5586-41e1-afe3-c56623e8bd9b - 8975bbd33f05d4b18a6c6a86b4460a25454ff94a)
 
 - 2026-10-29 20:25: Preserve literal Backend IDs across Helm arguments, Kubernetes expansion, and origin-helper output. (authoring-run/7a1b294d-61aa-4317-8c28-9089af17c0ae - d0e4bc99805dbb4f2afa04d82489c987a35a9a5d)
 

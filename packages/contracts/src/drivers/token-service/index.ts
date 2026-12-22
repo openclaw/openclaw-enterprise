@@ -4,6 +4,8 @@ import type {
   CredentialSource,
   CredentialSourceReference,
   GitHubAppRepositorySelection,
+  JwtBearerClient,
+  JwtBearerConnectionTemplateVersion,
   Namespace,
   OAuthCredentialSource,
   OAuthConnectionGrant,
@@ -12,7 +14,8 @@ import type {
 } from "../../index.ts";
 import type { Driver } from "../index.ts";
 
-export type CredentialClientPurpose = CredentialClient["kind"];
+/** Public OAuth Clients use metadata only. The oauth2 entry covers confidential Clients. */
+export type CredentialClientPurpose = CredentialClientSecretInstance["kind"] | "oauth2-public";
 export type CredentialClientScope = "installation" | "namespace";
 export type TokenServiceClientScopes = Readonly<
   Partial<Record<CredentialClientPurpose, readonly CredentialClientScope[]>>
@@ -38,8 +41,14 @@ export type GitHubAppClientSecretInstance = CredentialClientSecretOwner & {
   readonly appId: string;
 };
 
+/** TokenService receives only the approved version, never an Agent-supplied signing request. */
+export type JwtBearerClientSecretInstance = CredentialClientSecretOwner &
+  Omit<JwtBearerClient, "displayName" | "createdAt"> & {
+    readonly template: JwtBearerConnectionTemplateVersion;
+  };
+
 export type CredentialClientSecretInstance =
-  OAuthClientSecretInstance | GitHubAppClientSecretInstance;
+  OAuthClientSecretInstance | GitHubAppClientSecretInstance | JwtBearerClientSecretInstance;
 
 /** Endpoint approval belongs to registration and stays fixed when the secret rotates. */
 export type CredentialClientSecretRegistration = CredentialClientSecretInstance & {
@@ -79,6 +88,13 @@ export interface StaticSourceRegistrationInput extends SourceRegistration {
   readonly connectionTemplateId?: string;
 }
 
+export interface GcpWorkloadIdentityRegistrationInput extends SourceRegistration {
+  readonly type: "gcp-workload-identity";
+  readonly connectionTemplateId: string;
+  readonly serviceAccountEmail: string;
+  readonly credentialClientId?: never;
+}
+
 type RecordedConsentFields =
   "revocationRequestedBy" | "revokedAt" | "requestedScopes" | "grantedScopes";
 
@@ -113,7 +129,10 @@ export interface GitHubAppSourceRegistrationInput extends SourceRegistration {
 }
 
 export type SourceRegistrationInput =
-  StaticSourceRegistrationInput | OAuthSourceRegistrationInput | GitHubAppSourceRegistrationInput;
+  | StaticSourceRegistrationInput
+  | GcpWorkloadIdentityRegistrationInput
+  | OAuthSourceRegistrationInput
+  | GitHubAppSourceRegistrationInput;
 
 export type SourceUpdate =
   | {
@@ -170,6 +189,8 @@ export type TokenServiceDeviceAuthorizationResult =
 /** The selected owner creates and maintains CredentialSources and their usable credentials. */
 export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly capability: "token_service";
+  /** Supported createSource variants, independent of caller permissions and issuer availability. */
+  readonly sourceRegistrationTypes: readonly SourceRegistrationInput["type"][];
   /** An absent purpose does not support client registration at any scope. */
   readonly clientScopes: TokenServiceClientScopes;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */

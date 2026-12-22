@@ -404,7 +404,9 @@ func initializationEvidence(data []byte, namespace, name, release, expectedUID, 
 // Match the exact chart programs so a retained Job remains readable after an upgrade.
 func supportedInstallationCheck(script string) bool {
 	switch fmt.Sprintf("%x", sha256.Sum256([]byte(script))) {
-	case "05c8a4081001e15f750ac1c098d63253c54e748b0ce5731f8843b0c9d79ff741": // Current Helm chart.
+	case "97aa996f8a12849316b306be19a5f7cfed31cc43a1d7ef602401cf0c4bc64ede": // Current Helm chart.
+		return true
+	case "05c8a4081001e15f750ac1c098d63253c54e748b0ce5731f8843b0c9d79ff741": // Before shared public Gateway routing.
 		return true
 	case "c7af073c69b22fb132011d0167e65725f8b29182588e519ef812f035fe15fdde": // Before legacy egress removal.
 		return true

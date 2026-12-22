@@ -25,7 +25,7 @@ export type ToolApprovalInput = ToolScope & {
 
 export type ToolAuditAction =
   | "tool_call.requested"
-  | "tool_attempt.admitted"
+  | "tool_attempt.authorized"
   | "tool_attempt.started"
   | "tool_attempt.completed"
   | "policy.decided"
@@ -34,14 +34,27 @@ export type ToolAuditAction =
   | "tool_content.linked";
 
 export type RuntimeToolRow = Record<string, unknown> & {
-  action: `openclaw.runtime.${ToolAuditAction}`;
+  action:
+    | `openclaw.runtime.${Exclude<ToolAuditAction, "tool_attempt.authorized">}`
+    | "agent.tool_attempt.authorized"
+    | "agent.tool_call.result_observed";
 };
 
 export type ToolAuditSink = {
   source: string;
   revisionId?: string;
   emit(row: RuntimeToolRow): void;
-  requireRecord(row: RuntimeToolRow, signal?: AbortSignal): Promise<void>;
+  capture?(row: RuntimeToolRow, items: readonly RuntimeCaptureItem[]): void;
+  emitWithContent?(row: RuntimeToolRow, items: readonly RuntimeCaptureItem[]): void;
+  prepareCapture?(items: readonly RuntimeCaptureItem[]): PreparedRuntimeCapture | undefined;
+  discardCapture?(prepared: PreparedRuntimeCapture, report?: boolean): void;
 };
+
+export type RuntimeCaptureItem = {
+  kind: "tool_arguments" | "tool_result";
+  value?: unknown;
+  available?: boolean;
+};
+export type PreparedRuntimeCapture = { id: string };
 
 export type ToolContentSink = Pick<ToolAuditSink, "source" | "revisionId" | "emit">;

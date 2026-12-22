@@ -40,17 +40,11 @@ type FixtureDependencies = {
     revision: SandboxFixtureRevision;
     requirements: StatusContext["requirements"];
   };
-  sandboxInstallation: () => {
-    drivers: {
-      sandbox: { configuration: SandboxConfiguration & { integrationMode: "legacy" | "service" } };
-    };
-  };
 };
 
 export async function verifySandboxDriverHarnessObservation({
   openShellDriver,
   runtimeSandboxFixture,
-  sandboxInstallation,
   TransientDependencyError,
 }: FixtureDependencies): Promise<void> {
   const bearerPassthroughService: ServiceResponse = {
@@ -133,12 +127,12 @@ export async function verifySandboxDriverHarnessObservation({
   };
   const patRevision: typeof revision = {
     ...revision,
-    executionAdmission: { version: 8, mode: "standalone" },
+    credentialSources: [
+      { sourceId: "cs_pat", sourceType: "static", tokenServiceInstanceId: "tokens" },
+    ],
     harnessAuth: {
       method: "credential_source",
       sourceId: "cs_pat",
-      sourceType: "static",
-      tokenServiceInstanceId: "tokens",
     },
     credentialDeployment: {
       proxyDriverId: driver.id,
@@ -154,12 +148,9 @@ export async function verifySandboxDriverHarnessObservation({
           consumer: { kind: "model", providerId: "codex" },
           sourceRef: { kind: "credential_source", id: "cs_pat", namespaceId: revision.namespaceId },
           projection: { environment: "CODEX_ACCESS_TOKEN" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [{ ...accountRequest, presentation: { header: "authorization" } }],
+          injectionPolicy: {
+            allowedRequests: [{ ...accountRequest, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },
@@ -322,13 +313,6 @@ export async function verifySandboxDriverHarnessObservation({
       revision: { ...revision, sandboxDriverId: "other" },
     }),
     /another Sandbox Driver/,
-  );
-  const managedConfiguration = sandboxInstallation().drivers.sandbox.configuration;
-  managedConfiguration.integrationMode = "service";
-  const managed = openShellDriver(gatewayClient, managedConfiguration);
-  await assert.rejects(
-    managed.harnessStatus(statusContext),
-    /service integration requires the service Sandbox implementation; cannot observe a Harness/,
   );
   assert.deepEqual(observed, []);
 

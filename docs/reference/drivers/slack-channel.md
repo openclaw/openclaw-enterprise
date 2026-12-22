@@ -28,13 +28,15 @@ The operator owns the Slack app, its installation, and its tokens.
 Before provisioning or deployment, the Driver checks each enabled account.
 It skips disabled accounts. In Socket Mode, it checks the `xapp-` prefix of
 the app token locally. It does not open a socket or test the app token with
-Slack. HTTP mode skips this check.
+Slack. HTTP mode skips this app-token check. Even if deployment succeeds,
+Kubernetes Compute publishes no [public callback](../gateway-routing.md#public-domains).
+Use Socket Mode for inbound Slack messages through this setup.
 
 The bot token must start with `xoxb-`. The Driver calls
 [`auth.test`](https://docs.slack.dev/reference/methods/auth.test/) and requires a
 bot ID. An explicit Enterprise Grid installation must return an enterprise ID.
-Other installations must return a workspace ID. Validation shares an
-eight-second request budget across accounts. It sends no message.
+Other installations must return a workspace ID. Each request has its own
+eight-second timeout. Validation sends no message.
 
 After a token change, a new lookup uses the current Source. Submit a new
 deployment to repeat admission checks. Compute removes the Agent's network
@@ -89,7 +91,9 @@ listener. The Gateway uses a separate route. Provider TLS stays end to end,
 with certificate verification. Envoy receives no Slack credentials.
 
 For Agent traffic, `enableRouting()` declares TCP port 443 for each of
-`slack.com`, `slack-edge.com`, and `slack-msgs.com` and their subdomains.
+`slack.com`, `slack-edge.com`, `slack-msgs.com` and `slack-files.com` and their
+subdomains. File downloads use `files.slack.com` and can redirect to
+`slack-edge.com` or `slack-files.com` hosts.
 Compute checks addresses and enforces the grants for each Agent.
 
 ### Agent accounts
@@ -105,7 +109,7 @@ for the other Gateway fields.
 | ---------- | -------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `botToken` | Credential reference | Required    | Bot token for each enabled account. No default token.                                                                  |
 | `appToken` | Credential reference | Optional    | Required in Socket Mode. HTTP mode omits the app-token check.                                                          |
-| `mode`     | String               | Optional    | Use `socket` for Socket Mode or `http` for HTTP. With no mode, validation requires both tokens.                        |
+| `mode`     | String               | Optional    | Use `socket` or omit for Kubernetes. Both require app and bot tokens.                                                  |
 | `enabled`  | Boolean              | Optional    | Set to `false` to skip this channel or account. Otherwise the Driver checks configured accounts.                       |
 | `accounts` | Object               | Optional    | Named accounts inherit channel fields and can override them. Omit to use the channel settings for the default account. |
 
@@ -124,6 +128,8 @@ mode, the Driver also checks the implicit default account.
 - The Console waits 300 ms after typing. Enter searches immediately. Each
   display page shows up to five matches. **Next** and **Previous** reuse fetched
   matches before the Console requests another Slack page.
+- A user or channel whose Slack name contains control characters or is longer
+  than 200 characters is shown with its ID as its name.
 - Entering an exact ID can help when browsing fails. The
   [credential checks](channel.md#credential-checks) and [shared limits](channel.md#limits) still apply.
 

@@ -1,23 +1,20 @@
 ---
 created: 2026-08-19
-updated: "2026-12-03"
-last_updated_session: "authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc"
+updated: 2026-12-15
+last_updated_session: authoring-run/8d6a24d5-3f80-4f2e-ae0f-3c1d20c92bbb
 ---
 
 # Configuration Driver and Agent Revision Flow
 
 ## Overview
 
-Authenticated API requests manage Namespace-owned native OpenClaw configuration documents through the selected Configuration Driver. The bundled Kubernetes implementation persists each
-document in a tenant-owned ConfigMap.
-Each Configuration requires immutable `kind: "agent"` and a server-managed
-generation; documents preserve unresolved inline SecretRefs without interpreting
-them. Agent deployment authorizes the separate Secret bindings, applies any
-selected Sandbox Driver transformation, and saves the validated values in the
-Agent revision. Identity, generation, and exact credential references are recorded separately. This flow stops when OCC persists that
-version and hands off workload reconciliation; the selected Compute Driver
-then owns the Agent gateway, while worker execution and secret resolution remain
-outside this flow's scope.
+OCC manages Namespace-owned OpenClaw documents through the selected
+Configuration Driver. Kubernetes stores each in a tenant-owned ConfigMap.
+Configurations have immutable `kind: "agent"` and a server-managed generation.
+The Driver preserves unresolved inline SecretRefs. Deployment authorizes
+Credential Source bindings, applies any Sandbox transformation and checks
+Compute admission. OCC saves the version with its identity, generation and
+credential references. This flow ends at the handoff to reconciliation.
 
 ## Entry Points
 
@@ -57,10 +54,13 @@ graph TD
   J --> K{"Agent deployment references Configuration?"}
   K -->|no| L["Return authorized Configuration response"]
   K -->|yes| M["Authorize and lock exact Configuration"]
-  M --> P["Authorize Secret bindings and verify backend references"]
+  M --> P["Authorize Source bindings and verify the owner"]
   P --> Q["Apply optional Sandbox transform; validate configuration and Harness"]
-  Q --> N["Freeze admitted values, Configuration metadata, and Secret references"]
-  N --> O["Hand off saved version to reconciliation"]
+  Q --> N["Freeze admitted values, Configuration metadata, and Source references"]
+  N --> T["Provision required runtime credentials"]
+  T --> R{"Does Compute admit the revision?"}
+  R -->|no| S["Refuse deployment before replacement"]
+  R -->|yes| O["Save revision and queue reconciliation"]
 ```
 
 ## Execution Trace
@@ -141,11 +141,11 @@ return `503`.
 
 The API returns `403` for denied access, `404` for a missing resource, `409`
 for an Agent dependency conflict, and `503` for unavailable IAM or storage.
-OCC checks `operate` on each bound Secret, including bindings retained when
+OCC checks `operate` on each bound Source, including bindings retained when
 PATCH omits `secretBindings`. `{}` clears bindings. Invalid destinations and
-cross-Namespace Secret references return `400 INVALID_REQUEST` naming the rule.
+cross-Namespace Source references return `400 INVALID_REQUEST` naming the rule.
 The API names a reserved destination with a `/secretBindings/<key>` detail
-and omits a malformed destination. An absent Secret returns `404`. The
+and omits a malformed destination. An absent Source returns `404`. The
 [Configuration reference](../reference/configuration/secrets.md#secret-bindings)
 defines the binding contract. The [Secret flow](secret-storage-and-delivery.md)
 traces storage and delivery. Secret Broker substitution remains unimplemented.
@@ -172,6 +172,8 @@ Ordinary deployment retains validated Configuration and Driver identities.
 Admission rejects changed Agent bindings, Configuration content or generation,
 or selected Drivers before recording revisions and work. Provider calls remain
 outside the transaction.
+Kubernetes Compute checks the [required tool and skill settings](../reference/drivers/compute-admission.md#gateway-tools-and-skills)
+and the [rendered Gateway ConfigMap size](../reference/drivers/compute-admission.md#gateway-configmap-size).
 
 ## Debugging and Verification
 
@@ -228,6 +230,12 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 13:12: Trace Gateway tool and skill checks alongside the ConfigMap size check. (authoring-run/8d6a24d5-3f80-4f2e-ae0f-3c1d20c92bbb - dfbe49060e45028d003b3bb3c64d1045cbb5637f)
+- 2026-12-05 05:42: Record the model Source owner in the revision trace. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
+- 2026-12-04 17:06: Trace exact Source checks for Configuration bindings. (authoring-run/9575b5ce-92c6-4aa2-abd6-de71eaefd16e - 39442ded1cc6aeb0495730da99d50700e0c527f4)
+
+- 2026-12-04 09:29: Trace Channel validation through the selected TokenService. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 6b23b4d707aa0edaa953687c801e49700b2755f5)
 
 - 2026-12-03 07:52: Condense Configuration admission wording. (authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc - 5bcad2cf)
 

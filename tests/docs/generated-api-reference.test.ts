@@ -166,7 +166,6 @@ test("AccessBinding creation documents request body target read permissions", as
     "credential_source",
     "namespace",
     "preset",
-    "secret",
     "service_account",
   ];
   assert.deepEqual(operation["x-openclaw-permissions"], [
@@ -196,9 +195,9 @@ test("Agent plugin and first deployment operations document conditional grants",
   const deploy = permissions("/deploy", "post");
 
   const agentRead = { action: "read", resourceKind: "agent", scope: "requested" };
-  const hostedSecret = {
+  const hostedSource = {
     action: "operate",
-    resourceKind: "secret",
+    resourceKind: "credential_source",
     scope: "requested",
     condition: "authenticated_plugin_discovery",
   };
@@ -208,7 +207,7 @@ test("Agent plugin and first deployment operations document conditional grants",
   assert.ok(capabilities.some((permission) => isDeepStrictEqual(permission, agentRead)));
   for (const permissions of [discovery, details]) {
     assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, agentRead)));
-    assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, hostedSecret)));
+    assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, hostedSource)));
   }
   for (const action of ["read", "operate"]) {
     assert.ok(
@@ -289,26 +288,19 @@ test("Agent and CredentialSource operations document the permissions they check"
     scope,
     condition: "bound_credential_source",
   });
-  // OCC authorizes the caller's operate on every listed, Harness, or Plugin Source.
-  assert.ok(
-    permissions("createAgent").some((permission) =>
-      isDeepStrictEqual(permission, sourceOperate("request_body")),
-    ),
-  );
-  for (const operationId of ["updateAgent", "deployAgent"]) {
+  for (const [operationId, scope] of [
+    ["createAgent", "request_body"],
+    ["provisionAgent", "request_body"],
+    ["updateAgent", "requested"],
+    ["deployAgent", "requested"],
+  ] as const) {
     assert.ok(
       permissions(operationId).some((permission) =>
-        isDeepStrictEqual(permission, sourceOperate("requested")),
+        isDeepStrictEqual(permission, sourceOperate(scope)),
       ),
       operationId,
     );
   }
-  // Guided provisioning refuses credential sources outright.
-  assert.ok(
-    !permissions("provisionAgent").some(
-      (permission) => record(permission, "permission").resourceKind === "credential_source",
-    ),
-  );
   // Source registration and update deliver write-only material directly to TokenService.
   assert.deepEqual(permissions("createCredentialSource"), [
     { action: "create", resourceKind: "credential_source", scope: "namespace" },
@@ -319,10 +311,6 @@ test("Agent and CredentialSource operations document the permissions they check"
 
   const page = generateApiReferenceOutputs(document)[0].content;
   assert.match(page, /^\| `operate` \| `credential_source` \| `requested` \(when bound\) \|$/m);
-  assert.match(
-    page,
-    /Agent service principal to have operate permission on each bound Secret and on each CredentialSource the Agent lists or selects at a Plugin connection\./,
-  );
 });
 
 test("operations without a request body do not list 413 or 415", async () => {

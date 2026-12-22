@@ -7,6 +7,7 @@ import {
   CredentialSourceListResponse,
   CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole } from "../helpers/iam-grants.ts";
 import {
@@ -137,7 +138,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       resource: login.source,
     });
     const agentPath = `/namespaces/${fixture.namespace.id}/agents/${agent.id}`;
-    // The Installation ceiling qualifies the stock preset without an Agent-authored rule.
+    // The preset approves its requests for every process, with no Agent rule or ceiling entry.
     const deployment = await fixture.request("POST", `${agentPath}/deploy`, { body: {} });
     assert.equal(deployment.status, 202, JSON.stringify(deployment.body));
     const publicRevision = fixture.fixtureResponse(
@@ -152,7 +153,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.ok(deployed?.credentialDeployment);
     assert.equal(deployed.credentialDeployment.bindings.length, 1);
     assert.deepEqual(deployed.sandboxPolicy?.additions ?? [], []);
-    const requests = deployed.credentialDeployment.injectionPolicies[0]?.allowedRequests;
+    const requests = deployed.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests;
     assert.ok(requests);
     const networkRequests = requests.map(({ presentation, ...request }) => {
       assert.deepEqual(presentation, { header: "authorization" });
@@ -163,17 +164,17 @@ export function registerDeviceAuthorizationAgentCases(): void {
       requests.map(({ binary, host, requestPolicy }) => [binary, host, requestPolicy]),
       [
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "POST", path: "/backend-api/codex/responses" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "GET", path: "/backend-api/wham/accounts/check" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "GET", path: "/backend-api/wham/config/bundle" },
         ],
@@ -190,9 +191,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       view.credentialSources.findCredentialSource(fixture.namespace.id, login.source.id),
     );
     assert.equal(retained?.state, "ready");
-    assert.ok(
-      retained?.ownerCapability === "token_service" && retained.type === "oauth2-refresh-token",
-    );
+    assert.ok(retained?.type === "oauth2-refresh-token");
     assert.equal(retained.consent.revocationRequestedBy, undefined);
     assert.deepEqual(
       await fixture.state.read((view) =>
@@ -200,10 +199,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       ),
       custody,
     );
-    assert.equal(
-      await fixture.secretDriver.privateSecrets.withValue(custody.secret, async () => true),
-      true,
-    );
+    assert.equal(await fixture.secretDriver.withValue(custody.secret, async () => true), true);
     assertNoCredentials(fixture);
   });
 
@@ -286,14 +282,17 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.deepEqual(sources, []);
   });
 
-  test("the Agent sources answer checks the Codex Source and each bound Secret", async (t) => {
+  test("the Agent sources answer requires operate on both the Codex and Configuration Sources", async (t) => {
     const fixture = await createFixture(t, { native: true });
     const login = await readyLogin(fixture);
-    const listed = await fixture.createSecret(
-      fixture.namespace.id,
-      "Bound tool token",
-      "synthetic-token",
-    );
+    const tool = fixture.fixtureResponse(
+      await fixture.request("POST", fixture.sourcesPath, {
+        body: { name: "Bound tool token", type: "static", secret: "synthetic-token" },
+      }),
+      201,
+      CredentialSourceResponse,
+      "enroll the Configuration Source",
+    ).data;
     const harnessAuth = { method: "credential_source", sourceId: login.source.id };
     const agent = await fixture.createAgent(
       fixture.namespace.id,
@@ -303,7 +302,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
         executionMode: "dedicated",
         harnessAuth,
         credentialSources: [{ sourceId: login.source.id }],
-        secretBindings: { EXTERNAL_API_TOKEN: { source: listed.ref, delivery: { type: "env" } } },
+        secretBindings: { EXTERNAL_API_TOKEN: { source: tool.ref, delivery: { type: "env" } } },
       },
     );
     const account = await fixture.createAccountWithPolicy("source-editor", (principal) => {
@@ -333,7 +332,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
     // Agent update and Configuration read, but no operate on the bound sources.
     assert.equal(await answer(), false);
     assert.equal((await save()).status, 403);
-    // The model Source alone is insufficient when the Configuration also binds a Secret.
+    // The model Source alone is insufficient when the Configuration binds another Source.
     grantRole(fixture.policy, account.principal.id, {
       id: "source-editor-source",
       namespaceId: fixture.namespace.id,
@@ -343,10 +342,10 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.equal(await answer(), false);
     assert.equal((await save()).status, 403);
     grantRole(fixture.policy, account.principal.id, {
-      id: "source-editor-bound-secret",
+      id: "source-editor-bound-tool",
       namespaceId: fixture.namespace.id,
-      permissions: { secret: ["operate"] },
-      resource: listed.ref,
+      permissions: { credential_source: ["operate"] },
+      resource: tool.ref,
     });
     assert.equal(await answer(), true);
     const saved = await save();

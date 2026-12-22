@@ -9,7 +9,9 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { startFakePostgres } from "./fake-postgres-server.ts";
 import { bashString, commandShim, startCommandServer } from "./fixture-command-server.ts";
+import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { listen } from "./listen.ts";
+import { createDoctorPodFixture } from "./upgrade-doctor-observations.ts";
 import { createRecoveryCommandHandler } from "./production-upgrade-recovery-commands.ts";
 import { evidenceFiles } from "./production-upgrade-recovery-evidence.ts";
 import { runPreflight, testCertificate } from "./production-upgrade-recovery-render.ts";
@@ -32,6 +34,24 @@ import {
   spawnResult,
   type RecoveryTools,
 } from "./production-upgrade-recovery-tools.ts";
+
+function executeWithBrokenStderr(
+  command: string,
+  args: readonly string[],
+  options: Parameters<typeof execute>[2],
+) {
+  // Close the reader before launch and let subprocess restore the CLI's default SIGPIPE.
+  return execute(
+    "python3",
+    [
+      "-c",
+      "import os, subprocess, sys; r, w = os.pipe(); os.close(r); p = subprocess.run(sys.argv[1:], stderr=w); sys.exit(p.returncode if p.returncode >= 0 else 128 - p.returncode)",
+      command,
+      ...args,
+    ],
+    options,
+  );
+}
 
 type FakePostgres = Awaited<ReturnType<typeof startFakePostgres>>;
 type DatabaseAnswer = NonNullable<NonNullable<Parameters<typeof startFakePostgres>[0]>["onQuery"]>;
@@ -63,7 +83,6 @@ type ChartValues = Record<string, unknown> & {
 
 type ComputeConfiguration = Record<string, unknown> & {
   network: Record<string, unknown>;
-  gatewayRouting: Record<string, unknown> & { gatewayName: string };
   runtime: Record<string, unknown>;
 };
 
@@ -77,16 +96,19 @@ type RecoveryChart = {
   values?(values: ChartValues): Record<string, unknown>;
   installation(installation: ChartInstallation): Record<string, unknown>;
   configMaps?: Record<string, { data: Record<string, string> }>;
+  environmentSecrets?: Record<string, Record<string, string>>;
 };
 
 type PluginDrivers = Record<string, unknown> | readonly unknown[];
 
 export type RecoveryFixtureOptions = {
   agent?: boolean;
+  agentExecutionMode?: "dedicated" | "embedded";
   release?: string;
   candidates?: boolean;
   valuesExtension?: "json" | "yaml";
   controllerOnly?: boolean;
+  controlPlanePodIdentity?: "admission";
   channelTransition?: boolean;
   continuity?: { before: object; after: object } | null;
   repositoryCredentials?: boolean;
@@ -137,10 +159,12 @@ type RecoverySeed = {
   realChart: boolean;
   startupCheck: boolean;
   kubeconfig: string | null;
+  openShellTestToken: string | null;
   initActive: boolean;
 } & Pick<
   RecoveryFixtureOptions,
   | "agent"
+  | "agentExecutionMode"
   | "capabilityReplies"
   | "configurationValues"
   | "continuity"
@@ -165,6 +189,7 @@ type RecoverySeed = {
     preflight?: RecoveryState;
     recoveryCandidateResources?: readonly object[];
     themeConfigMaps: NonNullable<RecoveryChart["configMaps"]>;
+    environmentSecrets: NonNullable<RecoveryChart["environmentSecrets"]>;
   };
 
 function assertChartValues(value: unknown): asserts value is ChartValues {
@@ -183,12 +208,8 @@ function assertChartValues(value: unknown): asserts value is ChartValues {
 function assertChartInstallation(value: unknown): asserts value is ChartInstallation {
   const drivers = asRecord(asRecord(value)?.drivers);
   const configuration = asRecord(asRecord(drivers?.compute)?.configuration);
-  const routing = asRecord(configuration?.gatewayRouting);
   assert.ok(
-    configuration &&
-      asRecord(configuration.network) &&
-      asRecord(configuration.runtime) &&
-      typeof routing?.gatewayName === "string",
+    configuration && asRecord(configuration.network) && asRecord(configuration.runtime),
     "expected the production example Installation Compute configuration",
   );
 }
@@ -430,6 +451,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       candidates = false,
       valuesExtension = "json",
       controllerOnly = false,
+      controlPlanePodIdentity,
       channelTransition = false,
       continuity = null,
       repositoryCredentials = false,
@@ -438,6 +460,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       workerPlacement = "container",
       collector = null,
       chart = null,
+      agentExecutionMode = chart ? "dedicated" : "embedded",
       preflightResults = null,
       recoveryHooks = false,
       initializationResources,
@@ -577,6 +600,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     const collectorSecretName = "occ-demo-collector-config";
     let values = JSON.stringify({
       images: { controller },
+      ...(controlPlanePodIdentity && { controlPlane: { podIdentity: controlPlanePodIdentity } }),
       ...(collector
         ? { logging: { collector: { enabled: true, configSecretName: collectorSecretName } } }
         : {}),
@@ -642,6 +666,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     });
     let installationKey = "installation.yaml";
     let api: Awaited<ReturnType<typeof kubernetesApi>> | null = null;
+    let openShellTestToken: string | null = null;
     if (chart) {
       // The release's example values and Installation, rendered by the real chart.
       const example = async (name: string): Promise<unknown> =>
@@ -675,9 +700,6 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         kubernetesNetworkPolicies,
         executionCluster,
       );
-      // The example's Gateway namespace must follow this fixture's Helm release.
-      compute.gatewayRouting.gatewayNamespace = "system";
-      exampleValues.gatewayRouting.gatewayName = compute.gatewayRouting.gatewayName;
       compute.authentication = {
         mode: "kubeconfig",
         kubeconfigPath: api.kubeconfig,
@@ -686,15 +708,22 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       if (executionCluster) {
         // The experimental two-cluster profile: the same kubeconfig selects the
         // execution stand-in, with documentation-range endpoint CIDRs.
-        compute.gatewayRouting.hostname = "gateway.example.test";
-        exampleValues.gatewayRouting.hostname = compute.gatewayRouting.hostname;
+        exampleValues.gatewayRouting.private = {
+          ...asRecord(exampleValues.gatewayRouting.private),
+          hostname: "gateway.example.test",
+        };
         compute.executionCluster = {
           authentication: {
             mode: "kubeconfig",
             kubeconfigPath: api.kubeconfig,
             context: "execution",
           },
-          harnessRouting: { ...compute.gatewayRouting, hostname: "harness.example.test" },
+          harnessRouting: {
+            gatewayName: "oce-agent-gateways",
+            gatewayNamespace: "system",
+            envoyNamespace: "envoy-gateway-system",
+            hostname: "harness.example.test",
+          },
           network: {
             dns: compute.network.dns,
             harnessEndpointCidrs: ["192.0.2.2/32"],
@@ -702,6 +731,22 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
             pluginStatusProxySourceCidrs: ["192.0.2.2/32"],
           },
         };
+      }
+      if (agent && agentExecutionMode === "dedicated" && !executionCluster) {
+        // Automatic deployments need a Sandbox. Managed OpenShell is single-cluster
+        // and owns Harness identity, so Compute must not project ServicePrincipals.
+        compute.servicePrincipalCredentials = { mode: "disabled" };
+        const { backend, drivers } = createCredentialProxyInstallationConfiguration();
+        compute.network.excludedCidrs = drivers.compute.configuration.network.excludedCidrs;
+        openShellTestToken = join(directory, "openshell-test-token");
+        await writeFile(openShellTestToken, "fixture-only");
+        // The image runs as a different user. Only this synthetic file is mounted.
+        await chmod(openShellTestToken, 0o644);
+        backend[0].configuration.auth.path = openShellTestToken;
+        exampleInstallation.backend = backend;
+        exampleInstallation.drivers.sandbox = drivers.sandbox;
+        exampleInstallation.drivers.credential_proxy = drivers.credential_proxy;
+        exampleInstallation.drivers.token_service = drivers.token_service;
       }
       // Apply case-specific changes after constructing a consistent release baseline.
       const chartValues = chart.values ? chart.values(exampleValues) : exampleValues;
@@ -742,13 +787,16 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         }),
       };
     }
+    const runtimePod = createDoctorPodFixture(runtime);
     const state = {
       release,
       continuity,
       realChart: Boolean(chart),
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
+      environmentSecrets: chart?.environmentSecrets ?? {},
       kubeconfig: api?.kubeconfig ?? null,
+      openShellTestToken,
       preflightResults,
       recoveryHooks,
       initializationResources,
@@ -791,6 +839,11 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       worker: 1,
       controller,
       agent,
+      agentExecutionMode,
+      ...(agent &&
+        agentExecutionMode === "dedicated" && {
+          revisionPods: [runtimePod(), runtimePod({ containerName: "agent" })],
+        }),
       workerPlacement,
       simulatePair,
       capabilityReplies,
@@ -838,7 +891,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         const current = list(drivers.plugin ?? [], "installed Plugin drivers");
         drivers.plugin = [
           ...current,
-          { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+          { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
         ];
       }
       await writeFile(join(directory, candidateValuesFile), JSON.stringify(candidateValues), {
@@ -896,6 +949,33 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       const value: unknown = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
       return record(value, "upgrade recovery fixture state.json");
     };
+    const cleanup = (executeCleanup: typeof execute, extra: string[]) => {
+      // Cleanup is a separate operator command with no deployment credentials,
+      // image selection, or mutable values/Installation inputs.
+      const cleanupEnv = { ...env, ...environment };
+      delete cleanupEnv.OCC_URL;
+      delete cleanupEnv.OCC_SERVICE_KEY_FILE;
+      delete cleanupEnv.OCC_CA_BUNDLE;
+      return executeCleanup(
+        script,
+        [
+          "--cleanup-preflight",
+          "--kubeconfig",
+          join(directory, "kubeconfig"),
+          "--context",
+          "selected",
+          "--namespace",
+          "system",
+          "--release",
+          release,
+          "--evidence-dir",
+          evidence,
+          ...extra,
+        ],
+        { cwd: repository, env: cleanupEnv },
+      );
+    };
+
     return {
       directory,
       ...evidenceFiles(evidence),
@@ -971,6 +1051,12 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       kubernetesReads: api?.reads ?? [],
       executionReads: api?.executionReads ?? [],
       accessReviews: api?.reviews ?? [],
+      // Set this option only after execute strips ambient shell startup settings.
+      resumeWithNocasematch: () =>
+        execute("/usr/bin/env", ["BASHOPTS=nocasematch", script, ...args, "--resume"], {
+          cwd: repository,
+          env,
+        }),
       run: (...extra: string[]) => {
         const entrypoint = channelTransition
           ? join(repository, "scripts/upgrade-channel-egress")
@@ -983,46 +1069,11 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         upgradeProcess = result.child;
         return result;
       },
-      cleanup: (...extra: string[]) => {
-        // Cleanup is a separate operator command with no deployment credentials,
-        // image selection, or mutable values/Installation inputs.
-        const cleanupEnv = { ...env, ...environment };
-        delete cleanupEnv.OCC_URL;
-        delete cleanupEnv.OCC_SERVICE_KEY_FILE;
-        delete cleanupEnv.OCC_CA_BUNDLE;
-        return execute(
-          script,
-          [
-            "--cleanup-preflight",
-            "--kubeconfig",
-            join(directory, "kubeconfig"),
-            "--context",
-            "selected",
-            "--namespace",
-            "system",
-            "--release",
-            release,
-            "--evidence-dir",
-            evidence,
-            ...extra,
-          ],
-          { cwd: repository, env: cleanupEnv },
-        );
-      },
+      cleanup: (...extra: string[]) => cleanup(execute, extra),
+      cleanupWithBrokenStderr: (...extra: string[]) => cleanup(executeWithBrokenStderr, extra),
       runWithStderr: (fd: number) =>
         spawnResult("/bin/bash", ["--", script, ...args], { cwd: repository, env }, fd),
-      // Close the read end before launch; subprocess restores the CLI's default SIGPIPE.
-      runWithBrokenPipe: () =>
-        execute(
-          "python3",
-          [
-            "-c",
-            "import os, subprocess, sys; r, w = os.pipe(); os.close(r); p = subprocess.run(sys.argv[1:], stderr=w); sys.exit(p.returncode if p.returncode >= 0 else 128 - p.returncode)",
-            script,
-            ...args,
-          ],
-          { cwd: repository, env },
-        ),
+      runWithBrokenPipe: () => executeWithBrokenStderr(script, args, { cwd: repository, env }),
       state: readState,
       events: async () =>
         (await readFile(join(directory, "events"), "utf8")).trim().split("\n").filter(Boolean),

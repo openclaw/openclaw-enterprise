@@ -10,11 +10,13 @@ import {
   renewalRetry,
 } from "./oauth-endpoint-cases.ts";
 import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
+import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vault.ts";
+import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { bundledReleases } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedCliInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 import { validateAuthAccountPrincipalSeed } from "../../packages/iam/src/index.ts";
@@ -118,7 +120,8 @@ test(
     const { app, adminAccount, controller, pool, state } = f.context;
     const destinations = [{ host: "api.scope.test", port: 443, path: "/resource" }];
     const settings = {
-      mode: "manual",
+      grantType: "authorization_code",
+      setup: "manual",
       issuer: localIssuer,
       authorizationUrl: controlled.authorizationUrl,
       destinations,
@@ -148,7 +151,7 @@ test(
       connectionTemplateId: template.id,
     });
     assert.equal(missingSelection.statusCode, 400);
-    const secretRead = t.mock.method(f.secrets.privateSecrets, "withValue");
+    const secretRead = t.mock.method(f.secrets, "withValue");
     for (const [connectionTemplateId, oauthClientId] of [
       [template.id, incompatible.id],
       [unlisted.id, clientId],
@@ -157,7 +160,7 @@ test(
       assert.equal(refused.statusCode, 409, refused.body);
     }
 
-    const callbackUri = template.current.redirectUri;
+    const callbackUri = template.current.oauthMetadata.redirectUri;
     const callbackPath = new URL(callbackUri).pathname;
     const secondAdmin = await accountSession(app, adminAccount.email, adminAccount.password);
     const wrongHost = await secondAdmin(
@@ -170,7 +173,11 @@ test(
     assert.match(String(wrongHost.headers.location), /reason=callback_mismatch/, wrongHost.body);
     for (const [path, iss, reason] of [
       ["/oauth/callback", localIssuer, "callback_mismatch"],
-      [new URL(unlisted.current.redirectUri).pathname, localIssuer, "callback_mismatch"],
+      [
+        new URL(unlisted.current.oauthMetadata.redirectUri).pathname,
+        localIssuer,
+        "callback_mismatch",
+      ],
       [callbackPath, "https://other.oauth.test", "issuer_mismatch"],
     ] as const) {
       const denied = await f.start(template, clientId);
@@ -269,12 +276,15 @@ test(
     assert.match(failedRetry.json().error.message, /already held by the source/);
     const failedRetryId = failedRetry.headers["x-request-id"];
     assert.equal(typeof failedRetryId, "string");
-    const retryAudit = await pool.query(
-      `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
+    const retryAudit = await waitFor("delivery failure record", async () => {
+      const result = await pool.query(
+        `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
        FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.credential_sources.rotate'
          AND details->'__occAuditMetadata'->>'requestId'=$2`,
-      [source.id, failedRetryId],
-    );
+        [source.id, failedRetryId],
+      );
+      return result.rowCount ? result : undefined;
+    });
     assert.deepEqual(retryAudit.rows, [
       { outcome: "failure", reason: "CREDENTIAL_DELIVERY_FAILED" },
     ]);
@@ -335,7 +345,6 @@ test(
         assert.ok(start?.scheduledVersion);
         assert.equal(start.due, false);
         const ref = {
-          kind: "oauth_refresh_token" as const,
           namespaceId,
           sourceId: source.id,
           secret: start.secret,
@@ -344,9 +353,9 @@ test(
         const offset = deliveries.length;
         const accepted = Promise.withResolvers<string>();
         const release = Promise.withResolvers<void>();
-        const replica = new OAuthAccountTokens(
+        const replica = new RenewableAccessTokens(
           state,
-          secrets.privateSecrets,
+          secrets,
           controller.resolveConnectionClient.bind(controller),
           undefined,
           async (_ref, version) => {
@@ -410,7 +419,7 @@ test(
             release.resolve();
             await late;
             assert.deepEqual(await readScheduleRow(), stopped, "late failure restarted renewal");
-            const scan = await owner.maintainOAuthSources(10);
+            const scan = await owner.maintainAccessTokenSources(10);
             assert.equal(scan.failed, false);
             assert.equal(scan.deliveryFailed, false);
             assert.deepEqual(
@@ -428,7 +437,7 @@ test(
             // A remains paused until that read has failed and the store is healthy.
             beforeDeliveryFailure = () => {
               st.mock.method(
-                secrets.privateSecrets,
+                secrets,
                 "withValue",
                 async (secret: PrivateSecretRef) => {
                   failedReads.push(secret.id);
@@ -488,7 +497,7 @@ test(
             }
             // A's return must not wake a sender immediately. Check a real scan,
             // then make the SQL timer due explicitly without waiting for wall time.
-            const early = await owner.maintainOAuthSources(10);
+            const early = await owner.maintainAccessTokenSources(10);
             assert.equal(early.failed, false);
             assert.equal(early.deliveryFailed, false);
             assert.deepEqual(deliveries.slice(offset), [{ version: newer, due: false }]);
@@ -500,7 +509,7 @@ test(
             assert.deepEqual(observed, pending, "late notification rewrote the schedule");
           }
 
-          const result = await owner.maintainOAuthSources(10);
+          const result = await owner.maintainAccessTokenSources(10);
           assert.equal(result.failed, false);
           assert.equal(result.deliveryFailed, false);
           const expected = [{ version: newer, due: false }];
@@ -609,13 +618,12 @@ test(
     });
     const clientId = `oce-saved-${randomUUID()}`;
     const clientSecret = randomUUID();
-    // The API and Token Service use the fixture Secret store. Keycloak authenticates the
-    // registration and issues actual tokens without OpenShell or a Credential Refresh Driver.
-    const secretDriver = {
-      ...createTestSecretDriver(),
-      capability: "secret" as const,
-    };
-    const privateStore = secretDriver.privateSecrets;
+    // Keycloak authenticates the registration and issues actual tokens. The optional
+    // Vault selection runs the same lifecycle through the selected Secret Driver.
+    const vaultConfigurationFile = process.env.OCC_TEST_VAULT_CONFIGURATION_FILE;
+    const secretDriver = vaultConfigurationFile
+      ? new VaultSecretDriver(await readTestVaultConfiguration(vaultConfigurationFile))
+      : createTestSecretDriver();
     const serverUrl = "https://api.connections.test/mcp";
     let discoveredResource = serverUrl;
     const { app, createApp, controller, state, principal, inject, pool, adminAccount } =
@@ -647,7 +655,7 @@ test(
       });
     const resolveClient = controller.resolveConnectionClient.bind(controller);
     const storeIdentity = randomUUID();
-    await privateStore.create(
+    await secretDriver.create(
       {
         installationId: controller.installation.id,
         id: `token-service-store-identity:${secretDriver.id}`,
@@ -658,11 +666,11 @@ test(
     const tokenOwner = new OCCTokenServiceDriver(
       "oauth-owner",
       controller.installation.id,
-      privateStore,
+      secretDriver,
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(state, privateStore, resolveClient),
+      new RenewableAccessTokens(state, secretDriver, resolveClient),
     );
     controller.registerDriver(tokenOwner);
     controller.selectDriver("token_service", tokenOwner.id);
@@ -714,18 +722,26 @@ test(
       { host: "files.connections.test", port: 443, path: "/exports/**" },
     ];
     const manualConfig = {
-      mode: "manual",
-      issuer,
-      authorizationUrl: `${issuer}/protocol/openid-connect/auth`,
-      tokenUrl,
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer,
+        authorizationUrl: `${issuer}/protocol/openid-connect/auth`,
+        tokenUrl,
+        scopes: ["openid"],
+      },
       destinations: manualDestinations,
-      scopes: ["openid"],
     };
     const template = await inject("POST", "/connection-templates", {
       ...manualConfig,
       namespaceId,
       displayName: "Keycloak",
-      revocationUrl: `${issuer}/protocol/openid-connect/revoke`,
+      mode: "oauth",
+      oauthMetadata: {
+        ...manualConfig.oauthMetadata,
+        revocationUrl: `${issuer}/protocol/openid-connect/revoke`,
+      },
     });
     assert.equal(template.statusCode, 201, template.body);
     await keycloakRealmAdmin(issuer, secrets.admin, "POST", "/clients", {
@@ -736,7 +752,7 @@ test(
       standardFlowEnabled: true,
       defaultClientScopes: [],
       directAccessGrantsEnabled: false,
-      redirectUris: [template.json().data.current.redirectUri, redirectUri],
+      redirectUris: [template.json().data.current.oauthMetadata.redirectUri, redirectUri],
       attributes: {
         "pkce.code.challenge.method": "S256",
         "access.token.lifespan": "90",
@@ -798,7 +814,7 @@ test(
     assert.ok(manualState);
     const deniedManual = await inject(
       "GET",
-      new URL(template.json().data.current.redirectUri).pathname +
+      new URL(template.json().data.current.oauthMetadata.redirectUri).pathname +
         `?${new URLSearchParams({ state: manualState, error: "access_denied" })}`,
     );
     assert.match(String(deniedManual.headers.location), /reason=consent_denied/);
@@ -810,7 +826,7 @@ test(
       custodyFailure.json().data.authorizationUrl,
       secrets.users.alice.password,
     );
-    const unavailableCreate = t.mock.method(privateStore, "create", async () => {
+    const unavailableCreate = t.mock.method(secretDriver, "create", async () => {
       throw new DependencyUnavailableError("Secret store unavailable");
     });
     try {
@@ -833,10 +849,14 @@ test(
     }
     const mcpConfig = {
       displayName: "Scope selection",
-      mode: "mcp_discovery",
-      issuer,
-      serverUrl,
-      scopes: ["openid", "profile"],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        issuer,
+        serverUrl,
+        scopes: ["openid", "profile"],
+      },
     };
     const mcp = await inject("POST", "/connection-templates", { ...mcpConfig, namespaceId });
     assert.equal(mcp.statusCode, 201, mcp.body);
@@ -857,7 +877,8 @@ test(
     const unrestrictedMcp = await inject("POST", "/connection-templates", {
       ...mcpConfig,
       namespaceId,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: { ...mcpConfig.oauthMetadata, scopes: [] },
       displayName: "Open MCP scope selection",
     });
     assert.equal(unrestrictedMcp.statusCode, 201, unrestrictedMcp.body);
@@ -933,7 +954,8 @@ test(
     const unrestrictedManual = await inject("POST", "/connection-templates", {
       ...manualConfig,
       namespaceId,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: { ...manualConfig.oauthMetadata, scopes: [] },
       displayName: "Provider defaults",
     });
     assert.equal(unrestrictedManual.statusCode, 201, unrestrictedManual.body);
@@ -980,7 +1002,8 @@ test(
       "/connection-templates/" + defaultSource.connectionTemplateId,
       {
         ...manualConfig,
-        scopes: [],
+        mode: "oauth",
+        oauthMetadata: { ...manualConfig.oauthMetadata, scopes: [] },
         destinations: widened,
       },
     );
@@ -993,29 +1016,29 @@ test(
     // The provider grant remains refreshable through its original consent even if the current issuer changes.
     const incompatible = await inject("PATCH", templatePath, {
       ...manualConfig,
-      issuer: secondIssuer,
-      authorizationUrl: secondIssuer + "/authorize",
-      tokenUrl: secondIssuer + "/token",
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        ...manualConfig.oauthMetadata,
+        issuer: secondIssuer,
+        authorizationUrl: secondIssuer + "/authorize",
+        tokenUrl: secondIssuer + "/token",
+        scopes: [],
+      },
     });
     assert.equal(incompatible.statusCode, 200, incompatible.body);
     // Refresh keeps using the original grant, but a Plugin cannot admit it under a new issuer.
     controller.installPluginDrivers([new OCCPluginDriver()]);
-    const google = managedCliInstalls.find(
-      ({ packageName }) => packageName === "oce-google-workspace",
-    );
-    assert.ok(google);
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
     const changedIssuer = await inject("POST", `${base}/agents/validate`, {
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
       executionMode: "dedicated",
       harnessAuth: { method: "api_key" },
       plugins: {
-        [google.id]: {
+        [graph.id]: {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: google.releaseSha256,
-            credentials: { account: defaultsId },
-          },
+          releaseSha256: graph.digest,
+          driverPolicy: { credentials: { account: defaultsId } },
         },
       },
     });
@@ -1135,13 +1158,16 @@ test(
     assert.equal(Object.hasOwn(listedSource, "connectionTemplateVersion"), false);
     assert.equal(Object.hasOwn(listedSource, "config"), false);
     // The saved source and its authorization must retain the Namespace consumed by the callback.
-    const completedEvents = (await state.transact((unit) => unit.audit.list())).filter(
-      (event) =>
-        event.action === "openclaw.namespaces.connections.complete" &&
-        event.outcome === "success" &&
-        event.namespaceId === namespaceId &&
-        event.resource.id === id,
-    );
+    const completedEvents = await waitFor("completed connection record", async () => {
+      const result = (await state.transact((unit) => unit.audit.list())).filter(
+        (event) =>
+          event.action === "openclaw.namespaces.connections.complete" &&
+          event.outcome === "success" &&
+          event.namespaceId === namespaceId &&
+          event.resource.id === id,
+      );
+      return result.length ? result : undefined;
+    });
     assert.equal(completedEvents.length, 1);
     const [completedEvent] = completedEvents;
     assert.ok(completedEvent);
@@ -1192,10 +1218,9 @@ test(
     assert.equal((await reader("DELETE", source)).statusCode, 403);
     const custody = await pool.query<{
       secret_ref: PrivateSecretRef;
-      driver_id: string | null;
       token_service_instance_id: string;
     }>(
-      `SELECT custody.secret_ref, source.driver_id, source.token_service_instance_id FROM occ.connection_token_custody custody
+      `SELECT custody.secret_ref, source.token_service_instance_id FROM occ.connection_token_custody custody
        JOIN occ.credential_sources source ON source.namespace_id = custody.namespace_id AND source.id = custody.credential_source_id
        WHERE custody.namespace_id=$1 AND custody.credential_source_id=$2`,
       [namespaceId, id],
@@ -1203,15 +1228,10 @@ test(
     assert.equal(custody.rowCount, 1);
     const [custodyRow] = custody.rows;
     assert.ok(custodyRow);
-    assert.equal(custodyRow.driver_id, null);
     assert.equal(custodyRow.token_service_instance_id, instanceId);
     const privateRef = custodyRow.secret_ref;
     assert.equal(privateRef.installationId, controller.installation.id);
-    assert.equal(await privateStore.withValue(privateRef, async () => true), true);
-    const tenantSecrets = await inject("GET", `${base}/secrets`);
-    assert.equal(tenantSecrets.statusCode, 200, tenantSecrets.body);
-    assert.deepEqual(tenantSecrets.json().data, []);
-    assert.deepEqual(secretDriver.calls, [], "OAuth consent uses only the private store");
+    assert.equal(await secretDriver.withValue(privateRef, async () => true), true);
     assert.deepEqual(
       [
         savedConsent.oauthClientId,
@@ -1290,9 +1310,9 @@ test(
 
     // Lose access to the operator's registration before dispatch. The scheduler must back off
     // without losing the user's grant, and the owner can retry as soon as access returns.
-    const readPrivate = privateStore.withValue.bind(privateStore);
+    const readPrivate = secretDriver.withValue.bind(secretDriver);
     const unavailable = t.mock.method(
-      privateStore,
+      secretDriver,
       "withValue",
       async <T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>) => {
         if (ref.id !== privateRef.id) {
@@ -1307,7 +1327,7 @@ test(
       unavailable.mock.restore();
     }
     // Source metadata remains readable when TokenService cannot inspect its private custody.
-    const unavailableCustody = t.mock.method(privateStore, "withValue", async () => {
+    const unavailableCustody = t.mock.method(secretDriver, "withValue", async () => {
       throw new DependencyUnavailableError("Secret store unavailable");
     });
     try {
@@ -1344,7 +1364,14 @@ test(
     const switchRegistration = await inject(
       "PATCH",
       "/connection-templates/" + mcp.json().data.id,
-      { ...mcpConfig, authorizationParameters: { prompt: "login" } },
+      {
+        ...mcpConfig,
+        mode: "oauth",
+        oauthMetadata: {
+          ...mcpConfig.oauthMetadata,
+          authorizationParameters: { prompt: "login" },
+        },
+      },
     );
     assert.equal(switchRegistration.statusCode, 200, switchRegistration.body);
     // Consent stays pinned to the original version and client when the Template advances.
@@ -1390,7 +1417,11 @@ test(
     discoveredResource = serverUrl;
     const otherMcp = await inject("PATCH", "/connection-templates/" + mcp.json().data.id, {
       ...mcpConfig,
-      serverUrl: "https://other.connections.test/mcp",
+      mode: "oauth",
+      oauthMetadata: {
+        ...mcpConfig.oauthMetadata,
+        serverUrl: "https://other.connections.test/mcp",
+      },
     });
     assert.equal(otherMcp.statusCode, 200, otherMcp.body);
     assert.deepEqual(await currentMcp(), savedConsent);
@@ -1486,10 +1517,10 @@ test(
     const release = Promise.withResolvers<void>();
     t.after(() => release.resolve());
     const slowRead = t.mock.method(
-      privateStore,
+      secretDriver,
       "withValue",
-      async (...args: Parameters<typeof readPrivate>) => {
-        const selected = await readPrivate(...args);
+      async <T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>) => {
+        const selected = await readPrivate(ref, use);
         observed.resolve();
         await release.promise;
         return selected;
@@ -1500,7 +1531,7 @@ test(
     await observed.promise;
     // The SQL revocation survives a transient custody failure. A worker with the same
     // Secret store and Token Service finishes it after the API request has returned.
-    const unavailableDelete = t.mock.method(privateStore, "delete", async () => {
+    const unavailableDelete = t.mock.method(secretDriver, "delete", async () => {
       throw new DependencyUnavailableError("Secret store unavailable");
     });
     const bindingsBeforeRetirement = await pool.query<{ id: string }>(
@@ -1524,7 +1555,7 @@ test(
     assert.equal(revokingExact.json().data.connectionTemplateId, input.connectionTemplateId);
     assert.equal(Object.hasOwn(revokingExact.json().data, "connectionTemplateVersion"), false);
     assert.equal(Object.hasOwn(revokingExact.json().data, "config"), false);
-    assert.equal(await privateStore.withValue(privateRef, async () => true), true);
+    assert.equal(await secretDriver.withValue(privateRef, async () => true), true);
     // Releasing a read after OCC committed revocation must withhold the already-read bearer.
     release.resolve();
     await assert.rejects(resolving, ResourceStateConflictError);
@@ -1568,8 +1599,8 @@ test(
       0,
     );
     await assert.rejects(
-      privateStore.withValue(privateRef, async () => true),
-      /Secret does not exist/,
+      secretDriver.withValue(privateRef, async () => true),
+      vaultConfigurationFile ? DependencyUnavailableError : /Secret does not exist/,
     );
     // A second issuer becomes eligible after the first browser obtained its code. Even after the
     // template changes, callbacks from both usable versions could still be in flight.
@@ -1578,9 +1609,13 @@ test(
       ...manualConfig,
       namespaceId,
       displayName: "Second authorization server",
-      issuer: secondIssuer,
-      authorizationUrl: secondIssuer + "/authorize",
-      tokenUrl: secondIssuer + "/token",
+      mode: "oauth",
+      oauthMetadata: {
+        ...manualConfig.oauthMetadata,
+        issuer: secondIssuer,
+        authorizationUrl: secondIssuer + "/authorize",
+        tokenUrl: secondIssuer + "/token",
+      },
     });
     assert.equal(secondTemplate.statusCode, 201, secondTemplate.body);
     const secondTemplateId = secondTemplate.json().data.id;
@@ -1610,13 +1645,13 @@ test(
     assert.equal(switchIssuer.statusCode, 200, switchIssuer.body);
     // A code sent to another server's callback must fail even with valid state and issuer.
     const swapped =
-      new URL(secondTemplate.json().data.current.redirectUri).pathname +
+      new URL(secondTemplate.json().data.current.oauthMetadata.redirectUri).pathname +
       new URL(pending.callback, publicOrigin).search;
     const refusedRoute = await owner("GET", swapped);
     assert.match(String(refusedRoute.headers.location), /reason=callback_mismatch/);
     const cancelSecond = await inject(
       "GET",
-      new URL(secondTemplate.json().data.current.redirectUri).pathname +
+      new URL(secondTemplate.json().data.current.oauthMetadata.redirectUri).pathname +
         `?${new URLSearchParams({ state: secondState, error: "access_denied", iss: secondIssuer })}`,
     );
     assert.match(String(cancelSecond.headers.location), /reason=consent_denied/);
@@ -1664,7 +1699,7 @@ test(
         grant_type: "authorization_code",
         code: new URL(waiting.callback, publicOrigin).searchParams.get("code")!,
         code_verifier: verifier,
-        redirect_uri: mcp.json().data.current.redirectUri,
+        redirect_uri: mcp.json().data.current.oauthMetadata.redirectUri,
       }),
       signal: t.signal,
     });

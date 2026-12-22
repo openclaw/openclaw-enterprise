@@ -9,9 +9,37 @@ checks, and recovery after a failed or rejected save.
 With [Console-managed GitHub access](../../guides/repository-credentials.md#assign-repositories),
 an Installation administrator assigns the Client and GitHub account first.
 An Agent editor can then choose repositories within the Namespace assignments.
-Choose the same access for all selected repositories. For Write, they must
-also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
+
+Under **Selected repositories**, use **Git access for all selected repositories**
+to choose **Read-only Git** or **Read/write Git** once for the whole list.
+Write is available only when every selected repository allows it and their
+pull request creation permissions match. Otherwise, the Console explains why
+only Read is available. The Console saves only the repositories in that list.
+
+The first selection starts at Write when allowed, otherwise Read. Adding or
+restoring a repository keeps an existing Read choice. If its limits require
+Read, all selected repositories use Read. Removing it does not restore Write;
+choose Write explicitly when it becomes available.
+
+**Undo** restores the removed selection. If you keep the same account and
+Client, selecting that repository again in the same picker keeps a narrower
+Read choice. **Create Agent** keeps that choice across **Refresh** while the
+draft retains the account and Client. Changing either clears your choices.
+Refresh also keeps the active shared choice. A removed repository's remembered
+Read choice does not replace an explicit Write choice for the selected list.
+On an existing Agent, **Refresh** reloads saved access and can discard unsaved edits.
+
+See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access)
+for the permissions each choice grants.
 If a name or permission changes, refresh and review the selection before deployment.
+When an Agent already has a versioned GitHub assignment, the Console checks it
+before a repository Save or Clear. If the preflight finds a change, the Console
+offers **Reload draft** without sending an update. Otherwise it sends the saved
+assignment version. If the assignment version changes before an authorized save
+completes, the server returns `409 RESOURCE_CONFLICT`. This includes another
+editor saving the same removal or an administrator reassigning the same account.
+Select **Reload draft**, review the current assignment and approved choices, then
+decide what to save or clear.
 
 Leave repositories unselected for a model-only Agent, including when a Git
 Credential Proxy is configured. Selected repositories require approved access
@@ -20,13 +48,13 @@ and their configured enforcement.
 When eligible **Per-repository access** choices are available and none is selected,
 **Create Agent** warns if it will request deployment without a repository policy.
 Select a repository to **Save Agent draft** with its access instead. Saving a
-draft does not deploy it. For TokenService Git, you can add
-**Per-repository access** to an existing Dedicated Agent whose earlier
-deployments used only standalone model credentials. Save a GitHub App Client and
-access for each approved repository, complete **Stop**, then deploy. OCC uses or
-creates the Source during deployment. Older deployments
-with unscoped Git require a new Agent. A saved deny-all list counts as a
-repository policy.
+draft does not deploy it.
+
+To add [native Git](../sandbox-policies.md#source-backed-native-git) to an
+existing Dedicated Agent, save the GitHub App Client and access for each
+approved repository.
+Complete **Stop** for an active managed revision, then deploy.
+OCC uses or creates the Source during deployment.
 
 Repository discovery is independent of model authentication. Small catalogs offer
 **Add**; larger ones support search and paging.
@@ -53,6 +81,11 @@ While a repository save is pending, **Account → Settings** keeps the editor op
 and asks you to wait. After a successful save, Settings opens normally.
 An interrupted save may complete; inspect the saved draft before retrying.
 
+A GitHub permission can change while the account assignment stays the same.
+If the Console says repository access was not saved, it keeps your edits.
+**Cancel** discards your edits and reloads the draft. Before you save again,
+check the GitHub account and review its current repository choices.
+
 Failed rediscovery keeps unsaved repository choices for retry and
 navigation in explicitly selected Preset forms.
 **Create Agent** stays blocked until discovery succeeds and filters choices against
@@ -68,12 +101,22 @@ throttling and connection errors, block both writes and offer retry. Denial and
 Namespace lifecycle conflict remain distinct. Each subsequent write rechecks
 authorization.
 
-After a known repository-scoped Agent rejection, **Reload repository choices** clears
-selections/search, resets pagination, reveals results, and refreshes Namespace
-policy while retaining the Configuration. Retry requires an approved repository;
-an empty catalog cannot convert the attempt to an ordinary Agent. Failed reloads
-disable creation and show the Configuration ID. Expiry returns to sign-in.
-**Start a new draft** preserves the saved Configuration.
+When **Recover from a rejected Agent save** asks you to reload before retrying,
+choose **Reload repository choices**. The Console keeps the saved Configuration,
+clears the search and returns to the first page. After reload succeeds, open
+**Repositories** to review the current Namespace choices.
+
+- With **Access profiles**, reload clears selections and resets
+  **Default repository access** to **Contributor**. Select the repositories again
+  and check each access level, especially if you previously chose **Read-only**.
+- With **Per-repository access** or a Console-managed GitHub account, reload
+  keeps your selections. Check them against the current limits. Fix or remove
+  invalid choices.
+
+Retry requires at least one approved repository. To continue without repositories,
+choose **Start a new draft**. The Configuration remains saved. If reload fails,
+creation stays disabled and the Console shows the Configuration ID.
+An expired session returns you to sign-in.
 
 ## Use repositories and Slack on the same Agent
 

@@ -8,7 +8,13 @@ import type {
   CredentialSourceReference,
   ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
-import { ActivationPendingError, DependencyUnavailableError } from "@openclaw-enterprise/occ";
+import {
+  ActivationPendingError,
+  CredentialDeploymentAuthorizationError,
+  DependencyUnavailableError,
+  RepositoryCredentialAuthorityError,
+  WorkClaimLostError,
+} from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
   MANAGED_BY,
@@ -45,6 +51,7 @@ const DELIVERY_OWNER = "openclaw.dev/credential-proxy-delivery";
 const STATIC_DELIVERY = "static";
 const TOKEN_SERVICE_OWNER = "openclaw.dev/token-service";
 const SOURCE_VERSION = "oce_source_version";
+const REPOSITORY_EXPIRY = "oce_repository_loan_expires_at";
 
 /** The nonsecret identity of the delivery resource, including the source version it holds. */
 interface OpenShellPushedProvider {
@@ -55,6 +62,7 @@ interface OpenShellPushedProvider {
   readonly resourceVersion: string;
   readonly profileVersion: string;
   readonly sourceVersion: string;
+  readonly loanExpiresAt?: string;
 }
 
 export class OpenShellCredentialDeliveryRefusedError extends DependencyUnavailableError {
@@ -76,23 +84,20 @@ function deliveryOwnership(source: CredentialSourceReference): Record<string, st
   };
 }
 
-function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProfile {
+function profileFor(
+  binding: DeploymentCredentialBinding,
+  name = openShellCredentialProviderName(binding),
+): OpenShellProviderProfile {
   if (
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
       binding.consumer.kind !== "repository" &&
       binding.consumer.kind !== "credential_source") ||
-    (binding.consumer.kind === "credential_source" &&
-      binding.consumer.sourceId !== binding.sourceRef.id) ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
   ) {
     refuse();
   }
-  return profileForSource(
-    binding.sourceRef,
-    binding.projection.environment,
-    openShellCredentialProviderName(binding),
-  );
+  return profileForSource(binding.sourceRef, binding.projection.environment, name);
 }
 
 function profileForSource(
@@ -159,6 +164,8 @@ function checkProvider(
   profileVersion: string,
 ): OpenShellPushedProvider {
   const version = provider?.config[SOURCE_VERSION];
+  const loanExpiresAt = provider?.config[REPOSITORY_EXPIRY];
+  const repository = name.startsWith("oce-github-token-");
   // Native TokenService sources can use the same source-derived name. Mixed ownership is unsafe.
   if (
     !ownsDeliveryProvider(provider, sourceRef, workspace, name) ||
@@ -167,7 +174,8 @@ function checkProvider(
     !provider.id ||
     !/^[1-9]\d*$/.test(provider.resourceVersion) ||
     !version ||
-    Object.keys(provider.config).length !== 1
+    Object.keys(provider.config).length !== (repository && loanExpiresAt !== undefined ? 2 : 1) ||
+    (loanExpiresAt !== undefined && (!repository || !Number.isFinite(Date.parse(loanExpiresAt))))
   ) {
     refuse();
   }
@@ -179,6 +187,7 @@ function checkProvider(
     resourceVersion: provider.resourceVersion,
     profileVersion,
     sourceVersion: version,
+    ...(loanExpiresAt && { loanExpiresAt }),
   });
 }
 
@@ -187,9 +196,10 @@ export async function readOwnedOpenShellPushedProvider(input: {
   readonly client: Pick<OpenShellGatewayClient, "getProvider">;
   readonly workspace: string;
   readonly binding: DeploymentCredentialBinding;
+  readonly providerName?: string;
   readonly signal: AbortSignal;
 }): Promise<OpenShellProviderResponse> {
-  const name = openShellCredentialProviderName(input.binding);
+  const name = input.providerName ?? openShellCredentialProviderName(input.binding);
   const provider = await input.client.getProvider(input.workspace, name, input.signal);
   if (!ownsDeliveryProvider(provider, input.binding.sourceRef, input.workspace, name)) {
     refuse();
@@ -271,6 +281,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   readonly workspace: string;
   readonly namespaceId: string;
   readonly binding: DeploymentCredentialBinding;
+  readonly providerName?: string;
   readonly requireCurrentVersion: boolean;
   readonly verifySourceVersion?: (provider: OpenShellPushedProvider) => Promise<void>;
   readonly resolveCredential: () => Promise<ResolvedCredential>;
@@ -293,7 +304,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   ) {
     refuse();
   }
-  const profile = profileFor(binding);
+  const profile = profileFor(binding, input.providerName);
   const existing = await client.getProvider(workspace, profile.id, signal);
   let stored = await client.getProviderProfile(workspace, profile.id, signal);
   if (!stored && !existing) {
@@ -327,7 +338,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
       // API renewal can commit a new grant before the Proxy acknowledges delivery.
       throw new ActivationPendingError(
         "CREDENTIAL_ACTIVATION_PENDING",
-        "The OpenShell Provider is waiting for the current OAuth credential.",
+        "The OpenShell Provider is waiting for the current access token.",
       );
     }
     return prepared;
@@ -337,7 +348,12 @@ export async function prepareOccTokenServiceProviderCopy(input: {
     resolved = await input.resolveCredential();
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") {
+    if (
+      (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") ||
+      error instanceof CredentialDeploymentAuthorizationError ||
+      error instanceof RepositoryCredentialAuthorityError ||
+      error instanceof WorkClaimLostError
+    ) {
       throw error;
     }
     refuse();
@@ -397,6 +413,7 @@ export async function updateOccTokenServiceProviderCopy(
     readonly sourceRef: CredentialSourceReference;
     readonly name: string;
     readonly version?: string;
+    readonly repositoryWrite?: <T>(version: string, send: () => Promise<T>) => Promise<T>;
     readonly resolveCredential: () => Promise<ResolvedCredential>;
     readonly signal: AbortSignal;
   },
@@ -433,8 +450,10 @@ export async function updateOccTokenServiceProviderCopy(
   if (
     typeof environment !== "string" ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(environment) ||
-    (name !== openShellProviderName(sourceRef.id) &&
-      name !== openShellProjectedCredentialProviderName(sourceRef.id, environment))
+    (input.repositoryWrite
+      ? !name.startsWith("oce-github-token-") || environment !== "GITHUB_TOKEN"
+      : name !== openShellProviderName(sourceRef.id) &&
+        name !== openShellProjectedCredentialProviderName(sourceRef.id, environment))
   ) {
     refuse();
   }
@@ -446,13 +465,14 @@ export async function updateOccTokenServiceProviderCopy(
     !resolved.credential ||
     /[\0\r\n]/.test(resolved.credential) ||
     !resolved.version ||
-    (input.version !== undefined && input.version !== resolved.version)
+    (input.version !== undefined && input.version !== resolved.version) ||
+    (input.repositoryWrite && (!resolved.expiresAt || Date.parse(resolved.expiresAt) <= Date.now()))
   ) {
     refuse();
   }
   // A versioned retry can observe the persisted copy without invalidating its serving generation.
   // A versionless notification is an explicit delivery repair and still writes the credential.
-  if (input.version === current.sourceVersion) {
+  if (!input.repositoryWrite && input.version === current.sourceVersion) {
     return { provider: current };
   }
   if (!client.updateProviderCredentialsConditionally) {
@@ -464,21 +484,28 @@ export async function updateOccTokenServiceProviderCopy(
   // The Provider version does not fence Sandbox attachments or OCC authorization.
   await authorizeRecipients();
   signal.throwIfAborted();
-  const updated = await update(
-    {
-      workspace,
-      name,
-      type: existing.type,
-      labels: existing.labels,
-      credentials: { [environment]: resolved.credential },
-      config: { [SOURCE_VERSION]: resolved.version },
-      ...(resolved.expiresAt && {
-        credentialExpirationTimes: { [environment]: resolved.expiresAt },
-      }),
-    },
-    current.resourceVersion,
-    signal,
-  );
+  const expiresAt = resolved.expiresAt;
+  const version = resolved.version;
+  const send = () =>
+    update(
+      {
+        workspace,
+        name,
+        type: existing.type,
+        labels: existing.labels,
+        credentials: { [environment]: resolved.credential },
+        config: {
+          [SOURCE_VERSION]: version,
+          ...(input.repositoryWrite && expiresAt && { [REPOSITORY_EXPIRY]: expiresAt }),
+        },
+        ...(expiresAt && {
+          credentialExpirationTimes: { [environment]: expiresAt },
+        }),
+      },
+      current.resourceVersion,
+      signal,
+    );
+  const updated = input.repositoryWrite ? await input.repositoryWrite(version, send) : await send();
   const provider = checkProvider(updated, sourceRef, name, workspace, owner.id, profileVersion);
   if (
     provider.id !== current.id ||
@@ -605,7 +632,7 @@ export function openShellPushedPolicyMatches(
     routes.every(
       (route) =>
         !openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
+          openShellNetworksOverlappingCredentialPath(networks, route),
           route,
           names,
         ),
@@ -665,11 +692,7 @@ export function assertOpenShellPushedBindingScope(
   context: CredentialDeploymentContext,
   binding: DeploymentCredentialBinding,
 ): void {
-  if (
-    context.revision.executionAdmission.version !== 8 ||
-    context.revision.executionAdmission.mode !== "standalone" ||
-    binding.sourceRef.namespaceId !== context.namespace.id
-  ) {
+  if (binding.sourceRef.namespaceId !== context.namespace.id) {
     refuse();
   }
 }
@@ -708,6 +731,7 @@ export async function readOpenShellPushedProvider(input: {
   readonly workspace: string;
   readonly namespaceId: string;
   readonly binding: DeploymentCredentialBinding;
+  readonly providerName?: string;
   readonly signal: AbortSignal;
 }): Promise<OpenShellPushedProvider> {
   const owner = await input.client.getWorkspace(input.workspace, input.signal);
@@ -719,7 +743,7 @@ export async function readOpenShellPushedProvider(input: {
   ) {
     refuse();
   }
-  const profile = profileFor(input.binding);
+  const profile = profileFor(input.binding, input.providerName);
   const stored = await input.client.getProviderProfile(input.workspace, profile.id, input.signal);
   const version = checkProfile(stored, profile);
   return checkProvider(

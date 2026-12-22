@@ -15,26 +15,33 @@ export function registerOAuthRenewalRefusalCases(): void {
       ...client,
       readSecret: async () => assert.fail("public clients have no secret"),
     });
+    const renewal = { ...custody, resolveClient };
     const accepted = (await service.observe(custody, t.signal, 0)).token;
     assert.ok(accepted);
     t.mock.timers.setTime(Date.parse(accepted.nextRefreshAt));
 
     const beforeClaim = new AbortController();
     await assert.rejects(
-      worker.renew(custody, beforeClaim.signal, async () => {
-        beforeClaim.abort(new Error("Worker stopped before the custody claim."));
-        return resolveClient();
-      }),
+      worker.renew(
+        {
+          ...custody,
+          resolveClient: async () => {
+            beforeClaim.abort(new Error("Worker stopped before the custody claim."));
+            return resolveClient();
+          },
+        },
+        beforeClaim.signal,
+      ),
       { message: "Worker stopped before the custody claim." },
     );
     assert.deepEqual(received(), []);
     assert.deepEqual((await service.observe(custody, t.signal, 0)).token, accepted);
 
     const stop = new AbortController();
-    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+    const swap = driver.compareAndSwap.bind(driver);
     // Now cancel after the Secret Driver commits the claim, before the transport can send.
     t.mock.method(
-      driver.privateSecrets,
+      driver,
       "compareAndSwap",
       async (...args: Parameters<typeof swap>) => {
         const claimed = await swap(...args);
@@ -43,15 +50,15 @@ export function registerOAuthRenewalRefusalCases(): void {
       },
       { times: 1 },
     );
-    await assert.rejects(worker.renew(custody, stop.signal, resolveClient), {
+    await assert.rejects(worker.renew(renewal, stop.signal), {
       message: "Worker stopped during the custody claim.",
     });
     assert.deepEqual(received(), []);
     assert.deepEqual((await service.observe(custody, t.signal, 0)).token, accepted);
 
-    const failed = await worker.renew(custody, t.signal, resolveClient);
+    const failed = await worker.renew(renewal, t.signal);
     assert.equal(failed.failureCode, "refresh_outcome_unknown");
-    assert.deepEqual(await service.renew(custody, t.signal, resolveClient), failed);
+    assert.deepEqual(await service.renew(renewal, t.signal), failed);
     assert.deepEqual(received(), [grant.refreshToken]);
   });
 
@@ -93,24 +100,22 @@ export function registerOAuthRenewalRefusalCases(): void {
       throw new Error("Registration credentials unavailable");
     });
     const unavailableClient = async () => ({ ...client, registration, readSecret: unavailable });
-    const down = await service.renew(custody, t.signal, unavailableClient, version);
+    const unavailableRenewal = { ...custody, resolveClient: unavailableClient };
+    const down = await service.renew(unavailableRenewal, t.signal, version);
     assert.equal(down.failureCode, "client_unavailable");
     assert.equal(down.recoveryAction, "retry");
     assert.ok(down.schedule);
     assert.ok(Date.parse(down.schedule.nextRefreshAt) > Date.now());
     assert.notEqual(down.schedule.version, version);
-    const previousDue = await worker.renew(custody, t.signal, unavailableClient, version);
+    const previousDue = await worker.renew(unavailableRenewal, t.signal, version);
     assert.deepEqual(previousDue, down);
     assert.equal(unavailable.mock.callCount(), 1);
     assert.equal(issuer.requests.length, 0);
     // Source metadata, not private token custody, chooses the registered client and endpoint.
-    const retryMaterial = await driver.privateSecrets.withValue(
-      custody.secret,
-      async (value) => value,
-    );
+    const retryMaterial = await driver.withValue(custody.secret, async (value) => value);
     const record = asRecord(JSON.parse(retryMaterial));
     assert.ok(record);
-    await driver.privateSecrets.update(
+    await driver.update(
       custody.secret,
       JSON.stringify({
         ...record,
@@ -119,39 +124,32 @@ export function registerOAuthRenewalRefusalCases(): void {
         resource: "https://unapproved.test",
       }),
     );
-    const refused = await service.renew(custody, t.signal, resolveClient, down.schedule.version);
+    const renewal = { ...custody, resolveClient };
+    const refused = await service.renew(renewal, t.signal, down.schedule.version);
     assert.equal(refused.state, "failed");
     assert.equal(refused.failureCode, "client_refused");
     assert.equal(refused.recoveryAction, "fix_configuration");
     assert.ok(refused.schedule?.nextRefreshAt);
     assert.equal((await service.observe(custody, t.signal, 0)).token, undefined);
-    const refusedAgain = await worker.renew(
-      custody,
-      t.signal,
-      resolveClient,
-      refused.schedule.version,
-    );
+    const refusedAgain = await worker.renew(renewal, t.signal, refused.schedule.version);
     assert.equal(refusedAgain.failureCode, "client_refused");
     assert.equal(refusedAgain.recoveryAction, "fix_configuration");
     assert.ok(refusedAgain.schedule);
     storedSecret = currentSecret;
     assert.equal(
-      (await worker.renew(custody, t.signal, resolveClient, refusedAgain.schedule.version)).state,
+      (await worker.renew(renewal, t.signal, refusedAgain.schedule.version)).state,
       "ready",
     );
-    const renewedMaterial = await driver.privateSecrets.withValue(
-      custody.secret,
-      async (value) => value,
-    );
+    const renewedMaterial = await driver.withValue(custody.secret, async (value) => value);
     assert.ok(!renewedMaterial.includes(currentSecret));
     // A definitive grant refusal is terminal, even with a working client credential.
     revoked = true;
     const renewed = (await worker.observe(custody, t.signal, 0)).token;
     assert.ok(renewed);
-    const result = await worker.renew(custody, t.signal, resolveClient, renewed.version);
+    const result = await worker.renew(renewal, t.signal, renewed.version);
     assert.equal(result.failureCode, "grant_refused");
     assert.equal(result.recoveryAction, "reauthorize");
-    assert.deepEqual(await service.renew(custody, t.signal, resolveClient, version), result);
+    assert.deepEqual(await service.renew(renewal, t.signal, version), result);
     assert.equal(issuer.requests.length, 4);
   });
 }

@@ -22,12 +22,12 @@ import {
   type OpenClawConfigurationDocument,
   type PluginRevisionState,
   type RevisionHarnessDescriptor,
-  type SecretIdentity,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import { withStubbedProviderEndpoint } from "../helpers/harness-configuration.ts";
 import {
   createKubernetesClient,
+  createKubernetesFixtureHarnessAuth,
   namespaceAlreadyTerminating,
   retryKubectlRead,
   retryKubectlWrite,
@@ -57,6 +57,7 @@ type DriverPlacement = {
 
 type HarnessAuthFixture = {
   snapshot: HarnessAuthSnapshot;
+  credentialSources: NonNullable<AgentRevision["credentialSources"]>;
   context: ComputeRevisionContext;
 };
 
@@ -238,7 +239,7 @@ function revision(
   owner: Namespace,
   agentId: string,
   number: number,
-  harnessAuth: HarnessAuthSnapshot,
+  { snapshot: harnessAuth, credentialSources }: HarnessAuthFixture,
 ): AgentRevision {
   const stubbedConfiguration: unknown = withStubbedProviderEndpoint({
     gateway: { controlUi: { enabled: false } },
@@ -257,6 +258,7 @@ function revision(
     id: `rev_${randomUUID()}`,
     namespaceId: owner.id,
     agentId,
+    development: true,
     revision: number,
     backendId: null,
     configurationId: `cfg_${randomUUID()}`,
@@ -269,8 +271,8 @@ function revision(
       configuration: driver.resolveHarnessConfiguration(harness, harnessAuth, configuration),
     },
     harnessAuth,
+    credentialSources,
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     plugins: pluginRevisionState(),
     servicePrincipalId: `service-agent-${agentId}`,
     createdAt: new Date().toISOString(),
@@ -291,37 +293,11 @@ async function prepareNamespace(driver: KubernetesComputeDriver, owner: Namespac
 
 async function provisionHarnessAuth(owner: Namespace): Promise<HarnessAuthFixture> {
   const { kubeconfigPath, kubernetesContext } = requiredKubernetesSelection();
-  const { KubernetesSecretDriver } =
-    await import("../../apps/controller/src/drivers/secret/kubernetes/index.ts");
-  const driver = new KubernetesSecretDriver({
-    authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
-  });
-  const identity: SecretIdentity = {
-    id: `sec_${randomUUID()}`,
-    namespaceId: owner.id,
-    name: `Plugin status model key ${randomUUID()}`,
-  };
-  const backendRef = await driver.create(identity, `fixture-only-${randomUUID()}`);
-  const snapshot = {
-    method: "api_key",
-    source: { kind: "secret", namespaceId: owner.id, id: identity.id },
-    secretDriverId: driver.id,
-  } satisfies HarnessAuthSnapshot;
-  return {
-    snapshot,
-    context: {
-      secretEnvironment: [],
-      harnessAuth: {
-        ...snapshot,
-        backendRef: await driver.resolve({
-          ...identity,
-          driverId: driver.id,
-          createdAt: new Date().toISOString(),
-          backendRef,
-        }),
-      },
-    },
-  };
+  const auth = await createKubernetesFixtureHarnessAuth(
+    { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
+    owner,
+  );
+  return auth("embedded");
 }
 
 async function provisionAgentTransportSecret(namespaceName: string, agentId: string) {
@@ -424,7 +400,7 @@ async function createStatusCandidate(label: string, context: TestContext) {
   // before the gateway Pod can start.
   await provisionAgentTransportSecret(namespaceName, agentId);
   const auth = await provisionHarnessAuth(owner);
-  candidate = revision(driver, owner, agentId, 1, auth.snapshot);
+  candidate = revision(driver, owner, agentId, 1, auth);
   return {
     driver,
     namespaceName,

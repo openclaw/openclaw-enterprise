@@ -13,6 +13,7 @@ import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../
 import {
   ConfigurationGenerationConflictError,
   DependencyUnavailableError,
+  PostgresCommitOutcomeUnknownError,
   ScopeViolationError,
   type CreateConfigurationInput,
   type InMemoryPlatformState,
@@ -62,6 +63,7 @@ function isDriverUnavailable(error: unknown): boolean {
 function isRollbackUnavailable(error: unknown): boolean {
   return (
     error instanceof DependencyUnavailableError &&
+    !(error instanceof PostgresCommitOutcomeUnknownError) &&
     error.message === "A Driver could not roll back a failed resource mutation."
   );
 }
@@ -151,7 +153,7 @@ export function registerConfigurationPersistenceCases({
     await assert.rejects(
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       DependencyUnavailableError,
@@ -541,7 +543,7 @@ export function registerConfigurationPersistenceCases({
     await assert.rejects(
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       DependencyUnavailableError,
@@ -597,7 +599,7 @@ export function registerConfigurationPersistenceCases({
     // Deployment after recovery snapshots the recorded generation and its content.
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
     assert.equal(revision.configurationGeneration, 4);

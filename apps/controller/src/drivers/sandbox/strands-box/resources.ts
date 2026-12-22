@@ -5,6 +5,10 @@ import { posix } from "node:path";
 import type { KubernetesGatewayRoutingOptions } from "../../compute/kubernetes/index.ts";
 import { harnessWorkspacePreparationScript } from "../../compute/kubernetes/harness/workspace-preparation.ts";
 import {
+  BOX_SKILLS_DIRECTORY,
+  copyImageSkills,
+} from "../../compute/kubernetes/repository-native-configuration.ts";
+import {
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
   RUNTIME_WRAPPER_COMMAND,
   splitBoxWorkspaceLaunch,
@@ -15,13 +19,14 @@ import {
 } from "../../compute/workspace-setup-runtime.ts";
 import { nodeProgramArguments } from "../../compute/node-program.ts";
 import { resolverEgress } from "../../kubernetes/network-policy.ts";
-import { boxConfigFiles } from "./config.ts";
+import { boxConfigFiles, ordinaryPermits } from "./config.ts";
+import { executionGrants } from "./network.ts";
 import {
   compileStockRoutes,
   GITHUB_GIT_ENV,
+  hasStrandsBoxPublicGitReads,
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
-  receiverEndpointPermits,
   refuse,
   responsesRoute,
   stockModelDelivery,
@@ -114,9 +119,24 @@ export function strandsBoxService(
   };
 }
 
-export function strandsBoxEndpointEgress({ cidr, port }: { cidr: string; port: number }) {
-  return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port }] };
+export function strandsBoxEndpointEgress({
+  cidr,
+  port,
+  endPort,
+  except,
+}: {
+  cidr: string;
+  port: number;
+  endPort?: number;
+  except?: readonly string[];
+}) {
+  return {
+    to: [{ ipBlock: { cidr, ...(except && { except }) } }],
+    ports: [{ protocol: "TCP", port, ...(endPort && endPort !== port && { endPort }) }],
+  };
 }
+
+export type StrandsBoxEndpointEgressRule = ReturnType<typeof strandsBoxEndpointEgress>;
 
 export function strandsBoxGatewayEgress(routing: KubernetesGatewayRoutingOptions) {
   return {
@@ -198,11 +218,12 @@ export function strandsBoxResourceInputs(
   labels: Readonly<Record<string, string>>,
   dns: Parameters<typeof resolverEgress>[0],
   routing: KubernetesGatewayRoutingOptions,
+  excludedCidrs: readonly string[] = [],
 ) {
   const gateway = context.requirements.environment.some(
     ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
   );
-  const stock = stockModelDelivery(context, options);
+  const stock = stockModelDelivery(context, options, excludedCidrs);
   const networkPolicy = strandsBoxStaticNetworkPolicySpec(
     context,
     options,
@@ -212,7 +233,7 @@ export function strandsBoxResourceInputs(
     harnessPort(context),
     gateway,
   );
-  return { stock, networkPolicy };
+  return { stock, networkPolicy, excludedCidrs };
 }
 
 /** Prepared revision inputs drive projections; Box config contains no Secret values. */
@@ -224,8 +245,8 @@ export function strandsBoxResources(
   hash: string,
   transportHash: string,
   gateway: StrandsBoxGateway | undefined,
-  { stock, networkPolicy }: ReturnType<typeof strandsBoxResourceInputs>,
-  endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
+  { stock, networkPolicy, excludedCidrs }: ReturnType<typeof strandsBoxResourceInputs>,
+  endpointEgress: readonly StrandsBoxEndpointEgressRule[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
   const library = libraryPath(
@@ -283,7 +304,31 @@ export function strandsBoxResources(
   }
   const staged = stock?.staged;
   const stagedSources = staged?.sources;
+  const publicGitReads = hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults);
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
+  const hasGit = hasRepository || publicGitReads;
+  // Only revisions with public reads narrow the header scope, so a revision saved
+  // without the default renders the same workload.json as before.
+  const managedGitRepositories =
+    hasRepository && publicGitReads
+      ? [
+          ...new Set(
+            (
+              context.revision.credentialDeployment?.bindings.find(
+                ({ consumer }) => consumer.kind === "repository",
+              )?.injectionPolicy.allowedRequests ?? []
+            ).flatMap((match) => {
+              if (match.host !== "github.com" || match.requestPolicy?.type !== "http") {
+                return [];
+              }
+              const parsed = /^\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\.git\//u.exec(
+                match.requestPolicy.path,
+              );
+              return parsed ? [parsed[1]!] : [];
+            }),
+          ),
+        ].sort()
+      : [];
   const hasDirectApi =
     context.revision.credentialDeployment?.bindings.some(
       ({ consumer }) => consumer.kind === "credential_source",
@@ -541,20 +586,21 @@ export function strandsBoxResources(
     mounts.push({ name: "workload-identity", mountPath: identity.token.mountPath, readOnly: true });
     read.push(identity.token.mountPath);
   }
-  if (hasRepository) {
+  if (hasGit) {
     if (seen.has("GIT_CONFIG_GLOBAL") || seen.has("GIT_TERMINAL_PROMPT")) {
       refuse();
     }
-    // inner.mjs writes /home/node/tmp/gitconfig with a phantom Basic extraHeader
-    // scoped to https://github.com/ so git 2.39+ sends the phantom preemptively
-    // on request #1 without /bin/sh or a credential helper binary.
+    // inner.mjs writes /home/node/tmp/gitconfig with sslVerify/followRedirects
+    // and scopes any phantom Basic extraHeader strictly to selected managed repos.
     environment.GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig";
     environment.GIT_TERMINAL_PROMPT = "0";
     seen.add("GIT_CONFIG_GLOBAL");
     seen.add("GIT_TERMINAL_PROMPT");
   }
   if (hasRepository) {
-    read.push("/usr/local/lib/oce", "/usr/share/git-core");
+    read.push("/usr/local/lib/oce", BOX_SKILLS_DIRECTORY, "/usr/share/git-core");
+  } else if (publicGitReads) {
+    read.push("/usr/share/git-core");
   }
   const workspace = environment.OPENCLAW_WORKSPACE_DIR ?? "/home/node/workspace";
   if (!r.workspaceMounts.some((mount) => mount.mountPath === workspace && !mount.readOnly)) {
@@ -565,6 +611,7 @@ export function strandsBoxResources(
     transportHash,
     ...(stock && { stockTransport: true }),
     ...(staged && { stockStaged: staged }),
+    ...(managedGitRepositories.length > 0 && { managedGitRepositories }),
     // The split workspace node needs Gateway egress, but the nested Agent needs no tunnel.
     ...(gateway && !stock ? { gateway } : {}),
     command: roles ? roles.codex : r.command.slice(workloadStart),
@@ -577,22 +624,26 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
+  const defaults = executionGrants(context.revision, excludedCidrs);
+  const hasOrdinary = defaults.length > 0;
   const stockRoutes =
-    stagedSources && context.revision.credentialDeployment
+    staged && context.revision.credentialDeployment
       ? compileStockRoutes(
           context.revision.credentialDeployment,
           context.revision.credentialSources,
+          publicGitReads,
+          defaults,
         ).routes
-      : [responsesRoute()];
-  const extraExec = hasRepository
-    ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
-    : hasDirectApi
-      ? ["/usr/bin/curl"]
-      : [];
-  const agentEnv: Record<string, string> | undefined = hasRepository
+      : [responsesRoute(), ...ordinaryPermits(defaults).map((policy) => ({ policy, egress: "" }))];
+  const extraExec = [
+    ...(hasGit ? ["/usr/bin/git", "/usr/lib/git-core"] : []),
+    ...(hasRepository ? ["/usr/local/bin/gh"] : []),
+    ...(hasRepository || hasDirectApi || (stock && hasOrdinary) ? ["/usr/bin/curl"] : []),
+  ];
+  const agentEnv: Record<string, string> | undefined = hasGit
     ? {
         TMPDIR: "/home/node/tmp",
-        GH_CONFIG_DIR: "/home/node/tmp/gh",
+        ...(hasRepository && { GH_CONFIG_DIR: "/home/node/tmp/gh" }),
         GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
         GIT_TERMINAL_PROMPT: "0",
       }
@@ -624,9 +675,8 @@ export function strandsBoxResources(
         ...extraExec,
       ],
       ...(agentEnv ? { agentEnv } : {}),
-      network: stock
-        ? { routes: stockRoutes }
-        : { receiver: receiverEndpointPermits(options.policy.network) },
+      excludedCidrs,
+      network: stock ? { routes: stockRoutes } : { receiver: ordinaryPermits(defaults) },
     }),
   );
   const securityContext = {
@@ -643,7 +693,7 @@ export function strandsBoxResources(
       mountPath: `/claims/${claim.name}`,
     })),
   ];
-  const initialize = `const fs=require("node:fs"); for(const path of ${JSON.stringify(roles ? [...PRIVATE, "/node-scratch/home", "/node-scratch/tmp"] : PRIVATE)}) fs.mkdirSync(path,{recursive:true,mode:0o700});\n${harnessWorkspacePreparationScript([...claims.values()].flatMap((claim) => claim.paths))}`;
+  const initialize = `const fs=require("node:fs"); for(const path of ${JSON.stringify(roles ? [...PRIVATE, "/node-scratch/home", "/node-scratch/tmp"] : PRIVATE)}) fs.mkdirSync(path,{recursive:true,mode:0o700});\n${hasRepository ? `${copyImageSkills(BOX_SKILLS_DIRECTORY)}\n` : ""}${harnessWorkspacePreparationScript([...claims.values()].flatMap((claim) => claim.paths))}`;
   const initContainers: Record<string, unknown>[] = [
     {
       name: "initialize-listener",

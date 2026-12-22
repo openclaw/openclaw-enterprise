@@ -10,7 +10,7 @@ accounts. Its nullable Agent `backendId` association neither grants permissions
 nor changes model or Harness selection. The GitHub Backend owns repository
 credential configuration for the built-in GitHub policy and uses the separate
 Agent `repositoryAccess` selection. The OpenShell Backend owns the gateway
-connection used for Sandbox and credential delivery.
+connection and Workspace used by the Sandbox, TokenService or both.
 Backends have no OCC resource or write API. Installation administrators can
 discover nonsecret configured IDs and types through `GET /backends`.
 
@@ -143,7 +143,7 @@ must match `repository.id`. With this configuration, the API and worker use the
 built-in GitHub registry policy. They require no public Repo Driver registration.
 Omit both the GitHub Backend and `repository` to leave Git unconfigured.
 Existing configurations may keep or omit `repository.policyMode: built-in` with
-the same policy and protected sender identity. Startup rejects other values and
+the same policy. Startup rejects other values and
 the retired `drivers.repo` selection. Drain admitted work on its original owner
 before changing senders. The registry's Backend ID must match the definition,
 and the session duration must fit the registry's maximum.
@@ -166,11 +166,10 @@ below, set the Helm value `backend.openshell.clientSecretName` to an existing
 Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 `/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
 
-For [OpenShell TokenService](credential-sources/openshell.md#supply-the-gateway-credentials),
-set `backend.openshell.operatorSecretName` to a different existing Secret in the
-release namespace. Helm mounts the same operator key in the API, Worker and
-their upgrade preflight Jobs. Omit this setting and `operatorTls` for Sandbox
-attachment alone. The example below uses management access only.
+For [operator reads](credential-sources/openshell.md#supply-the-gateway-credentials),
+set `backend.openshell.operatorSecretName` to a separate Secret in the release
+namespace. Set `backend.openshell.operatorWorkerOnly: true` for Worker access
+alone. This example uses management access only.
 
 ```yaml
 backend:
@@ -190,23 +189,28 @@ backend:
 Its closed `configuration` accepts:
 
 - `endpoint`: `host:port` (bracket IPv6 literals, such as `[2001:db8::1]:8080`),
-  or an `http` or `https` origin (scheme letters are case-insensitive) without credentials,
-  path, query, or fragment. HTTP origins use port 80 when omitted; an explicit
-  `:80` also remains 80 in the gRPC target. HTTPS retains its default 443.
-  Either form refuses an IPv6 zone ID (`[fe80::1%eth0]`), which URL parsing
-  cannot carry. An IPv4 host must be four decimal octets from 0 to 255 with no
-  leading zeros; shorthand, a single integer, hex, and leading zeros dial a
-  different address and are refused. The port, explicit or the scheme default, must be 1 to 65535,
-  and a bare value must also parse as `http://<value>`, as both gateway clients
-  read it.
+  or an `http`/`https` origin (case-insensitive scheme) without credentials,
+  path, query, or fragment. HTTP uses port 80 when omitted; an explicit `:80`
+  also remains 80 in the gRPC target. HTTPS retains its default 443.
+  Either form refuses an IPv6 zone ID and IPv4 shorthand, hex, or leading
+  zeros. The port must be 1 to 65535, and a bare value must also parse as
+  `http://<value>`, as both gateway clients read it.
 - `serviceName`, `scheme`, and `port`: used when `endpoint` is omitted. A dotted
   name is used as-is; a bare name resolves in each tenant namespace. `port`
-  defaults to `8080`, and `scheme` defaults to `https` only when
-  `rootCertificatePath` is set.
-- `auth`: `{ mode: unauthenticated }`, `{ mode: bearerTokenFile, path }`, or
-  `{ mode: mtls, certificatePath, privateKeyPath }`. File paths must be absolute.
-  mTLS requires HTTPS and supplies the client certificate and key to gRPC only.
+  defaults to `8080`, and `scheme` to `https` only when `rootCertificatePath`
+  is set. OAuth2 credential sources refuse `token_url` hosts in the gateway's
+  namespace when OCE knows it from a `serviceName` or `endpoint` host
+  `<service>.<namespace>.svc[.<cluster domain>]`.
+- `auth`: `{ mode: unauthenticated }`, `{ mode: bearerTokenFile, path }`,
+  `{ mode: mtls, certificatePath, privateKeyPath }`, or
+  `{ mode: oidcClientCredentials, ... }`. File paths must be absolute.
+  mTLS requires HTTPS and supplies the client certificate and key to gRPC only;
   Service HTTP/WebSocket requests retain their separate scoped bearer identity.
+  OIDC client-credentials takes `tokenUrl` (absolute `https`; `http` only
+  to loopback), `clientId`, `clientSecretPath` (absolute), and optional
+  `tokenAuth`, `audience`, `scope`; the client exchanges credentials, caches
+  until a refresh margin, re-reads the secret, and presents it as the
+  gRPC `authorization` bearer.
 - `requestTimeoutMs`: the per-call deadline, from 1000 to 30000 ms. The bound
   limits how late a timed-out credential registration can land. Sandbox
   deletion has its own 120-second bound: OpenShell answers only after the
@@ -217,8 +221,9 @@ Its closed `configuration` accepts:
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
   paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
   OpenShell TokenService callers use this separate mTLS identity to read Provider
-  credentials. Namespace Client registration requires this identity and Workspace
-  Secrets. Confidential Template OAuth also needs
+  credentials, including for authenticated MCP tool listing. Registering
+  confidential OAuth Clients and GitHub Apps requires this identity and
+  Workspace Secrets. Confidential Template OAuth also needs
   [Secret reveal](credential-sources/openshell.md#configure-the-installation)
   for code exchange. [Console-managed Git](credential-sources/openshell.md#manage-repositories-in-the-console)
   needs reveal so the API and Worker can check access with a stored App key.
@@ -231,19 +236,33 @@ Its closed `configuration` accepts:
   supervisors. Credential registration sends resolved values over this
   connection, and OCC cannot verify the NetworkPolicy itself.
 
-Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
-match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
-which supplies native Credential Proxy delivery with either TokenService.
-For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
-`endpoint` with authenticated management access and set the Backend's
-`drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
+Set either `endpoint` or `serviceName`. Configure one OpenShell Backend.
+List at least one member in its `drivers`. Each Driver ID must match the
+Installation selection.
 
-Mount management credentials in both the API and Worker. After rotating a
-certificate, restart each process that uses it to replace cached TLS connections.
+| OpenShell use | Backend members            |
+| ------------- | -------------------------- |
+| Storage alone | `token_service: openshell` |
+| Sandbox alone | `sandbox` as above         |
+| Both          | Both members               |
 
-The Sandbox registration provides the `credential_proxy` capability. The
-Backend configuration needs only its Sandbox member and, when selected, its
-OpenShell TokenService member.
+[OpenShell custody](credential-sources/openshell.md) requires a fixed HTTPS
+`endpoint` with authenticated management access. For Embedded model delivery,
+add `operatorTls` to `configuration`.
+
+For native delivery, select the [OpenShell Sandbox](drivers/openshell-sandbox.md)
+and set [`drivers.credential_proxy`](drivers/selection.md#select-a-credential-proxy)
+on the Installation. The Proxy uses the Sandbox connection. Omit it from the
+Backend member list.
+
+Mount management credentials in the API and Worker. Restart affected processes
+after certificate rotation.
+
+Keep the original Gateway and backing store. Restarting with that store
+preserves ownership. Switching Gateway or store is unsupported, even with the
+same Backend ID or endpoint. If you switched, identify and retire the Installation's
+Workspaces, Sandboxes, Providers and profiles on the original system. Revoke
+affected credentials at their issuer if you cannot confirm retirement.
 
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,
@@ -294,16 +313,12 @@ includes both types. Configure this association through the Agent API or a Prese
 The Create Agent model-provider selector does not configure it. Repository access
 uses the separate admitted binding policy.
 
-Secret-backed API-key harness bindings support Agents without a Backend. Managed `access_token` deployment requires dedicated Codex
-execution and an exact same-Namespace binding matching the Backend, member
-Driver, workspace, and recorded issuance. A mismatch returns
-`409 RESOURCE_CONFLICT`; credential kind alone does not prove ownership.
-
-The worker repeats ownership checks after IAM reauthorization and before
-Compute effects. It reads only binding metadata, never external IDs or admin
-credentials. Mismatches prevent candidate activation; database read failures
-use normal retries. The account-owned token Secret is delivered only
-to its compatible dedicated Codex workload.
+An Agent can select a model Credential Source without a Backend. For managed
+ChatGPT issuance, the [ServiceAccount](service-accounts.md) records the
+Backend and workspace. TokenService stores the issued PAT as a static
+Source in the same Namespace. Bind that Source to Dedicated Codex.
+Deployment and dispatch check the Source and its grants separately from
+the Backend permissions used for issuance.
 
 The ChatGPT client cancels unused HTTP error bodies and responses declared
 larger than its 4 MiB allowance before reporting a sanitized failure. Cancelling

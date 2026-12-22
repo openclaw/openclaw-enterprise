@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmod,
   cp,
@@ -14,8 +15,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { syncBuiltinESMExports } from "node:module";
-import { describe, it, test, type TestContext } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { createServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { once } from "node:events";
@@ -25,9 +25,7 @@ import {
   writeClientConfiguration,
   encodeRepositoryCredentialSessionFiles,
   readClientConfiguration,
-  requireGhMaterial,
 } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
-import { launchClient } from "../../apps/controller/src/drivers/repo/github/access/client/launch.ts";
 import {
   prepareNativeGitConfiguration,
   renderNativeGitConfiguration,
@@ -79,6 +77,18 @@ const opened: RepositoryCredentialSessionResult = {
     repository: "example/project",
   },
 };
+function operatorRequest() {
+  return {
+    namespaceId: "namespace-test",
+    repositoryRef: "project",
+    durationSeconds: 60,
+    profile: "git-write",
+    preparedOnly: true,
+    deadlineWallMs: Date.now() + 60_000,
+    expectedBinding: opened.session.binding,
+  };
+}
+
 const protocol = (path = "example/project.git", extra = "") =>
   `protocol=https\nhost=credentials.example.test\npath=${path}\n${extra}\n`;
 // Children get an allowlisted environment, so they only share the Node compile cache when
@@ -98,109 +108,6 @@ const gitEnvironment = (root: string, extra: NodeJS.ProcessEnv = {}) => {
 };
 const git = (root: string, args: string[], input?: string) =>
   run("/usr/bin/git", args, { env: gitEnvironment(root), input, allowFailure: true });
-
-test("gh refuses mixed and unsafe session files before starting a child", async (t) => {
-  const parent = await temporaryDirectory(t);
-  const session = join(parent, "session");
-  await writeClientConfiguration(opened, session, undefined);
-  const configuration = await readClientConfiguration(session);
-  const bearer = join(session, "bearer");
-  const hosts = join(session, "gh", "hosts.yml");
-  const originalHosts = await readFile(hosts, "utf8");
-  await requireGhMaterial(configuration, session);
-
-  const spawned: string[] = [];
-  t.mock.method(childProcess, "spawn", () => {
-    spawned.push("spawn");
-    throw new Error("unexpected-child");
-  });
-  t.mock.method(childProcess, "spawnSync", () => {
-    spawned.push("spawnSync");
-    throw new Error("unexpected-child");
-  });
-  syncBuiltinESMExports();
-  t.after(() => {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  });
-  const refuses = async (reason: RegExp) => {
-    await assert.rejects(launchClient(session, "gh", ["api", "repos/example/project"]), (error) => {
-      assert.ok(error instanceof Error);
-      assert.match(error.message, reason);
-      assert.equal(error.message.includes(opened.bearer), false);
-      return true;
-    });
-    assert.deepEqual(spawned, []);
-  };
-
-  const otherBearer = "another_valid_gateway_bearer_00000000000000";
-  await writeFile(hosts, originalHosts.replace(opened.bearer, otherBearer));
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(hosts, originalHosts.replace("credentials.example.test", "other.example.test"));
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(hosts, originalHosts.replace("github.com", "other.example.test"));
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(hosts, originalHosts);
-  await writeFile(bearer, otherBearer);
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(bearer, "invalid bearer");
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(bearer, opened.bearer);
-  await chmod(hosts, 0o644);
-  await refuses(/unsafe-client-file/);
-  await chmod(hosts, 0o600);
-  await rm(hosts);
-  await refuses(/ENOENT/);
-  await writeFile(hosts, "x".repeat(16 * 1024 + 1), { mode: 0o600 });
-  await refuses(/unsafe-client-file/);
-  await rm(hosts);
-  const saved = join(session, "gh", "hosts.saved");
-  await writeFile(saved, originalHosts, { mode: 0o600 });
-  await symlink(saved, hosts);
-  await refuses(/ELOOP/);
-  await rm(hosts);
-  await link(saved, hosts);
-  await refuses(/unsafe-client-file/);
-  await rm(hosts);
-  await rename(saved, hosts);
-  const savedBearer = join(session, "bearer.saved");
-  await rename(bearer, savedBearer);
-  await symlink(savedBearer, bearer);
-  await refuses(/ELOOP/);
-  await rm(bearer);
-  await link(savedBearer, bearer);
-  await refuses(/unsafe-client-file/);
-});
-
-test("gh rechecks expiry after reading private session files", async (t) => {
-  const parent = await temporaryDirectory(t);
-  const session = join(parent, "session");
-  await writeClientConfiguration(opened, session, undefined);
-  const spawned: string[] = [];
-  t.mock.method(childProcess, "spawn", () => {
-    spawned.push("spawn");
-    throw new Error("unexpected-child");
-  });
-  t.mock.method(childProcess, "spawnSync", () => {
-    spawned.push("spawnSync");
-    throw new Error("unexpected-child");
-  });
-  let checks = 0;
-  t.mock.method(Date, "now", () =>
-    checks++ === 0 ? opened.session.deadlineWallMs - 1 : opened.session.deadlineWallMs,
-  );
-  syncBuiltinESMExports();
-  t.after(() => {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  });
-  await assert.rejects(
-    launchClient(session, "gh", ["api", "repos/example/project"]),
-    /repository-session-expired/,
-  );
-  assert.equal(checks, 2);
-  assert.deepEqual(spawned, []);
-});
 
 const malformedSessionIds: readonly unknown[] = [
   undefined,
@@ -574,18 +481,15 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     const parent = await temporaryDirectory(t);
     const session = join(parent, "session");
     await writeClientConfiguration(opened, session, undefined);
-    const invoke = (command: "git" | "gh", args: string[] = [], input?: string) =>
-      run(process.execPath, [launcher, session, command, ...args], {
+    const fill = () =>
+      run(process.execPath, [launcher, session, "git", "credential", "fill"], {
         env: clean({ HOME: parent }),
-        input,
+        input: protocol(),
         allowFailure: true,
       });
-    const filled = await invoke("git", ["credential", "fill"], protocol());
+    const filled = await fill();
     assert.equal(filled.code, 0, filled.stderr);
     assert.equal(filled.stdout.includes(opened.bearer), true);
-    const denied = await invoke("gh", ["api", "https://api.github.com/repos/example/project"]);
-    assert.notEqual(denied.code, 0);
-    assert.equal(denied.stdout, "");
     await assert.rejects(
       writeClientConfiguration(opened, session, undefined),
       /client-directory-exists/,
@@ -614,7 +518,7 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       },
     ]) {
       await makeUnsafe();
-      const result = await invoke("git", ["credential", "fill"], protocol());
+      const result = await fill();
       assert.notEqual(result.code, 0);
       assert.equal(result.stdout.includes(opened.bearer), false);
       await rm(bearer);
@@ -808,34 +712,33 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     const parent = await temporaryDirectory(t);
     const requestPath = join(parent, "request.json");
     const socket = join(await socketDirectory(t, "operator-control-"), "control.sock");
-    const requests: { method: string | undefined; path: string | undefined; body: unknown }[] = [];
+    const requests: {
+      method: string | undefined;
+      path: string | undefined;
+      id: string | string[] | undefined;
+      body: unknown;
+    }[] = [];
     // Observe the actual operator's HTTP boundary; this does not emulate admission.
     const server = createHttpServer(async (incoming, response) => {
       let body = "";
       for await (const chunk of incoming) {
         body += chunk;
       }
-      requests.push({ method: incoming.method, path: incoming.url, body: JSON.parse(body) });
+      requests.push({
+        method: incoming.method,
+        path: incoming.url,
+        id: incoming.headers["x-admission-id"],
+        body: JSON.parse(body),
+      });
       response.writeHead(404, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "not-found" }));
     });
     t.after(() => new Promise((resolve) => server.close(resolve)));
     server.listen(socket);
     await once(server, "listening");
-    const request = {
-      namespaceId: "namespace-test",
-      repositoryRef: "project",
-      durationSeconds: 60,
-      profile: "git-read",
-      preparedOnly: true,
-      deadlineWallMs: Date.now() + 60_000,
-      expectedBinding: {
-        providerInstanceId: "provider-test",
-        repositoryId: "repository-test",
-        grantId: "grant-test",
-      },
-    };
-    const invoke = (path: string, extra: string[] = []) =>
+    const request = operatorRequest();
+    const admissionId = `${Date.now()}-${randomUUID()}`;
+    const invoke = (path: string | undefined, extra: string[] = ["--admission-id", admissionId]) =>
       run(
         process.execPath,
         [
@@ -845,8 +748,7 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
           socket,
           "--output",
           join(parent, "session"),
-          "--request-json",
-          path,
+          ...(path ? ["--request-json", path] : []),
           ...extra,
         ],
         { env: clean(), allowFailure: true },
@@ -862,9 +764,25 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       /^credential-admission [0-9]{13}-[0-9a-f-]{36}; if the outcome is uncertain, inspect the original owner and use status for any known session\ncredential-operator-not-found\n$/,
     );
     assert.deepEqual(requests, [
-      { method: "POST", path: "/v1/sessions", body: { ...request, durableAdmission: true } },
+      {
+        method: "POST",
+        path: "/v1/sessions",
+        id: admissionId,
+        body: { ...request, durableAdmission: true },
+      },
     ]);
     requests.length = 0;
+    // Missing or malformed IDs must be diagnosed even when the file cannot be read.
+    for (const denied of [
+      await invoke(requestPath, []),
+      await invoke(join(parent, "missing.json"), []),
+      await invoke(requestPath, ["--admission-id", `${Date.now()}-${"-".repeat(36)}`]),
+    ]) {
+      assert.equal(denied.code, 1);
+      assert.equal(denied.stdout, "");
+      assert.match(denied.stderr, /--request-json.*--admission-id/);
+    }
+    assert.equal(requests.length, 0);
     const refused = (result: Awaited<ReturnType<typeof run>>) => {
       assert.equal(result.code, 1);
       assert.equal(result.stdout, "");
@@ -884,12 +802,11 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       refused(await invoke(requestPath));
     }
     await writeFile(requestPath, JSON.stringify(request), { mode: 0o600 });
-    for (const extra of [
-      ["--duration-seconds", "60"],
-      ["--profile", "git-read"],
-    ]) {
-      refused(await invoke(requestPath, extra));
-    }
+    // The retired command must fail before the broker can reserve an admission.
+    const retired = await invoke(undefined, ["--duration-seconds", "60", "--profile", "git-write"]);
+    assert.equal(retired.code, 1);
+    assert.match(retired.stderr, /retired.*--request-json.*--admission-id/);
+    assert.equal(requests.length, 0);
     await chmod(requestPath, 0o644);
     refused(await invoke(requestPath));
     await chmod(requestPath, 0o600);
@@ -930,6 +847,9 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     t.after(() => new Promise((resolve) => server.close(resolve)));
     server.listen(socket);
     await once(server, "listening");
+    const requestPath = join(parent, "request.json");
+    await writeFile(requestPath, JSON.stringify(operatorRequest()), { mode: 0o600 });
+    const admissionId = `${Date.now()}-${randomUUID()}`;
     const open = (output: string) =>
       run(
         process.execPath,
@@ -940,10 +860,10 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
           socket,
           "--output",
           output,
-          "--duration-seconds",
-          "60",
-          "--profile",
-          "git-read",
+          "--admission-id",
+          admissionId,
+          "--request-json",
+          requestPath,
         ],
         { env: clean(), allowFailure: true },
       );
@@ -999,13 +919,13 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
 
   // Keep the long case late so it shares the CPU with fewer cases on a loaded host.
   it(
-    "development token push policy protects native destinations and preserves common-directory hooks",
+    "prepared push policy protects native destinations and preserves common-directory hooks",
     { timeout: 120000 },
     async (t) => {
       const origin = "https://localhost";
       const fixture = await startCredentialServiceFixture(t, {
         gateway: { listen: "127.0.0.1:0", publicOrigin: origin },
-        configuration: { pushRefAllowlist: ["refs/heads/exact", "refs/heads/agent/*"] },
+        pushRef: "refs/heads/exact",
       });
       assert.ok(fixture);
       const ca: unknown = fixture.tls.ca;
@@ -1064,32 +984,35 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
         await readFile(pushedInput, "utf8"),
         "HEAD " + head + " refs/heads/exact " + "0".repeat(40) + "\n",
       );
-      await invoke(["-C", linked, "push", "origin", "+HEAD:refs/heads/agent/one"]);
-      assert.equal(await fixture.git.ref("refs/heads/agent/one"), head);
-      // Equivalent native HTTPS spellings retain the same allowlist decision. The
-      // pushes are independent, so each batch runs two at a time (the gateway admits
-      // four exchanges per session): first the allowed pushes, then every refused
-      // one, with no allowed push in flight.
+      // Advance the same permitted ref for each spelling. A no-op push would
+      // not exercise the hook or send receive-pack to the broker.
       const spellings = [
         "https://github.com/fixture/repository.git/",
         "https://github.com/fixture/repository/",
         "https://gateway-session@localhost/fixture/repository.git",
         "https://gateway-session@localhost/fixture/repository.git/",
       ];
-      await runPushPairs(
-        spellings.map((destination, index) => async () => {
-          const ref = `refs/heads/agent/spelling-${index}`;
-          await invoke(["-C", linked, "push", destination, "HEAD:" + ref]);
-          assert.equal(await fixture.git.ref(ref), head);
-        }),
-      );
+      for (const destination of spellings) {
+        await invoke([
+          "-C",
+          linked,
+          "commit",
+          "--allow-empty",
+          "-m",
+          "Advance the admitted branch",
+        ]);
+        const updated = (await invoke(["-C", linked, "rev-parse", "HEAD"])).stdout.trim();
+        await invoke(["-C", linked, "push", destination, "HEAD:refs/heads/exact"]);
+        assert.equal(await fixture.git.ref("refs/heads/exact"), updated);
+      }
+      await invoke(["-C", linked, "commit", "--allow-empty", "-m", "Attempt mixed push"]);
       const before = await snapshot();
       const gitTrace: readonly unknown[] = fixture.git.trace;
       const trace = gitTrace.length;
       await runPushPairs(
         [
           ...spellings.map((destination) => [destination, "HEAD:refs/heads/main"]),
-          ["origin", "HEAD:refs/heads/agent/mixed", "HEAD:refs/heads/main"],
+          ["origin", "HEAD:refs/heads/exact", "HEAD:refs/heads/main"],
           ["origin", "HEAD:refs/tags/v1"],
           ["origin", ":refs/heads/main"],
           ["origin", "HEAD:refs/heads/agents/outside"],
@@ -1130,9 +1053,9 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       }
       assert.equal(await snapshot(), before);
       assert.equal(reachedReceivePack(gitTrace.slice(trace)), false);
-      await invoke(["-C", linked, "push", "origin", ":refs/heads/agent/one"]);
+      await invoke(["-C", linked, "push", "origin", ":refs/heads/exact"]);
       assert.equal(
-        (await invoke(["-C", linked, "ls-remote", "origin", "refs/heads/agent/one"])).stdout,
+        (await invoke(["-C", linked, "ls-remote", "origin", "refs/heads/exact"])).stdout,
         "",
       );
       await writeFile(join(checkout, ".git/hooks/pre-push"), "#!/bin/sh\nexit 7\n", {
@@ -1140,12 +1063,9 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       });
       const beforeVeto = await snapshot();
       const vetoTrace = gitTrace.length;
-      const vetoed = await invoke(
-        ["-C", linked, "push", "origin", "HEAD:refs/heads/agent/vetoed"],
-        {
-          allowFailure: true,
-        },
-      );
+      const vetoed = await invoke(["-C", linked, "push", "origin", "HEAD:refs/heads/exact"], {
+        allowFailure: true,
+      });
       assert.notEqual(vetoed.code, 0);
       assert.equal(await snapshot(), beforeVeto);
       assert.equal(reachedReceivePack(gitTrace.slice(vetoTrace)), false);

@@ -12,7 +12,6 @@ import { checkAuditIdentifiers } from "./postgres-agent-audit-identifiers-case.t
 
 const prefix = "openclaw.runtime.";
 const requested = prefix + "tool_call.requested";
-const admitted = prefix + "tool_attempt.admitted";
 const started = prefix + "tool_attempt.started";
 const completed = prefix + "tool_attempt.completed";
 const approvalRequested = prefix + "approval.requested";
@@ -211,7 +210,7 @@ export async function checkToolAudit(
     data: { ...publicDenial.data, toolCallId: publicOnlyCall },
   });
 
-  // Duplicate in-process attemptId is refused as gateway_tool_audit deny without a tool_policy deny.
+  // A duplicate in-process attempt is refused by the duplicate guard without inventing a policy decision.
   assert.equal((await openclaw.tools.beforeToolCall(second, scope))?.block, true);
   openclaw.tools.observeDiagnostic(
     {
@@ -244,33 +243,43 @@ export async function checkToolAudit(
     { trusted: true },
   );
 
-  // DB admission refusal blocks only the refused attemptId while sibling & retry attempts proceed.
+  // A rejected observation cannot refuse a new attempt. A known duplicate remains blocked.
   const ongoing = { toolName: "read", toolCallId: "call_retry", attemptId: randomUUID() };
-  const refused = { ...ongoing, attemptId: randomUUID() };
+  const observedDuringOutage = { ...ongoing, attemptId: randomUUID() };
   const retry = { ...ongoing, attemptId: randomUUID() };
   assert.equal(await openclaw.tools.beforeToolCall(ongoing, scope), undefined);
   native(ongoing, { phase: "attempt_started" });
   await withPool(input.migrationUrl, async (migrator: pg.Pool) => {
-    await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_one_tool_admission
-      CHECK (action <> 'openclaw.runtime.tool_attempt.admitted'
-        OR details->>'attemptId' <> '${refused.attemptId}') NOT VALID`);
+    await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_one_tool_observation
+      CHECK (action <> 'openclaw.runtime.tool_attempt.started' OR details->>'attemptId' <> '${observedDuringOutage.attemptId}') NOT VALID`);
+    let delayed = false;
+    const warning = (error: Error) => {
+      if (error.message.includes("Runtime audit delivery is delayed")) {
+        delayed = true;
+      }
+    };
+    process.on("warning", warning);
     try {
-      assert.equal((await openclaw.tools.beforeToolCall(refused, scope))?.block, true);
+      assert.equal(await openclaw.tools.beforeToolCall(observedDuringOutage, scope), undefined);
+      native(observedDuringOutage, { phase: "attempt_started" });
+      native(observedDuringOutage, { phase: "attempt_completed", outcome: "succeeded" });
+      await waitUntil("the rejected tool observation to be reported independently", () => delayed);
     } finally {
+      process.off("warning", warning);
       await migrator.query(
-        "ALTER TABLE occ.audit_events DROP CONSTRAINT reject_one_tool_admission",
+        "ALTER TABLE occ.audit_events DROP CONSTRAINT reject_one_tool_observation",
       );
     }
   });
-  assert.equal((await openclaw.tools.beforeToolCall(refused, scope))?.block, true);
+  assert.equal((await openclaw.tools.beforeToolCall(observedDuringOutage, scope))?.block, true);
   assert.equal(await openclaw.tools.beforeToolCall(retry, scope), undefined);
   native(retry, { phase: "attempt_started" });
   native(retry, { phase: "attempt_started" });
-  native(refused, { phase: "attempt_started" });
-  native(refused, { phase: "attempt_completed", outcome: "succeeded" });
   native(ongoing, { phase: "attempt_completed", outcome: "failed" });
   native(retry, { phase: "attempt_completed", outcome: "succeeded" });
   assert.equal((await openclaw.tools.beforeToolCall(retry, scope))?.block, true);
+  // A process restart resumes queued observations; it must not replay a tool effect.
+  await openclaw.restart();
 
   // Worker relay attempt without Gateway beforeToolCall hook.
   const workerAttempt = { ...retry, toolCallId: "call_worker", attemptId: randomUUID() };
@@ -499,10 +508,10 @@ export async function checkToolAudit(
     );
   }
   assert.equal(
-    rows.filter((row) => row.action === admitted && row.details.attemptId === first.attemptId)
+    rows.filter((row) => row.action === started && row.details.attemptId === first.attemptId)
       .length,
     1,
-    "deterministic eventId must deduplicate replayed native admission across restart",
+    "deterministic eventId must deduplicate replayed native observations across restart",
   );
   assert.deepEqual(
     rows
@@ -513,7 +522,7 @@ export async function checkToolAudit(
           details.decision === "deny",
       )
       .map(({ details }) => [details.observedBy, details.policy]),
-    [["gateway_hook", "gateway_tool_audit"]],
+    [],
   );
   assert.deepEqual(
     rows
@@ -565,19 +574,13 @@ export async function checkToolAudit(
 
   const retryRows = rows.filter(({ details }) => details.toolCallId === retry.toolCallId);
   assert.equal(retryRows.filter(({ action }) => action === requested).length, 1);
-  assert.equal(
-    retryRows.some(({ details }) => details.attemptId === refused.attemptId),
-    false,
-  );
   for (const [attempt, outcome] of [
     [ongoing, "failed"],
+    [observedDuringOutage, "succeeded"],
     [retry, "succeeded"],
   ] as const) {
     const matched = retryRows.filter(({ details }) => details.attemptId === attempt.attemptId);
-    assert.deepEqual(
-      matched.map(({ action }) => action).sort(),
-      [admitted, started, completed].sort(),
-    );
+    assert.deepEqual(matched.map(({ action }) => action).sort(), [started, completed].sort());
     assert.equal(matched.find(({ action }) => action === completed)?.details.outcome, outcome);
   }
   assert.deepEqual(

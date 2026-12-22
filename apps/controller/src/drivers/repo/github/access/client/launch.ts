@@ -1,19 +1,18 @@
 import { spawn } from "node:child_process";
-import { constants, homedir } from "node:os";
+import { constants } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readClientConfiguration, requireGhMaterial } from "./config.ts";
-import { parseGhInvocation, prepareGhCommand, type ClientCommand } from "./commands.ts";
-import { createClientEnvironment } from "./environment.ts";
-import { requireCurrentBinding } from "./manifest.ts";
+import { readClientConfiguration } from "./config.ts";
 import { singleSessionGitConfiguration } from "./native-git.ts";
 
-export async function executeClientCommand(
-  prepared: ClientCommand,
-  env: NodeJS.ProcessEnv,
-): Promise<number> {
+async function launchGit(directory: string, args: string[]): Promise<number> {
+  const sessionDirectory = resolve(directory);
+  const configuration = await readClientConfiguration(sessionDirectory);
+  const settings = singleSessionGitConfiguration(configuration, sessionDirectory);
   return await new Promise<number>((resolveExit, reject) => {
-    const child = spawn(prepared.executable, prepared.arguments, { env, stdio: "inherit" });
+    const child = spawn("/usr/bin/git", [...settings.flatMap((entry) => ["-c", entry]), ...args], {
+      stdio: "inherit",
+    });
     const forward = (signal: NodeJS.Signals): void => {
       child.kill(signal);
     };
@@ -36,56 +35,13 @@ export async function executeClientCommand(
   });
 }
 
-export async function launchClient(
-  directory: string,
-  command: string,
-  args: string[],
-): Promise<number> {
-  if (command !== "git" && command !== "gh") {
-    throw new Error("unsupported-client-command");
-  }
-  const sessionDirectory = resolve(directory);
-  const configuration = await readClientConfiguration(sessionDirectory);
-  if (command === "git") {
-    return executeClientCommand(
-      {
-        executable: "/usr/bin/git",
-        arguments: [
-          ...singleSessionGitConfiguration(configuration, sessionDirectory).flatMap((entry) => [
-            "-c",
-            entry,
-          ]),
-          ...args,
-        ],
-      },
-      process.env,
-    );
-  }
-  requireCurrentBinding(configuration);
-  await requireGhMaterial(configuration, sessionDirectory);
-  requireCurrentBinding(configuration);
-  const env = createClientEnvironment(
-    configuration,
-    sessionDirectory,
-    process.env.HOME ?? homedir(),
-  );
-  const settings = singleSessionGitConfiguration(configuration, sessionDirectory);
-  env.GIT_CONFIG_COUNT = String(settings.length);
-  settings.forEach((setting, index) => {
-    const separator = setting.indexOf("=");
-    env[`GIT_CONFIG_KEY_${index}`] = setting.slice(0, separator);
-    env[`GIT_CONFIG_VALUE_${index}`] = setting.slice(separator + 1);
-  });
-  return executeClientCommand(prepareGhCommand(parseGhInvocation(args), configuration, env), env);
-}
-
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [directory, command, ...args] = process.argv.slice(2);
-  if (!directory || !command) {
-    process.stderr.write("Usage: repository-client SESSION_DIRECTORY git|gh ARGS...\n");
+  if (!directory || command !== "git") {
+    process.stderr.write("Usage: repository-client SESSION_DIRECTORY git ARGS...\n");
     process.exitCode = 1;
   } else {
-    launchClient(directory, command, args)
+    launchGit(directory, args)
       .then((code) => {
         process.exitCode = code;
       })

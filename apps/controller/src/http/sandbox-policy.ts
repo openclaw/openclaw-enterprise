@@ -1,16 +1,11 @@
 import { RuntimeLogLimiter } from "./runtime-logs.ts";
-import type {
-  RepositoryNetworkGrant,
-  SandboxNetworkGrant,
-  SandboxPolicy,
-  SandboxFacet,
-} from "@openclaw-enterprise/contracts";
-import type { PlatformUnitOfWork } from "@openclaw-enterprise/occ";
+import type { SandboxPolicy, SandboxFacet } from "@openclaw-enterprise/contracts";
+import { clientRepositoryAssignment } from "./agents.ts";
 import type { ResourceHandlers } from "./types.ts";
 
 const recommendationLimiter = new RuntimeLogLimiter();
 
-function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPolicy = true) {
+function policyBody(policy: Readonly<SandboxPolicy>) {
   const application = policy.application;
   return {
     id: policy.id,
@@ -18,9 +13,6 @@ function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPol
     agentId: policy.agentId,
     version: policy.version,
     additions: policy.additions,
-    ...(includeRepositoryNetworkPolicy && policy.repositoryNetworkPolicy !== undefined
-      ? { repositoryNetworkPolicy: policy.repositoryNetworkPolicy }
-      : {}),
     ...(policy.applied === undefined ? {} : { applied: policy.applied }),
     ...(application === undefined
       ? {}
@@ -51,6 +43,7 @@ export const sandboxPolicyHandlers = {
     reply.send({ data: { configurations }, meta: { requestId: request.id } });
   },
   async validateAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -66,6 +59,7 @@ export const sandboxPolicyHandlers = {
       params.facet as SandboxFacet,
       body!.expectedVersion as number,
       body!.additions,
+      resolveHarness,
     );
     reply.send({ data: result, meta: { requestId: request.id } });
   },
@@ -77,14 +71,12 @@ export const sandboxPolicyHandlers = {
     reply,
     request,
     setAuditReadTarget,
-    resolveHarness,
   }) {
     const view = await controller.getAgentSandboxPolicy(
       context.actorId,
       namespaceId,
       params.agentId!,
       params.facet as SandboxFacet,
-      resolveHarness,
     );
     setAuditReadTarget({
       kind: "sandbox_policy",
@@ -123,9 +115,13 @@ export const sandboxPolicyHandlers = {
       );
       return updated;
     });
-    reply.send({ data: agent, meta: { requestId: request.id } });
+    reply.send({
+      data: { ...agent, ...clientRepositoryAssignment(agent.repositoryAccess) },
+      meta: { requestId: request.id },
+    });
   },
   async updateAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -134,50 +130,39 @@ export const sandboxPolicyHandlers = {
     reply,
     request,
     mutationEvent,
-    resolveHarness,
   }) {
-    const repositoryNetworkPolicy = body!.repositoryNetworkPolicy as
-      readonly RepositoryNetworkGrant[] | undefined;
-    const resetLegacyRepositoryPolicy = body!.resetLegacyRepositoryPolicy === true;
-    const save = async (unit: PlatformUnitOfWork) => {
-      const updated = await controller.updateAgentSandboxPolicy(
-        context.actorId,
-        namespaceId,
-        params.agentId!,
-        params.facet as SandboxFacet,
-        body!.expectedVersion as number,
-        body!.additions as readonly SandboxNetworkGrant[],
-        repositoryNetworkPolicy,
-        resolveHarness,
-        resetLegacyRepositoryPolicy,
-      );
-      await unit.audit.append(
-        mutationEvent(
-          { kind: "sandbox_policy", id: updated.id, namespaceId },
-          {
-            policyVersion: updated.version,
-            agentId: updated.agentId,
-            additions: updated.additions,
-            ...(resetLegacyRepositoryPolicy && { resetLegacyRepositoryPolicy: true }),
-            ...(repositoryNetworkPolicy === undefined
-              ? {}
-              : { repositoryGrantCount: updated.repositoryNetworkPolicy?.length }),
-          },
-        ),
-      );
-      return updated;
-    };
-    // The save and its audit share this transaction, including the IAM lock wait.
-    const policy = await controller.transact(save, {
-      readCommitted: repositoryNetworkPolicy !== undefined || resetLegacyRepositoryPolicy,
-    });
-    // An additions-only writer may lack permission to read the saved repository grants.
+    const policy = await controller.transact(
+      async (unit) => {
+        const updated = await controller.updateAgentSandboxPolicy(
+          context.actorId,
+          namespaceId,
+          params.agentId!,
+          params.facet as SandboxFacet,
+          body!.expectedVersion as number,
+          body!.additions,
+          resolveHarness,
+        );
+        await unit.audit.append(
+          mutationEvent(
+            { kind: "sandbox_policy", id: updated.id, namespaceId },
+            {
+              policyVersion: updated.version,
+              agentId: updated.agentId,
+              additions: updated.additions,
+            },
+          ),
+        );
+        return updated;
+      },
+      { readCommitted: true },
+    );
     reply.send({
-      data: policyBody(policy, repositoryNetworkPolicy !== undefined),
+      data: policyBody(policy),
       meta: { requestId: request.id },
     });
   },
   async applyAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -187,31 +172,35 @@ export const sandboxPolicyHandlers = {
     request,
     mutationEvent,
   }) {
-    const policy = await controller.transact(async (unit) => {
-      const updated = await controller.applyAgentSandboxPolicy(
-        context.actorId,
-        namespaceId,
-        params.agentId!,
-        params.facet as SandboxFacet,
-        body!.expectedVersion as number,
-        body!.revisionId as string,
-        body!.additions as readonly SandboxNetworkGrant[] | undefined,
-      );
-      await unit.audit.append(
-        mutationEvent(
-          { kind: "sandbox_policy", id: updated.id, namespaceId },
-          {
-            policyVersion: updated.version,
-            ...(body!.additions === undefined
-              ? {}
-              : { agentId: updated.agentId, additions: updated.additions }),
-            revisionId: updated.application!.revisionId,
-            applicationId: updated.application!.id,
-          },
-        ),
-      );
-      return updated;
-    });
+    const policy = await controller.transact(
+      async (unit) => {
+        const updated = await controller.applyAgentSandboxPolicy(
+          context.actorId,
+          namespaceId,
+          params.agentId!,
+          params.facet as SandboxFacet,
+          body!.expectedVersion as number,
+          body!.revisionId as string,
+          body!.additions,
+          resolveHarness,
+        );
+        await unit.audit.append(
+          mutationEvent(
+            { kind: "sandbox_policy", id: updated.id, namespaceId },
+            {
+              policyVersion: updated.version,
+              ...(body!.additions === undefined
+                ? {}
+                : { agentId: updated.agentId, additions: updated.additions }),
+              revisionId: updated.application!.revisionId,
+              applicationId: updated.application!.id,
+            },
+          ),
+        );
+        return updated;
+      },
+      { readCommitted: true },
+    );
     reply.status(202).send({ data: policyBody(policy), meta: { requestId: request.id } });
   },
   async getAgentSandboxRecommendations({

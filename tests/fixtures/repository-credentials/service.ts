@@ -5,14 +5,13 @@ import type {
 import type { ServiceConfig } from "../../../apps/controller/src/drivers/repo/access/service-contracts.ts";
 import { appFunction } from "./app-functions.ts";
 
-const [createService, preparedSessionConstructor, developmentSessionConstructor] =
-  await Promise.all([
-    appFunction("drivers/repo/access/service", "createCredentialService"),
-    appFunction("drivers/repo/access/session-construction", "preparedSessionConstructor"),
-    appFunction("drivers/repo/access/development-session", "developmentSessionConstructor"),
-  ]);
+const [createService, preparedSessionConstructor, ownedSessionConstructor] = await Promise.all([
+  appFunction("drivers/repo/access/service", "createCredentialService"),
+  appFunction("drivers/repo/access/session-construction", "preparedSessionConstructor"),
+  appFunction("drivers/repo/access/owned-session", "ownedSessionConstructor"),
+]);
 
-/** Synchronous service fixture with the same construction choice as process composition. */
+/** Synchronous service fixture for prepared and generic Backend contract cases. */
 export function createCredentialService(
   options: Readonly<{
     config: ServiceConfig;
@@ -23,6 +22,6 @@ export function createCredentialService(
   const construct =
     "createPrepared" in options.factory
       ? preparedSessionConstructor(options.factory)
-      : developmentSessionConstructor({ ...options, factory: options.factory });
+      : ownedSessionConstructor({ ...options, factory: options.factory });
   return createService(options, construct);
 }

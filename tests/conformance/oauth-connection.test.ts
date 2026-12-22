@@ -2,13 +2,27 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import type { OAuthConnectionClient } from "../../packages/contracts/src/index.ts";
+import type {
+  OAuthConnectionClient,
+  OAuthCredentialSource,
+} from "../../packages/contracts/src/index.ts";
+import {
+  AccessTokenGrantStore,
+  RenewableAccessTokens,
+} from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
+import type { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import {
   startBrowserAuthorization,
   exchangeAuthorizationCode,
 } from "../../packages/occ/src/browser-authorization.ts";
-import { refreshPinnedOAuthGrant } from "../../packages/occ/src/index.ts";
+import {
+  CredentialDeliveryFailedError,
+  InMemoryPlatformState,
+  refreshPinnedOAuthGrant,
+} from "../../packages/occ/src/index.ts";
 import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { oauthCustody, rotatingGrant, rotatedTokens } from "./oauth-connection-fixtures.ts";
 import { registerOAuthRenewalClaimCases } from "./oauth-renewal-claim-cases.ts";
 import { registerOAuthRenewalRefusalCases } from "./oauth-renewal-refusal-cases.ts";
@@ -119,6 +133,34 @@ test("OAuth renewal starts ten minutes before expiry, or halfway through a short
     assert.equal(Date.parse(schedule.nextRefreshAt), Date.parse(expiresAt) - leadMs);
   }
 });
+
+test("the Source determines whether a grant must contain a refresh token", async (t) => {
+  const store = new AccessTokenGrantStore(createTestSecretDriver());
+  const ref = { sourceId: "source", secret: { installationId: "ins_test", id: randomUUID() } };
+  const oauth = { ...ref, sourceType: "oauth2-refresh-token" as const };
+  const workload = { ...ref, sourceType: "gcp-workload-identity" as const };
+  const grant = {
+    accessToken: randomUUID(),
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    grantedScopes: ["read"],
+  };
+  await assert.rejects(
+    store.create(workload, { ...grant, refreshToken: randomUUID() }, t.signal),
+    /Invalid access token custody/,
+  );
+  await store.create(workload, grant, t.signal);
+  assert.equal((await store.observe(workload, t.signal, 0)).token?.accessToken, grant.accessToken);
+
+  // If a restore puts the wrong Secret under an OAuth Source, refuse to deliver or renew it.
+  await assert.rejects(store.observe(oauth, t.signal, 0), /Invalid access token custody/);
+  await assert.rejects(
+    store.renew({ ...oauth, resolveClient: async () => assert.fail() }, t.signal),
+    /Invalid access token custody/,
+  );
+  await store.delete(oauth, t.signal);
+  await assert.rejects(store.create(oauth, grant, t.signal), /Invalid access token custody/);
+});
+
 test("the Token Service keeps the first access token in custody and serializes rotation", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
   const provider = await controlledOAuthIssuer(t);
@@ -173,7 +215,7 @@ test("the Token Service keeps the first access token in custody and serializes r
     t.signal,
     (init) =>
       provider.operations.fetchToken(
-        { mode: "manual", tokenUrl: provider.tokenUrl },
+        { setup: "manual", tokenUrl: provider.tokenUrl },
         { init, attempt: undefined },
       ),
   );
@@ -187,7 +229,8 @@ test("the Token Service keeps the first access token in custody and serializes r
     ...client,
     readSecret: async () => rotatedClientSecret,
   });
-  const stored = await driver.privateSecrets.withValue(custody.secret, async (value) => value);
+  const renewal = { ...custody, resolveClient };
+  const stored = await driver.withValue(custody.secret, async (value) => value);
   assert.ok(!stored.includes(clientSecret));
   assert.equal(Object.hasOwn(JSON.parse(stored), "clientSecret"), false);
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
@@ -198,13 +241,13 @@ test("the Token Service keeps the first access token in custody and serializes r
   const firstProjection = { version: "current", expiresAt: grant.expiresAt };
   assert.deepEqual(await verify(accepted.version, first), firstProjection);
   assert.deepEqual(await verify(accepted.version, second), {
-    conflict: "The projected OAuth credential does not match its Source.",
+    conflict: "The projected access token does not match its Source.",
   });
   assert.deepEqual(schedule, {
     version: accepted.version,
     nextRefreshAt: accepted.nextRefreshAt,
-    grantedScopes: accepted.grantedScopes,
   });
+  assert.deepEqual(accepted.grantedScopes, grant.grantedScopes);
   assert.deepEqual(Object.keys(accepted).sort(), [
     "accessToken",
     "expiresAt",
@@ -221,9 +264,9 @@ test("the Token Service keeps the first access token in custody and serializes r
   // The custody CAS takes four seconds, then the issuer takes twelve. A second worker must
   // neither replay the grant nor fence its owner at the shorter issuer-only timeout.
   t.mock.timers.tick(65_000);
-  const compareAndSwap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+  const compareAndSwap = driver.compareAndSwap.bind(driver);
   t.mock.method(
-    driver.privateSecrets,
+    driver,
     "compareAndSwap",
     (...args: Parameters<typeof compareAndSwap>) => {
       t.mock.timers.tick(4_000);
@@ -231,12 +274,12 @@ test("the Token Service keeps the first access token in custody and serializes r
     },
     { times: 1 },
   );
-  const renewing = service.renew(custody, t.signal, resolveClient);
+  const renewing = service.renew(renewal, t.signal);
   await renewalSent.promise;
   // The renewal claim has its own deadline. The projected token still has its issued expiry.
   assert.deepEqual(await verify(accepted.version, first), firstProjection);
   t.mock.timers.tick(12_000);
-  assert.equal((await worker.renew(custody, t.signal, resolveClient)).state, "pending");
+  assert.equal((await worker.renew(renewal, t.signal)).state, "pending");
   respond.resolve();
   assert.equal((await renewing).state, "ready");
   assert.equal(requests.length, 2);
@@ -257,10 +300,7 @@ test("the Token Service keeps the first access token in custody and serializes r
   // The sender recovers after the successor's scheduled renewal time. Its earlier published
   // version still identifies a delivery retry, so the worker can project the unexpired successor.
   t.mock.timers.tick(65_000);
-  assert.equal(
-    (await worker.renew(custody, t.signal, resolveClient, accepted.version)).state,
-    "ready",
-  );
+  assert.equal((await worker.renew(renewal, t.signal, accepted.version)).state, "ready");
   const successor = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(successor);
   assert.equal(successor.version, renewed.version);
@@ -269,10 +309,7 @@ test("the Token Service keeps the first access token in custody and serializes r
   // A grant rotation persists across service instances. The issuer tries to add write back on the next refresh.
   t.mock.timers.tick(60_000);
   assert.equal((await worker.observe(custody, t.signal, 0)).token, undefined);
-  assert.equal(
-    (await worker.renew(custody, t.signal, resolveClient)).failureCode,
-    "grant_scope_mismatch",
-  );
+  assert.equal((await worker.renew(renewal, t.signal)).failureCode, "grant_scope_mismatch");
   const refusedRequest = requests[2]?.parameters;
   assert.ok(refusedRequest);
   assert.equal(refusedRequest.get("refresh_token"), rotatedGrant);
@@ -283,11 +320,11 @@ test("the Token Service keeps the first access token in custody and serializes r
     failureCode: "grant_scope_mismatch",
     recoveryAction: "reauthorize",
   });
-  await worker.renew(custody, t.signal, resolveClient, renewed.version);
+  await worker.renew(renewal, t.signal, renewed.version);
   assert.equal(requests.length, 3, "even an operator rotation cannot replay a refused grant");
   await service.delete(custody, t.signal);
   await assert.rejects(
-    driver.privateSecrets.withValue(custody.secret, async () => true),
+    driver.withValue(custody.secret, async () => true),
     {
       message: /Secret does not exist\./u,
     },
@@ -298,7 +335,7 @@ registerOAuthRenewalClaimCases();
 registerOAuthRenewalRefusalCases();
 
 test("disconnect fences an in-flight OAuth refresh response", async (t) => {
-  const { driver, custody, service, worker, client, issuer } = await rotatingGrant(t);
+  const { driver, custody, service, worker, issuer } = await rotatingGrant(t);
   const received = Promise.withResolvers<void>();
   const respond = Promise.withResolvers<void>();
   t.after(() => respond.resolve());
@@ -307,20 +344,537 @@ test("disconnect fences an in-flight OAuth refresh response", async (t) => {
     await respond.promise;
     return rotatedTokens();
   });
-  const resolveClient = async () => client;
   assert.equal((await worker.observe(custody, t.signal)).status.state, "ready");
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(accepted);
-  const refreshing = worker.renew(custody, t.signal, resolveClient, accepted.version);
+  const refreshing = worker.renew(custody, t.signal, accepted.version);
   await received.promise;
   // Retire the exact custody identity after the issuer consumed the old refresh token and before its reply.
   await service.delete(custody, t.signal);
   respond.resolve();
   await assert.rejects(refreshing, /Secret does not exist/u);
   await assert.rejects(
-    driver.privateSecrets.withValue(custody.secret, async () => true),
+    driver.withValue(custody.secret, async () => true),
     {
       message: /Secret does not exist\./u,
     },
   );
+});
+
+test("a stalled OAuth delivery notification aborts at the bounded delivery timeout instead of the renewal budget", async (t) => {
+  const issuer = await controlledOAuthIssuer(t);
+  issuer.setTokenHandler(rotatedTokens);
+  const state = new InMemoryPlatformState();
+  const driver = createTestSecretDriver();
+  const now = new Date().toISOString();
+  const namespaceId = "ns_" + randomUUID();
+  const sourceId = "cs_" + randomUUID();
+  const clientId = "ccr_" + randomUUID();
+  const templateId = "ct_" + randomUUID();
+  const instanceId = randomUUID();
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: "ins_test",
+      name: "oauth-delivery-timeout",
+      createdAt: now,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ-token-service",
+      storeIdentity: "test-store",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "oauth-delivery-timeout",
+      status: "ready",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: clientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Test OAuth Client",
+      issuer: issuer.issuer,
+      allowedTokenUrls: [issuer.tokenUrl],
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Test OAuth",
+      createdAt: now,
+      current: {
+        templateId,
+        version: 1,
+        mode: "oauth",
+        oauthMetadata: {
+          grantType: "authorization_code",
+          setup: "manual",
+          issuer: issuer.issuer,
+          authorizationUrl: `${issuer.issuer}/authorize`,
+          tokenUrl: issuer.tokenUrl,
+          scopes: ["read"],
+          authorizationParameters: {},
+          configured: true,
+          useSharedCallback: false,
+        },
+        destinations: [{ host: "api.example.test", port: 443, path: "/v1", methods: ["GET"] }],
+        createdAt: now,
+      },
+    });
+  });
+
+  const client: OAuthConnectionClient = {
+    registration: {
+      issuer: issuer.issuer,
+      tokenUrl: issuer.tokenUrl,
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+    },
+    fetchToken: (request) =>
+      issuer.operations.fetchToken({ setup: "manual", tokenUrl: issuer.tokenUrl }, request),
+  };
+
+  let observedAbortReason: unknown;
+  const tokens = new RenewableAccessTokens(
+    state,
+    driver,
+    async () => client,
+    undefined,
+    async (_ref, _version, signal) => {
+      await new Promise<void>((_, reject) => {
+        const onAbort = () => {
+          observedAbortReason = signal.reason;
+          reject(new CredentialDeliveryFailedError(false));
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    },
+    { independentRecipients: true, deliveryTimeoutMs: 50 },
+  );
+
+  const ref = {
+    namespaceId,
+    sourceId,
+    secret: {
+      installationId: "ins_test",
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
+    },
+  };
+  const source: OAuthCredentialSource = {
+    id: sourceId,
+    namespaceId,
+    name: "OAuth Source",
+    tokenServiceInstanceId: instanceId,
+    state: "ready",
+    type: "oauth2-refresh-token",
+    credentialClientId: clientId,
+    connectionTemplateId: templateId,
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "prn_" + randomUUID(),
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+    },
+    createdAt: now,
+  };
+  await tokens.registerSource(
+    ref,
+    source,
+    {
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+      refreshToken: randomUUID(),
+      accessToken: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+    t.signal,
+  );
+  const before = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.ok(before?.scheduledVersion);
+
+  const startedAt = performance.now();
+  await assert.rejects(tokens.refresh(ref, t.signal), (error: unknown) => {
+    assert.ok(error instanceof CredentialDeliveryFailedError);
+    assert.equal(error.credentialUpdated, true);
+    return true;
+  });
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 5_000, `expected bounded delivery timeout, took ${elapsedMs}ms`);
+  assert.equal((observedAbortReason as Error | undefined)?.name, "TimeoutError");
+
+  // Custody keeps the newly rotated grant, and the schedule remains due for redelivery.
+  const after = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.equal(after?.due, true);
+  assert.equal(after?.scheduledVersion, before.scheduledVersion);
+  const current = await tokens.status(ref, t.signal);
+  assert.equal(current.state, "ready");
+  assert.notEqual(current.schedule?.version, before.scheduledVersion);
+});
+
+test("RenewableAccessTokens bounds non-cooperative Box renewalAuthorizer, fences late writes, and unblocks subsequent renewals", async (t) => {
+  const issuer = await controlledOAuthIssuer(t);
+  issuer.setTokenHandler(rotatedTokens);
+  const state = new InMemoryPlatformState();
+  const driver = createTestSecretDriver();
+  const installationId = "ins_" + randomUUID();
+  const namespaceId = "ns_" + randomUUID();
+  const clientId = "ccr_" + randomUUID();
+  const templateId = "ctp_" + randomUUID();
+  const sourceId = "cs_" + randomUUID();
+  const instanceId = randomUUID();
+  const now = new Date().toISOString();
+
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: installationId,
+      name: "OAuth non-cooperative Box delivery test",
+      createdAt: now,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ-token-service",
+      storeIdentity: "test-store",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "oauth-non-cooperative-box",
+      status: "ready",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: clientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Controlled OAuth Client",
+      issuer: issuer.issuer,
+      allowedTokenUrls: [issuer.tokenUrl],
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Controlled OAuth Template",
+      createdAt: now,
+      current: {
+        templateId,
+        version: 1,
+        mode: "oauth",
+        oauthMetadata: {
+          grantType: "authorization_code",
+          setup: "manual",
+          issuer: issuer.issuer,
+          authorizationUrl: `${issuer.issuer}/authorize`,
+          tokenUrl: issuer.tokenUrl,
+          scopes: ["read"],
+          authorizationParameters: {},
+          configured: true,
+          useSharedCallback: false,
+        },
+        destinations: [{ host: "api.example.test", port: 443, path: "/v1", methods: ["GET"] }],
+        createdAt: now,
+      },
+    });
+  });
+
+  const client: OAuthConnectionClient = {
+    registration: {
+      issuer: issuer.issuer,
+      tokenUrl: issuer.tokenUrl,
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+    },
+    fetchToken: (request) =>
+      issuer.operations.fetchToken({ setup: "manual", tokenUrl: issuer.tokenUrl }, request),
+  };
+
+  const agentA = "agt_" + randomUUID();
+  const revA = "rev_" + randomUUID();
+  const agentB = "agt_" + randomUUID();
+  const revB = "rev_" + randomUUID();
+  const podA = { podName: "box-a-pod", podUid: randomUUID() };
+  const podB = { podName: "box-b-pod", podUid: randomUUID() };
+  const k8sNamespace = "oce-box-test";
+  const secrets = new Map<string, Record<string, unknown>>();
+  let secretVersion = 0;
+
+  const copies = [
+    {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "box-a",
+        namespace: k8sNamespace,
+        labels: {
+          "openclaw.dev/agent": agentA,
+          "openclaw.dev/revision": revA,
+        },
+      },
+      data: {
+        "workload.json": JSON.stringify({
+          stockStaged: { sources: [{ sourceId, rotating: true }] },
+        }),
+      },
+    },
+    {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "box-b",
+        namespace: k8sNamespace,
+        labels: {
+          "openclaw.dev/agent": agentB,
+          "openclaw.dev/revision": revB,
+        },
+      },
+      data: {
+        "workload.json": JSON.stringify({
+          stockStaged: { sources: [{ sourceId, rotating: true }] },
+        }),
+      },
+    },
+  ];
+
+  const k8sClient = {
+    async list() {
+      return { items: copies, metadata: {} };
+    },
+    async read(ref: { metadata?: { name?: string } }) {
+      const found = ref.metadata?.name ? secrets.get(ref.metadata.name) : undefined;
+      if (!found) {
+        throw Object.assign(new Error("not found"), { code: 404 });
+      }
+      return found;
+    },
+    async create(obj: { metadata?: { name?: string }; [key: string]: unknown }) {
+      secretVersion += 1;
+      const stored = {
+        ...obj,
+        metadata: {
+          ...obj.metadata,
+          uid: randomUUID(),
+          resourceVersion: String(secretVersion),
+        },
+      };
+      secrets.set(obj.metadata!.name!, stored);
+      return stored;
+    },
+    async patch(obj: { metadata?: { name?: string }; data?: Record<string, string> }) {
+      const existing = secrets.get(obj.metadata!.name!) as
+        | {
+            metadata: Record<string, unknown>;
+            data?: Record<string, string>;
+            [key: string]: unknown;
+          }
+        | undefined;
+      if (!existing) {
+        throw Object.assign(new Error("not found"), { code: 404 });
+      }
+      secretVersion += 1;
+      const updated = {
+        ...existing,
+        metadata: { ...existing.metadata, resourceVersion: String(secretVersion) },
+        data: obj.data,
+      };
+      secrets.set(obj.metadata!.name!, updated);
+      return updated;
+    },
+  };
+
+  const sandboxStub = {
+    id: "strands-box",
+    implementation: "strands-box",
+    managedNamespace: k8sNamespace,
+    bindMaterialObserver: () => () => true,
+    stagedScope: async () => ({
+      namespace: k8sNamespace,
+      labels: { "openclaw.dev/managed": "true" },
+      client: k8sClient,
+    }),
+    renewalPod: async (_ns: string, copy: { metadata?: { name?: string } }) =>
+      copy.metadata?.name === "box-a" ? podA : podB,
+  } as unknown as StrandsBoxSandboxDriver;
+
+  const proxy = new StrandsBoxCredentialProxyDriver(sandboxStub);
+  const stalledAuthA = Promise.withResolvers<boolean>();
+  let boxAMode: "stall" | "deny" = "stall";
+  proxy.bindRenewalAuthorizer(async (_sourceRef, agentId) => {
+    if (agentId === agentA) {
+      if (boxAMode === "stall") {
+        // Non-cooperative hang: intentionally ignores AbortSignal.
+        return stalledAuthA.promise;
+      }
+      return false;
+    }
+    return true;
+  });
+
+  const deliveredVersion = (secretName: string): string | undefined => {
+    const stored = secrets.get(secretName) as { data?: Record<string, string> } | undefined;
+    const encoded = stored?.data?.["tokens.json"];
+    if (!encoded) {
+      return undefined;
+    }
+    return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")).tokens[sourceId]?.version;
+  };
+
+  let resolveCount = 0;
+  const ref = {
+    namespaceId,
+    sourceId,
+    secret: {
+      installationId,
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
+    },
+  };
+
+  const tokens = new RenewableAccessTokens(
+    state,
+    driver,
+    async () => client,
+    undefined,
+    async (notifyRef, version, deliverySignal) => {
+      try {
+        await proxy.notifyCredentialUpdated(
+          {
+            sourceRef: {
+              kind: "credential_source",
+              namespaceId: notifyRef.namespaceId,
+              id: notifyRef.sourceId,
+            },
+            version,
+          },
+          async () => {
+            resolveCount += 1;
+            const resolved = await tokens.resolve(
+              ref,
+              {
+                deadlineAt: new Date(Date.now() + 5_000).toISOString(),
+                minimumValidityMs: 0,
+                signal: deliverySignal,
+              },
+              "delivery",
+            );
+            assert.ok(resolved);
+            return {
+              credential: resolved.accessToken,
+              version: resolved.version,
+              expiresAt: resolved.expiresAt,
+            };
+          },
+          deliverySignal,
+        );
+      } catch {
+        throw new CredentialDeliveryFailedError(false);
+      }
+    },
+    { independentRecipients: true, deliveryTimeoutMs: 40 },
+  );
+
+  const source: OAuthCredentialSource = {
+    id: sourceId,
+    namespaceId,
+    name: "Shared OAuth Source",
+    tokenServiceInstanceId: instanceId,
+    state: "ready",
+    type: "oauth2-refresh-token",
+    credentialClientId: clientId,
+    connectionTemplateId: templateId,
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "prn_" + randomUUID(),
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+    },
+    createdAt: now,
+  };
+  await tokens.registerSource(
+    ref,
+    source,
+    {
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+      refreshToken: randomUUID(),
+      accessToken: "initial-access-token-1234567890",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+    t.signal,
+  );
+  const before = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.ok(before?.scheduledVersion);
+
+  // Renewal 1: Box B receives v1, Box A stalls non-cooperatively and aborts promptly at ~40ms.
+  const startedAt = performance.now();
+  await assert.rejects(tokens.refresh(ref, t.signal), (error: unknown) => {
+    assert.ok(error instanceof CredentialDeliveryFailedError);
+    assert.equal(error.credentialUpdated, true);
+    return true;
+  });
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 5_000, `expected bounded delivery timeout, took ${elapsedMs}ms`);
+
+  const statusAfterV1 = await tokens.status(ref, t.signal);
+  assert.equal(statusAfterV1.state, "ready");
+  const v1 = statusAfterV1.schedule?.version;
+  assert.ok(v1 && v1 !== before.scheduledVersion);
+  assert.equal(deliveredVersion("box-b-refresh"), v1);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
+
+  const custodyAfterV1 = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.equal(custodyAfterV1?.due, true);
+  assert.equal(custodyAfterV1?.scheduledVersion, before.scheduledVersion);
+
+  // Resolving Box A's stalled authorizer after timeout must remain fenced (no late resolve/write).
+  const resolvesAfterV1 = resolveCount;
+  stalledAuthA.resolve(true);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(resolveCount, resolvesAfterV1);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
+
+  // Renewal 2 is NOT wedged behind Renewal 1: an immediate due retry reuses v1 without re-exchanging,
+  // and once the next renewal lead arrives it rotates to v2 and advances Box B cleanly.
+  boxAMode = "deny";
+  await assert.rejects(tokens.refresh(ref, t.signal, "due"), (error: unknown) => {
+    assert.ok(error instanceof CredentialDeliveryFailedError);
+    assert.equal(error.credentialUpdated, false);
+    return true;
+  });
+  assert.equal(deliveredVersion("box-b-refresh"), v1);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
+
+  const nextRefreshMs = Date.parse(statusAfterV1.schedule!.nextRefreshAt);
+  const clock = t.mock.method(Date, "now", () => nextRefreshMs + 1_000);
+  try {
+    await assert.rejects(tokens.refresh(ref, t.signal, "due"), (error: unknown) => {
+      assert.ok(error instanceof CredentialDeliveryFailedError);
+      assert.equal(error.credentialUpdated, true);
+      return true;
+    });
+  } finally {
+    clock.mock.restore();
+  }
+  const statusAfterV2 = await tokens.status(ref, t.signal);
+  assert.equal(statusAfterV2.state, "ready");
+  const v2 = statusAfterV2.schedule?.version;
+  assert.ok(v2 && v2 !== v1);
+  assert.equal(deliveredVersion("box-b-refresh"), v2);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
 });
