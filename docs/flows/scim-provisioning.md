@@ -1,6 +1,6 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-22 15:08"
+updated: "2026-12-22 15:10"
 last_updated_session: "authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5"
 ---
 
@@ -189,7 +189,12 @@ current name and any pinned `externalId` before applying a new grant.
 It holds a PostgreSQL KEY SHARE lock on each live link until commit.
 `applyConfiguredPolicy` in `packages/occ/src/iam-policy-operations.ts`
 resolves only the directory Groups named in the new Namespace's bindings.
-Detached or unlisted Groups keep existing grants only.
+Detached or unlisted Groups keep only the bindings that still exist
+and are still configured. These bindings follow later Role edits.
+If the [chat upgrade](../guides/deploy/one-off-upgrades.md#agent-chat-permissions)
+converted configured Roles, the first startup compares the policy it
+would apply with the migrated policy. A mismatch rolls back the
+transaction and leaves the startup check pending.
 
 `PostgresScimGroups.change` checks the locked Group against the current
 list before changing members or deleting the Group. With a list, the
@@ -273,6 +278,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-22 15:10: Trace retained bindings through Role edits and the first startup after the chat upgrade. (authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5 - 36dc8030f4dedfaca9cd60c5cc157f59f27ff065)
 - 2026-12-22 15:08: Trace User lookups during Group additions. (authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5 - 6244c46bf7b68eec2e2d46e357bf8cccb7ff42e1)
 - 2026-12-18 08:54: Trace which grant writes must finish before a Group can retire. (authoring-run/c85aff30-ca0e-4fe6-a560-9f1f6c3cf83f - 761111738a2aec87371fff92e900a514619108d8)
 - 2026-12-16 23:13: Trace optional withdrawals by Group ID and the checks that preserve the directory pin. (authoring-run/15e71ebe-f0b0-4f70-88df-9c9cb359cd43 - daf86abc3841a5a43673d1681a954d5366ed3de4)

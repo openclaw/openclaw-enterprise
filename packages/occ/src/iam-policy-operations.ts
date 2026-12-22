@@ -698,8 +698,8 @@ export function createIAMPolicyOperations({
       const available = new Set(namespaces.filter(availableNamespace).map(({ id }) => id));
       const approved = new Set((await approvedGroups(state)).map(({ id }) => id));
       const existing = new Map(current.bindings.map((binding) => [binding.id, binding]));
-      // Failed Namespaces and unapproved Groups keep only grants that still exist
-      // and are still configured. Removing a grant prevents its reactivation.
+      // Do not recreate a revoked binding while its Namespace is unavailable
+      // or its directory Group is unapproved.
       const bindings = desired.bindings.flatMap((binding) => {
         if (
           (binding.namespaceId !== undefined && !available.has(binding.namespaceId)) ||

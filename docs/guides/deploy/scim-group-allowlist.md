@@ -92,10 +92,13 @@ iam:
       scope: { namespace: default }
 ```
 
-This binding applies only to a Group that SCIM creates under the
-allowlist. The binding waits until the Group is created. New grants
-require the current name and any configured pin to match. A string value
-for `group` selects a local Group.
+OCE adds this binding after SCIM creates the Group under the allowlist.
+New bindings require the current name and any configured pin to match.
+A string value for `group` selects a local Group.
+
+If you keep this binding after unlisting `Editors`, later changes to
+`reader` still apply to its members. For example, adding `preset:create`
+to `reader` lets those members create Presets in `default`.
 
 ## Verify access after removal
 
