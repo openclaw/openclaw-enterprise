@@ -31,6 +31,10 @@ export default { title: "Pages/Agent detail" };
 export const SelectImportedRelease = story("pluginImportAgent");
 
 export const Draft = story("draft");
+export const PhoneTabOverflow = {
+  ...story("phoneTabOverflow", { frameHeight: "844px" }),
+  name: "Phone tab overflow",
+};
 export const Layout = story("agentDetailLayout");
 export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const Automations = story("agentAutomations");
