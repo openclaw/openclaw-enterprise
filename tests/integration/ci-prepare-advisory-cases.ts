@@ -33,6 +33,7 @@ function evaluate(expression: unknown, context: object): unknown {
       cancelled: () => false,
       format: (text: string, value: string) => text.replace("{0}", value),
       fromJSON: JSON.parse,
+      toJSON: JSON.stringify,
       ...context,
     },
   );
@@ -662,15 +663,20 @@ test("child starts without the parent journal owner", () => {
   });
 
   async function loadAdvisoryWorkflow() {
-    const yaml = await readFile(join(repo, ".github/workflows/qa-advisory.yml"), "utf8");
-    const workflow = parseWorkflow(yaml);
+    const read = async (name: string) =>
+      parseWorkflow(await readFile(join(repo, `.github/workflows/${name}.yml`), "utf8"));
+    const dispatcher = await read("qa-advisory");
+    const quality = getJob(dispatcher, "quality");
+    assert.equal(quality.uses, "./.github/workflows/ci.yml");
+    assert.deepEqual(quality.with, { request: "advisory" });
+    const workflow = await read("ci");
     const qa = getJob(workflow, "qa");
     const steps = getSteps(qa);
     const selected = steps.find(({ name }) => name === "Materialize focused OpenClaw credentials");
     const ordinary = steps.find(({ name }) => name === "Materialize selected QA credentials");
     const codex = steps.find(({ name }) => name === "Materialize focused Codex credentials");
     assert.ok(selected && ordinary && codex);
-    return { workflow, selected, ordinary, codex };
+    return { dispatcher, quality, workflow, selected, ordinary, codex };
   }
   test("advisory image preparation uses Buildx cache only for Docker QA", async (t) => {
     const { workflow } = await loadAdvisoryWorkflow();
@@ -740,20 +746,22 @@ test("child starts without the parent journal owner", () => {
   });
 
   test("advisory labels select only requested jobs and bind focused proof to the PR merge", async (t) => {
-    const { workflow, selected, ordinary, codex } = await loadAdvisoryWorkflow();
+    const { dispatcher, quality, workflow, selected, ordinary, codex } =
+      await loadAdvisoryWorkflow();
     const eligibility = getJob(workflow, "eligibility");
     const qa = getJob(workflow, "qa");
     const selector = getSteps(eligibility).find(({ id }) => id === "selection")?.run;
     assert.ok(typeof selector === "string" && selector);
     const prEnv = "integration-qa-pr";
     const gateway = getJob(workflow, "oidc-agent-chat");
-    const producer = getJob(workflow, "runtime-artifact");
+    const producer = getJob(workflow, "advisory-runtime-artifact");
     const shared = getJob(workflow, "openshell-shared");
     const gatewaySteps = getSteps(gateway);
     const gatewayAction = gatewaySteps.find(({ id }) => id === "native-browser-lane");
     const media = gatewaySteps.find(({ name }) => name === "Retain native browser review media");
     const mediaMissing = asRecord(media?.with)?.["if-no-files-found"];
     const gatewayFile = asRecord(gatewayAction?.with)?.["test-file"];
+    assert.deepEqual(dispatcher.permissions, {});
     assert.deepEqual(workflow.permissions, { contents: "read" });
     assert.equal(eligibility.environment, undefined);
     assert.equal(gateway.environment, prEnv);
@@ -819,7 +827,7 @@ test("child starts without the parent journal owner", () => {
       labels: readonly string[],
       {
         author = "contributor",
-        repo = "example/oce",
+        repo = "openclaw/openclaw-enterprise",
         baseSha = base,
         testFile = undefined,
         paths = undefined,
@@ -833,7 +841,8 @@ test("child starts without the parent journal owner", () => {
     ) => ({
       action: "synchronize",
       number: 7,
-      inputs: { test_file: testFile, paths },
+      inputs: { lane: "advisory", test_file: testFile ?? "", paths: paths ?? "" },
+      schedule: "17 */6 * * *",
       pull_request: {
         user: { login: author },
         labels: labels.map((name) => ({ name })),
@@ -845,18 +854,29 @@ test("child starts without the parent journal owner", () => {
       payload: ReturnType<typeof event>,
       name: EventName = "pull_request",
       actor = "contributor",
-    ) => ({
-      github: {
-        event: payload,
-        event_name: name,
-        ref: name === "pull_request" ? "refs/pull/7/merge" : "refs/heads/main",
-        repository: "example/oce",
-        actor,
-        sha,
-        run_id: "123",
-      },
-      vars: { QA_ADVISORY_ON_PUSH: "true" },
-    });
+    ) => {
+      const ref = name === "pull_request" ? "refs/pull/7/merge" : "refs/heads/main";
+      const repository = "openclaw/openclaw-enterprise";
+      return {
+        inputs: { lane: "", source_sha: "", ...asRecord(quality.with) },
+        github: {
+          event: payload,
+          event_name: name,
+          ref,
+          repository,
+          workflow: dispatcher.name,
+          workflow_ref: `${repository}/.github/workflows/qa-advisory.yml@${ref}`,
+          workflow_sha: sha,
+          actor,
+          sha,
+          run_id: "123",
+        },
+      };
+    };
+    function checkAdmission(ctx: ReturnType<typeof context>, allowed: boolean) {
+      assert.equal(evaluate(quality.if, { ...ctx, inputs: ctx.github.event.inputs }), allowed);
+      assert.equal(evaluate(eligibility.if, ctx), allowed);
+    }
     const keycloak = "qa-keycloak-installation";
     const model = "qa-openclaw-model-ui";
     const compose = "qa-openshell-compose";
@@ -941,21 +961,21 @@ test("child starts without the parent journal owner", () => {
       [[], { qa: fullQa }, "workflow_dispatch", qaFile],
       [[], scheduled, "schedule", routingFile],
       [[keycloak], keycloakOnly, "pull_request", routingFile],
-      [[], { ...full, "local-installation": [] }, "push"],
-      [[], { ...full, "local-installation": [] }, "push", routingFile],
     ];
     for (const [labels, expected, name = "pull_request", testFile, gatewaySelection] of cases) {
       const isFull = name !== "pull_request" || labels.some((s) => s.toLowerCase() === "full-qa");
       const payload = event(labels, { testFile });
       const ctx = context(payload, name);
-      assert.equal(evaluate(eligibility.if, ctx), true);
+      checkAdmission(ctx, true);
       const result = await run(payload, name);
       assert.equal(result.status, 0, result.stderr);
       const stepOutputs = parseOutputs(result.output);
       assert.ok(stepOutputs.paths, "Every admitted job needs a case owner");
-      if (name === "push") {
-        assert.ok(!stepOutputs.paths.includes("tooling/select-tests"));
-        assert.match(result.summary, /"omitted": \[\s+"dev-up-k3d"/);
+      if (name === "schedule" && !testFile) {
+        // A second tick at the same commit must plan every job again.
+        const next = await run(payload, name, { GITHUB_RUN_ID: "124" });
+        assert.equal(next.status, 0, next.stderr);
+        assert.deepEqual(parseOutputs(next.output), stepOutputs);
       }
       const selection = { ...ctx, steps: { selection: { outputs: stepOutputs } } };
       const declaredOutputs = asRecord(eligibility.outputs);
@@ -973,7 +993,7 @@ test("child starts without the parent journal owner", () => {
         ...ctx,
         needs: {
           eligibility: { outputs, result: "success" },
-          "runtime-artifact": { result: expectsImage ? "success" : "skipped" },
+          "advisory-runtime-artifact": { result: expectsImage ? "success" : "skipped" },
         },
       };
       assert.equal(evaluate(producer.if, jobContext), expectsImage);
@@ -987,7 +1007,7 @@ test("child starts without the parent journal owner", () => {
       if (expectsImage) {
         const failed = {
           ...jobContext,
-          needs: { ...jobContext.needs, "runtime-artifact": { result: "failure" } },
+          needs: { ...jobContext.needs, "advisory-runtime-artifact": { result: "failure" } },
         };
         assert.equal(evaluate(gateway.if, failed), false);
         assert.equal(evaluate(shared.if, failed), false);
@@ -1188,18 +1208,43 @@ test("child starts without the parent journal owner", () => {
       parseOutputs(focusedWithPaths.output).paths,
       "identity/sign-in,installation/initialize,network/enforce-egress,tooling/select-tests",
     );
-    // Admission and cancellation use the added label, while selection uses all current labels.
-    const concurrencyGroup = asRecord(workflow.concurrency)?.group;
+    const triggers = asRecord(dispatcher.on);
+    assert.ok(triggers);
+    assert.deepEqual(Object.keys(triggers).sort(), [
+      "pull_request",
+      "schedule",
+      "workflow_dispatch",
+    ]);
+    assert.deepEqual(triggers.schedule, [{ cron: "17 */6 * * *" }, { cron: "7 3,15 * * *" }]);
+
+    // Independent ticks must not replace one another when main is unchanged.
+    const concurrencyGroup = asRecord(dispatcher.concurrency)?.group;
     assert.ok(typeof concurrencyGroup === "string", "Missing advisory concurrency group");
-    for (const label of [keycloak, model, compose, "full-qa", "unrelated"]) {
-      const payload = { ...event([keycloak, label]), action: "labeled", label: { name: label } };
-      const ctx = context(payload);
-      const allowed = label !== "unrelated";
-      assert.equal(evaluate(eligibility.if, ctx), allowed);
-      const group = concurrencyGroup.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
+    const groupFor = (ctx: ReturnType<typeof context>) =>
+      concurrencyGroup.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
         String(evaluate(expression, ctx)),
       );
-      assert.match(group, allowed ? /pr-7/ : /run-123/);
+    const tick = context(event([]), "schedule");
+    const nextTick = { ...tick, github: { ...tick.github, run_id: "124" } };
+    assert.notEqual(groupFor(tick), groupFor(nextTick));
+    assert.equal(
+      evaluate(asRecord(dispatcher.concurrency)?.["cancel-in-progress"], nextTick),
+      false,
+    );
+
+    // Admission and cancellation use the added label, while selection uses all current labels.
+    for (const label of [keycloak, model, compose, "full-qa", "full-integ", "unrelated"]) {
+      const payload = { ...event([keycloak, label]), action: "labeled", label: { name: label } };
+      const ctx = context(payload);
+      const allowed = label !== "unrelated" && label !== "full-integ";
+      checkAdmission(ctx, allowed);
+      assert.match(groupFor(ctx), allowed ? /pr-7/ : /run-123/);
+      if (label === "full-integ") {
+        assert.equal(
+          evaluate(asRecord(dispatcher.concurrency)?.["cancel-in-progress"], ctx),
+          false,
+        );
+      }
     }
     const bot = "dependabot[bot]";
     const manual = context(event([], { testFile: routingFile }), "workflow_dispatch");
@@ -1209,11 +1254,11 @@ test("child starts without the parent journal owner", () => {
       context(event(["full-qa"], { repo: "fork/oce" })),
       context(event([keycloak]), "pull_request", bot),
       context(event([keycloak], { author: bot })),
-      { ...context(event([]), "push"), vars: { QA_ADVISORY_ON_PUSH: "false" } },
+      context(event([]), "push"),
       context(event([], { testFile: routingFile }), "workflow_dispatch", bot),
       { ...manual, github: { ...manual.github, ref: "refs/heads/feature" } },
     ]) {
-      assert.equal(evaluate(eligibility.if, ctx), false);
+      checkAdmission(ctx, false);
     }
     async function assertRefused(
       selection: ReturnType<typeof run>,
@@ -1229,6 +1274,41 @@ test("child starts without the parent journal owner", () => {
       }
       return result;
     }
+    // A Full request must never select Quality, even with a prior QA label.
+    const dispatch = event([]);
+    const fullLabel = {
+      ...event(["full-qa", "full-integ"]),
+      action: "labeled",
+      label: { name: "full-integ" },
+    };
+    for (const [payload, name, reason] of [
+      [fullLabel, "pull_request", /Unexpected Advisory label/],
+      [{ ...dispatch, schedule: "7 3,15 * * *" }, "schedule", /Unexpected Advisory schedule/],
+      [
+        { ...dispatch, inputs: { ...dispatch.inputs, lane: "all" } },
+        "workflow_dispatch",
+        /Unexpected Advisory lane/,
+      ],
+      [
+        { ...dispatch, inputs: { ...dispatch.inputs, lane: "openshell", paths: "agent/chat" } },
+        "workflow_dispatch",
+        /Unexpected Advisory lane/,
+      ],
+      [event([], { testFile: qaFile, paths: "agent" }), "workflow_dispatch", /Choose one/],
+    ] as const) {
+      checkAdmission(context(payload, name), false);
+      await assertRefused(run(payload, name), "Wrong QA request", reason);
+    }
+    for (const ctx of [
+      { ...manual, github: { ...manual.github, workflow_ref: "other.yml@refs/heads/main" } },
+      { ...manual, inputs: { ...manual.inputs, request: "full-integ" } },
+      { ...manual, inputs: { ...manual.inputs, lane: "all" } },
+      { ...manual, inputs: { ...manual.inputs, source_sha: sha } },
+    ]) {
+      assert.equal(evaluate(eligibility.if, ctx), false);
+    }
+    // A push reaching selection must fail before emitting any matrix or credentials.
+    await assertRefused(run(event([]), "push"), "Unexpected push", /Unsupported Advisory event/);
     for (const path of [
       "tests/integration/unregistered.test.ts",
       routingFile + " ",
@@ -1257,10 +1337,6 @@ test("child starts without the parent journal owner", () => {
     ]) {
       await assertRefused(run(event([], { paths }), "workflow_dispatch"), paths);
     }
-    await assertRefused(
-      run(event([], { testFile: qaFile, paths: "agent" }), "workflow_dispatch"),
-      "Two filters",
-    );
     await assertRefused(
       run(event([], { paths: "agent" }), "workflow_dispatch", { GITHUB_REF: "refs/heads/feature" }),
       "Path outside main",
@@ -1469,7 +1545,7 @@ test("child starts without the parent journal owner", () => {
 
   test("Advisory budget counts all jobs across overlapping pushes and never qualifies a PR", async (t) => {
     const root = await fixture(t);
-    const { workflow } = await loadAdvisoryWorkflow();
+    const { dispatcher, workflow, quality } = await loadAdvisoryWorkflow();
     const json = (file: string, value: unknown) => writeFile(file, JSON.stringify(value));
     // Build API fixtures from the workflow's actual full matrices and display names.
     const selector = getSteps(getJob(workflow, "eligibility")).find((s) => s.id === "selection");
@@ -1491,6 +1567,9 @@ test("child starts without the parent journal owner", () => {
     );
     const planned = Object.keys(workflow.jobs).flatMap((job) => {
       const spec = getJob(workflow, job);
+      if (job !== "eligibility" && ![spec.needs].flat().includes("eligibility")) {
+        return [];
+      }
       const strategy = asRecord(spec.strategy);
       const matrix = strategy && asRecord(evaluate(strategy.matrix, context));
       const rows = matrix?.include ?? [{}];
@@ -1532,6 +1611,7 @@ test("child starts without the parent journal owner", () => {
         repository,
         head_repository: repository,
         path: ".github/workflows/qa-advisory.yml",
+        name: "QA Matrix Advisory",
         event: pr ? "pull_request" : "push",
         head_branch: pr ? "feature" : "main",
         created_at: stamp(id),
@@ -1614,6 +1694,49 @@ test("child starts without the parent journal owner", () => {
       paths: outputs.paths?.split(","),
     });
     assert.equal(budget("cold", first.dir).status, 0);
+    // The caller now shares its run and job list with Full and ordinary CI.
+    // Only the complete Quality plan can contribute runner time.
+    const current = { ...first.run, name: dispatcher.name, event: "workflow_dispatch" };
+    const jobs = first.jobs.map((job) => ({ ...job, name: `${quality.name} / ${job.name}` }));
+    const skipped = {
+      id: 199,
+      run_id: first.run.id,
+      head_sha: first.run.head_sha,
+      run_attempt: 2,
+      status: "completed",
+      conclusion: "skipped",
+      name: "Quality / CI Impact",
+    };
+    const save = (rows: unknown[]) =>
+      json(join(first.dir, "jobs.json"), { total_count: rows.length, jobs: rows });
+    await json(join(first.dir, "run.json"), current);
+    await save([...jobs, skipped, { ...skipped, id: 198, name: "Reject invalid manual request" }]);
+    const nested = budget("cold", first.dir);
+    assert.equal(nested.status, 0, nested.stderr);
+    assert.equal(JSON.parse(nested.stdout).runs[0].runnerMinutes, planned.length);
+    for (const [details, reason] of [
+      [{ event: "schedule", schedule: "7 3,15 * * *" }, /Unexpected Advisory schedule/],
+      [{ inputs: { lane: "all" } }, /Unexpected Advisory lane/],
+      [
+        { event: "pull_request", action: "labeled", label: { name: "full-integ" } },
+        /Unexpected Advisory label/,
+      ],
+    ] as const) {
+      await json(join(first.dir, "run.json"), { ...current, ...details });
+      assert.match(budget("observe", first.dir).stderr, reason);
+    }
+    await json(join(first.dir, "run.json"), current);
+    await save([...jobs, { ...skipped, conclusion: "success" }]);
+    assert.match(budget("cold", first.dir).stderr, /Incomplete full job list/);
+    await save([...jobs, { ...skipped, name: "Quality / QA matrix (unplanned)" }]);
+    assert.match(budget("cold", first.dir).stderr, /Incomplete full job list/);
+    await save([...jobs, { ...skipped, run_attempt: 1 }]);
+    assert.match(budget("cold", first.dir).stderr, /mismatch for run_attempt/);
+    await save([{ ...jobs[0], conclusion: "skipped" }, ...jobs.slice(1)]);
+    assert.match(budget("cold", first.dir).stderr, /mismatch for conclusion/);
+    await save([first.jobs[0], ...jobs.slice(1)]);
+    assert.match(budget("cold", first.dir).stderr, /Unexpected or duplicate job/);
+    await save(first.jobs);
     // The second attempt still counts from the original creation time.
     await json(join(first.dir, "run.json"), { ...first.run, updated_at: stamp(1201) });
     const late = budget("cold", first.dir);

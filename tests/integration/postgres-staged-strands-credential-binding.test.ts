@@ -1670,6 +1670,18 @@ test(
                     "expected the replacement model credential",
                   );
                 }
+                // Strands Box maintains its running revision every minute. A replacement the
+                // Worker refuses before the stop would end those credential checks, so a
+                // running Agent still needs Stop.
+                const running = await request("GET", path, undefined, 200, box.app);
+                assert.equal(running.activeRevisionId, revision.id);
+                assert.equal(running.desiredRuntimeState, "running");
+                const runningRefusal = await assertRefusedBoxDeploy(approved, box.app, model.id);
+                assert.equal(runningRefusal.code, "RESOURCE_CONFLICT");
+                assert.match(
+                  runningRefusal.message,
+                  /^Stop the current version to remove its access to managed credentials\..*select Stop Agent in Danger zone/,
+                );
                 const stop = held
                   ? `${path}/stop?expectedActiveRevisionId=${revision.id}`
                   : `${path}/stop`;

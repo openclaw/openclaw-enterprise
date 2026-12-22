@@ -52,9 +52,11 @@ The commands below also use `jq`.
    the model endpoint. To retain or change an override, use
    [Choose a Harness destination](#choose-a-harness-destination).
 
-   When replacing an active revision, check both revisions. If either uses
-   Credential Proxy for its model, [complete Stop](../../reference/agents/deployment.md#stop-and-resume)
-   before deploying the replacement. Stop requires `operate` on the Agent.
+   If the running or new revision uses Credential Proxy for its model, check
+   the [replacement rules](../../reference/agents.md#replace-managed-credential-version).
+   The Agent does not serve while OCC replaces the running version. When OCC
+   requires Stop, [complete Stop](../../reference/agents/deployment.md#stop-and-resume)
+   first. Stop requires `operate` on the Agent.
    The Source remains available for redeployment. Check the
    [delivery limits](../../reference/credential-sources.md#implementation-status)
    before rotating a credential.

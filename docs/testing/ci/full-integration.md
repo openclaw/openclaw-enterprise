@@ -9,36 +9,39 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-Run selected integration lanes against their required databases, containers,
-clusters, and provider services. The workflow collects the selected results in
-`Full Integration Aggregate`; it is separate from the pull-request merge gate.
+Use [QA Matrix Requests](../../../.github/workflows/qa-advisory.yml) to run
+selected lanes against their databases, containers, clusters and providers.
+`Full Integration Aggregate` checks their results outside the merge gate.
 
 <a id="when-it-runs"></a>
 
 ## Trigger
 
-GitHub schedules Full Integration at 03:07 and 15:07 UTC each day. The workflow
-skips the tests if `main` has moved past the scheduled commit or that commit
-already has verified full coverage. Automatic starts must be at least 60 minutes
-apart and at least 15 minutes after the previous full run finishes.
+GitHub schedules the [Full tier](../ci.md#when-do-separate-integration-workflows-run)
+at 03:07 and 15:07 UTC. An unchanged `main` commit can run again. The workflow
+skips tests if `main` has moved past the scheduled commit, a full run is active
+or the cooldown still applies. Automatic starts must be at least 60 minutes
+apart and at least 15 minutes after the previous run finishes.
 
-The workflow checks eligibility before entering the queue. The reusable workflow
-checks again in the queue and confirms the admission receipt before starting
-the full suite. Missing admission metadata fails the check.
+The workflow checks eligibility before and after it enters the queue. It must
+confirm the admission receipt before setup. Unverifiable admission metadata
+fails the check. A successful preflight alone can mean the workflow skipped tests.
 
-Manual dispatch selects one supported `lane` or `all` on `main` and requires the
-dispatcher's [team approval](configuration.md#environments). On a PR, the
-`full-integ` label requests [the full suite on the merge commit](#run-the-full-suite-on-a-pr).
-Ordinary CI and QA Advisory keep their own triggers.
+On `main`, replace the default `lane=advisory` with one supported Full Integration
+lane or `all`. Leave `paths` and `test_file` blank. The workflow rejects mixed
+requests. The dispatcher must [approve the run](configuration.md#environments).
+On a PR, the `full-integ` label requests
+[the full suite on the merge commit](#run-the-full-suite-on-a-pr).
 
-To qualify a full release, [Release OCE](../../release/README.md) calls Full Integration
-with `lane=all` for the selected commit in protected `main` history and
-requires a successful aggregate for that SHA in its own run. Release
-runs do not count toward scheduled coverage.
+To qualify a full release, [Release OCE](../../release/README.md) calls `ci.yml` directly
+with `lane=all`. The source must be in protected `main` history or be the
+[verified patch commit](../../../scripts/ci/release-source.ts) for an approved version change.
+The release requires a successful aggregate for that SHA in its own run and attempt.
+CI, schedule and PR results cannot qualify a release.
 
 ## Scenarios
 
-Dispatch Preflight checks environment policy. For `all`, the
+Dispatch Preflight checks environment policy. For an explicit `all`, the
 [planner](../../../scripts/ci/full-integration-plan.ts) selects `full-integ`
 from the approved source. It checks the resulting `full` group against the
 shared matrix and individual jobs before setup. A focused request keeps
@@ -46,8 +49,15 @@ only the requested caller.
 The `openshell` caller can select several jobs. Logging Collector shares
 the full matrix and has a separate job for a focused request.
 
-[QA Matrix](../../../.github/workflows/qa-matrix-full.yml) runs the selected
-feature tests. It calls [End2End](../../../.github/workflows/end2end-full.yml)
+On a schedule, the planner checks the complete job table first. It omits the
+configurations that [ordinary CI](required-checks.md) or [Advisory](qa-advisory.md)
+already covers. Advisory owns the four local k3d installation jobs.
+The schedule keeps all of `checks-baseline-2` because its upgrade starts from
+the first parent. [Compare the configurations](../ci.md#compare-test-selections)
+before changing a shared fixture.
+
+[QA Matrix](../../../.github/workflows/ci.yml) runs the selected
+feature tests. It calls [End2End](../../../.github/workflows/end2end.yml)
 only for `repository/withdraw-during-fetch`. That job gets read access to
 repository contents and no inherited secrets. Bootstrap and First Agent
 keep their [own requests](../ci.md#when-do-separate-integration-workflows-run).
@@ -63,8 +73,8 @@ The workflow and aggregate stay at the trusted workflow commit.
 After preflight, the Shipped Installation QA Matrix and Slack Live can run in
 parallel on ordinary `main` runs. Release QA shares the Slack Live queue, which
 prevents overlap with Slack Live and serializes Slack jobs across runs.
-Some lanes are also selected by [CI](required-checks.md) or
-[QA Advisory](qa-advisory.md); those pages own automatic selection rules.
+The table includes explicit requests. Use the [tier preview](../ci.md#compare-test-selections)
+to see which jobs run on a schedule.
 
 | Setup and action                                                                                        | Expected outcome                                                                                                                                                                       | Test source                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -81,8 +91,8 @@ Some lanes are also selected by [CI](required-checks.md) or
 | [Worker startup deadline](../../../tests/integration/dev-up-timeout.test.ts)                            | Local Setup waits the full 300-second deadline before failing a worker that is running but not ready.                                                                                  | [Helper Timeout](../../../scripts/ci/test-suites/helper-timeout.json)                                                                          |
 | [Agent workflows across installations](qa-advisory.md#scenarios)                                        | Selected installation, preset, and scenario combinations.                                                                                                                              | [Shipped Installation QA Matrix](../../../scripts/ci/test-suites/qa-matrix.json)                                                               |
 
-Job links name the execution jobs and open their manifests. GitHub groups these
-under `Execute`, including `Execute / Full Integration Aggregate`.
+The links open each job's manifest. In QA Matrix Requests, look under
+`Execute /`. In Release OCE, look under `Full Integration /`.
 
 The [isolated upgrade qualification](../kubernetes.md#run-an-isolated-upgrade-qualification-lane)
 selects two distinct runtime images. It checks continuation through the production
@@ -136,24 +146,29 @@ qualify a release or change scheduled coverage.
 
 ### Run a protected integration lane
 
-Configure [integration environments](configuration.md#environments), inspect the
-intended `main` commit, then dispatch one lane, for example Gateway Routing:
+Configure [integration environments](configuration.md#environments), inspect
+the intended `main` commit and dispatch the required lane. For Gateway Routing,
+run this command.
 
 ```sh
-gh workflow run full-integration.yml --ref main -f lane=gateway-routing
+gh workflow run qa-advisory.yml --ref main -f lane=gateway-routing
 ```
 
 Confirm the run's `headSha` matches the inspected commit, then complete the
-[dispatcher's team approval](configuration.md#environments). Use `lane=all` only
-when you need every supported Full Integration lane.
+[dispatcher's team approval](configuration.md#environments). To request every
+supported Full Integration lane, use the same approval procedure with this command.
 
-Manual dispatch uses a separate execution queue per run, so this focused run can proceed
-while an automatic full run is active.
+```sh
+gh workflow run qa-advisory.yml --ref main -f lane=all
+```
+
+Each manual request has its own execution queue. It can proceed while a
+scheduled run is active.
 
 ### Run the hosted local installation lane
 
 ```sh
-gh workflow run full-integration.yml --ref main -f lane=dev-up-k3d
+gh workflow run qa-advisory.yml --ref main -f lane=dev-up-k3d
 ```
 
 Check `headSha` and `full-results-dev-up-k3d`; every case must pass without skips.
@@ -163,27 +178,31 @@ Retry a scheduled failure through a new approved manual dispatch.
 
 ## Results and limits
 
-Check `Execute / Full Integration Aggregate`, the selected job conclusions, and their
-`full-results` artifacts for the tested commit. Apply the shared
+Check `Execute / Full Integration Aggregate` in QA Matrix Requests or
+`Full Integration / Full Integration Aggregate` in Release OCE. Check the
+selected jobs and their `full-results` artifacts for the tested commit. Apply the shared
 [result and cleanup requirements](run-lanes.md#results-and-cleanup) to each selected lane.
 
-Only the first attempt of a full run on `main` can publish the two schedule
-receipts. The admission receipt, `full-integration-admitted-v1`, expires after
-one day. The preflight uploads it
-after the run acquires the execution queue and repeats source and environment
-validation. It records admission before the lanes run, only when all are selected.
+For a scheduled run, check the 16 lanes in the aggregate and the separate
+[populated OpenShell upgrade](#populated-openshell-upgrade). Its result and
+cleanup appear in its own job. A schedule cannot issue a full-coverage marker
+or a release qualification.
 
-The execution receipt, `full-integration-exercised-v1-<sha>`, expires after
-seven days. The aggregate uploads it after it receives complete case evidence
-for the same SHA and attempt. Each lane must record successful final cleanup
-separately from file cleanup. Missing resource state cannot clear a previous cleanup
-failure on retry. It can accompany a red aggregate when all cases
-complete and case failures come from assertions. Setup errors, missing or skipped
-cases, unproved or failed cleanup, cancellation, focused runs, and retries cannot qualify. Use the run,
-attempt and tested SHA to bind either receipt. An absent receipt gives no
-execution proof. Use the aggregate for the pass or fail result. Later artifact
-export or upload failures still fail their job and aggregate; they do not undo
-completed execution or cleanup. Missing lane artifacts prevent qualification.
+After the queue checks, preflight uploads `full-integration-admitted-v1` on
+the first attempt of a scheduled or manual `all` run on `main`. This one-day
+receipt records admission only. Check the lane results for execution evidence.
+
+Only a manual `all` run on `main` can upload `full-integration-exercised-v1-<sha>`.
+It expires after seven days. Match the run, attempt and tested SHA.
+This marker records complete execution. Assertion failures can still make
+the aggregate fail. Setup errors, missing or skipped cases, incomplete
+cleanup, cancellation and retries prevent the marker. Its absence gives no
+execution proof. Use the aggregate for the pass or fail result.
+
+Each lane must record final cleanup separately from file cleanup. Missing
+resource state cannot clear an earlier cleanup failure. A later export or
+upload failure still fails the job and aggregate. Missing lane artifacts
+prevent qualification.
 
 The installed-Skipper lane publishes a sanitized passing receipt only after its
 test and owned-resource cleanup succeed. Complete full-scope results retain
@@ -251,7 +270,8 @@ caches and preparation within each job still apply.
 
 ## Files
 
-- [Full Integration workflow](../../../.github/workflows/full-integration.yml): events, approval, preflight, and execution queue admission.
+- [QA Matrix Requests](../../../.github/workflows/qa-advisory.yml) selects the request, checks approval and manages the execution queue.
+- [CI](../../../.github/workflows/ci.yml) runs Full Integration and checks the selected results.
 - [Dispatch preflight](../../../scripts/ci/full-integration-preflight.ts): lane and environment policy.
 - [PR approval](../../../scripts/ci/end2end/pr-request.ts) verifies the reviewer and merge commit.
 - [Suite index](../../../scripts/ci/test-suites.json): group membership; exact manifests are linked in Scenarios.

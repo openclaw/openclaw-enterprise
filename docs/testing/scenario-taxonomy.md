@@ -26,7 +26,10 @@ outcomes into separate scenarios. Scenarios can share helpers and
 ## Read the selection tags
 
 Each test inherits its lane's [`runTags`](../../scripts/ci/test-suites.json)
-for that configuration. A tag cannot grant access to credentials.
+for that configuration. The tags define which requests can select the lane.
+They grant no access to credentials. Use [QA Matrix Requests](ci.md#when-do-separate-integration-workflows-run)
+for Advisory or Full Integration. The same scenario can appear in both
+requests with different presets or fixtures.
 
 - `require-on-every-merge` selects the 21 ordinary lanes in `full` CI mode.
   These lanes form the `ci` group. They must match the runner table
@@ -38,7 +41,12 @@ for that configuration. A tag cannot grant access to credentials.
 - `[]` means neither group. The existing caller selects the test, for
   example a local command or an Advisory label.
 
-Both tags can apply to one case. They do not add a job or installation.
+Both tags can apply to one case. Each automatic configuration belongs to
+[one tier](ci.md#when-do-separate-integration-workflows-run). For example,
+Quality runs the local k3d installation jobs. The Full schedule omits them.
+An explicit `lane=all` still runs them. A different preset or shared setup
+can make the same file a separate configuration.
+
 In Full Integration, `openshell` selects policy and installer jobs. For sources
 that include `openshell-private-model`, it also selects separate Codex and
 OpenClaw jobs without live model credentials. Each job inherits its source

@@ -131,7 +131,7 @@ replace superseded selections with the current versions, such as
 
 ## Deploy and verify
 
-If an active revision exists and either it or the saved draft uses managed credential delivery, Stop the Agent and wait until it has no active revision. Deploy the draft to apply the account and tool selection. Edits to the draft do not change the running Agent. Follow
+Deploy the draft to apply the account and tool selection. If the [replacement rules](../../reference/agents.md#replace-managed-credential-version) require Stop, first stop the Agent and wait until it has no active revision. Edits to the draft do not change the running Agent. Follow
 [verify an Agent with the OpenClaw TUI](../deploy/production-tui.md) to start a real model turn.
 
 <a id="attach-to-the-agent"></a>
