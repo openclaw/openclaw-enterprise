@@ -252,21 +252,15 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   });
   await nextFrames(browserPage);
   const styles = await frame.evaluate((node) => {
+    // The tab frame is transparent. Resolve the theme colors in its active scheme.
+    const probe = globalThis.document.createElement("span");
+    probe.style.backgroundColor = "var(--color-surface)";
+    probe.style.color = "var(--color-text)";
+    node.append(probe);
+    const { backgroundColor: surface, color: textColor } = globalThis.getComputedStyle(probe);
+    probe.remove();
     const before = globalThis.getComputedStyle(node, "::before");
     const after = globalThis.getComputedStyle(node, "::after");
-    const pageProbe = globalThis.document.createElement("span");
-    const surfaceProbe = globalThis.document.createElement("span");
-    const textProbe = globalThis.document.createElement("span");
-    pageProbe.style.backgroundColor = "var(--color-bg)";
-    surfaceProbe.style.backgroundColor = "var(--color-surface)";
-    textProbe.style.color = "var(--color-text)";
-    globalThis.document.body.append(pageProbe, surfaceProbe, textProbe);
-    const pageColor = globalThis.getComputedStyle(pageProbe).backgroundColor;
-    const surface = globalThis.getComputedStyle(surfaceProbe).backgroundColor;
-    const textColor = globalThis.getComputedStyle(textProbe).color;
-    pageProbe.remove();
-    surfaceProbe.remove();
-    textProbe.remove();
     return {
       moreBefore: node.hasAttribute("data-more-before"),
       moreAfter: node.hasAttribute("data-more-after"),
@@ -275,11 +269,9 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
       beforeBackground: before.backgroundImage,
       afterBackground: after.backgroundImage,
       beforeLeft: before.left,
-      beforeRight: before.right,
-      afterLeft: after.left,
       afterRight: after.right,
       surface,
-      pageColor,
+      pageColor: globalThis.getComputedStyle(globalThis.document.documentElement).backgroundColor,
       textColor,
     };
   });
@@ -308,8 +300,8 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
     },
     "both overflow cues stay active",
   );
-  assert.notEqual(styles.beforeBackground, "none");
-  assert.notEqual(styles.afterBackground, "none");
+  assert.match(styles.beforeBackground, /^linear-gradient\(/);
+  assert.match(styles.afterBackground, /^linear-gradient\(/);
   assert.deepEqual(
     {
       beforeLeft: styles.beforeLeft,
