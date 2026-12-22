@@ -237,6 +237,11 @@ that Group.
 ## Test a disposable staging Installation
 
 Run the [QA scenario](../../testing/ci/qa-advisory.md) only on a disposable Installation.
+
+On the test runner, check out the deployed release. With the Node.js and
+pnpm versions in [`package.json`](../../../package.json), run
+`pnpm install --frozen-lockfile` from the checkout root.
+
 Stop other directory writers. Enable SCIM and Groups with an empty directory,
 no active token and one verified HTTPS origin. Read the Installation ID at
 `GET /installation` and `sourceId` and `providerId` at `GET /api/auth/scim`.
@@ -245,7 +250,8 @@ Set `email` to the recovery address and `file` to a runner-owned regular
 password file with mode `0600`.
 
 To test the [Group allowlist](./scim-group-allowlist.md), generate a values
-file in the test shell. It pins two disposable Group names to one source ID.
+file in the test shell. It pins the Group’s original and new names to the
+same `externalId`.
 
 ```sh
 qa=$(mktemp -d)
