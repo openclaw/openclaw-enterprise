@@ -1121,6 +1121,7 @@ async function repositoryPolicyConsole(
           policy: repositoryAdmission.policy,
         },
     ...installationControllerOptions(installation, repositoryRegistry),
+    credentialDeliveryRegistration: owner,
     ...(modelCredentialSourcePresets && { modelCredentialSourcePresets }),
     ...(!live && { repositoryNetworkPolicyCeiling: [...grants, limited] }),
     sandboxNetworkPolicyCeiling: [
