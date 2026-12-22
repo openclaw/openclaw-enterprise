@@ -778,6 +778,17 @@ export function registerManagedStartupRenderingCases(): void {
           ...context,
           revision: { ...revision, id: kept },
         });
+        // OCE sets the scratch sizing in place of an Installation value. So an Installation
+        // value equal to the present default is not a setting of the Installation, and the
+        // Sandbox keeps its earlier limit there too.
+        const sameAsDefault = structuredClone({ ...configuration, providers: [sourceB] });
+        Object.assign(sameAsDefault.kubernetes.agentResources.limits, {
+          "ephemeral-storage": "1Gi",
+        });
+        await new ManagedOpenShellSandbox(sameAsDefault, {
+          id: driver.id,
+          backend: backendFor(client),
+        }).verifyRetainedHarness({ ...context, revision: { ...revision, id: kept } });
         await provision(kept, replacement);
         assert.equal(phase, "SANDBOX_PHASE_READY");
         assert.equal((await readSandbox())?.labels["openclaw.dev/revision"], kept);

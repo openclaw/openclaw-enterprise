@@ -46,7 +46,7 @@ The refusal also did not say which setting differs. The deployment status and th
 ## Proposal
 
 1. The Driver gets the names of the settings that differ between the retained Sandbox and the request. A name is a path such as `template.resources.limits.ephemeral-storage` or `policy.filesystem.read_only`. A list is one setting.
-2. `sandboxFixedSettingOwners` is the one table of ownership. It has one entry for each field that `sandboxFixedSettings` gives, and a new field does not compile without an entry. An entry lists the settings that the Driver configuration sets now: `logLevel`, `kubernetes.userNamespaces`, each quantity in `kubernetes.agentResources` that the Driver passes on unchanged, `policy.process` and `policy.filesystem`. The Landlock setting and the policy version have one supported value and are `fixed`.
+2. `sandboxFixedSettingOwners` is the one table of ownership. It has one entry for each field that `sandboxFixedSettings` gives, and a new field does not compile without an entry. An entry lists the settings that the Driver configuration sets now: `logLevel`, `kubernetes.userNamespaces`, each quantity in `kubernetes.agentResources` that the Driver layout does not set itself, `policy.process` and `policy.filesystem`. The Landlock setting and the policy version have one supported value and are `fixed`. The layout names the quantities that it sets (`ephemeral-storage` in requests and limits). They are not Installation settings, also when the Installation has the same value.
 3. **The Sandbox keeps a differing setting** when all of these conditions are true:
    - The setting is in a field of the table, and that field is not `fixed`.
    - The Installation does not set it now.

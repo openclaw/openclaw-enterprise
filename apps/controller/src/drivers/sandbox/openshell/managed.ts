@@ -75,6 +75,12 @@ function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
   }
 }
 
+/** OCE sets the scratch sizing of a managed Sandbox. An Installation value for it has no effect. */
+const MANAGED_SCRATCH = {
+  requests: { "ephemeral-storage": "256Mi" },
+  limits: { "ephemeral-storage": "1Gi" },
+} as const;
+
 /** Managed Workspace implementation used by the Kubernetes Harness runtime. */
 export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   readonly workspaceStorage = "provider" as const;
@@ -224,9 +230,10 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     return {
       resources: {
         ...configuredResources,
-        requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
-        limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
+        requests: { ...asRecord(configuredResources.requests), ...MANAGED_SCRATCH.requests },
+        limits: { ...asRecord(configuredResources.limits), ...MANAGED_SCRATCH.limits },
       },
+      suppliedResources: MANAGED_SCRATCH,
       filesystem: this.workspaceFilesystemPolicy(),
     };
   }

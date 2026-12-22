@@ -1429,6 +1429,8 @@ interface OpenShellHarnessLayout {
   readonly workspaceMountPaths?: ReadonlyMap<string, string>;
   readonly environment?: Readonly<Record<string, string>>;
   readonly resources: Readonly<Record<string, unknown>>;
+  /** The quantities in `resources` that the layout sets in place of an Installation value. */
+  readonly suppliedResources?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly filesystem: ReturnType<typeof filesystemPolicy>;
   readonly command: readonly string[];
 }
@@ -1486,17 +1488,18 @@ type SandboxFixedSettingField =
  */
 export function sandboxFixedSettingOwners(
   options: OpenShellSandboxDriverOptions,
-  layout: Pick<OpenShellHarnessLayout, "resources">,
+  layout: Pick<OpenShellHarnessLayout, "suppliedResources">,
 ): Readonly<Record<SandboxFixedSettingField, readonly string[] | "fixed">> {
   const resources = Object.entries(options.kubernetes.agentResources ?? {}).flatMap(
     ([kind, value]) => {
       const configured = asRecord(value);
-      const rendered = asRecord(layout.resources[kind]);
+      const supplied = layout.suppliedResources?.[kind] ?? {};
       return configured === undefined
         ? [`template.resources.${kind}`]
         : Object.keys(configured)
-            // The layout can replace a configured quantity. OCE then supplies that value.
-            .filter((name) => isDeepStrictEqual(rendered?.[name], configured[name]))
+            // The layout replaces these quantities, so OCE supplies them even when the
+            // Installation has the same value.
+            .filter((name) => !Object.hasOwn(supplied, name))
             .map((name) => `template.resources.${kind}.${name}`);
     },
   );
