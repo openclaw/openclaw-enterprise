@@ -7,10 +7,8 @@ specs/
   .archive/  Preserved historical specifications
 ```
 
-See the [specification process](../docs/contributing/specifications.md) for
-naming, companion files and review. [Plans](plans/) stand alone or link an
-RFC in `rfc` frontmatter. New RFCs use `yyyymmdd-title`. Numeric RFCs keep
-their names and links.
+[Plans](plans/) stand alone or link RFCs in [`rfc` frontmatter](../docs/contributing/specifications.md).
+New RFCs use `yyyymmdd-title`. Preserve numeric IDs and links.
 
 ## RFCs
 
@@ -25,10 +23,11 @@ on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0c
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 47 implemented · 🟡 29 partially implemented · ❌ 15 not implemented.**
+**✅ 48 implemented · 🟡 28 partially implemented · ❌ 16 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261222-managed-stock-box · Use managed stock Box for every Strands deployment](rfcs/20261222-managed-stock-box.md) | ❌ | [EKS plan](plans/20261222-managed-stock-box.md). | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261219-resolved-agent-configuration: Resolved Agent configuration](rfcs/20261219-resolved-agent-configuration.md) | ❌ | Review policies before deployment. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ✅ | [Google service account credentials](../docs/reference/credential-sources.md#register-a-source) for models, direct APIs and Plugins in [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913). [Verification limits](plans/20261218-gcp-workload-identity.md#verification). | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261217-gateway-extensions](rfcs/20261217-gateway-extensions.md) | ✅ | [Verification](plans/20261217-gateway-extensions.md#verification-record) at `347b4bbbc`. Kerberos excluded. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
