@@ -17,10 +17,15 @@ accounts, repository registries or Slack consumers.
 
 ## Choose a profile
 
-All three profiles select OCC TokenService for Credential Sources.
-For new `stock-box` installations on EKS, see
-[Install OCE with Strands Box](strands-box-installation.md) for node preparation,
-guarded tenant transition, Agent verification and recovery.
+All three profiles select OCC TokenService.
+
+`stock-box` requires `stockBox.credentialDelivery: "managed"`; omission and
+`"dedicated-key"` are invalid. It selects the paired Proxy. Top-level
+`sandboxNetworkPolicyDefaults` accepts omission, `[]`, or `["github-public-git"]`,
+without GitHub enrollment. Keep it unchanged through bind/unbind. The profile
+creates no authenticated GitHub access and converts no existing deployments.
+See [stock installation](strands-box-installation.md) for prerequisites, grants,
+verification and recovery.
 
 The `openclaw` and `codex` profiles select their bundled PluginDriver.
 

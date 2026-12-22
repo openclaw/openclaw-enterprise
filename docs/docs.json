@@ -966,6 +966,7 @@
               "guides/deploy/oidc-upgrade",
               "guides/deploy/local-operations",
               "flows/installation-profile-rendering",
+        "flows/managed-stock-box-profile",
               "guides/deploy/published-images",
               "guides/deploy/prerequisite-diagnosis",
               "guides/deploy/production-tui",

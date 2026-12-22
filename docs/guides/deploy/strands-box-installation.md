@@ -1,7 +1,8 @@
 # Install OCE with Strands Box on EKS
 
-Use the `stock-box` profile, standard Helm chart and dedicated key for one
-empty managed tenant on fresh EKS 1.36. For OpenShell, see [EKS setup](eks-openshell-setup.md).
+On fresh EKS 1.36, install [managed stock Box](installation-profiles.md#choose-a-profile)
+for one empty managed tenant.
+For OpenShell, see [EKS setup](eks-openshell-setup.md).
 
 Rehearse [guard loss and writer controls](../integrations/build-strands-box-companion.md#verify-eks-admission-through-maintenance),
 a saved Agent with synthetic credentials and recovery to Restricted in isolation.
@@ -59,22 +60,30 @@ Never trace or print protected files.
 In [site JSON](installation-profiles.md), set `channels.managedEgress` to
 `false`. Keep the [cluster exclusions](../../reference/drivers/kubernetes-compute/configuration.md#network)
 in `channels.excludedCidrs`. Omit `codex`, `repository`, `publicGithubRead`,
-`runtime.codexSeccompProfile` and `runtime.modelProvider` fields. Set
-`runtime.nodeSelector` to `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
+`runtime.codexSeccompProfile` and `runtime.modelProvider`. The
+`runtime.nodeSelector` requires `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
 (`arm64` or `amd64`) and a `node-restriction.kubernetes.io/` pool key outside
 the RuntimeClass selector (reusing a selector key can block the wrong-pool probe
-before policy evaluation). Place Gateways separately. Add `stockBox`.
+before policy evaluation). Place Gateways separately.
 
 ```json
 {
+  "sandboxNetworkPolicyDefaults": [],
   "stockBox": {
     "phase": "bootstrap",
+    "credentialDelivery": "managed",
     "companionImage": "registry.example.org/oce/box@sha256:<digest>",
     "policyVersion": "v1.36",
     "bootstrapNamespace": "stock-box-unused-<unique-name>"
   }
 }
 ```
+
+Omission enables [public Git](../../reference/repository-credentials/public-git-reads.md#select-the-default); `[]` disables defaults.
+
+Unsupported Agents need [manual deletion](../../reference/agents.md#deletion),
+including revisions and workspace data. Use
+[managed OpenAI inference](../../reference/drivers/strands-box.md#use-a-managed-openai-source).
 
 Verify the bootstrap target is absent. Never create or register it.
 Require `ok: true`.
@@ -394,10 +403,9 @@ OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.ts 
   < "$OCC_INPUT_DIRECTORY/admission-input/approved-deployment.json" > "$results"
 ```
 
-Require exit zero and final approval (missing, malformed or repeated `Audit-ID`
-values fail the run; keep partial output for diagnosis only). Match each case's
-ID and HTTP status to one trusted `ResponseComplete` event per server as above,
-counting only the named denial and audit-confirmed primary failures.
+Require exit zero, final approval and all 40 managed cases. Reject partial output. Match each unique
+`Audit-ID` and HTTP status to one trusted `ResponseComplete` per server as
+above. Count only named denials with audit-confirmed primary failures.
 
 Compare inventories before and after. Qualify template writers, UPDATE, status,
 ephemeral containers, resize and bindings under actual identities. After each
@@ -452,10 +460,10 @@ Configuration and Secrets isolation, and no Namespace Apply by bound Compute.
 [Save the upgrade baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
 
 Keep enrollment and credential delivery closed. For [qualification](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#acceptance-criteria),
-obtain separate approval for one isolated synthetic Agent, invented
-credential and controlled TLS Responses origin. Verify readiness, both chat
+obtain separate approval for one isolated synthetic Agent, its model Source
+grant and a controlled TLS Responses origin. Verify readiness, both chat
 histories, nested masks, UID mapping, arbitrary-child isolation, route refusals,
-Stop/removal and cleanup. Close the exception. Git, managed model grants, real
+Stop/removal and cleanup. Close the exception. Git, two-Agent delivery, real
 provider credentials and production need separate acceptance.
 
 ## 6. Retire or recover

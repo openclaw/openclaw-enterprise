@@ -1734,6 +1734,7 @@
         "cases": {
           "renderer advertises all supported profiles and renders openclaw and codex": "installation/initialize",
           "stock-box profile and admission pin the same Kubernetes image reference": "drivers/sandbox/strands-box/enforce-policy",
+          "stock-box profiles report missing validation dependencies and propagate unexpected faults": "installation/initialize",
           "stock-box CLI binds only the managed tenant and loads the paired production drivers": "drivers/sandbox/strands-box/enforce-policy",
           "offline admission fixture renders only the bound stock Pod shape, before Agent creation": "drivers/sandbox/strands-box/enforce-policy",
           "stock transition CLI stages bind and unbind from the mounted bytes and effective values": "drivers/sandbox/strands-box/enforce-policy",

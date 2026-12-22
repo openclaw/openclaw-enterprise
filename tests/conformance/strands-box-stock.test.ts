@@ -2131,6 +2131,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   let denials: readonly (string | null)[] = [];
   let changeAdmitted: ((pod: V1Pod) => void) | undefined;
   const identities: [string | undefined, string | undefined][] = [];
+  const submittedPods: V1Pod[] = [];
   let statusChange: { code?: number; details?: { causes: readonly { message: string }[] } } = {};
   let requests = 0;
   const auditId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -2187,6 +2188,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     assert.ok(!Array.isArray(user) && !Array.isArray(uid));
     identities.push([user, uid]);
     const pod = JSON.parse(await text(req)) as V1Pod;
+    submittedPods.push(structuredClone(pod));
     if (requests === 1 || denials[requests - 2] === null) {
       if (requests === 1) {
         assert.deepEqual([user, uid], [admissionCreator, admissionPins.creatorUid]);
@@ -2231,6 +2233,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   async function runProbe(input = deployment, pins: object = admissionPins) {
     requests = 0;
     identities.length = 0;
+    submittedPods.length = 0;
     const child = spawn(process.execPath, [script, admissionCreator], {
       env: { ...env, OCE_STOCK_ADMISSION_PINS: JSON.stringify(pins) },
       timeout: 10000,
@@ -2274,6 +2277,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   const { staged, stagedOptions } = await stagedStockFixture();
   const held = render(staged, stagedOptions).deployment;
   held.metadata!.namespace = admissionTenant.namespaceName;
+  const staticModel = structuredClone(held);
   const spec = held.spec!.template.spec!;
   // Model the optional refresh projection used by rotating staged credentials.
   spec.volumes!.push({
@@ -2546,6 +2550,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /wrong creator UID denied/u);
   const lines = result.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 35);
   assert.equal(lines.length, denials.length + 1);
   for (const [i, line] of lines.entries()) {
     assert.ok(line.endsWith(` Audit-ID=${auditId(i + 1)}`), line);
@@ -2580,6 +2585,58 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     assert.doesNotMatch(refused.stderr, /private-header/u);
     assert.equal(requests, invalid.request);
     assert.deepEqual(refused.stdout.split("\n"), [...lines.slice(0, invalid.request - 1), ""]);
+  }
+
+  // The managed model has no refresh volume. The checker must still probe a sibling mount.
+  fault = undefined;
+  const stagedCases = [
+    "material on sibling",
+    "Box state on sibling",
+    "aliased material",
+    "foreign release",
+    "refresh on sibling",
+  ];
+  const stagedRule = vap("Staged Box requires private revision material and release projections");
+  denials = [...denials.slice(0, 7), ...stagedCases.map(() => stagedRule), ...denials.slice(7)];
+  const managed = await runProbe(staticModel);
+  assert.equal(managed.code, 0, managed.stderr);
+  assert.equal(requests, 40);
+  // Inspect the actual dry-run payloads before the canned response is applied.
+  // Model-only startup has no renewable Source, so the negative probe must add
+  // both the projection and a mount on the sibling instead of reusing a baseline mount.
+  const baseline = submittedPods[0]!.spec!;
+  assert.equal(
+    baseline.volumes?.some((volume) => volume.name === "stock-refresh"),
+    false,
+  );
+  for (const container of [...baseline.containers, ...(baseline.initContainers ?? [])]) {
+    assert.ok(!container.volumeMounts?.some((mount) => mount.name === "stock-refresh"));
+  }
+  const probe = submittedPods[7 + stagedCases.indexOf("refresh on sibling") + 1]!.spec!;
+  const inputs = baseline.volumes!.find((volume) => volume.name === "inputs")!.configMap!.name!;
+  assert.deepEqual(
+    probe.volumes!.find((volume) => volume.name === "stock-refresh"),
+    {
+      name: "stock-refresh",
+      secret: {
+        secretName: `${inputs}-refresh`,
+        optional: true,
+        defaultMode: 0o440,
+        items: [{ key: "tokens.json", path: "tokens.json" }],
+      },
+    },
+  );
+  assert.deepEqual(
+    probe.containers[0]!.volumeMounts!.find((mount) => mount.name === "stock-refresh"),
+    {
+      name: "stock-refresh",
+      mountPath: "/run/strands-refresh",
+      readOnly: true,
+    },
+  );
+  assert.notEqual(probe.containers[0]!.name, "box-workload");
+  for (const name of stagedCases) {
+    assert.ok(managed.stdout.includes(`${name} denied (HTTP 422, Invalid, ${stagedRule})`));
   }
 });
 
