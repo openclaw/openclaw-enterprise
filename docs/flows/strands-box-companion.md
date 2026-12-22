@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-18"
-last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/c79e8bfa-67a3-41ad-a3ba-17752b972c28"
 ---
 
 # Run the Strands Box companion
@@ -90,13 +90,13 @@ For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recove
 
 Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting `oce-strands-box` skips every Pod Security check for that class cluster-wide. Keep the validating policy and Deny binding active throughout.
 
-1. Pin the provider image by digest and verify the Box release binaries.
-   Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
-   the companion image architecture and node-qualified seccomp profile. Restrict
-   scheduling to reviewed nodes. Install the
-   [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
-   The seccomp generator requires the OCI Linux specification from an ordinary
-   Restricted container using the reviewed containerd defaults.
+1. Pin the image digest and verify the Box binaries. Schedule only on reviewed
+   nodes with matching image architecture (`kubernetes.io/arch: arm64` or `amd64`)
+   and enforcing [node profiles](../../deploy/runtime/strands-box/profiles/README.md).
+   [`seccomp.py:generate`](../../deploy/runtime/strands-box/profiles/seccomp.py)
+   checks the Restricted control's policy digest and exact kernel path sets.
+   It preserves containerd 2.3.8 amd64's narrower socket rules before appending
+   the existing Box allowances.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
    for the exact image, ReplicaSet controller ServiceAccount and
    `request.namespace`. Use the same namespace in the
@@ -315,6 +315,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 19:26: Trace reviewed seccomp baseline acceptance. (authoring-run/c79e8bfa-67a3-41ad-a3ba-17752b972c28 - 7afc89f015d7dafb80900972217b143041037d4f)
 
 - 2026-12-18 23:26: Include Google token delivery. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-16 19:38: Trace private addresses shared across approved Box routes. (authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90 - 2f8e9e4b2a7a41823ad1c05d60ba3e5024d603a8)

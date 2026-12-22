@@ -426,6 +426,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preAgentInteract";
   }
   if (count === 161 && completedCount > 161) {
+    return "preAgentSystemPrompt";
+  }
+  if (count === 162 && completedCount > 162) {
     return "preRepositoryMetadataReads";
   }
   if (count === completedCount) {

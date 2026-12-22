@@ -1,9 +1,12 @@
 import { createRequire } from "node:module";
 import { loadRuntimeConfigurationSchema } from "../../../admission/runtime-configuration-schema.ts";
 
+export const SYSTEM_PROMPT_ID = "oce-system-prompt";
+export const SYSTEM_PROMPT_PATH = "/app/oce-plugins/oce-system-prompt";
+
 // Configured plugins take precedence over bundled ones, even when the
 // bundled plugin has no explicit entry. Use the pinned runtime's inventory.
-export function reservedGatewayPluginIds(ids: readonly string[]): string[] {
+export function reservedGatewayPluginIds(ids: readonly string[], reservePrompt = true): string[] {
   // The standalone launcher renderer has no workspace dependencies. Load OCC
   // only on the controller when rendering or admitting selected extensions.
   const { pluginPolicyId } = createRequire(import.meta.url)(
@@ -15,6 +18,7 @@ export function reservedGatewayPluginIds(ids: readonly string[]): string[] {
   };
   return [
     ...Object.keys(root.properties.plugins.properties.entries.properties),
+    ...(reservePrompt ? [SYSTEM_PROMPT_ID] : []),
     "oce-runtime-audit",
     "oce-managed-mcp-policy",
     ...ids.filter((id) => pluginPolicyId(id) !== id),

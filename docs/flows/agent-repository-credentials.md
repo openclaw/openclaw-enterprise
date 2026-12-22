@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-21"
-last_updated_session: "authoring-run/e4981697-0a02-4859-aeab-a075fd407d49"
+last_updated_session: "authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c"
 ---
 
 # Agent repository credential flow
@@ -35,6 +35,7 @@ graph TD
   Draft -->|One or more| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
+  Revision -->|Nonempty addition| Prompt["Gateway plugin supplies instructions"]
   Revision --> Git["Worker checks access"]
   Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
   Revision -->|Access reduced| Remove["Worker withdraws access"]
@@ -181,13 +182,10 @@ identity and grants. Legacy sessions include the configured deadline.
 
 `apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
 reuses ready Sources for exact repository sets and reachable permissions.
-`admitGitHubRepositoryCredentials` derives Git and API routes from the same
-grants on OpenShell and managed stock Box. Each grant permits the exact
-[metadata GET](../reference/repository-credentials/access-levels.md#public-repository-metadata).
-Only a verified GitHub App repository with metadata read and applicable API
-limits can use the Repository credential for that GET. The stored revision
-freezes the binding. OpenShell replaces the anonymous rule while the Provider
-is active and restores it on withdrawal.
+`admitGitHubRepositoryCredentials` freezes Git and API routes on OpenShell
+and managed stock Box. Only verified App grants within API limits authenticate
+the exact [metadata GET](../reference/repository-credentials/access-levels.md#public-repository-metadata).
+OpenShell restores anonymous access on withdrawal.
 Actions uses `/usr/local/bin/gh` on OpenShell and `/**` on Box.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
@@ -202,6 +200,13 @@ Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
 Source authority and request scope on INSERT; withdrawal remains mutable.
+
+`stagedAdmission.repositoryAccess` distinguishes operations that share routes,
+including checks and commit statuses. Before Compute admission,
+`packages/occ/src/agent-system-prompt.ts:resolveAgentSystemPrompt` verifies
+the grants and renders the [Installation template](../reference/settings.md#agent-system-prompt).
+OCC freezes `systemPrompt.addition` in the revision. Receipt recovery
+skips rendering.
 
 OCC freezes the Source and [approved requests](../reference/repository-credentials/access-levels.md).
 `stagedRepositoryAccessApproved` rechecks authority on recovery and renewal
@@ -296,6 +301,10 @@ the control socket. See the [networking contract](../reference/drivers/kubernete
 Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
+
+Kubernetes mounts nonempty additions as `system-prompt.txt`.
+`deploy/runtime/managed-system-prompt/index.mjs:register` reads it once.
+Its `before_prompt_build` hook returns `appendSystemContext` without granting access.
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
 For issue creation, pull request creation or private reads, Compute maps
@@ -408,11 +417,5 @@ and Pod generation without printing credentials.
 ## Changelog
 
 - 2026-12-22 11:16: Trace authenticated metadata reads for approved repositories. (authoring-run/66728a1d-e2be-411b-bca0-d8afe30a2b2f - 56b6ac8f7983951cd49f33872ed01d34618385f6)
-
-- 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)
-
-- 2026-12-16 00:21: Check the deployed credentials and repository policy for prepared Git. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
-
-- 2026-12-15 22:55: Trace managed Git access with native request checks. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 
 [Earlier changes](agent-repository-credentials/history.md)

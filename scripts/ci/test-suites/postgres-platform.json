@@ -1313,6 +1313,13 @@
       }
     },
     {
+      "path": "tests/integration/installation-agent-system-prompt.test.ts",
+      "expectedTests": ["Installation prompt edits preserve authorization and admitted text"],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
+    },
+    {
       "path": "tests/integration/installation-network-policy-ceiling.test.ts",
       "expectedTests": [
         "Installation ceiling owner API preserves empty state and rejects stale saves"
