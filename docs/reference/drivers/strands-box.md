@@ -95,12 +95,12 @@ Omit `stockLauncher` to use the default receiver. It requires a matched Box
 build with the container-agent feature.
 
 Managed Codex plugins require a ChatGPT workspace credential. The contained
-launcher can install a selected plugin on first boot. A model turn also requires
-the workspace to permit `external-sandbox`. The Gateway uses read-only thread
-setup and [confirms external policy](sandbox.md#harness-transport) before input.
-Box supplies isolation; Codex adds no filesystem protection.
-[Real-provider qualification](../../../specs/plans/0060-codex-external-sandbox.md#verification)
-and end-to-end qualification with managed plugins remain pending.
+launcher can install a selected plugin at first boot. Model turns require
+workspace permission for `external-sandbox`. The Gateway starts threads read-only
+and [confirms external policy](sandbox.md#harness-transport) before input.
+Box provides filesystem isolation. Codex adds none.
+[Provider and managed plugin qualification](../../../specs/plans/0060-codex-external-sandbox.md#verification)
+remains pending.
 
 ### Configure the sandbox without Credential Proxy
 
