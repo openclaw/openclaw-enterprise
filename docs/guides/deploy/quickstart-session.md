@@ -45,6 +45,8 @@ For unfinished tenant preparation, confirm that `kubectl` uses the verified clus
 
 If you change shells before saving, reload the session and repeat the lookup above. Stop unless the result matches the previous selection. Restore all three variables and check progress again.
 
+### Refresh fixed Gateway helpers
+
 Older sessions can omit the Gateway namespace or retain an earlier value. A checkout update leaves staged files and loaded functions unchanged. From the corrected checkout for the installed release, refresh each verified run directory before continuing.
 
 ```bash
@@ -62,9 +64,12 @@ Ask the installation owner to compare previously applied policies with the retai
 
 Use these commands only after you [verify the separately managed Gateway](deploy-first-agent.md#prepare-an-existing-openshell-gateway). In the same Bash shell, set `OPENSHELL_NAMESPACE` to its verified namespace. OCE stays in `oce-system`.
 
-From the matching checkout, stage the general helper and save your selection for future sessions.
+Resolve any pending Installation upgrade or Argo CD sync first. [Select the tenant](#select-the-tenant) and complete only missing tenant bindings. Return here before the fixed Gateway refresh; retain your custom `OPENSHELL_NAMESPACE`.
+
+From the matching checkout, stage the general helper and save both verified namespaces for future sessions.
 
 ```bash
+: "${TENANT_NAMESPACE:?Select and verify the tenant namespace}"
 : "${OPENSHELL_NAMESPACE:?Set the verified Gateway namespace}"
 install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh" || exit 1
 source "$RUN_DIR/platform.sh" || exit 1

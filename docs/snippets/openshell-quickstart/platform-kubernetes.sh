@@ -2,6 +2,10 @@
 deployment_preflight() {
   local peers
   openshell_gateway_namespace >/dev/null || return 1
+  [[ -n ${TENANT_NAMESPACE:-} ]] || {
+    echo 'Select and verify TENANT_NAMESPACE before deploying an Agent.' >&2
+    return 1
+  }
   peers=$(bash "$RUN_DIR/kubernetes/trusted-envoy-peers.sh" "$RUN_DIR/kubeconfig") || return 1
   jq -e --argjson actual "$peers" '.==$actual' "$RUN_DIR/trusted-peers.json" >/dev/null
 }

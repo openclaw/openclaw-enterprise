@@ -32,7 +32,7 @@ The Kubernetes and EKS walkthroughs install the Gateway in `oce-system`. Skip th
    allow the [managed supervisor routes](../../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority)
    to the OpenShell Gateway and Envoy.
 
-   [Save the verified Gateway namespace](quickstart-session.md#save-a-separately-managed-gateway) in this operator session before continuing with the access checks below.
+   [Verify the tenant and save both namespaces](quickstart-session.md#save-a-separately-managed-gateway) in this operator session before continuing with the access checks below.
 
 2. Confirm that the operator can read the Services used by the helper and manage NetworkPolicies in the affected namespaces.
 3. Check that the API and worker Pods can reach the `openshell-gateway` Service on TCP 8080. The chart permits their outbound connections; the Gateway's ingress policy must admit them.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -36,12 +36,16 @@ test("saved cluster sessions check the Gateway before preparing network policies
   const setup = `
     source "$RUN_DIR/operator-session.sh"
     namespace=example
+    base=/namespaces/example
     agent=example
   `;
   // Observe the renderer arguments and the file handed to apply. Never contact a cluster.
   const record = `
     kube() {
-      if [[ $1 == apply ]]; then cat "$3"; else echo discovery >&2; fi
+      if [[ $1 == get && $2 == ns ]]; then
+        [[ $* == 'get ns -l openclaw.dev/namespace=example -o json' ]] || return 1
+        printf '%s\\n' '{"items":[{"metadata":{"name":"selected-tenant"}}]}'
+      elif [[ $1 == apply ]]; then cat "$3"; else echo discovery >&2; fi
     }
     python3() {
       echo render >&2
@@ -115,6 +119,69 @@ test("saved cluster sessions check the Gateway before preparing network policies
     save_session
   `);
   check(load, "managed");
+
+  // Exercise the real deploy caller with matching peers. A refusal only after the
+  // POST is too late: older custom-Gateway sessions can predate tenant creation.
+  await mkdir(join(directory, "kubernetes"));
+  await writeFile(join(directory, "kubernetes/trusted-envoy-peers.sh"), "printf '[]\\n'\n");
+  await writeFile(join(directory, "trusted-peers.json"), "[]\n");
+  const requests = join(directory, "deploy-requests");
+  const transport = `
+    request() {
+      printf '%s %s\\n' "$1" "$2" >> "$RUN_DIR/deploy-requests"
+      case "$1 $2" in
+        'POST /namespaces/example/agents/example/deploy') printf '%s\\n' '{"data":{"id":"revision"}}' ;;
+        'GET /namespaces/example/agents/example/deployments/revision') printf '%s\\n' '{"data":{"status":"succeeded"}}' ;;
+        'GET /namespaces/example/agents/example') printf '%s\\n' '{"data":{"activeRevisionId":"revision"}}' ;;
+        *) return 1 ;;
+      esac
+    }
+  `;
+  for (const platform of [general, stage]) {
+    for (const tenant of ["unset TENANT_NAMESPACE", "TENANT_NAMESPACE="]) {
+      run(
+        `${setup}\n${platform}\nOPENSHELL_NAMESPACE=${platform === general ? "managed" : "oce-system"}\n${tenant}\nsave_session`,
+      );
+      await writeFile(requests, "");
+      const refused = shell(`${load}\n${record}\n${transport}\ndeploy_and_wait`);
+      assert.equal(await readFile(requests, "utf8"), "", "missing tenant must prevent deploy POST");
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /TENANT_NAMESPACE/u);
+      assert.doesNotMatch(refused.stderr, /discovery|render/u);
+    }
+  }
+
+  // Reuse the documented tenant lookup and general-Gateway save, then deploy
+  // from another shell. The helper must retain both verified namespace choices.
+  function guide(command: string) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "scripts/ci/k3d-quickstart/guide-bash.ts",
+        "docs/guides/deploy/quickstart-session.md",
+        command,
+      ],
+      { cwd: join(helpers, "../../.."), encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+  run(`${setup}\n${general}\nOPENSHELL_NAMESPACE=managed\nsave_session`);
+  run(
+    `${load}\n${record}\n${guide("tenant=$(kube get ns")}\n${guide('TENANT_NAMESPACE="$tenant"')}\n${guide(general)}`,
+  );
+  await writeFile(requests, "");
+  const deployed = shell(
+    `${load}\n[[ $TENANT_NAMESPACE == selected-tenant && $OPENSHELL_NAMESPACE == managed ]]\n${record}\n${transport}\ndeploy_and_wait`,
+  );
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.equal(deployed.stdout, "selected-tenant managed\n");
+  assert.equal(
+    (await readFile(requests, "utf8")).split("\n").filter((line) => line.startsWith("POST "))
+      .length,
+    1,
+  );
+  assert.equal(await readFile(join(directory, "requested-revision"), "utf8"), "revision\n");
 });
 
 async function runBounded<T>(

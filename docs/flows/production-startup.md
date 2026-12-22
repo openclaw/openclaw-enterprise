@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-12-22"
-last_updated_session: "authoring-run/b8b2db03-8704-41f7-949b-6e04d9527b31"
+last_updated_session: "authoring-run/56d9e59b-a37b-463e-a843-e4922ebc24fd"
 ---
 
 # Production Startup Flow
@@ -249,7 +249,7 @@ Helm runs ordinary bootstrap. Inconsistent accounts or IAM fail the Job.
 Helm failure cannot prove database-hook rollback.
 
 [Quickstart](../guides/deploy/quickstart-session.md) saves the operator session before upgrade and after tenant bindings through `docs/snippets/openshell-quickstart/operator-session.sh:save_session`.
-On resume, [the staged helper](../snippets/openshell-quickstart/platform-fixed-gateway.sh) checks saved namespace values before policy preparation. Operators verify live Gateway ownership separately.
+`docs/snippets/openshell-quickstart/platform-kubernetes.sh:deployment_preflight` refuses a missing tenant before deployment. The fixed wrapper also checks saved namespaces. Operators verify live Gateway ownership separately.
 
 ### 4. Start private API and worker Deployments
 
@@ -413,6 +413,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 21:28: Require the tenant before deployment. (authoring-run/56d9e59b-a37b-463e-a843-e4922ebc24fd - 47dbfcc9ab234f7ff3343914b02906d89baff4a0)
 
 - 2026-12-22 21:07: Trace quickstart checkpoint and Gateway checks. (authoring-run/b8b2db03-8704-41f7-949b-6e04d9527b31 - bd857bad5c0a7328bd475ff9eaa7202170fbfa94)
 
