@@ -194,14 +194,14 @@ export async function renderChangelog({
   previous,
   index,
   imagesOnly,
-  apiKey,
+  provider,
 }: {
   version: string;
   source: string;
   previous: string;
   index: string;
   imagesOnly: boolean;
-  apiKey?: string | undefined;
+  provider?: { apiKey: string; model: string };
 }) {
   assert.match(version, /^\d+\.\d+\.\d+$/u);
   assert.match(source, shaPattern);
@@ -265,7 +265,7 @@ export async function renderChangelog({
   const narrative = await draftNarrative(
     editorial,
     { version, imagesOnly, previous, source },
-    apiKey,
+    provider,
   );
   const status = narrative
     ? "AI-assisted release notes. Verify claims and upgrade guidance."

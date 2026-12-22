@@ -147,15 +147,19 @@ must match the repository and merge SHA. If GitHub is unavailable, the
 workflow uses Git titles and authors.
 
 `scripts/ci/release-changelog-llm.ts:draftNarrative` makes at most one
-OpenAI Responses API request to `gpt-5.4-mini` with `store: false` and no tools.
+OpenAI Responses API request with high reasoning effort, `store: false` and no
+tools. It reads the [editorial rules](../../.agents/skills/oce-changelog/references/editorial.md)
+from the trusted workflow checkout and uses the
+[configured model](../release/configuration.md#overview).
 It sends public commit or PR titles, verified PR summaries and short excerpts
 from guide additions still present at the release SHA. The model drafts **Highlights**,
 **Changes** and **Fixes**. It includes **Before upgrading** only when the
 cited guide excerpts mention upgrades, migration or breaking changes.
 
 The workflow rejects unsafe text, unknown source IDs and incomplete coverage.
-A missing key, an oversized input or an incomplete response, an API error, a timeout
-or a validation failure triggers rule-based grouping by area. The PR and
+If the model, key or editorial rules are missing, the workflow groups changes
+by area with fixed rules. It does the same for oversized input, incomplete
+output, API errors, timeouts and validation failures. The PR and
 job summary flag this fallback. The workflow generates all links, counts
 and contributor credits in either case.
 
@@ -220,6 +224,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 11:07: Share editorial rules with the changelog skill and configure the model for high reasoning effort. (authoring-run/29494c1a-1fc0-450e-9238-43d60e7e91e2 - 7211efd41ced65ac9eab15a03b8614689f80158c)
 
 - 2026-12-22 10:53: Describe the model request, source checks and fallback for release notes. (authoring-run/0f94b0cb-db19-4249-85a4-40b650fa349a - 16796d92e39931ffa392c073eeeb55aa75b94ccb)
 

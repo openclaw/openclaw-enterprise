@@ -188,7 +188,13 @@ test("AI release notes link only complete stories from the pinned image release"
     process.chdir(checkout);
     const input = { version: "0.1.10", source, previous, index: "", imagesOnly: true };
     const baseline = await renderChangelog(input);
-    const generate = () => renderChangelog({ ...input, apiKey: "fixture-model-key" });
+    const provider = { apiKey: "fixture-model-key", model: "fixture-model" };
+    assert.deepEqual(
+      await renderChangelog({ ...input, provider: { ...provider, model: "" } }),
+      baseline,
+    );
+    assert.equal(prompt, "");
+    const generate = () => renderChangelog({ ...input, provider });
     const result = await generate();
     assert.match(prompt, /compatible reader before migration/u);
     assert.doesNotMatch(

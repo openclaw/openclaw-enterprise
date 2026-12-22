@@ -82,7 +82,7 @@ async function closeout(env: NodeJS.ProcessEnv) {
     previous,
     imagesOnly,
     index: readChangelogIndex(source),
-    apiKey: env.CHANGELOG_OPENAI_API_KEY,
+    provider: { apiKey: env.CHANGELOG_OPENAI_API_KEY ?? "", model: env.OCE_CHANGELOG_MODEL ?? "" },
   });
   appendFileSync(summary, notes.status + "\n");
   verifyPatchSource(env);

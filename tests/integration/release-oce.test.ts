@@ -592,6 +592,7 @@ test("the version PR follows successful publication of the selected patch in eit
   assert.equal(token["continue-on-error"], true);
   const openPr = present(closeout.steps?.find((step) => step.id === "version-pr"));
   assert.equal(record(openPr.env).GH_TOKEN, "${{ github.token }}");
+  assert.equal(record(openPr.env).OCE_CHANGELOG_MODEL, "${{ secrets.OCE_CHANGELOG_MODEL }}");
   assert.equal(record(openPr.env).CHANGELOG_OPENAI_API_KEY, "${{ secrets.OPENAI_API_KEY }}");
   assert.equal(record(openPr.env).PR_TOKEN, "${{ steps.barnacle.outputs.token }}");
   assert.equal(openPr["continue-on-error"], true);
@@ -964,6 +965,7 @@ async function closeoutFixture(t: TestContext, imagesOnly: boolean, legacy = fal
         PATH: `${root}:${env.PATH}`,
         GH_TOKEN: "workflow-token",
         PR_TOKEN: token,
+        OCE_CHANGELOG_MODEL: "release-test-model",
         CHANGELOG_OPENAI_API_KEY: highlightsStatus ? "highlights-test-key" : "",
         HIGHLIGHT_STATUS: String(highlightsStatus),
         HIGHLIGHT_REQUEST_FILE: highlights,
@@ -998,6 +1000,16 @@ test("the version PR adds one changelog commit without moving the published patc
     assert.match(report, method);
     assert.match(text(request.body), method);
     const prompt = await readFile(highlights, "utf8");
+    const requestBody = record(JSON.parse(prompt));
+    assert.equal(requestBody.model, "release-test-model");
+    assert.equal(record(requestBody.reasoning).effort, "high");
+    // The command runs from a separate release checkout. It must read the
+    // reviewed rules that ship with the trusted workflow.
+    const editorial = await readFile(
+      ".agents/skills/oce-changelog/references/editorial.md",
+      "utf8",
+    );
+    assert.ok(text(requestBody.instructions).includes(editorial.trim()));
     assert.match(prompt, /active deployments|selected change/i);
     assert.equal(git(origin, "rev-parse", ref), source);
     assert.equal(git(origin, "show", "-s", "--format=%P", closeoutBranch), source);

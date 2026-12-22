@@ -409,6 +409,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_TOKEN: ${{ steps.barnacle.outputs.token }}
+          OCE_CHANGELOG_MODEL: ${{ secrets.OCE_CHANGELOG_MODEL }}
           CHANGELOG_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
           RELEASE_PATCH_BASE: ${{ needs.source.outputs.patch_base }}

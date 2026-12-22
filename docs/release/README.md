@@ -34,7 +34,8 @@ the version change.
 5. Check the [release range](../flows/release-oce.md#5-prepare-the-changelog-and-open-the-pr),
    counts, contributors and links in `CHANGELOG/records/<version>.md`.
    The PR and job summary flag any fallback from AI drafting to rule-based notes.
-6. Verify claims in `CHANGELOG/<version>.md` against the linked changes,
+6. Use the [changelog skill](../../.agents/skills/oce-changelog/SKILL.md) to
+   review or recover the notes. Check `CHANGELOG/<version>.md` against the linked changes,
    especially **Before upgrading** instructions. Refine the notes as needed
    and merge under normal rules. Keep `release-patch-<version>` unchanged
    until merge. The next bump requires the version on `main` to advance.

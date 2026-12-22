@@ -28,10 +28,12 @@ branch. Only Barnacle opens the PR.
 
 For both patch modes, `closeout` uses the existing
 [`integration-main` environment](../testing/ci/configuration.md#environments),
-which allows only `main`. Within this job, only the `version-pr` step receives
-the `OPENAI_API_KEY` secret as `CHANGELOG_OPENAI_API_KEY` to draft release
-notes. No new secret, dispatch or approval is required. If the key is missing,
-the workflow uses the
+which allows only `main`. Set the repository Actions secret `OCE_CHANGELOG_MODEL`
+to a model ID available to the existing `OPENAI_API_KEY`. The model must support
+the Responses API, high reasoning effort and structured output. Only the
+`version-pr` step in this job receives the model ID and the key
+(`CHANGELOG_OPENAI_API_KEY`). No extra dispatch or approval is required.
+If either setting is missing or the request fails, the workflow uses the
 [rule-based notes](../flows/release-oce.md#5-prepare-the-changelog-and-open-the-pr).
 
 Create a separate `container-publish` environment with no required reviewers or
