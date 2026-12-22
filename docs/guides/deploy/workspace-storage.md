@@ -9,15 +9,18 @@ restricts which zones or nodes can use a PV.
 
 Choose storage for the Harness separately from Gateway storage:
 
-| Workspace owner             | StorageClass selection                                                                                                                                                                                                       | Placement to check                                                                                                                   |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| OpenShell                   | Set `server.workspaceStorageClass` in OpenShell Helm values. If unset, Kubernetes uses the cluster default. The installation template takes `OPENSHELL_WORKSPACE_STORAGE_CLASS`.                                             | Check the provider-created Harness Pod in its OpenShell-managed namespace. OCE does not forward `runtime.nodeSelector` to OpenShell. |
-| Ordinary Kubernetes Compute | Compute creates a `40Gi` ReadWriteOnce workspace claim without an explicit StorageClass, so Kubernetes uses the cluster default. Support the runtime user UID/GID 1000. Review other workloads before changing that default. | Check the Compute-owned Harness Pod, including `runtime.nodeSelector` and any cluster admission changes.                             |
+| Workspace owner             | StorageClass selection                                                                                                                                                                                                     | Placement to check                                                                                                                   |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| OpenShell                   | Set `server.workspaceStorageClass` in OpenShell Helm values. If unset, Kubernetes uses the cluster default. The installation template takes `OPENSHELL_WORKSPACE_STORAGE_CLASS`.                                           | Check the provider-created Harness Pod in its OpenShell-managed namespace. OCE does not forward `runtime.nodeSelector` to OpenShell. |
+| Ordinary Kubernetes Compute | Compute creates a `40Gi` ReadWriteOnce workspace claim without an explicit StorageClass, so Kubernetes uses the cluster default. Support the configured Pod identity. Review other workloads before changing that default. | Check the Compute-owned Harness Pod, including `runtime.nodeSelector` and any cluster admission changes.                             |
 
 See [OpenShell configuration](../../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution),
 [Compute placement](../../reference/drivers/kubernetes-compute/configuration.md#runtime)
 and the [Harness storage contract](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
 Keep the selected runtime's filesystem ownership and permissions requirements.
+Compute-owned Pods default to UID/GID 1000. With
+[admission-assigned identity](openshift.md#let-openshift-assign-pod-identity),
+use permissions compatible with the admitted UID/GID instead.
 
 For topology-constrained storage, use
 [`WaitForFirstConsumer`](https://kubernetes.io/docs/concepts/storage/storage-classes/#volume-binding-mode)
@@ -88,7 +91,14 @@ broaden Harness placement, or grant security exemptions to bypass the conflict.
 Keep previous writers stopped or fenced during recovery; never force-detach a
 volume whose writer may still run.
 
-After recovery, confirm that the intended Pod schedules and mounts the expected
+After repairing storage, check [deployment status](../../reference/agents.md#deployment-status).
+A revision already marked `failed`, for example with
+`CONVERGENCE_DEADLINE_EXCEEDED`, does not resume. [Deploy a new version](../topics/agent-revisions.md)
+and retain the required Harness provider overrides. If either revision uses
+Credential Proxy for model delivery, complete [Stop](../../reference/agents/deployment.md#stop-and-resume)
+before deploying its replacement.
+
+Once deployment succeeds, confirm that the intended Pod schedules and mounts the expected
 workspace, then [verify a model response](../operate/model-verification.md) and
 read retained workspace files. The synthetic two-zone example above illustrates
 the diagnosis; it is not a reproduced OCE runtime result.
