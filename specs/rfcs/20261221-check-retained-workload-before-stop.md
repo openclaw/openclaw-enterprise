@@ -44,12 +44,17 @@ This RFC does not change the Worker's rules for the maintenance of a selected ve
 
 ## Proposal
 
-1. `ComputeDriver` gains the optional member `verifyRetainedWorkload(revision, signal)`. It has no effects. It resolves when the retained workload accepts the revision, or when the Agent retains no workload.
+1. `ComputeDriver` gains the optional member `verifyRetainedWorkload(revision, signal)`. It has no effects. It resolves when the retained workload accepts the revision, or when the Agent retains no workload. A Driver that cannot confirm that absence rejects (step 7).
 2. `SandboxDriver` gains the optional member `verifyRetainedHarness(context)` with the same rules for a retained Sandbox.
 3. During exclusive replacement, the Worker calls `verifyRetainedWorkload` before it stops earlier revisions. It makes the call only when one of them is the Agent's selected version and the Worker has no record that it stopped that version. Passes for the selected version itself, and passes for an Agent with no selected version, do not make the call.
 4. A permanent refusal fails the deployment with the Driver's code. The Worker stops no earlier revision and does not prepare the new revision.
 5. Any other failure of the call follows the Worker's rules for a preparation failure. The Worker stops no earlier revision in that pass.
 6. Preparation repeats the comparison after the stop. The settings can change between the two comparisons, and a Driver can omit the new member.
+7. A workload that the Driver cannot find counts as "no workload" only when the Driver can confirm that. The OpenShell gateway also answers `NOT_FOUND` for a Sandbox in a Workspace that it hides from the controller. So the OpenShell check accepts a missing Sandbox only while the owned, active Workspace is visible, and after a second read that agrees. It compares a Sandbox that the second read finds. If it cannot confirm, the check fails as in step 5. This is the rule that the stop already has: without it, the Worker stops the serving Gateway and then cannot finish the stop.
+
+### Dependency on managed credential replacement
+
+Before [managed credential exclusive replacement](20261221-managed-credential-exclusive-replacement.md) ([#9005](https://github.com/openclaw/openclaw-enterprise/pull/9005)), deployment admission refused a new revision for a running Agent with managed credentials. The Agents of the report are OpenShell Agents with a managed model Source. Such an Agent gets to this check while it serves only with that change, so this change contains it and merges after it. Without it, the new members are correct and have no such Agent to protect.
 
 ### Architecture
 
@@ -124,13 +129,14 @@ All criteria use Kubernetes Compute, a Dedicated Agent and the OpenShell Sandbox
 - **AC-4, read failure:** Given a check that fails for a reason that can clear, the Worker stops no revision in that pass, and the redeploy completes after the check succeeds.
 - **AC-5, unchanged settings:** Given unchanged settings, the redeploy stops the predecessor and activates the new version.
 - **AC-7, no serving version:** Given an Agent with no selected version, the Worker does not make the call.
+- **AC-8, absence not confirmed:** Given a gateway that returns no Sandbox for a serving Agent, and no Workspace or a refusal of the Workspace read, the check fails, the Worker stops no revision, and the selected version continues to serve.
 - **AC-6, same result:** For the same Sandbox and configuration, the check and preparation refuse with the same code.
 
 ## Delivery and verification
 
 The contract members, the Worker call, the OpenShell check, their documentation and their tests ship together.
 
-A [PostgreSQL Worker integration test](../../tests/integration/postgres-worker-agent-revision-yielded-redeploy.test.ts) verifies the Worker's order in AC-1, AC-4 and AC-5 with a controlled Compute Driver. A [Sandbox Driver test](../../tests/integration/sandbox-driver-managed-startup-rendering-cases.ts) verifies the codes in AC-1 and AC-2, and AC-3 and AC-6, for the OpenShell Sandbox Driver with a controlled gateway. A [Compute conformance test](../../tests/conformance/kubernetes-provider-harness.test.mjs) verifies that Kubernetes Compute sends the call to the Sandbox Driver and returns its refusal. An [existing Worker test](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) deploys after an Agent Stop with a gateway that fails each call, which verifies AC-7. A local k3d cluster with a real OpenShell gateway verified AC-1, AC-2 and AC-5 through the HTTP workflow. The Agent in that cluster uses a managed model Source. Current `main` refuses the redeploy of such an Agent while it runs, so the cluster also ran the change of [#9005](https://github.com/openclaw/openclaw-enterprise/pull/9005), which removes that refusal.
+A [PostgreSQL Worker integration test](../../tests/integration/postgres-worker-agent-revision-yielded-redeploy.test.ts) verifies the Worker's order in AC-1, AC-4 and AC-5 with a controlled Compute Driver. A [Sandbox Driver test](../../tests/integration/sandbox-driver-managed-startup-rendering-cases.ts) verifies the codes in AC-1 and AC-2, and AC-3 and AC-6, for the OpenShell Sandbox Driver with a controlled gateway. A [Compute conformance test](../../tests/conformance/kubernetes-provider-harness.test.mjs) verifies that Kubernetes Compute sends the call to the Sandbox Driver and returns its refusal. A [Worker workflow test](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) sends ordinary deploy requests for a managed OpenShell Agent. The Worker, the Compute check and stop, and the Sandbox Driver are real, and the gateway is controlled. It verifies AC-1, AC-3 and AC-8 through the deployment status while the selected version serves. It also verifies AC-7: a deploy after an Agent Stop makes no call. The Sandbox Driver test also verifies AC-8 for a refused Workspace read. A local k3d cluster with a real OpenShell gateway verified AC-1, AC-2 and AC-5 through the HTTP workflow. The Agent in that cluster uses a managed model Source. At that time `main` refused the redeploy of such an Agent while it ran, so the cluster also ran the change of [#9005](https://github.com/openclaw/openclaw-enterprise/pull/9005), which removes that refusal.
 
 ## Rationale and alternatives
 

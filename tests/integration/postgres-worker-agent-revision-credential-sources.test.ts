@@ -51,6 +51,7 @@ import type {
   OpenShellGatewayClient,
   OpenShellProviderCreateRequest,
   OpenShellProviderResponse,
+  OpenShellSandboxCreateRequest,
   OpenShellSandboxProviderStatus,
   OpenShellStoredProviderProfile,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -76,10 +77,13 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import { waitFor } from "../helpers/wait-for.ts";
 import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
+import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
+import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
+import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 import {
   createCredentialSourceRevisionCases,
@@ -4263,7 +4267,34 @@ cases.revisionTest(
       baseline.endpoints[0]!.host = baselineHost;
       return installation;
     };
-    const gatewayTransport: Partial<OpenShellGatewayClient> = {};
+    // A controlled gateway that keeps the Sandbox requests it receives and returns them on reads.
+    const gatewayTransport = Object.assign(workspaceGatewayClient(), {
+      async createSandbox(request: OpenShellSandboxCreateRequest) {
+        const created = storedSandbox(structuredClone(request), {
+          id: randomUUID(),
+          resourceVersion: "1",
+        });
+        gatewayTransport.sandboxes.set(created.name, created);
+        return created;
+      },
+      async updateSandbox(request: OpenShellSandboxCreateRequest) {
+        const { id, resourceVersion, phase } = gatewayTransport.sandboxes.get(request.name)!;
+        const updated = storedSandbox(structuredClone(request), {
+          ...(id && { id }),
+          resourceVersion: String(Number(resourceVersion) + 1),
+          ...(phase !== undefined && { phase }),
+        });
+        gatewayTransport.sandboxes.set(updated.name, updated);
+      },
+      async startSandbox({ name }: { readonly name: string }) {
+        const stopped = gatewayTransport.sandboxes.get(name)!;
+        gatewayTransport.sandboxes.set(name, { ...stopped, phase: "SANDBOX_PHASE_READY" });
+      },
+      async stopSandbox({ name }: { readonly name: string }) {
+        const running = gatewayTransport.sandboxes.get(name)!;
+        gatewayTransport.sandboxes.set(name, { ...running, phase: "SANDBOX_PHASE_STOPPED" });
+      },
+    });
     const runtimeA = await loadInstallationFile(context, buildConfig("baseline-a.example.test"), {
       createOpenShellBackend: (definition) =>
         createOpenShellBackend(definition, {
@@ -4391,7 +4422,13 @@ cases.revisionTest(
     };
 
     const wrapCompute = (realCompute: KubernetesComputeDriver) =>
-      recordingCompute(fixture, events, realCompute);
+      Object.assign(recordingCompute(fixture, events, realCompute), {
+        // Record the Worker's check before the stop, then run the real check.
+        async verifyRetainedWorkload(revision: AgentRevision, signal: AbortSignal) {
+          events.push(`verify:${revision.id}`);
+          await realCompute.verifyRetainedWorkload(revision, signal);
+        },
+      });
 
     const computeA = wrapCompute(runtimeA.computeDriver);
     const controllerA = await wireController(runtimeA, computeA);
@@ -4603,6 +4640,8 @@ cases.revisionTest(
 
     const deploy2Events = events.slice(eventsBeforeDeploy2);
     assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, revision2.id);
+    // The Agent was stopped, so no version serves and the Worker makes no check before the stop.
+    assert.equal(deploy2Events.includes(`verify:${revision2.id}`), false);
     assert.ok(deploy2Events.includes(`stop:${revision1.id}`));
     assert.ok(deploy2Events.includes(`prepare:${revision2.id}`));
     assert.ok(deploy2Events.includes(`activate:${revision2.id}`));
@@ -4674,10 +4713,45 @@ cases.revisionTest(
       "the Driver must be asked about the new revision",
     );
 
+    // The controlled prepareRevision creates no Sandbox. The real Driver of configuration B
+    // provisions the one that a revision serves from, and the gateway keeps that exact request.
+    // Only the workload requirements are fixture values.
+    const servingCompute = runtimeB.computeDriver;
+    const servingDriver = runtimeB.sandboxDriver;
+    const provisionSandbox = async (revision: AgentRevision) => {
+      const { requirements } = runtimeSandboxFixture(
+        { id: servingDriver.id, admitNetworkPolicy: () => revision.sandboxPolicy! },
+        { harnessId: "openclaw" },
+      );
+      const target = {
+        ...(await servingCompute.resolveSandboxNamespaceContext(
+          fixture.namespace,
+          new AbortController().signal,
+        )),
+        revision,
+        requirements: {
+          ...requirements,
+          // This harness holds no Secret and no node CA, so drop the entries that need them.
+          environment: requirements.environment.filter(
+            (entry) => !("valueFrom" in entry) && entry.name !== "OPENCLAW_NODE_CA_PEM",
+          ),
+          labels: { "openclaw.dev/revision": revision.id },
+        },
+      };
+      // The replaced cleanup stops no Sandbox, so stop the predecessor's one here.
+      for (const name of gatewayTransport.sandboxes.keys()) {
+        await gatewayTransport.stopSandbox({ name });
+      }
+      await servingDriver.ensureNamespace!(target);
+      return (await servingDriver.provisionStagedHarness!(target)).sandboxId;
+    };
+
     // With exclusive replacement, and no periodic maintenance of the running revision, the Agent
     // needs no Stop. The Worker must remove the predecessor's managed credential delivery before
     // it prepares the successor, so a removal that fails must block the successor.
-    const target2Name = seedStagedTarget(revision2, "target-uid-2", "sandbox-rev-2");
+    // Revision 3 has the same Sandbox settings, so the check before the stop accepts it.
+    const sandbox2Id = await provisionSandbox(revision2);
+    const target2Name = seedStagedTarget(revision2, "target-uid-2", sandbox2Id);
     failingRemovalRevisionId = revision2.id;
     const eventsBeforeDeploy3 = events.length;
     const revision3 = await controllerB.deployAgent(
@@ -4695,7 +4769,7 @@ cases.revisionTest(
       );
       return rows[0]?.state === "queued" && rows[0].attempt_count > 0 ? rows[0] : undefined;
     });
-    assert.ok(failedRemovals.includes(`${revision2.id}:sandbox-rev-2`));
+    assert.ok(failedRemovals.includes(`${revision2.id}:${sandbox2Id}`));
     const failedEvents = events.slice(eventsBeforeDeploy3);
     assert.ok(failedEvents.includes(`stop:${revision2.id}`));
     assert.equal(failedEvents.includes(`prepare:${revision3.id}`), false);
@@ -4716,9 +4790,16 @@ cases.revisionTest(
     await fixture.work(work3, "succeeded");
 
     const deploy3Events = events.slice(eventsBeforeDeploy3);
-    assert.ok(removedTargets.includes(`${revision2.id}:sandbox-rev-2`));
+    assert.ok(removedTargets.includes(`${revision2.id}:${sandbox2Id}`));
     assert.equal(transport.objects.has(transport.key("ConfigMap", target2Name)), false);
     assert.ok(deploy3Events.includes(`prepare:${revision3.id}`));
+    // Revision 2 serves, so the Worker makes the check, and makes it before the stop.
+    assert.ok(deploy3Events.includes(`verify:${revision3.id}`));
+    assert.ok(
+      deploy3Events.indexOf(`verify:${revision3.id}`) <
+        deploy3Events.indexOf(`stop:${revision2.id}`),
+      "the check must run before the stop of the serving revision",
+    );
     assert.ok(deploy3Events.includes(`activate:${revision3.id}`));
     assert.ok(deploy3Events.includes(`retire:${revision2.id}`));
     assert.ok(
@@ -4731,5 +4812,105 @@ cases.revisionTest(
         deploy3Events.indexOf(`prepare:${revision3.id}`),
     );
     assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, revision3.id);
+
+    // Issue 8997: an operator then changes the Sandbox memory request while Revision 3 serves.
+    // OpenShell cannot resize a Sandbox that exists, so the Worker must refuse the next version
+    // before it stops Revision 3. Admission, the Worker, Compute's check and stop, and the
+    // OpenShell Driver are real. The gateway and Kubernetes transports are controlled, and so are
+    // prepareRevision and activateRevision. The fixture has no serving Gateway process, so
+    // "Revision 3 serves" means: it stays selected and running, nothing stops it, and no gateway
+    // or Kubernetes object changes.
+    await fixture.stop();
+    const target3Name = seedStagedTarget(
+      revision3,
+      "target-uid-3",
+      await provisionSandbox(revision3),
+    );
+
+    const resized = buildConfig("baseline-b.example.test");
+    Object.assign(resized.drivers.sandbox.configuration.kubernetes, {
+      agentResources: { requests: { memory: "2Gi" } },
+    });
+    // Record each gateway operation of the resized Installation, so a write cannot pass unseen.
+    const gatewayCalls: string[] = [];
+    const runtimeC = await loadInstallationFile(context, resized, {
+      createOpenShellBackend: (definition) =>
+        createOpenShellBackend(definition, {
+          gatewayClient: new Proxy(completeOpenShellGatewayClient(gatewayTransport), {
+            get(client, member) {
+              gatewayCalls.push(String(member));
+              return Reflect.get(client, member);
+            },
+          }),
+        }),
+    });
+    assert.ok(runtimeC?.computeDriver instanceof KubernetesComputeDriver);
+    Reflect.set(runtimeC.computeDriver, "apiClients", Promise.resolve(k8sClients));
+    const computeC = wrapCompute(runtimeC.computeDriver);
+    const controllerC = await wireController(runtimeC, computeC);
+    await fixture.start(computeC, workerOptionsFor(runtimeC));
+
+    const eventsBeforeResize = events.length;
+    const objectsBeforeResize = structuredClone(transport.objects);
+    const sandboxesBeforeResize = structuredClone(gatewayTransport.sandboxes);
+    const deployResized = async () => {
+      gatewayCalls.length = 0;
+      const revision = await controllerC.deployAgent(
+        actorId,
+        { namespaceId, agentId: owner.id },
+        resolveApprovedHarness,
+      );
+      return { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
+    };
+    const assertRevision3Serves = async () => {
+      const agent = await fixture.currentAgent(owner);
+      assert.equal(agent?.activeRevisionId, revision3.id);
+      assert.equal(agent?.desiredRuntimeState, "running");
+      // The Worker stops the oldest retained revision first, so any of these stops shows that it
+      // went past the check. It can stop only the refused candidate itself.
+      const earlier = [revision1, revision2, revision3].map(({ id }) => `stop:${id}`);
+      assert.deepEqual(
+        events.slice(eventsBeforeResize).filter((event) => earlier.includes(event)),
+        [],
+      );
+      assert.ok(events.slice(eventsBeforeResize).some((event) => event.startsWith("verify:")));
+      assert.ok(gatewayCalls.includes("getSandbox"), "the Driver must read the retained Sandbox");
+      // The Worker's independent exposure sweep can also read, but nothing may write.
+      assert.deepEqual(
+        gatewayCalls.filter((operation) => !/^(?:get|list)[A-Z]/.test(operation)),
+        [],
+      );
+      assert.deepEqual(gatewayTransport.sandboxes, sandboxesBeforeResize);
+      assert.ok(transport.objects.has(transport.key("ConfigMap", target3Name)));
+      assert.deepEqual(transport.objects, objectsBeforeResize);
+    };
+
+    const refused = await deployResized();
+    await fixture.work(refused, "failed_permanent");
+    const status = await controllerC.getDeploymentStatus(
+      actorId,
+      namespaceId,
+      owner.id,
+      refused.id,
+    );
+    assert.equal(status.status, "failed");
+    assert.equal(status.error?.code, "SANDBOX_WORKLOAD_IMMUTABLE");
+    await assertRevision3Serves();
+
+    // The gateway also reports no Sandbox when the controller cannot see the Workspace. A
+    // Workspace that the gateway reports missing does not prove the Sandbox is gone, so the
+    // Worker retries and still stops nothing.
+    gatewayTransport.getSandbox = async () => undefined;
+    gatewayTransport.getWorkspace = async () => undefined;
+    const unconfirmed = await deployResized();
+    await waitFor("the first attempt with an unconfirmed Sandbox absence to end", async () => {
+      const { rows } = await fixture.observerPool.query(
+        "SELECT state, attempt_count FROM occ.controller_work WHERE idempotency_key=$1",
+        [unconfirmed.idempotencyKey],
+      );
+      return rows[0]?.state === "queued" && rows[0].attempt_count > 0 ? rows[0] : undefined;
+    });
+    assert.ok(gatewayCalls.includes("getWorkspace"), "the absence must be confirmed");
+    await assertRevision3Serves();
   },
 );

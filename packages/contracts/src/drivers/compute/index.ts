@@ -336,7 +336,8 @@ export interface ComputeDriver extends Driver {
    * accepts this revision. The Worker calls it for an unselected revision before it stops the
    * Agent's selected revision for exclusive replacement, so a refusal leaves that revision
    * running. Throw a permanent refusal only for a difference that preparation of this revision
-   * also refuses after the stop.
+   * also refuses after the stop. Reject when the Driver cannot confirm that the Agent retains no
+   * workload.
    */
   verifyRetainedWorkload?(revision: Readonly<AgentRevision>, signal: AbortSignal): Promise<void>;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;

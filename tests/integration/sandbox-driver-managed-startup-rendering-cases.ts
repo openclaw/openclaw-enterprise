@@ -384,12 +384,23 @@ export function registerManagedStartupRenderingCases(): void {
     const { getWorkspace } = client;
     client.getSandbox = async () => undefined;
     await resizedDriver.verifyRetainedHarness({ ...context, revision: successor });
-    // With a hidden Workspace the check must fail. The Worker then stops nothing, and the
-    // predecessor keeps serving. The later stop could not confirm the absence either.
+    // With a Workspace that the gateway reports missing, the check must fail. The Worker then
+    // stops nothing, and the predecessor keeps serving. The later stop could not confirm the
+    // absence either.
     client.getWorkspace = async () => undefined;
     await assert.rejects(
       resizedDriver.verifyRetainedHarness({ ...context, revision: successor }),
       /Cannot confirm managed Sandbox absence/,
+    );
+    // An identity that lost its Workspace role gets a refusal of the Workspace read. That
+    // failure must reach the Worker too.
+    const refused = new Error("OpenShell GetWorkspace refused: PERMISSION_DENIED");
+    client.getWorkspace = async () => {
+      throw refused;
+    };
+    await assert.rejects(
+      resizedDriver.verifyRetainedHarness({ ...context, revision: successor }),
+      (error) => error === refused,
     );
     client.getWorkspace = getWorkspace;
     // A Sandbox that only the second read finds is compared like any retained Sandbox.
@@ -403,11 +414,11 @@ export function registerManagedStartupRenderingCases(): void {
     });
     assert.equal(sandboxReads, 2);
     client.getSandbox = readRetained;
-    // The checks added only reads: the two Workspace reads of the missing Sandbox cases.
+    // The checks added only reads of the Workspace, for the missing Sandbox cases.
     const stateAfter = gatewayState();
     assert.deepEqual(
-      stateAfter.calls.slice(stateBefore.calls.length).map(([call]) => call),
-      ["getWorkspace", "getWorkspace"],
+      stateAfter.calls.slice(stateBefore.calls.length).filter(([call]) => call !== "getWorkspace"),
+      [],
     );
     assert.deepEqual({ ...stateAfter, calls: stateBefore.calls }, stateBefore);
     // After the stop, preparation refuses a changed static policy with the same code.

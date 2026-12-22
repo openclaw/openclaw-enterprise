@@ -117,6 +117,9 @@ setting fails the deployment with `SANDBOX_WORKLOAD_IMMUTABLE`. A changed static
 policy fails it with `SANDBOX_POLICY_IMMUTABLE`. The Agent continues to run its
 current version. Restore the original Installation settings and deploy again.
 After a Stop, a deployment makes the same comparison and the Agent stays stopped.
+A missing Sandbox passes the comparison only while OCE can read the Namespace's
+Workspace. If it cannot, OCE retries, then fails the deployment. The current
+version keeps running.
 
 The Sandbox and runtime Provider names derive from the Agent ID. Stop and
 revision retirement retain the Sandbox and its storage. Replacement updates

@@ -137,7 +137,7 @@ its service for the app-server transport.
 
 Before the worker stops a serving predecessor, Kubernetes Compute calls
 `ManagedOpenShellSandbox.verifyRetainedHarness`. The check reads the Sandbox and
-its policy and writes nothing. It makes the same template, `immutableWorkload`
+its policy, and the Workspace when it finds no Sandbox. It writes nothing. It makes the same template, `immutableWorkload`
 and fixed-policy comparisons with `sandboxFixedSettings`, which also gives these
 settings to `sandboxLaunchSpec`. A refusal leaves the predecessor running.
 
