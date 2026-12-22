@@ -21,30 +21,26 @@ workspace files and the Console unchanged.
 
 ## Implementation
 
-### 1. Verify the runtime can deliver the instructions
+### 1. Package the OCE-owned Gateway plugin
 
-Start with the [pinned runtime](../../deploy/runtime/openclaw-source.json).
-Trace embedded OpenClaw, dedicated OpenClaw and dedicated Codex through the
-last point where each Harness can stop a model request.
+Use the [pinned OpenClaw runtime](../../deploy/runtime/openclaw-source.json)
+and its existing [prompt hook](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-types.ts#L127-L131).
+Package the plugin in the [Gateway image](../../deploy/runtime/Dockerfile#L495-L501)
+independently of optional audit capture. Reserve its ID and exact image
+path in the [Gateway extension policy](../../apps/controller/src/drivers/compute/kubernetes/gateway-extension-policy.ts).
+Read the frozen addition at startup from the revision's read-only snapshot.
+For nonempty text, register one handler.
 
-1. Before choosing a [pinned prompt](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/run/attempt-prompt-build.ts#L335-L343),
-   check whether its managed section matches the revision. If it changed,
-   including a change to empty, reuse OpenClaw's internal
-   [`retireSessionSystemPrompt`](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/session-prompt-state.ts#L958-L967)
-   to clear both cached prompts and record a restart. Preserve the transcript.
-   This requires runtime access. Use the equivalent thread instruction
-   refresh in dedicated Codex or reject the resume. Keep session state in
-   the runtime.
-2. Require the Harness to check the managed section after all hooks and
-   [context limits](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-prompt-context.ts#L40-L69).
-   Wait for success before dispatch. Verify one exact addition or, for
-   empty output, no managed section. Ignore quoted history. The
-   [`llm_input` observer](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/harness/lifecycle-hook-helpers.ts#L39-L51)
-   logs failures and returns immediately. It cannot stop a request.
+```ts
+api.on("before_prompt_build", () => ({ appendSystemContext: addition }));
+```
 
-If either operation is unavailable, require upstream support and a qualified
-runtime image before enabling delivery. API and storage work can proceed
-independently.
+The handler ignores the event. It needs no credentials, template parser
+or access to the control plane. Use the same handler for embedded OpenClaw,
+[dedicated OpenClaw](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/worker-environments/worker-turn-prompt.ts#L234-L245)
+and [dedicated Codex](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/harness/prompt-compaction-hook-helpers.ts#L145-L166).
+Leave existing prompts, session updates and conversation history to the
+Harness. No upstream patches or model request hooks are required.
 
 ### 2. Save the Installation template
 
@@ -98,17 +94,18 @@ independently.
 ### 4. Connect Compute and roll out
 
 Apply the [Compute capability rules](../rfcs/20261221-agent-system-prompts.md#driver-contracts)
-before exclusive replacement can stop a working Agent. Treat a resumable
-session as potentially stale unless the Driver can rule out reuse. Check
-settings and snapshot size in [Kubernetes admission](../../apps/controller/src/drivers/compute/kubernetes/index.ts).
-Deliver the frozen text to the Gateway even when it is empty.
+in OCC. In [Kubernetes admission](../../apps/controller/src/drivers/compute/kubernetes/index.ts),
+check snapshot size, plugin conflicts and explicit denials before exclusive
+replacement can stop a working Agent. Project only the rendered addition
+into the Gateway snapshot. For an empty addition, omit the prompt plugin
+and remove only its OCE-managed settings from the previous revision.
+Preserve legacy revisions.
 
-If using the image hook, reserve its ID and exact image path in the
-[Gateway extension policy](../../apps/controller/src/drivers/compute/kubernetes/gateway-extension-policy.ts).
-At [startup](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts),
-verify the code origin, activation, conversation access and prompt modification
-permissions. Respect explicit denials. Check runtime support for clearing
-and blocking before reporting ready.
+For a nonempty addition, verify the image code origin, activation, hook
+registration, conversation access and prompt modification permissions at
+[Gateway startup](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts).
+Fail readiness when any requirement is missing. Keep explicit denials in
+effect. The plugin needs no `allowModelRequest` permission.
 
 Use the [existing maintenance window](../../docs/guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window).
 Pause deployments, settle queued work and stop all writers, including
@@ -121,14 +118,16 @@ that can read saved revisions. Disabling the template only affects new revisions
 Regenerate the OpenAPI reference and update the [deployment guide](../../docs/reference/agents/deployment.md),
 [repository credential flow](../../docs/flows/agent-repository-credentials.md),
 [Compute reference](../../docs/reference/drivers/compute.md) and upgrade guidance.
-Explain who can see repository names and how to disable or restore the default.
+Explain who can see repository names, how to disable or restore the default
+and when to start a new chat. Document the [delivery limits](../rfcs/20261221-agent-system-prompts.md#delivery-limits).
 
 ## Verification
 
 Run these three scenarios against the [RFC acceptance criteria](../rfcs/20261221-agent-system-prompts.md#acceptance-criteria).
 Register new integration cases in the QA matrix. Use synthetic names in an
-isolated environment. Inspect final instructions and count model requests.
-Retain only pass conditions and counts. All checks are planned.
+isolated environment. Observe the hook result and model input in the
+integration harness only. Retain pass conditions and counts. All checks
+are planned.
 
 ### 1. Admin configuration and rendering (AC-1, AC-6)
 
@@ -158,25 +157,32 @@ denied push. Check the empty list and preserved defaults on embedded OpenClaw.
   in either store. Follow the [PostgreSQL receipt replay](../../tests/integration/postgres-staged-strands-credential-binding.test.ts#L606).
   Lose the response, edit the template and retry by GET and POST. Expect
   the original receipt, one unchanged revision and no duplicate work.
-- Use disposable Kubernetes, approved images and real new, resumed and
-  channel turns on each supported Harness. Extend [worker restart coverage](../../tests/integration/kubernetes-compute-real.test.ts).
-  Restart a revision, then redeploy. Resume the same chat across replacement,
-  disabling, reset and removal of the last grant. Check history survives and
-  no old section remains. Confirm withdrawal blocks access before redeployment.
-  Separately resume a stopped Agent and restore earlier settings.
+- Use disposable Kubernetes, approved images and real model turns on
+  each supported Harness. Extend [worker restart coverage](../../tests/integration/kubernetes-compute-real.test.ts).
+  Restart a revision, then redeploy. Confirm withdrawal blocks access
+  before redeployment. Separately resume a stopped Agent and restore
+  earlier settings.
+- Redeploy after each change to the template or grants. Compare a resumed
+  chat with a fresh one after editing, disabling, resetting and removing
+  the last grant. Check the current contribution,
+  including no addition for empty output. Observe the Harness's native
+  updates and retained history. Verify the fresh chat uses the current
+  revision. Include a channel turn and confirm the default instructions
+  remain intact.
 - Extend [startup refusals](../../tests/integration/runtime-image-gateway-configuration-refusal-cases.ts)
-  for denied hooks, unsupported delivery and oversized output. At dispatch,
-  force missing, stale, duplicate and truncated sections and a failed check.
-  Expect zero model requests in every failure case.
+  for missing or untrusted plugins, disabled registration and denied
+  permissions. Check unsupported Compute and oversized output at admission.
+  Verify that empty output needs no plugin and that repository enforcement
+  still rejects a forbidden operation without prompt guidance.
 
 ## Delivery record
 
-No implementation or runtime qualification yet. Delivery depends on the
-runtime evidence in step 1 and the integration results above.
+The Gateway plugin and the three integration scenarios remain planned.
 
 ## Manual Notes
 
 ## Changelog
 
+- 2026-12-22 00:37 UTC — Selected the OCE-owned Gateway plugin on `91a0d43f59` and moved delivery verification to integration runs.
 - 2026-12-22 00:26 UTC — Revised session handling, admission, rollout and verification against `91a0d43f59`.
 - 2026-12-21 23:40 UTC — Planned delivery and verification against `cc07c31a76`.

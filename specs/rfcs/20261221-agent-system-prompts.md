@@ -15,11 +15,11 @@ author: kevinlin-openai
 ## Summary
 
 At deployment, OCC renders an Installation-wide Handlebars template for
-each new Agent revision. By default, the Agent sees a list of its managed
-repositories and permissions only if it has access. The Gateway appends the
-result to the Harness's normal instructions. Administrators can change the
-template through the OCC API. PostgreSQL stores the override and the exact
-addition for each immutable AgentRevision.
+each new Agent revision. By default, it lists the Agent's managed repositories
+and permissions only when the Agent has access. An OCE-owned Gateway
+plugin supplies the result through OpenClaw's existing `before_prompt_build`
+hook. Administrators can change the template through the OCC API. PostgreSQL
+stores the override and the rendered addition for each immutable AgentRevision.
 
 ## Motivation
 
@@ -91,8 +91,8 @@ administrator can also use `{{else}}` to provide alternate guidance.
 - At deployment, render once as [plain text](https://handlebarsjs.com/api-reference/compilation.html)
   with the same syntax checks. Never evaluate the result as another template.
   Fail admission on a rendering error or output over 16 KiB in UTF-8.
-  A blank result clears the managed section. Otherwise append two newlines
-  and the result once.
+  Store blank output as an empty string. The plugin contributes nothing
+  for an empty addition. The Harness formats nonempty additions.
 - Preserve workspace instructions, skills, channel context and higher-priority
   runtime rules. Never put the addition in a user message or write it to
   `AGENTS.md`. Existing policy and credential checks still authorize operations.
@@ -125,8 +125,8 @@ and template version need storage.
 
 ### Deployment and chat
 
-Dashed arrows show the proposed data flow. The Gateway already builds
-instructions through the selected Harness.
+Dashed arrows show the proposed data flow. The Harness already composes
+the instructions for each turn.
 
 ```mermaid
 ---
@@ -143,13 +143,11 @@ flowchart TB
   Policy -.->|read version| OCC["<b>OCC deployment</b><br/>Resolve once"]
   Grants["<b>GitHub admission</b><br/>Effective grants"] -.->|names and operations| OCC
   OCC -.->|commit| Rev[("<b>AgentRevision</b><br/>Frozen addition")]
-  Rev -.->|Compute prepares| Gateway["<b>Gateway</b><br/>Supply frozen text"]
-  Gateway -.->|replace or clear| Harness["<b>Harness</b><br/>Assemble instructions"]
-  Harness -.->|verify before dispatch| Check{"Current section correct?"}
-  Check -.->|yes| Model["Model"]
-  Check -.->|no or unknown| Stop["Refuse turn"]
+  Rev -.->|frozen text| Plugin["<b>OCE Gateway plugin</b><br/>before_prompt_build"]
+  Plugin -.->|appendSystemContext| Harness["<b>Harness</b><br/>Compose instructions"]
+  Harness --> Model["Model"]
   classDef pending fill:#F3F4F6,stroke:#98A2AE,color:#44505F,stroke-width:1px,stroke-dasharray:4 4
-  class Admin,Policy,OCC,Rev,Gateway,Harness,Check,Stop pending
+  class Admin,Policy,OCC,Rev,Plugin pending
 ```
 
 1. Preserve [first-deployment receipt recovery](../../docs/reference/agents/deployment.md#guarded-first-deployment).
@@ -163,33 +161,38 @@ flowchart TB
    another version before commit. Take no extra Installation row lock.
    Commit the rendered addition and version with the revision and queued
    work in one transaction.
-3. Compute delivers the frozen addition to that revision's Gateway. A trusted
-   image plugin can use OpenClaw's [`before_prompt_build` hook](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-types.ts#L127-L131) and return
-   `appendSystemContext`. Dedicated Codex receives developer instructions.
-   The handler ignores conversation data. OpenClaw requires both conversation
-   access and prompt modification for this hook. Restrict them to verified
-   platform code. Never override an explicit denial or trust a plugin by name.
-4. Before reusing a session, invalidate any previous managed section that
-   differs from the current revision's addition. An empty addition requires
-   removal, including after disabling the template or removing the last grant.
-   Reuse the runtime's [prompt invalidation](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/session-prompt-state.ts#L958-L967)
-   and preserve chat history. Refuse a resume if the runtime cannot
-   establish the current instructions.
-5. For new, resumed and channel turns, the Harness must wait for a check of
-   the final instructions after all hooks and [context limits](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-prompt-context.ts#L40-L69).
-   Dispatch only when the managed section contains the complete frozen
-   addition exactly once, or is absent for an empty result. Check the
-   managed section separately from quoted history. On mismatch, error or
-   uncertainty, refuse the turn before sending the request. The asynchronous
-   [`llm_input` hook](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/harness/lifecycle-hook-helpers.ts#L39-L51)
-   only observes the request. Block activation on paths that need this
-   guarantee until the runtime supports it.
+3. For a nonempty addition, Compute supplies the frozen text to an OCE-owned
+   plugin in the Gateway image. The plugin registers one [`before_prompt_build` handler](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-types.ts#L127-L131).
+   It returns `{ appendSystemContext: addition }`, ignores conversation
+   data and makes no database or GitHub calls. At startup, verify the
+   plugin's origin, activation, hook registration and required permissions.
+   Respect explicit denials of conversation access or prompt modification.
+4. Use the same hook for new chats, resumed chats and channel turns.
+   [OpenClaw composes the addition with its normal prompt](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/embedded-agent-runner/run/attempt-prompt-build.ts#L315-L324).
+   The dedicated [worker uses Gateway prompt assembly](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/worker-environments/worker-turn-prompt.ts#L234-L245).
+   [Codex receives developer instructions](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/harness/prompt-compaction-hook-helpers.ts#L145-L166).
+5. Let the Harness manage session updates. After redeployment, the plugin
+   supplies only the new revision's addition. Disabling the template or
+   removing the last grant under the default stops new contributions.
+   [OpenClaw can retain an earlier prompt and send an update](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/gateway/worker-environments/worker-turn-prompt.ts#L303-L326).
+   [Codex can send a replacement or withdrawal](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/extensions/codex/src/app-server/thread-policy.ts#L126-L140).
+   Earlier text can remain in the conversation. Start a new chat to avoid
+   prior instructions.
 6. A worker retry or process restart on the same revision uses its frozen
    text. [Resuming a stopped Agent](../../docs/reference/agents/deployment.md#stop-and-resume)
    and [restoring earlier settings](../../docs/guides/topics/agent-revisions.md#inspect-an-earlier-version)
    both require a new deployment. Each uses the current template and newly
    admitted grants. OCE has no public revision rollback operation. Withdrawal
    still prevents access even if an older prompt lists that repository.
+
+### Delivery limits
+
+The plugin provides guidance. OCE checks its configuration and startup,
+then leaves model requests to the Harness. A [hook error](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/agents/harness/prompt-compaction-hook-helpers.ts#L97-L102)
+or [context limit](https://github.com/openclaw/openclaw/blob/8ed97a8df5fed1fa52fe6684302fe71728d0d2fe/src/plugins/hook-prompt-context.ts#L40-L69)
+can omit or truncate the addition. OCE does not inspect each model request
+or block a turn on delivery. Repository and credential policies continue to
+enforce actual access even when the guidance is missing or stale.
 
 ## Interface changes
 
@@ -277,26 +280,24 @@ In [`freezeAgentRevision`](../../packages/contracts/src/index.ts#L1439-L1469),
 use `immutableCopy` for the nested `systemPrompt` value before passing the
 revision to a Driver. Apply the same rule when restoring a saved revision.
 
-OCC requires `supportsSystemPrompt: true` for a nonempty addition and for
-any path that can reuse an earlier managed section. Support includes
-replacement, removal and the blocking check. An empty result can skip
-the capability only when reuse is impossible. An absent field identifies
-a legacy revision and preserves its original behavior.
-
-Use [Compute admission](../../packages/occ/src/deployment-revision.ts)
-to reject unsupported delivery, incompatible settings and oversized
-snapshots before replacement. Verify runtime support before readiness.
-Kubernetes covers embedded OpenClaw, dedicated OpenClaw and dedicated
-Codex. Docker and SSH reject deployments that require unsupported delivery.
-No Sandbox or credential Driver changes.
+For a nonempty addition, OCC requires `supportsSystemPrompt: true`. The
+Driver must deliver the frozen text and verify plugin activation before
+readiness. Use [Compute admission](../../packages/occ/src/deployment-revision.ts)
+to reject incompatible settings and oversized snapshots before replacement.
+Kubernetes supports embedded OpenClaw, dedicated OpenClaw and dedicated
+Codex through the Gateway plugin. Docker and SSH reject unsupported
+nonempty additions. Empty additions need no plugin. Legacy revisions
+without the field retain their original behavior. No Sandbox or credential
+Driver changes.
 
 ## Simplifications
 
 One Installation template uses Handlebars' built-in conditional and one
 string value. No custom helpers, variable registry or per-Agent overrides
-are needed. Render only at deployment. Reuse the runtime's session
-invalidation mechanism and the existing [upgrade maintenance window](../../docs/guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window).
-OCE needs no separate prompt cache or worker version negotiation.
+are needed. Render only at deployment. One Gateway plugin uses the
+[pinned OpenClaw runtime](../../deploy/runtime/openclaw-source.json)
+without upstream changes, a separate session cache or a model proxy.
+Reuse the existing [upgrade maintenance window](../../docs/guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window).
 
 ## Acceptance Criteria
 
@@ -318,10 +319,9 @@ OCE needs no separate prompt cache or worker version negotiation.
   deploy without a PUT. Verify automatic discovery, no addition without
   grants and unchanged older revisions. Disable with `""`, then reset with
   `null`. Check the next deployment after each write. Reject oversized
-  results and unsupported delivery, including a blocked required hook
-  or an empty result when the runtime cannot clear an earlier section.
-  For missing, duplicated, truncated or stale sections and check failures,
-  verify zero model requests.
+  results and unsupported Drivers for nonempty additions. If the required
+  plugin is missing, disabled or untrusted, or the hook lacks permission,
+  the Gateway must stay unready. An empty addition needs no hook permissions.
 - **AC-4 — Recover a lost receipt.** Lose the first successful `deploy-first`
   response and edit the template. With the original caller and request,
   verify GET and repeated POST return the original receipt. Check that
@@ -332,9 +332,11 @@ OCE needs no separate prompt cache or worker version negotiation.
   a stopped Agent and separately restore earlier configuration settings.
   Each deployment must create a new revision with the current template,
   only the newly admitted grants and unchanged workspace files. In both
-  stores, verify a Driver cannot mutate the frozen text or version. Resume
-  the same chat after disabling the template and separately after removing
-  the last grant. Verify the old section is gone and chat history remains.
+  stores, verify a Driver cannot mutate the frozen text or version.
+  Resume a chat across a template change, disabling and removal of the
+  last grant. Check the plugin's current contribution and the Harness's
+  native updates. Preserve history. Verify a fresh chat receives only
+  the new revision's guidance.
 - **AC-6 — Render conditions.** Save the example through PUT and verify
   GET returns the original template after restart. Deploy Agents with and
   without grants. Check the model input for the shared instruction in both
@@ -346,6 +348,7 @@ OCE needs no separate prompt cache or worker version negotiation.
 ## Delivery and verification
 
 The [implementation plan](../plans/20261221-agent-system-prompts.md)
-groups AC-1 through AC-6 into three scenarios. Qualify each runtime before
-rollout. Keep writers paused until compatible readers, workers and runtime
-images are in place. All six criteria remain unverified.
+groups AC-1 through AC-6 into three scenarios. Verify model input in
+isolated integration runs on each supported Harness before rollout.
+Keep writers paused until compatible readers, workers and runtime images
+are in place. All six criteria remain unverified.
