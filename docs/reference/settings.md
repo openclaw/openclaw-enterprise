@@ -89,10 +89,28 @@ for each Agent deployment. The controller process environment cannot opt in.
 
 ## Agent system prompt
 
-By default, each new deployment tells the Agent which managed GitHub
-repositories it can use, even without a local checkout. The Gateway adds
-the following template's result to the Harness instructions. It leaves
-workspace files such as `AGENTS.md` unchanged.
+Use the Installation prompt for instructions that apply across Namespaces.
+Use the [workspace `AGENTS.md`](../guides/topics/workspace-files.md) for
+instructions specific to one Agent.
+
+**Redeploy each existing Agent to apply a change.** Saving, disabling
+or resetting the template leaves running Agents unchanged.
+
+### How the prompt combines with `AGENTS.md`
+
+OpenClaw builds its system prompt with the workspace instructions it loads
+from `AGENTS.md`. The Gateway then appends the rendered Installation text
+**after** those instructions. It leaves the file unchanged. Codex can also
+read project-local `AGENTS.md` files separately when it works in a repository.
+
+Keep the instructions consistent. The order alone does not guarantee which
+instruction the model follows if the two conflict.
+
+### How the template renders
+
+At deployment, OpenClaw Enterprise renders the template once for that Agent.
+The built-in template tells the Agent which managed GitHub repositories it
+can use, even without a local checkout.
 
 ```text
 {{#if repository_access}}
@@ -101,32 +119,54 @@ You have access to these repositories.
 {{/if}}
 ```
 
-The model provider and anyone who chats with the Agent
-may learn the repository names and permissions. Keep secrets out of the
-template. Review who can use the Agent before deployment.
-
 ### Repository access
 
-`{{repository_access}}` expands to one line per managed repository, sorted by
-`owner/repo`. Each line shows Git read-only or read/write and the permitted
-[GitHub operations](repository-credentials/access-levels.md). For example,
-creating a pull request and requesting a merge are separate permissions.
-GitHub can still deny the request.
+The list includes only managed repositories approved for this deployment
+on Dedicated Codex or Dedicated OpenClaw. It excludes public reads, separate
+broker sessions and other repositories available to the Namespace.
 
-Only grants approved for this deployment on Dedicated Codex or Dedicated
-OpenClaw supply the list. Public reads, separate broker sessions and other
-repositories available to the Namespace do not appear. With no matching
-grants the variable is empty, so the default adds nothing.
+With no matching grants, `repository_access` is empty. The `if` block skips
+both the heading and the list. Otherwise, `{{repository_access}}` expands to
+one line per repository, sorted by `owner/repo`. For example, an Agent with
+two grants might receive this text.
+
+```text
+You have access to these repositories.
+- example/docs — Git read-only
+- example/server — Git read/write, read checks, read commit statuses, create pull requests
+```
+
+Each line lists Git access and the permitted
+[GitHub operations](repository-credentials/access-levels.md). In this example,
+the Agent can create pull requests on `example/server`. Requesting a merge
+requires a separate permission.
+
+The model provider and anyone who chats with the Agent may learn the
+repository names and permissions. Keep secrets out of the template. Review
+who can use the Agent before deployment.
+
+### When changes take effect
+
+OpenClaw Enterprise saves the rendered text with each
+[Agent revision](agents/deployment.md#versions-and-deployment).
+
+| Action                                                         | Installation instructions                                                         |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Start a new chat or restart the Gateway                        | The text saved for the running version.                                           |
+| Deploy a new Agent or redeploy an existing Agent               | The current template rendered with the repositories approved for that deployment. |
+| [Resume a stopped Agent](agents/deployment.md#stop-and-resume) | The current template and grants, because resuming creates a new revision.         |
+
+After deployment, start a new chat to check the result. A resumed chat can
+still contain earlier instructions in its history.
 
 ### Change the template
 
 Both API operations require `administer` on the Installation. A custom
-template replaces the built-in template across all Namespaces. Running
-Agents keep their instructions until you redeploy them.
+template replaces the built-in template across all Namespaces.
 
 1. [GET /installation/agent-system-prompt](api.md#get-installationagentsystemprompt)
-   returns one field in `data`. The `template` string contains the current
-   override or the built-in template shown above.
+   returns the override or built-in template in `data.template` before
+   substitution. It does not show what a running Agent received.
 2. [PUT /installation/agent-system-prompt](api.md#put-installationagentsystemprompt)
    accepts only `template`. Send the entire replacement in one request.
    This example adds a general instruction and limits the Git instruction to
@@ -137,6 +177,9 @@ Agents keep their instructions until you redeploy them.
      "template": "Summarize your findings.\n{{#if repository_access}}\nAsk before pushing.\n{{repository_access}}\n{{/if}}"
    }
    ```
+
+   The first sentence always appears in the rendered text. The instruction
+   to ask before pushing appears only when the repository list is nonempty.
 
 3. Check `data.template` in the response. The last successful write wins.
    If you lose the response, use GET before retrying to avoid overwriting
@@ -180,11 +223,10 @@ OCE adds the prompt plugin itself.
 Deployment fails if the configuration disables the plugin or its required
 permissions, installs another copy or defines a conflicting plugin ID.
 
-A resumed chat can retain old instructions after a deployment. A hook error
-or the model's context limit can omit or shorten the addition. OCE does not
-check each model request or block a turn on delivery. The prompt grants
-no access. Repository policy and credential checks still apply after access
-changes, even when an earlier prompt lists the repository.
+A hook error or the model's context limit can omit or shorten the addition.
+OCE does not check each model request or block a turn on delivery.
+The prompt grants no access. Repository policy and credential checks still
+apply after access changes, even when an earlier prompt lists the repository.
 
 ## Deployment and startup
 
