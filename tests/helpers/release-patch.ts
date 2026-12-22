@@ -22,7 +22,23 @@ export async function githubReads(directory: string) {
     globalThis.fetch = async (url, options) => {
       const {origin, pathname} = new URL(url);
       const metadata = JSON.parse(process.env.RELEASE_API);
-      if (process.env.PR_REQUEST_FILE && options?.method === "POST") {
+      if (origin === "https://api.openai.com" && pathname === "/v1/responses" && options?.method === "POST") {
+        const headers = new Headers(options.headers);
+        const key = process.env.CHANGELOG_OPENAI_API_KEY;
+        if (!key || headers.get("authorization") !== "Bearer " + key) {
+          appendFileSync(process.env.HIGHLIGHT_REQUEST_FILE, "Unauthorized");
+          return Response.json({ error: { message: "Unauthorized" } }, { status: 401 });
+        }
+        appendFileSync(process.env.HIGHLIGHT_REQUEST_FILE, options.body + "\\n");
+        const status = Number(process.env.HIGHLIGHT_STATUS);
+        if (status !== 200) return Response.json({error:{message:"Unavailable: " + key}}, {status});
+        const text = JSON.stringify({entries:[{section:"Fixes",text:"Operators can check deployment status.",sources:[1]}]});
+        return Response.json({
+          status:"completed",
+          output:[{type:"message",role:"assistant",content:[{type:"output_text",text}]}],
+        });
+      }
+      if (origin === "https://api.github.com" && process.env.PR_REQUEST_FILE && options?.method === "POST") {
         const body = JSON.parse(options.body);
         appendFileSync(process.env.PR_REQUEST_FILE, JSON.stringify({ url, ...body }) + "\\n");
         if (options.headers.Authorization !== "Bearer " + process.env.PR_TOKEN) throw new Error("Wrong PR token");
@@ -66,6 +82,7 @@ export async function preparePatchCheckout(t: CleanupRegistrar, imagesOnly = tru
     GIT_COMMITTER_NAME: "Release test",
     GIT_COMMITTER_EMAIL: "release@example.invalid",
     GH_TOKEN: "fixture",
+    CHANGELOG_OPENAI_API_KEY: "",
     IMAGES_ONLY: String(imagesOnly),
     BUMP_PATCH: "true",
     IMAGE_TAG: "",

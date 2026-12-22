@@ -1074,15 +1074,11 @@ function resolveStockKubernetesNamespace(input: {
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
   readonly launcher: StrandsBoxOptions["kubernetes"]["stockLauncher"];
-  readonly managedBox: boolean;
   readonly environment: NodeJS.ProcessEnv;
 }): StockKubernetesNamespace | undefined {
   const { compute, configured, secret, launcher, environment } = input;
   if (compute.stockTenantAdmission === undefined) {
     return undefined;
-  }
-  if (input.managedBox) {
-    throw new Error("Stock tenant admission requires a dedicated key without Credential Proxy.");
   }
   const stockNamespace = input.kubernetesCompute
     ? StockKubernetesNamespace.from(compute as unknown as KubernetesComputeDriverOptions)
@@ -1578,7 +1574,6 @@ async function composeInstallationConfiguration(
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
     launcher,
-    managedBox,
     environment,
   });
   const namespaceBinding = environment.OCC_PREPROVISIONED_NAMESPACE;
@@ -1782,6 +1777,7 @@ async function composeInstallationConfiguration(
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
           ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
+          stockNamespace,
         },
       );
       if (credentialProxy) {

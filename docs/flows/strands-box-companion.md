@@ -1,14 +1,14 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-18"
-last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/446e46e9-3f26-4909-bb50-62a8b89bd205"
 ---
 
 # Run the Strands Box companion
 
 ## Overview
 
-Both Box launchers pin the listener certificate for each Dedicated Codex revision.
+Both launchers pin each Dedicated Codex revision's listener certificate.
 Managed stock Box injects credentials on approved HTTPS requests. On other
 allowed requests, [the Proxy can forward an opaque placeholder](../reference/drivers/credential-proxy.md#limits).
 
@@ -46,7 +46,7 @@ graph TD
 
 ### 3. Check readiness
 
-[`apps/controller/src/drivers/sandbox/strands-box/driver.ts:harnessStatus`](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) sends the authenticated readiness request to the diagnostic listener over pinned TLS. Compute checks that the Harness still reports `serving` before activation. See [Kubernetes startup convergence](#kubernetes-startup-convergence) for pending, failed and lost executions.
+[`apps/controller/src/drivers/sandbox/strands-box/driver.ts:harnessStatus`](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) sends the authenticated readiness request to the diagnostic listener over pinned TLS. Compute checks that the Harness still reports `serving` before activation. [Kubernetes startup convergence](#kubernetes-startup-convergence) covers pending, failed and lost executions.
 
 ## Default receiver startup and transport
 
@@ -61,7 +61,7 @@ Both listeners allow five seconds from TCP acceptance for the TLS handshake. On 
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
 uses unmodified Box v0.3.3. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
-Kubernetes supplies the model key to the trusted launcher, which passes it to Box.
+Kubernetes supplies the model key through the trusted launcher to Box.
 The Agent and its children run inside Box in the same container. They must be
 unable to read the key from either process. The workspace node connects to the
 Gateway. The Agent has no Gateway tunnel and reaches OpenAI through Box.
@@ -82,7 +82,13 @@ and extracted binaries before building.
 
 Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1` AppArmor and seccomp profiles, restored procfs masks and the matching listener certificate receipt. Qualify the Agent and a child process. Artifacts alone are insufficient.
 
-On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key and keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and the Configuration Driver verify the managed tenant UID, Gateway membership and Pod Security labels. The Secret Driver keeps Source and Client values in a separate Installation namespace.
+On [EKS 1.36](../guides/deploy/strands-box-installation.md), omit the RuntimeClass exemption.
+[`verifyStagedNamespace`](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
+checks tenant identity, Gateway membership and Pod Security before sensitive writes.
+Material and release recheck the original Pod before authorization.
+[Renewal](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+rechecks the Pod after resolution. The Installation namespace holds Source and
+Client values.
 
 For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks the bound inputs offline. Unbind requires verified Restricted enforcement. Only unbind accepts a saved Worker count of zero, after verifying a completed API-only bind.
 
@@ -90,13 +96,13 @@ For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recove
 
 Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting `oce-strands-box` skips every Pod Security check for that class cluster-wide. Keep the validating policy and Deny binding active throughout.
 
-1. Pin the provider image by digest and verify the Box release binaries.
-   Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
-   the companion image architecture and node-qualified seccomp profile. Restrict
-   scheduling to reviewed nodes. Install the
-   [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
-   The seccomp generator requires the OCI Linux specification from an ordinary
-   Restricted container using the reviewed containerd defaults.
+1. Pin the image digest and verify Box binaries. Use reviewed nodes with matching
+   `kubernetes.io/arch` (`arm64` or `amd64`) and enforcing
+   [node profiles](../../deploy/runtime/strands-box/profiles/README.md).
+   [`seccomp.py:generate`](../../deploy/runtime/strands-box/profiles/seccomp.py)
+   checks exact kernel path sets and policy digests from a Restricted control.
+   It narrows only the reviewed Ubuntu 2.2.1 amd64 input to the 2.3.8 policy
+   before appending unchanged Box allowances.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
    for the exact image, ReplicaSet controller ServiceAccount and
    `request.namespace`. Use the same namespace in the
@@ -168,18 +174,16 @@ replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
 ### Renewal after release
 
-Each Box has a `-refresh` Secret. For OAuth and Google workload identity,
-[TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
-renews once per Source and schedules retry before delivery. OCC can resend
-a saved version after restart or failure without delaying renewal.
-Cancellation reaches the Kubernetes write.
+Boxes own `-refresh` Secrets. [TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
+renews OAuth and Google Sources once, scheduling retries before delivery.
+OCC can resend saved versions after restart. Abort blocks dispatch; sent writes can complete.
 
-For each write, the [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
-checks the pinned Pod UID. [OCC](../../apps/controller/src/composition/token-service.ts)
-checks the Driver, revision, bindings, Git routes, pending withdrawals and
-`credential_source:operate` on this Source. Retry checks again and skips
-matching copies. Concurrent rotation can defer DNS updates. Persistent
-mismatches fail.
+Before guarded writes, [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+rereads Pod and Namespace after credential resolution.
+[OCC](../../apps/controller/src/composition/token-service.ts) then checks Driver,
+revision, bindings, Git routes, withdrawals and `credential_source:operate`
+before CREATE or PATCH. Retry and no-op updates require authorization; matching copies need no write. Concurrent rotation can defer DNS
+updates. Persistent mismatches fail.
 
 A missing initial Secret can be pending. Missing `tokens.json` fails.
 If a direct token expires during rotation, Proxy rereads once.
@@ -303,7 +307,7 @@ node --test tests/conformance/strands-box-adoption.test.ts \
 
 For stalled startup, check the native handshake, child exit and projected files.
 HTTP 401 on the native listener indicates invalid or missing transport credentials.
-Inspect revision and Pod status. Keep bearer headers and Secret values out of logs.
+Inspect revision and Pod status. Exclude bearer headers and Secret values from logs.
 
 ## Related docs
 
@@ -315,6 +319,14 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 20:01: Document Ubuntu policy normalization. (authoring-run/446e46e9-3f26-4909-bb50-62a8b89bd205 - 58b0f509b0250cba6b2d801383af30535aa29f21)
+
+- 2026-12-22 19:57: Reauthorize renewal. (authoring-run/05ac8bd8-7dab-420f-9afe-e83315605a6a - 50855ee24e6562b5a0be9708a319cd6219a19dad)
+
+- 2026-12-22 19:39: Trace guarded managed writes and post-resolution checks. (authoring-run/0eb44e5f-302b-43a4-b840-f944b40339ed - c99734de5ed1a2502713df4a86cb24445af8a21f)
+
+- 2026-12-22 19:26: Trace reviewed seccomp baseline acceptance. (authoring-run/c79e8bfa-67a3-41ad-a3ba-17752b972c28 - 7afc89f015d7dafb80900972217b143041037d4f)
 
 - 2026-12-18 23:26: Include Google token delivery. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-16 19:38: Trace private addresses shared across approved Box routes. (authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90 - 2f8e9e4b2a7a41823ad1c05d60ba3e5024d603a8)

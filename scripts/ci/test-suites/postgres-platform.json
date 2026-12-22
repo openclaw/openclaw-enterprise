@@ -390,6 +390,8 @@
     {
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
+        "guarded model-only Agents keep independent launches and survive peer Stop",
+        "two authorized Agents share a guarded stock Box Namespace with OpenAI, rotating credentials, independent Stop, and drift refusal",
         "Box deployment refuses excessive public-only ranges after the ceiling changes",
         "managed Box refuses projected service credentials before creating a revision",
         "Strands Box admitted credentials preserve exact Agent and Source authority",
@@ -406,6 +408,8 @@
           "the ARM64 receiver delivers the selected model only with development enabled": "drivers/sandbox/strands-box/serve-model",
           "the stock interceptor receives the selected model with development off": "drivers/sandbox/strands-box/serve-model",
           "stock Box refreshes private HTTPS destinations alongside the public model on port 443": "drivers/sandbox/strands-box/enforce-policy",
+          "guarded model-only Agents keep independent launches and survive peer Stop": "drivers/sandbox/strands-box/enforce-policy",
+          "two authorized Agents share a guarded stock Box Namespace with OpenAI, rotating credentials, independent Stop, and drift refusal": "drivers/sandbox/strands-box/enforce-policy",
           "two Agents share a protected Source and retain independent deployment and withdrawal": "drivers/sandbox/strands-box/enforce-policy",
           "Box deployment refuses excessive public-only ranges after the ceiling changes": "network/enforce-egress",
           "managed Box refuses projected service credentials before creating a revision": "drivers/sandbox/strands-box/enforce-policy"
@@ -1310,6 +1314,13 @@
       ],
       "ownership": {
         "scenario": "identity/connect-database"
+      }
+    },
+    {
+      "path": "tests/integration/installation-agent-system-prompt.test.ts",
+      "expectedTests": ["Installation prompt edits preserve authorization and admitted text"],
+      "ownership": {
+        "scenario": "agent/deploy"
       }
     },
     {

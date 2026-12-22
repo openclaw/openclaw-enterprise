@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: "2026-12-15"
-last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/fc81c3b5-453f-48b7-911f-d1e22fbc1e8f"
 ---
 
 # Installation Profile Rendering Flow
@@ -11,9 +11,7 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 An operator passes a profile, JSON inputs, and output directory to
 `scripts/render-installation-profile.ts`. The renderer validates inputs, resolves omitted
 hosted Codex destinations, and writes paired Helm values, Installation YAML, and
-preflight. This flow ends at those files. Operators still prepare the cluster
-and Secrets, apply Helm, and configure hosted/runtime tokens, optional ChatGPT
-service accounts, the repository registry, and Slack consumers.
+preflight. This flow ends at those files. Operators still prepare and verify the deployment.
 
 ## Entry Points
 
@@ -269,6 +267,12 @@ The report does not claim live readiness:
 Helm rendering, Secret creation, runtime proof, hosted discovery, Slack consumer
 activation, and repository registry creation need separate evidence.
 
+For stock bind and unbind, `scripts/prepare-stock-box-transition.ts:run` renders
+both phases, then compares `controlPlane.controllerImage` with Helm `images.controller`
+before writing staged values.
+A mismatch refuses output. Matching references preserve
+[zero-Worker unbind recovery](../guides/deploy/strands-box-installation.md#6-retire-or-recover).
+
 ## Debugging and Verification
 
 - Run `node --test tests/integration/profile-renderer.test.ts` to exercise the
@@ -312,6 +316,8 @@ activation, and repository registry creation need separate evidence.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 18:59: Trace the accompanying stock transition controller comparison. (authoring-run/fc81c3b5-453f-48b7-911f-d1e22fbc1e8f - 75590c0222887222201b5f0631871bf980539bb4)
 
 - 2026-12-15 00:32: Trace cluster exclusions and stock Box defaults. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 

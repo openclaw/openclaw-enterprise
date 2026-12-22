@@ -10,7 +10,17 @@ The runtime image provides three entrypoints.
 Package installation and explicit network requests still use the configured
 network policy.
 
-Managed Gateways load the [OCE plugin](managed-runtime-audit/) when [runtime audit](../../docs/guides/topics/audit-log.md#agent-runtime-activity) is on.
+Managed Gateways load the [OCE audit plugin](managed-runtime-audit/) when [runtime audit](../../docs/guides/topics/audit-log.md#agent-runtime-activity) is on.
+
+Kubernetes Gateways load [`oce-system-prompt`](managed-system-prompt/) for
+revisions with a nonempty [Agent system prompt addition](../../docs/reference/settings.md#agent-system-prompt).
+Keep `/app/oce-plugins/oce-system-prompt`, `index.mjs`, `package.json` and
+`openclaw.plugin.json` root-owned, read-only and free of symlinks. The
+launcher checks the plugin source, permissions, activation and registration
+of one `before_prompt_build` hook. The plugin reads the revision's
+`system-prompt.txt` once at registration and returns its text as
+`appendSystemContext`. It needs permission to access conversations and
+modify prompts. It ignores conversation content.
 
 The Dockerfile uses a verified public OpenClaw archive, its pinned package
 manager, frozen lockfile, and upstream Docker assembly. A registry mirror

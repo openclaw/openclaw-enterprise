@@ -3,6 +3,7 @@ import {
   gatewayExtensionConflict,
   EXTENSION_ROOT,
 } from "./gateway-extension-policy.ts";
+import { gatewaySystemPromptDocument, SYSTEM_PROMPT_FILE } from "./gateway-system-prompt.ts";
 import { GatewayPlatformPolicy, platformResource } from "../../platform/gateway-policy.ts";
 import { checkConsumer, digest as platformDigest } from "../../platform/manifest.ts";
 import type { GatewayExtensionDescriptor, PlatformSnapshot } from "@openclaw-enterprise/contracts";
@@ -767,6 +768,7 @@ interface GatewayRuntimeAuditTarget {
 }
 
 interface GatewayConfigurationSnapshot {
+  readonly hasSystemPrompt: boolean;
   readonly extensions: readonly GatewayExtensionDescriptor[];
   readonly hasConfiguredSecretBindings: boolean;
   readonly name: string;
@@ -1624,6 +1626,7 @@ function gatewayLaunch(
   inspectedRevision?: string,
   nativeWorker = false,
   extensionIds?: readonly string[],
+  hasSystemPrompt?: boolean,
 ): string {
   return gatewayRuntimeEntrypoint(
     managed,
@@ -1637,6 +1640,7 @@ function gatewayLaunch(
             bindingPath: WORKSPACE_NODE_BINDING_PATH,
           },
     extensionIds,
+    hasSystemPrompt,
   );
 }
 
@@ -4160,6 +4164,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   readonly implementation: string;
   // Declared only with a Gateway runtime, which managed revisions require (validateGatewayManagedMode).
   readonly supportsGatewayManagedMode?: true;
+  readonly supportsSystemPrompt?: true;
   readonly supportsWorkspaceSetup = true as const;
   readonly supportsPluginFiles = true as const;
   readonly requiresAgentRuntimeCredentials?: true;
@@ -4850,6 +4855,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (options.runtime !== undefined) {
       this.requiresAgentRuntimeCredentials = true;
       this.supportsGatewayManagedMode = true;
+      this.supportsSystemPrompt = true;
     }
     this.credentialDeliveryRegistration = selection.credentialDeliveryRegistration;
     this.sandboxDriver = selection.sandboxDriver;
@@ -7553,9 +7559,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
     revision: AgentRevision,
     snapshot?: ManagedKubernetesObject<"ConfigMap">,
   ) {
-    const tracing = this.gatewayTraceSnapshot(revision, snapshot);
+    const files = this.gatewayTraceSnapshot(revision, snapshot);
+    if (revision.systemPrompt?.addition) {
+      files[SYSTEM_PROMPT_FILE] = revision.systemPrompt.addition;
+    }
     if (!gatewayExtensions(revision.platform).length) {
-      return tracing;
+      return files;
     }
     if (
       snapshot &&
@@ -7567,7 +7576,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       throw new ConfigurationFailure("Invalid Gateway extension snapshot.");
     }
     return {
-      ...tracing,
+      ...files,
       ...gatewayExtensionData(revision.platform, this.lookupGatewayExtension, snapshot?.data),
     };
   }
@@ -8188,7 +8197,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
         gatewayOwnership,
         gatewayNamespace,
         { validateConfigMapData: validateGatewaySnapshotSize },
-        earlierDocuments.map((earlier) => this.gatewaySnapshotData(earlier, files)),
+        // No historical rendering predates prompt support on a revision with this field.
+        revision.systemPrompt === undefined
+          ? earlierDocuments.map((earlier) => this.gatewaySnapshotData(earlier, files))
+          : [],
       ),
     );
     if (pluginRuntime !== undefined) {
@@ -15343,15 +15355,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ) {
         throw error;
       }
-      // API admission leaves these failures to preparation for revisions
-      // without extensions. Extension replacements must fail before handoff.
-      if (!gatewayExtensions(revision.platform).length) {
+      // Revisions with managed plugin requirements must fail before handoff.
+      if (!gatewayExtensions(revision.platform).length && !revision.systemPrompt?.addition) {
         return;
       }
       throw new ConfigurationHarnessError(
         error instanceof GatewayTracePluginConflict
           ? error.message
-          : "Cannot render the Gateway extension configuration.",
+          : revision.systemPrompt?.addition
+            ? "Cannot render the Gateway configuration for oce-system-prompt."
+            : "Cannot render the Gateway extension configuration.",
       );
     }
     validateGatewaySnapshotSize(
@@ -15376,7 +15389,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
           (this.options.executionCluster === undefined || revision.harness.mode === "dedicated")
         : this.runtimeAuditTargetInNamespace(namespace) !== undefined);
     const baseDocument = gatewayTraceDocument(
-      gatewayConfigurationDocument(revision, program, runtime),
+      gatewaySystemPromptDocument(
+        gatewayConfigurationDocument(revision, program, runtime),
+        revision.systemPrompt?.addition,
+      ),
       this.traceSettings(files),
     );
     const nativeDocument = runtimeAuditEnabled
@@ -15533,6 +15549,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return {
       name: this.gatewaySnapshotName(revision),
       extensions: gatewayExtensions(revision.platform),
+      hasSystemPrompt: Boolean(revision.systemPrompt?.addition),
       revision: revision.revision,
       revisionId: revision.id,
       hasConfiguredSecretBindings: Object.keys(revision.secretBindings ?? {}).length > 0,
@@ -17690,6 +17707,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             : undefined,
           revision.harness.id === "openclaw",
           gatewayExtensions(revision.platform).map(({ id }) => id),
+          Boolean(revision.systemPrompt?.addition),
         ),
         ...entrypoints,
         runtimeWrapper: RUNTIME_WRAPPER_COMMAND,
@@ -19899,6 +19917,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
           name: configuration.name,
           items: [
             { key: CONFIGURATION_DOCUMENT, path: CONFIGURATION_DOCUMENT },
+            ...(configuration.hasSystemPrompt
+              ? [{ key: SYSTEM_PROMPT_FILE, path: SYSTEM_PROMPT_FILE }]
+              : []),
             ...(gatewayTracing?.hasPrivateCa
               ? [{ key: GATEWAY_TRACE_CA_FILE, path: GATEWAY_TRACE_CA_FILE }]
               : []),
@@ -20498,12 +20519,18 @@ export class KubernetesComputeDriver implements ComputeDriver {
                     required(configuration.workspace, "Initial workspace directory"),
                   )) +
               (embedded
-                ? gatewayRuntimeEntrypoint(configuration.gatewayManagedMode, "embedded")
+                ? gatewayRuntimeEntrypoint(
+                    configuration.gatewayManagedMode,
+                    "embedded",
+                    [],
+                    configuration.hasSystemPrompt,
+                  )
                 : gatewayLaunch(
                     configuration.gatewayManagedMode,
                     configuration.inspectedWorkspace ? configuration.revisionId : undefined,
                     configuration.nativeWorkerProfile !== undefined,
                     configuration.extensions.map(({ id }) => id),
+                    configuration.hasSystemPrompt,
                   )),
           ),
         ];
@@ -20615,7 +20642,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                       }
                     : { httpGet: { path: "/readyz", port } }),
                   periodSeconds: 2,
-                  ...(configuration?.extensions.length
+                  ...(configuration?.extensions.length || configuration?.hasSystemPrompt
                     ? { timeoutSeconds: 5 }
                     : program.kind === "native-worker"
                       ? { timeoutSeconds: 3 }

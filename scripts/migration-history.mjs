@@ -425,6 +425,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 160 && completedCount > 160) {
     return "preAgentInteract";
   }
+  if (count === 161 && completedCount > 161) {
+    return "preAgentSystemPrompt";
+  }
   if (count === completedCount) {
     return "completed";
   }

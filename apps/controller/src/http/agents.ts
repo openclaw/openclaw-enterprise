@@ -336,6 +336,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       installationId: options.installationId,
       publicOrigin: options.publicOrigin,
       domain: options.nativeAdmin.domain,
+      gitCoauthor: options.nativeAdmin.gitCoauthor === true,
     });
   }
   return {
