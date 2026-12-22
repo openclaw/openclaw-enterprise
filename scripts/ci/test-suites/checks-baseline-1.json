@@ -511,6 +511,7 @@
       "path": "tests/conformance/kubernetes-compute.test.mjs",
       "ownership": {
         "cases": {
+          "dedicated Gateway pins inline Platform modules through admission, projection and repair": "drivers/platform/customize-gateway",
           "Kubernetes peer Pod selectors and node selectors reject labels the API refuses before provisioning": "installation/initialize",
           "repository capability admits only configured Compute-owned native topologies": "drivers/repo/git-access",
           "gateway readiness waits for the updated replica to replace the old ready pod": "agent/deploy",
@@ -2058,7 +2059,7 @@
           "Console hides foreign Repository delegation": "drivers/repo/git-access",
           "Channel deployment guards the bound Source across authorization denial and receipt replay": "drivers/channel/deliver",
           "public Agent revisions return the selected binding without private credential resolution metadata": "credentials/manage-source",
-          "native browser access accepts operate while administer answers remain exact": "agent/open-native-admin",
+          "native browser access and permission advice distinguish interact, operate and administer": "agent/open-native-admin",
           "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access",
           "the Agent configuration schema describes the pinned OpenClaw runtime and needs Namespace read": "drivers/configuration/apply"
         }
@@ -2984,7 +2985,7 @@
           "Docker Compute reports absent HTTP capability before the Agent is deployed": "agent/chat",
           "SSH Compute reports absent HTTP capability for an undeployed embedded Agent": "agent/chat",
           "HTTP chat conceals and audits an Agent outside a service key's Namespace": "agent/chat",
-          "an audit outage permits authorized HTTP chat and still denies a signed-in reader": "agent/chat",
+          "HTTP chat fails closed on an IAM outage and preserves access rules on an audit outage": "agent/chat",
           "HTTP chat records the reason for interruption during the final permission check": "agent/chat",
           "HTTP chat interrupts a retiring Gateway before its replacement becomes active": "agent/chat",
           "HTTP chat streaming distinguishes SSE error frames from truncated streams": "agent/chat",

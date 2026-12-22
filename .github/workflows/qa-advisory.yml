@@ -3,9 +3,6 @@ name: QA Matrix Advisory
 on:
   pull_request:
     types: [opened, reopened, synchronize, labeled]
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       test_file:
@@ -16,19 +13,18 @@ on:
         description: Comma-separated topics or scenarios, such as agent/chat,credentials. Leave test_file blank.
         required: false
         type: string
-  # Every 6 hours, so the local installation rehearsal (skipped on push) runs on main without a label.
+  # Repeat the full Quality selection even when main has not changed.
   schedule:
     - cron: "17 */6 * * *"
 
 permissions:
   contents: read
 
-# Finish every main commit. For an opted-in PR, a new commit replaces the old run.
+# Each schedule and dispatch has its own run. A new PR commit replaces the previous run.
 # An unrelated label event gets its own group so it cannot cancel that qualification.
 concurrency:
   group: >-
     qa-advisory-${{ github.event_name }}-${{
-      github.event_name == 'push' && github.sha ||
       github.event_name == 'pull_request' &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-qa' || github.event.label.name == 'qa-openshell-compose' || github.event.label.name == 'qa-openshell-k3d' || github.event.label.name == 'qa-keycloak-installation' || github.event.label.name == 'qa-openclaw-model-ui') &&
       format('pr-{0}', github.event.number) || format('run-{0}', github.run_id) }}
@@ -38,17 +34,11 @@ jobs:
   # The ordinary PR signal is in ci.yml. The label requests extra coverage; it
   # does not grant trust. PR jobs use the normal pull_request merge commit
   # and the existing integration-qa-pr environment.
-  # Push runs are paused until the integration-qa-pr credentials work again
-  # (finding 2524: CODEX_ACCESS_TOKEN failed from 2026-10-23). The schedule,
-  # full-qa and manual runs are unchanged. To run on every main push again, set
-  # the repository variable QA_ADVISORY_ON_PUSH to 'true'. The other jobs need
-  # this one, so they skip with it.
   eligibility:
     name: Select advisory QA
     if: >-
       (github.ref == 'refs/heads/main' &&
-        ((github.event_name == 'push' && vars.QA_ADVISORY_ON_PUSH == 'true') ||
-         github.event_name == 'schedule' ||
+        (github.event_name == 'schedule' ||
          (github.event_name == 'workflow_dispatch' && github.actor != 'dependabot[bot]'))) ||
       (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
@@ -132,7 +122,7 @@ jobs:
           if (oidcFile) {
             appendFileSync(process.env.GITHUB_OUTPUT, `oidc-file=${oidcFile}\n`);
           }
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Advisory selection and source:\n\n\`\`\`json\n${JSON.stringify({ ...source, groups, oidc, oidcFile, podman, paths, ...(testFile && { testFile }), ...(process.env.GITHUB_EVENT_NAME === 'push' && { omitted: ['dev-up-k3d'] }) }, null, 2)}\n\`\`\`\n`);
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Advisory selection and source:\n\n\`\`\`json\n${JSON.stringify({ ...source, groups, oidc, oidcFile, podman, paths, ...(testFile && { testFile }) }, null, 2)}\n\`\`\`\n`);
           JS
 
   runtime-artifact:
@@ -166,7 +156,7 @@ jobs:
           qa-request: advisory
           lane: dev-up-k3d
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"
@@ -233,7 +223,7 @@ jobs:
           qa-request: advisory
           lane: qa-matrix
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: tests/integration/qa-matrix-real.test.mjs
           profile: full
           node-version: "24.22.1"
@@ -319,7 +309,7 @@ jobs:
           qa-request: advisory
           lane: ${{ matrix.lane }}
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           profile: podman
           node-version: "24.22.1"
           artifact-prefix: qa-advisory-podman-${{ matrix.lane }}
@@ -425,7 +415,7 @@ jobs:
           qa-request: advisory
           lane: openshell
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"
@@ -467,7 +457,7 @@ jobs:
           runtime-artifact-run-id: ${{ needs.runtime-artifact.outputs.run-id }}
           runtime-artifact-attempt: ${{ needs.runtime-artifact.outputs.producer-attempt }}
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
-          advisory-index: ${{ strategy.job-index }}
+          qa-index: ${{ strategy.job-index }}
           test-file: ${{ matrix.file }}
           profile: full
           node-version: "24.22.1"

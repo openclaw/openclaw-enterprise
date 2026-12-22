@@ -1110,6 +1110,7 @@ export const responseExamples = {
     delete: true,
     deploy: true,
     deployGrantsSources: true,
+    interact: true,
     operate: true,
     readLogs: true,
     sandboxPolicyRead: true,

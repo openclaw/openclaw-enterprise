@@ -94,7 +94,7 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
         GITHUB_RUN_ID: "12",
         GITHUB_RUN_ATTEMPT: "3",
         GITHUB_JOB: jobs[lane],
-        CI_ADVISORY_INDEX: "0",
+        CI_QA_INDEX: "0",
         CI_SHARED_RUNTIME: String(lane === "gateway-routing"),
         CI_SELECTED_LANE: lane,
         CI_SELECTED_TEST_FILE: podman ? "" : file,

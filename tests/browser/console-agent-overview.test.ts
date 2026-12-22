@@ -5548,7 +5548,6 @@ async function sharePage(
   };
   const fillRecipient = async () => {
     await panel.getByLabel("Existing person’s Principal ID").fill(subjectId);
-    await panel.getByRole("checkbox").check();
   };
   const expectGrants = async () => {
     const expected = [

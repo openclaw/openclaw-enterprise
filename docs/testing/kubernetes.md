@@ -322,7 +322,7 @@ routing policies, PostgreSQL or worker execution. Selecting only one image fails
 
 ### Native Gateway sharing
 
-The `gateway-routing` lane checks native browser access, `agent:operate` chat,
+The `gateway-routing` lane checks native browser access, `agent:interact` chat,
 administration denial, and WebSocket closure after permission withdrawal or
 session expiry. Its combined QA journey adds real Keycloak sign-in. See
 [Native Agent browser tests](native-agent-browser.md) for selection, prerequisites,

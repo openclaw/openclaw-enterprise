@@ -157,6 +157,7 @@ async function advisorySource(repo: string, root: string) {
     join(source, "scripts/ci/direct-test-callers.json"),
     JSON.stringify({
       focused: {
+        executor: "qa-matrix",
         source: "scripts/ci/qa-advisory.mjs",
         entry: "planAdvisory",
         selection: "agent/chat",
@@ -554,6 +555,8 @@ export function registerAdvisoryCases(repo: string) {
     // Two configurations can share one command. Either can retire while
     // the other still runs, but a new name cannot hide a missing owner.
     const { focused } = JSON.parse(registration);
+    await writeFile(direct, JSON.stringify({ focused: { ...focused, scenario: "bootstrap/k3d" } }));
+    check(/focused: wrong executor for this caller/);
     const compose = { ...focused, selection: "compose/Codex" };
     const kubernetes = { ...focused, selection: "kubernetes/Codex" };
     await writeFile(direct, JSON.stringify({ compose, kubernetes }));
@@ -569,6 +572,12 @@ export function registerAdvisoryCases(repo: string) {
 
     const qa = join(source, manifestDirectory, "qa-matrix.json");
     const suite = JSON.parse(await readFile(qa, "utf8"));
+    const platform = suite.files[0].ownership.selectors["platform-driver-openshell"];
+    const selected = platform.aliasCase;
+    delete platform.aliasCase;
+    await writeFile(qa, JSON.stringify(suite));
+    check(/keep the existing alias case|select one registered alias case/);
+    platform.aliasCase = selected;
     // Vault has a separate Advisory configuration. It must not inherit
     // Full Integration from the standard credential case in the same file.
     const vault = suite.files[0].ownership.selectors["vault-gateway-startup-credentials"];
@@ -846,7 +855,6 @@ test("child starts without the parent journal owner", () => {
         sha,
         run_id: "123",
       },
-      vars: { QA_ADVISORY_ON_PUSH: "true" },
     });
     const keycloak = "qa-keycloak-installation";
     const model = "qa-openclaw-model-ui";
@@ -932,8 +940,6 @@ test("child starts without the parent journal owner", () => {
       [[], { qa: fullQa }, "workflow_dispatch", qaFile],
       [[], scheduled, "schedule", routingFile],
       [[keycloak], keycloakOnly, "pull_request", routingFile],
-      [[], { ...full, "local-installation": [] }, "push"],
-      [[], { ...full, "local-installation": [] }, "push", routingFile],
     ];
     for (const [labels, expected, name = "pull_request", testFile, gatewaySelection] of cases) {
       const isFull = name !== "pull_request" || labels.some((s) => s.toLowerCase() === "full-qa");
@@ -944,9 +950,11 @@ test("child starts without the parent journal owner", () => {
       assert.equal(result.status, 0, result.stderr);
       const stepOutputs = parseOutputs(result.output);
       assert.ok(stepOutputs.paths, "Every admitted job needs a case owner");
-      if (name === "push") {
-        assert.ok(!stepOutputs.paths.includes("tooling/select-tests"));
-        assert.match(result.summary, /"omitted": \[\s+"dev-up-k3d"/);
+      if (name === "schedule" && !testFile) {
+        // A second tick at the same commit must plan every job again.
+        const next = await run(payload, name, { GITHUB_RUN_ID: "124" });
+        assert.equal(next.status, 0, next.stderr);
+        assert.deepEqual(parseOutputs(next.output), stepOutputs);
       }
       const selection = { ...ctx, steps: { selection: { outputs: stepOutputs } } };
       const declaredOutputs = asRecord(eligibility.outputs);
@@ -1179,18 +1187,34 @@ test("child starts without the parent journal owner", () => {
       parseOutputs(focusedWithPaths.output).paths,
       "identity/sign-in,installation/initialize,network/enforce-egress,tooling/select-tests",
     );
-    // Admission and cancellation use the added label, while selection uses all current labels.
+    const triggers = asRecord(workflow.on);
+    assert.ok(triggers);
+    assert.deepEqual(Object.keys(triggers).sort(), [
+      "pull_request",
+      "schedule",
+      "workflow_dispatch",
+    ]);
+    assert.deepEqual(triggers.schedule, [{ cron: "17 */6 * * *" }]);
+
+    // Independent ticks must not replace one another when main is unchanged.
     const concurrencyGroup = asRecord(workflow.concurrency)?.group;
     assert.ok(typeof concurrencyGroup === "string", "Missing advisory concurrency group");
+    const groupFor = (ctx: ReturnType<typeof context>) =>
+      concurrencyGroup.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
+        String(evaluate(expression, ctx)),
+      );
+    const tick = context(event([]), "schedule");
+    const nextTick = { github: { ...tick.github, run_id: "124" } };
+    assert.notEqual(groupFor(tick), groupFor(nextTick));
+    assert.equal(evaluate(asRecord(workflow.concurrency)?.["cancel-in-progress"], nextTick), false);
+
+    // Admission and cancellation use the added label, while selection uses all current labels.
     for (const label of [keycloak, model, compose, "full-qa", "unrelated"]) {
       const payload = { ...event([keycloak, label]), action: "labeled", label: { name: label } };
       const ctx = context(payload);
       const allowed = label !== "unrelated";
       assert.equal(evaluate(eligibility.if, ctx), allowed);
-      const group = concurrencyGroup.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
-        String(evaluate(expression, ctx)),
-      );
-      assert.match(group, allowed ? /pr-7/ : /run-123/);
+      assert.match(groupFor(ctx), allowed ? /pr-7/ : /run-123/);
     }
     const bot = "dependabot[bot]";
     const manual = context(event([], { testFile: routingFile }), "workflow_dispatch");
@@ -1200,7 +1224,7 @@ test("child starts without the parent journal owner", () => {
       context(event(["full-qa"], { repo: "fork/oce" })),
       context(event([keycloak]), "pull_request", bot),
       context(event([keycloak], { author: bot })),
-      { ...context(event([]), "push"), vars: { QA_ADVISORY_ON_PUSH: "false" } },
+      context(event([]), "push"),
       context(event([], { testFile: routingFile }), "workflow_dispatch", bot),
       { ...manual, github: { ...manual.github, ref: "refs/heads/feature" } },
     ]) {
@@ -1220,6 +1244,8 @@ test("child starts without the parent journal owner", () => {
       }
       return result;
     }
+    // A push reaching selection must fail before emitting any matrix or credentials.
+    await assertRefused(run(event([]), "push"), "Unexpected push", /Unsupported Advisory event/);
     for (const path of [
       "tests/integration/unregistered.test.ts",
       routingFile + " ",

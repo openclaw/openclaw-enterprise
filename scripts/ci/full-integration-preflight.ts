@@ -461,7 +461,6 @@ const scheduleSkipReasons = {
   "active-full": "Another run is still active and may be using the full suite.",
   cooldown: "The scheduler is waiting before it can start another full run.",
   "stale-event": "The scheduled commit is no longer the tip of main.",
-  "unchanged-main": "An earlier run exercised this commit. Check its results before relying on it.",
 } satisfies Record<ScheduleSkipReason, string>;
 
 function appendScheduleSkipSummary(reason: ScheduleSkipReason, cooldownEligibleAt?: number) {

@@ -92,6 +92,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
           ...process.env,
           GITHUB_SHA: sha,
           GITHUB_WORKFLOW: "Release OCE",
+          GITHUB_EVENT_NAME: "workflow_dispatch",
           OCC_CI_SUITE_VIEW: "full-integration",
           GITHUB_REF: "refs/heads/main",
           GITHUB_RUN_ATTEMPT: "1",
@@ -139,7 +140,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
         })),
       },
     },
-    groups: { full: [lane, "openshell", skipperLane] },
+    groups: { ci: [lane], full: [lane, "openshell", skipperLane] },
   });
   for (const { path, expectedTests } of loggingFiles) {
     await generate(path, expectedTests, "assert.equal(1, 1);");
@@ -200,6 +201,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     expectedExit: number,
     expectedMarker: boolean,
     env: NodeJS.ProcessEnv = {},
+    args: string[] = [],
   ) => {
     serial += 1;
     const marker = join(fixtureRoot, `marker-${serial}`);
@@ -207,7 +209,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     const result = invoke(
       "aggregate",
       "full",
-      ["--results-dir", "results", "--needs", needsPath, "--full-coverage-marker", marker],
+      ["--results-dir", "results", "--needs", needsPath, "--full-coverage-marker", marker, ...args],
       { GITHUB_OUTPUT: output, ...env },
     );
     assert.equal(result.status, expectedExit, result.stderr || result.stdout);
@@ -223,7 +225,10 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     // passing full aggregate can supply the release workflow with evidence.
     const outputs = expectedMarker ? { full_coverage_exercised: "true" } : {};
     const eligible = workflowCondition(qualified.if, {
-      github: { ref: env.GITHUB_REF ?? "refs/heads/main" },
+      github: {
+        ref: env.GITHUB_REF ?? "refs/heads/main",
+        event_name: env.GITHUB_EVENT_NAME ?? "workflow_dispatch",
+      },
       success: () => result.status === 0,
       needs: { preflight: { outputs: { selected_lane: "all" } } },
       steps: {
@@ -246,6 +251,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
       assert.equal(emitted.status, 0, emitted.stderr);
       assert.equal(await readFile(qualificationOutput, "utf8"), `full_suite=all:${sha}:456:1\n`);
     }
+    return jsonRecord(result.stdout);
   };
   const needs = {
     preflight: { result: "success" },
@@ -258,12 +264,73 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   assert.equal(produce("openshell-policy").status, 0);
   await verify(0, true);
   await verify(0, true, { GITHUB_WORKFLOW: "Full Integration" });
+
+  // Only the scheduled caller omits the ordinary CI fixture. It must prove
+  // both OpenShell jobs and Skipper, even when every job reports success.
+  const scheduled = ["openshell-policy", "openshell-installers", skipperLane];
+  const selection = ["--lanes", JSON.stringify(scheduled)];
+  const schedule = async (failure?: string, args = selection) => {
+    const result = await verify(
+      failure ? 1 : 0,
+      false,
+      {
+        GITHUB_WORKFLOW: "Full Integration",
+        GITHUB_EVENT_NAME: "schedule",
+      },
+      args,
+    );
+    assert.equal(result.releaseQualification, undefined);
+    if (failure) {
+      assert.ok(
+        array(result.issues).some((row) => record(row).code === failure),
+        JSON.stringify(result.issues),
+      );
+    } else {
+      assert.deepEqual(
+        array(result.lanes).map((row) => record(row).lane),
+        scheduled,
+      );
+    }
+  };
+  await schedule("invalid-scheduled-selection", []);
+  await schedule("invalid-scheduled-selection", ["--lanes", JSON.stringify([skipperLane])]);
+  const scheduledNeeds = {
+    preflight: needs.preflight,
+    openshell: needs.openshell,
+    [skipperLane]: needs[skipperLane],
+  };
+  await json(needsPath, scheduledNeeds);
+  await schedule("unexpected-lane-output");
+  await rm(loggingPath);
+  await json(needsPath, { ...scheduledNeeds, [lane]: { result: "success" } });
+  await schedule("invalid-need-lanes");
+  await json(needsPath, scheduledNeeds);
+  await schedule();
+  await schedule("invalid-scheduled-selection", [
+    ...selection,
+    "--release-selection",
+    "release.json",
+  ]);
+  const passing = await readFile(policyReceipt, "utf8");
+  for (const cleanup of [undefined, { status: "failed" }]) {
+    await json(policyReceipt, { ...jsonRecord(passing), cleanup });
+    await schedule("incomplete-lane-output");
+  }
+  const partial = mutableReceipt(passing);
+  delete partial.first.exercised;
+  await json(policyReceipt, partial.value);
+  await schedule("incomplete-lane-output");
+  await writeFile(policyReceipt, passing);
+
   // Installed Skipper always requires file cleanup; ordinary no-callback files
   // can legitimately retain null, so enforce the owning Skipper contract here.
   const installedReceipt = await readFile(skipperPath, "utf8");
   const { value: nullCleanup, first: nullCleanupFile } = mutableReceipt(installedReceipt);
   nullCleanupFile.cleanup = null;
   await json(skipperPath, nullCleanup);
+  await schedule("incomplete-lane-output");
+  await writeFile(loggingPath, loggingReceipt);
+  await json(needsPath, needs);
   await verify(0, false);
   const { value: extraCounts, first: extraCountsFile } = mutableReceipt(installedReceipt);
   record(extraCountsFile.counts).cancelled = 1;

@@ -7,6 +7,33 @@ Check these release-specific transitions before the
 For flat Gateway settings alone, follow [Gateway conversion](gateway-routing-upgrade.md).
 If you also need the Slack proxy transition, use [Envoy channel egress](#envoy-channel-egress).
 
+## Agent chat permissions
+
+Migration `0163_agent_interact` separates [chat](../../reference/agent-http-chat.md)
+from operations. Grant `agent:interact` explicitly on fresh Installations.
+
+1. Finish any [channel transition](#envoy-channel-egress). Install a controller
+   compatible with converted policies. [Qualify both images](../../testing/postgresql.md#released-controller-compatibility)
+   and supply `--controller-compatibility-results FILE` even without `iam`.
+2. Back up the database and startup inputs. Compare configured Roles with live policy.
+   In [candidate settings](production-upgrade.md#include-reviewed-settings)
+   and source templates, append `agent:interact` once, last, to every
+   `iam.roles[].permissions` list containing `agent:operate`, including unused
+   and Owner Roles. Preserve other settings. External IAM providers
+   must migrate grants and denies before reopening.
+3. Freeze writes and [upgrade](production-upgrade.md). If upgrading manually,
+   compare files, stop old writers, verify history and set each new
+   process's `OCC_INSTALLATION_CHECKSUM` to the reviewed file's SHA-256 digest.
+4. Verify unchanged bindings, matching chat grants and equally scoped denies.
+   Copied deny IDs use `restriction_interact_` plus the original UTF-8 ID's
+   SHA-256 hex digest. If startup rejects policy, correct the file and
+   resume with recorded evidence. Never repeat conversion after
+   independent policy changes.
+5. Before reopening, verify owner and peer access, denials and both chat
+   paths after restart. Native administrators retain browser chat. Older controllers
+   cannot enforce chat revocation. Recover with a compatible controller or
+   restore matching backups while writes remain frozen.
+
 ## Required audit receipts
 
 Earlier audited releases required a committed access record for each Agent

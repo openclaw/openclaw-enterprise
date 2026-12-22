@@ -8,6 +8,10 @@ last_verified: "2026-11-04"
 
 Every pull request runs static checks. CI selects integration tests from the
 changed files. A passing `CI Required` check covers only the selected tests.
+CI and [Advisory](ci/qa-advisory.md#trigger) share the [QA Matrix runner](../../.github/actions/run-ci-lane/action.yml).
+It checks the job, matrix position, lane and file before setup. Each job keeps
+its shared resources through cleanup. Advisory runs separately, so a label
+cannot replace a required run or add another merge check.
 See the [workflow cheat sheet](../reference/cheatsheets/github-actions.md) for
 workflow triggers and failure consequences.
 
@@ -62,7 +66,7 @@ The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials]
 
 In `full` mode, CI selects the 21 lanes tagged
 [`require-on-every-merge`](scenario-taxonomy.md#read-the-selection-tags).
-This includes PostgreSQL, container and Kubernetes tests. Broad QA stays opt-in.
+This includes PostgreSQL, container and Kubernetes tests.
 Unverified changes require full CI.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
@@ -74,25 +78,30 @@ ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-acti
 
 ### When do separate integration workflows run?
 
-Ordinary CI in `full` mode does not start Full Integration. These separate
-workflows have their own triggers.
+Ordinary CI and the two schedules assign each test configuration to one tier.
+A push to `main` starts ordinary CI. Both schedules can repeat on the same
+commit. Neither schedule blocks merge or qualifies a release.
 
-- [Full Integration](ci/full-integration.md#trigger) selects `full-integ` cases from
-  [QA Matrix and End2End](ci/full-integration.md#scenarios), including live model and Slack tests.
-  The workflow checks `main` twice a day.
-  A scheduled run can start only for the current commit without verified full coverage.
-  It must start at least 60 minutes after the previous full run started and 15 minutes
-  after it finished. A successful schedule check can skip all tests. To run one lane
-  or the full suite manually on `main`, the dispatcher must be a member of
-  the [required reviewer team](ci/configuration.md#environments) and approve the run.
-  The same team can [run the full suite on a PR](ci/full-integration.md#run-the-full-suite-on-a-pr)
-  with the `full-integ` label and team approval. PR results cannot qualify a release.
-- [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
-  manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
-  when `QA_ADVISORY_ON_PUSH=true`.
-  You can [select a topic or scenario](#select-qa-advisory-by-feature) on `main`.
+| Tier      | Trigger                                                                                      | Test selection                                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Mandatory | [CI Impact](#when-does-ordinary-ci-run-integration-tests)                                    | Up to 21 required lanes. Full CI also runs First Agent Smoke outside the merge gate.                                        |
+| Quality   | [QA Matrix Advisory](ci/qa-advisory.md#trigger) every 6 hours on `main`                      | 21 jobs, including local k3d installations and native Podman.                                                               |
+| Full      | [Full Integration](ci/full-integration.md#trigger) every 12 hours on eligible `main` commits | 16 lanes in the aggregate and a separate [populated OpenShell upgrade](ci/full-integration.md#populated-openshell-upgrade). |
+
+Explicit requests keep their own selection and approval rules.
+
+- For Advisory, [select a topic or scenario](#select-qa-advisory-by-feature)
+  on `main` or apply a [QA label](ci/qa-advisory.md#trigger) to an eligible PR.
   The [Advisory test map](../../specs/rfcs/20261130-integration-test-strategy/advisory.md)
   records the original scenario assignments.
+- For Full Integration, [dispatch one lane or `all`](ci/full-integration.md#run-a-protected-integration-lane)
+  on `main` with team approval. The `full-integ` label and team approval run
+  [the full suite on a PR](ci/full-integration.md#run-the-full-suite-on-a-pr).
+  [Release OCE](../release/README.md) runs its own complete suite for a full
+  release, including [live model and Slack tests](ci/full-integration.md#scenarios).
+
+Other workflows keep their own triggers.
+
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - Direct End2End requests run [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
@@ -335,9 +344,35 @@ builds `ci` and `full` in tag order. The `openshell` caller also selects
 `openshell-private-model`. Register mandatory runners in [CI](../../.github/workflows/ci.yml)
 and check [Full Integration jobs](ci/full-integration.md#scenarios).
 For a [direct call](../../scripts/ci/direct-test-callers.json), record the
-source, command (`entry`), configuration and tags. Identify the scenario,
-owner file or selected files. Check generated rows and cleanup in the run.
-These checks cannot discover every command embedded in a script.
+source, command (`entry`), configuration, executor and tags. Identify the
+scenario, owner file or selected files. Use [QA Matrix or End2End](../../scripts/ci/direct-tests.ts)
+inside the existing job. The job keeps its setup, credentials, evidence,
+failure rules and teardown. Use `local` for local commands and `build` for
+upstream bridge tests in Docker builds. Check generated rows and cleanup
+in the run. The audit cannot discover every command embedded in a script.
+
+### Compare test selections
+
+Run `node scripts/ci/preview-test-tiers.ts --summary` from the checkout to compare
+test jobs, file runs and selectors without starting a workflow.
+
+- `live.mandatory` shows all required lanes before CI Impact filters them.
+  `live.fullCi` also counts Smoke. It shares the runtime image and keeps its own installation.
+- `live.quality` and `live.full` show each schedule. Full selects 204 file runs
+  across 17 jobs, including the separate OpenShell upgrade.
+- `explicitFull` shows the complete request at this checkout, with 37 test jobs
+  and 654 file runs. A release uses the selected commit's suite.
+
+Omit `--summary` to inspect the file order, installations, direct callers,
+aliases and selectors. `explicit` separates `all`, 13 focused Full Integration
+requests, labels, manual Advisory and releases. A direct caller or selector can
+already belong to a listed job. Do not add those counts to job totals.
+
+Compare the configuration as well as the filename. For example,
+`checks-baseline-2` keeps its whole fixture in both Mandatory and Full.
+A push tests the OpenShell upgrade from the previous branch tip (`push.before`).
+The schedule uses the first parent (`HEAD^1`). These commits can differ after
+a multi-commit push. The preview rejects partial coverage of a shared job.
 
 ### When baseline tests run
 
@@ -366,6 +401,9 @@ beside the title and status. The same path can appear in several lanes.
 Compare each lane and configuration separately, including its source SHA,
 required cases and cleanup. A passing variant cannot qualify another.
 
+- Baseline and browser jobs match generated titles to the registration's
+  source file, line and column. Child checks inherit their parent test's
+  scenario. A missing or conflicting owner fails the file.
 - PostgreSQL, image, Kubernetes, logging, repository credential and Keycloak
   tests keep their existing jobs. A subtest uses its own assignment if present.
   Otherwise, it inherits its parent's owner. A suite cannot assign one owner
@@ -474,8 +512,29 @@ IPv4 address. An explicit setting takes precedence.
 
 Both cases use real model turns. Check that the Gateway reads a fresh
 service receipt and cannot write the shared output. The dedicated Harness
-must receive no Platform files. The broker checks projected identity with
-Kubernetes TokenReview. Broker data is synthetic. Qualify Kerberos separately.
+must receive no Platform mounts or extension code. The broker checks projected
+identity with Kubernetes TokenReview. Qualify Kerberos separately.
+
+Both cases deploy the [inline example](../../specs/rfcs/20261217-gateway-extensions.md#write-a-file-through-the-paired-node).
+Compare the source digest in the saved revision, audit event, immutable snapshot
+and Gateway module. Read `media/inbound/openclaw-staged-example/payload.bin`
+directly in the Harness workspace. Check for `00 01 02 ff`, then change
+only the Gateway input and verify the new bytes on the same revision.
+Count file writes across unchanged polls and a node reconnect. Expect no
+duplicates while connected and one fresh write on reconnect.
+Both cases start an extension whose service fails. Confirm the live
+registry reports `service-failed` and the Gateway stays unready. OCC can
+set `activeRevisionId` before activation. Check the deployment result,
+then verify the Worker clears the pointer and removes the failed
+revision's workloads and snapshot.
+
+The Harness holds a Linux read lease on a separate test file. A lease
+break signal confirms that File Transfer has started the overwrite.
+OpenShell requests Stop at that point. Native Kubernetes requests a
+replacement. After detach, check that the new Gateway has no extension
+directory, the Harness retains the last confirmed update and the retired
+service cannot overwrite the successor's file.
+
 Check stored deployment audit events in both cases. Guarded receipt replay
 must produce no second success event.
 
@@ -549,9 +608,9 @@ plan for all runs. Check each run against its selected cases and configurations.
   string fields `runId`, `attempt`, `sha` and `evidence` (a link to the cache
   evidence), plus `"cold": true`. The tool checks the record. It cannot inspect
   the cache.
-- For `burst DIR1 … DIR7`, supply seven distinct full pushes to `main` within
-  20 minutes. Each must finish in less than 1,200 seconds. Current push runs
-  omit local k3d, so they cannot qualify. The tool starts no jobs.
+- `burst DIR1 … DIR7` requires seven full push runs within 20 minutes.
+  Each must finish in less than 1,200 seconds. Advisory has no push trigger,
+  so scheduled and manual runs cannot supply this evidence.
 
 ### Native Podman advisory
 

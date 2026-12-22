@@ -1,5 +1,6 @@
 {
   "go-baseline-linux": {
+    "executor": "qa-matrix",
     "source": ".github/actions/run-ci-lane/action.yml",
     "entry": "scripts/ci/go-test.ts",
     "selection": "checks-baseline-1 on Linux, go-test.ts --split-stalled-archive -count=1 -vet=off with default build tags",
@@ -7,6 +8,7 @@
     "owners": "scripts/ci/baseline-direct.json"
   },
   "go-local": {
+    "executor": "local",
     "source": "package.json",
     "entry": "\"cli:test\"",
     "selection": "pnpm cli:test runs go test ./... with host build constraints",
@@ -14,6 +16,7 @@
     "owners": "scripts/ci/baseline-direct.json"
   },
   "go-openshell-chart": {
+    "executor": "local",
     "source": "docs/testing/local.md",
     "entry": "openshell_chart_integration",
     "selection": "go test -count=1 -tags openshell_chart_integration ./internal/occdev -run '^TestOpenShellPackagedManagedGateway$'",
@@ -21,13 +24,15 @@
     "owners": "scripts/ci/baseline-direct.json"
   },
   "interface-sketches": {
+    "executor": "qa-matrix",
     "source": ".github/workflows/interface-sketches.yml",
-    "entry": "pnpm test",
+    "entry": "hosted-test.ts interface-sketches",
     "selection": "Path-filtered Linux job, pnpm test in scripts/interface-sketches",
     "tags": [],
     "owners": "scripts/ci/baseline-direct.json"
   },
   "first-agent-smoke": {
+    "executor": "qa-matrix",
     "source": ".github/workflows/ci.yml",
     "entry": "first-agent-smoke.ts run",
     "selection": "Full CI mode, first-agent-smoke.ts run with one shared Installation",
@@ -35,6 +40,7 @@
     "owners": "scripts/ci/first-agent-smoke/scenarios.json"
   },
   "observability-demo": {
+    "executor": "qa-matrix",
     "source": ".github/workflows/observability-demo.yml",
     "entry": "lane: k3d-observability-demo",
     "selection": "Direct k3d-observability-demo on matching paths, merge group or dispatch",
@@ -45,13 +51,15 @@
     ]
   },
   "k3d-quickstart": {
+    "executor": "end2end",
     "source": ".github/workflows/k3d-quickstart-e2e.yml",
-    "entry": "scripts/ci/k3d-quickstart/private-step.sh",
+    "entry": "hosted-test.ts k3d-quickstart",
     "selection": "Reviewed SHA push or protected main dispatch, setup through Linear read and browser recall",
     "tags": [],
     "scenario": "bootstrap/k3d"
   },
   "end2end-k3d": {
+    "executor": "end2end",
     "source": ".github/workflows/end2end.yml",
     "entry": "bash scripts/ci/end2end/k3d.sh",
     "selection": "Approved main dispatch on local-k3d, clean install through operator API and Console sign-in",
@@ -59,6 +67,7 @@
     "scenario": "bootstrap/k3d"
   },
   "end2end-k8s": {
+    "executor": "end2end",
     "source": ".github/workflows/end2end.yml",
     "entry": "bash scripts/ci/end2end/k8s.sh",
     "selection": "Approved main dispatch on standalone-k3s, production install through operator access and tenant isolation",
@@ -66,6 +75,7 @@
     "scenario": "bootstrap/k8s"
   },
   "end2end-first-agent-api": {
+    "executor": "end2end",
     "source": ".github/workflows/end2end.yml",
     "entry": "node scripts/ci/end2end/first-agent-api.ts",
     "selection": "Approved main dispatch or team-approved e2e-first-agent-api label on a same-repository PR on local-k3d with dedicated Codex and OpenShell, one Agent through Slack, GitHub, Linear and recall",
@@ -73,6 +83,7 @@
     "scenario": "first-agent/api"
   },
   "end2end-first-agent-console": {
+    "executor": "end2end",
     "source": ".github/workflows/end2end.yml",
     "entry": "node scripts/ci/end2end/first-agent-console.ts",
     "selection": "Approved main dispatch or team-approved e2e-first-agent-console label on a same-repository PR on local-k3d with dedicated Codex and OpenShell, configure one Agent in the Console and verify Slack, GitHub, Linear and recall",
@@ -80,6 +91,7 @@
     "scenario": "first-agent/console"
   },
   "docker-compute-local": {
+    "executor": "local",
     "source": "package.json",
     "entry": "\"docker:test\"",
     "selection": "OCC_TEST_DOCKER_COMPUTE_REAL=1 pnpm docker:test, docker-compute-real.test.mjs only",
@@ -87,6 +99,7 @@
     "files": ["tests/integration/docker-compute-real.test.mjs"]
   },
   "podman-compose-cleanup": {
+    "executor": "local",
     "source": "package.json",
     "entry": "\"podman:test\"",
     "selection": "pnpm podman:test, Podman Compose cleanup and volume removal",
@@ -94,6 +107,7 @@
     "scenario": "installation/initialize"
   },
   "podman-compose-development": {
+    "executor": "local",
     "source": "package.json",
     "entry": "\"podman:test\"",
     "selection": "pnpm podman:test, Podman Compose development and Harness authentication refusal",
@@ -101,6 +115,7 @@
     "scenario": "agent/deploy"
   },
   "openshell-public-metadata": {
+    "executor": "local",
     "source": "docs/testing/manual-tests.md",
     "entry": "openshell-token-service-git-agent-real.test.ts",
     "selection": "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_METADATA_REAL=1, public metadata case only",
@@ -108,6 +123,7 @@
     "files": ["tests/integration/openshell-token-service-git-agent-real.test.ts"]
   },
   "native-bridge-amd64": {
+    "executor": "build",
     "source": ".github/workflows/container-check.yml",
     "entry": "openclaw-bridge-tests",
     "selection": "linux/amd64, deploy/runtime/Dockerfile target openclaw-bridge-tests",
@@ -115,20 +131,23 @@
     "scenario": "delivery/verify-artifact"
   },
   "native-controller-amd64": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/container-release/native-smoke.ts",
-    "entry": "production-image-startup.test.ts",
+    "entry": "qaFiles(`native-${env.IMAGE}-${arch}`)",
     "selection": "IMAGE=controller PLATFORM=linux/amd64, production-image-startup.test.ts only",
     "tags": [],
     "files": ["tests/integration/production-image-startup.test.ts"]
   },
   "native-runtime-amd64": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/container-release/native-smoke.ts",
-    "entry": "runtimeImageSmokeTests",
+    "entry": "qaFiles(`native-${env.IMAGE}-${arch}`)",
     "selection": "IMAGE=runtime PLATFORM=linux/amd64, one serial run",
     "tags": [],
     "files": "runtimeImageSmokeTests"
   },
   "native-bridge-arm64": {
+    "executor": "build",
     "source": ".github/workflows/container-check.yml",
     "entry": "openclaw-bridge-tests",
     "selection": "linux/arm64, deploy/runtime/Dockerfile target openclaw-bridge-tests",
@@ -136,62 +155,71 @@
     "scenario": "delivery/verify-artifact"
   },
   "native-controller-arm64": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/container-release/native-smoke.ts",
-    "entry": "production-image-startup.test.ts",
+    "entry": "qaFiles(`native-${env.IMAGE}-${arch}`)",
     "selection": "IMAGE=controller PLATFORM=linux/arm64, production-image-startup.test.ts only",
     "tags": [],
     "files": ["tests/integration/production-image-startup.test.ts"]
   },
   "native-runtime-arm64": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/container-release/native-smoke.ts",
-    "entry": "runtimeImageSmokeTests",
+    "entry": "qaFiles(`native-${env.IMAGE}-${arch}`)",
     "selection": "IMAGE=runtime PLATFORM=linux/arm64, one serial run",
     "tags": [],
     "files": "runtimeImageSmokeTests"
   },
   "release-cli-standalone": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/cli-release.ts",
-    "entry": "\"--version\"",
+    "entry": "\"release-cli-standalone\"",
     "selection": "Standalone, verify darwin and linux builds on amd64 and arm64, run --version and --help on linux/amd64",
     "tags": [],
     "scenario": "delivery/verify-artifact"
   },
   "release-cli-coordinated": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/cli-release.ts",
-    "entry": "\"--version\"",
+    "entry": "\"release-cli-coordinated\"",
     "selection": "Coordinated, verify the four builds and run --version, --help and version -o json on linux/amd64",
     "tags": [],
     "scenario": "delivery/verify-artifact"
   },
   "release-chart": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/prepare-release-chart.ts",
-    "entry": "\"show\", \"chart\"",
+    "entry": "\"release-chart\"",
     "selection": "helm show chart on the packaged chart, verify revision and both image digests",
     "tags": [],
     "scenario": "delivery/verify-artifact"
   },
   "staging-controller": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/staging-qualification.ts",
-    "entry": "production-image-startup.test.ts",
+    "entry": "staging-controller",
     "selection": "smoke with the published linux/amd64 controller digest, production-image-startup.test.ts only",
     "tags": [],
     "files": ["tests/integration/production-image-startup.test.ts"]
   },
   "staging-runtime": {
+    "executor": "qa-matrix",
     "source": "scripts/ci/staging-qualification.ts",
-    "entry": "runtime-image-startup.test.ts",
+    "entry": "staging-runtime",
     "selection": "smoke with the published linux/amd64 runtime digest, runtime-image-startup.test.ts only",
     "tags": [],
     "files": ["tests/integration/runtime-image-startup.test.ts"]
   },
   "staging-signin": {
+    "executor": "end2end",
     "source": "scripts/ci/prepared-signin-case.ts",
-    "entry": "production-tui-k3d-real.test.mjs",
+    "entry": "\"staging-signin\"",
     "selection": "prepared-signin in production-tui-k3d-real.test.mjs with the hosted cluster receipt",
     "tags": [],
     "scenario": "identity/rehearse-sign-in"
   },
   "tui-local-signin": {
+    "executor": "local",
     "source": "tests/integration/production-tui-k3d-real.test.mjs",
     "entry": "OCC_TEST_PRODUCTION_SIGNIN_REHEARSAL",
     "selection": "OCC_TEST_PRODUCTION_SIGNIN_REHEARSAL=1 with local cluster name and node UID",
@@ -199,6 +227,7 @@
     "scenario": "identity/rehearse-sign-in"
   },
   "tui-controller-return": {
+    "executor": "local",
     "source": "tests/integration/production-tui-k3d-real.test.mjs",
     "entry": "OCC_TEST_PRODUCTION_TUI_REHEARSAL",
     "selection": "OCC_TEST_PRODUCTION_TUI_REHEARSAL=1 with interrupted upgrade",
@@ -206,6 +235,7 @@
     "scenario": "installation/upgrade"
   },
   "tui-ordinary-return": {
+    "executor": "local",
     "source": "tests/integration/production-tui-k3d-real.test.mjs",
     "entry": "\"ordinary\"",
     "selection": "OCC_TEST_PRODUCTION_TUI_REHEARSAL=ordinary",
@@ -213,6 +243,7 @@
     "scenario": "installation/upgrade"
   },
   "tui-in-place": {
+    "executor": "local",
     "source": "tests/integration/production-tui-k3d-real.test.mjs",
     "entry": "\"in-place\"",
     "selection": "OCC_TEST_PRODUCTION_TUI_REHEARSAL=in-place without browser",
@@ -220,6 +251,7 @@
     "scenario": "installation/upgrade"
   },
   "tui-in-place-browser": {
+    "executor": "local",
     "source": "tests/integration/production-tui-k3d-real.test.mjs",
     "entry": "OCC_TEST_PRODUCTION_TUI_BROWSER",
     "selection": "OCC_TEST_PRODUCTION_TUI_REHEARSAL=in-place and OCC_TEST_PRODUCTION_TUI_BROWSER=1",
@@ -227,13 +259,23 @@
     "scenario": "installation/upgrade"
   },
   "tui-online-migration": {
+    "executor": "local",
     "source": "tests/integration/production-tui-k3d-real.test.mjs",
     "entry": "OCC_TEST_PRODUCTION_TUI_ONLINE_MIGRATION",
     "selection": "OCC_TEST_PRODUCTION_TUI_ONLINE_MIGRATION=1",
     "tags": [],
     "scenario": "installation/upgrade"
   },
+  "scheduled-openshell-upgrade": {
+    "executor": "qa-matrix",
+    "source": ".github/workflows/qa-matrix-full.yml",
+    "entry": "node scripts/ci/run-tests.ts run openshell-populated-upgrade",
+    "selection": "Admitted automatic full run on main, with the previous controller and its runtime held across replacement",
+    "tags": [],
+    "files": ["tests/integration/openshell-populated-upgrade.test.ts"]
+  },
   "tui-independent-upgrade": {
+    "executor": "local",
     "source": "tests/integration/production-tui-k3d-real.test.mjs",
     "entry": "OCC_TEST_PRODUCTION_UPGRADE_",
     "selection": "OCC_TEST_PRODUCTION_TUI_REAL=1 with both OCC_TEST_PRODUCTION_UPGRADE_*_IMAGE inputs",
@@ -241,6 +283,7 @@
     "scenario": "installation/upgrade"
   },
   "k3d-codex-test": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "harness-topology-k3d-routing-real.test.mjs",
     "selection": "test --harness codex, production dedicated Codex consumes Envoy-routed workspace files through OCC",
@@ -248,6 +291,7 @@
     "files": ["tests/integration/harness-topology-k3d-routing-real.test.mjs"]
   },
   "k3d-codex-demo": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "scripts/k3d-demo.ts",
     "selection": "demo --harness codex, model turn in scripts/k3d-demo.ts",
@@ -255,6 +299,7 @@
     "scenario": "agent/chat"
   },
   "k3d-openclaw-policy": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "openshell-gateway-tool-policy-real.test.ts",
     "selection": "test and demo --harness openclaw, openshell-gateway-tool-policy-real.test.ts only",
@@ -262,6 +307,7 @@
     "files": ["tests/integration/openshell-gateway-tool-policy-real.test.ts"]
   },
   "k3d-openclaw-exposure": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "openshell-native-lifecycle.mjs",
     "selection": "test and demo --harness openclaw, withdraw startup exposure after enrollment and again on test-only worker restart",
@@ -269,6 +315,7 @@
     "scenario": "drivers/sandbox/openshell/provision"
   },
   "k3d-openclaw-workspace": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "openshell-native-lifecycle.mjs",
     "selection": "test and demo --harness openclaw, write and read AGENTS.md in openshell-native-lifecycle.mjs",
@@ -276,6 +323,7 @@
     "scenario": "agent/edit-workspace"
   },
   "k3d-openclaw-sessions": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "openshell-native-lifecycle.mjs",
     "selection": "test --harness openclaw, Gateway replies in two sessions after worker restart",
@@ -283,6 +331,7 @@
     "scenario": "agent/chat"
   },
   "k3d-openclaw-embedded-refusal": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "openshell-native-lifecycle.mjs",
     "selection": "test --harness openclaw, reject an embedded Agent on save",
@@ -290,6 +339,7 @@
     "scenario": "agent/edit-draft"
   },
   "k3d-openclaw-demo": {
+    "executor": "local",
     "source": "scripts/k3d",
     "entry": "openshell-native-lifecycle.mjs",
     "selection": "demo --harness openclaw, forward the Control UI to loopback until stopped",

@@ -217,6 +217,7 @@
       "path": "tests/integration/postgres-production-wireup.test.ts",
       "expectedTests": [
         "production bootstrap registers supplied administrator credentials that can authenticate",
+        "the first restart must preserve migrated Agent chat grants",
         "configured read grants fence Namespace IAM mutations through COMMIT",
         "plugin publication holds its configured Namespace grant through COMMIT",
         "create Role: configuration first",
@@ -231,6 +232,7 @@
       "ownership": {
         "cases": {
           "production bootstrap registers supplied administrator credentials that can authenticate": "installation/initialize",
+          "the first restart must preserve migrated Agent chat grants": "drivers/iam/grant-access",
           "configured read grants fence Namespace IAM mutations through COMMIT": "drivers/iam/grant-access",
           "plugin publication holds its configured Namespace grant through COMMIT": "drivers/plugin/publish",
           "create Role: configuration first": "drivers/iam/grant-access",
@@ -762,6 +764,7 @@
       "path": "tests/integration/postgres-api-request-audit.test.ts",
       "expectedTests": [
         "PostgreSQL asynchronously records scoped API observations across the route inventory",
+        "PostgreSQL records every Gateway extension and one authorized deployment for large manifests",
         "PostgreSQL retains the mutation and result audit when an admitted client disconnects",
         "Milestone 4 permits authorized work while the PostgreSQL audit writer is unavailable",
         "an audit outage permits exact-grant evidence reads and denies a signed-in caller without that grant",
@@ -811,6 +814,7 @@
       "expectedTests": [
         "Default users create Agents in the default Namespace and own what they create",
         "an iam configuration change at restart revokes Group grants and keeps what members created",
+        "Agent Owners can lose chat without losing operations across restarts",
         "a session revoked while a Default user's deploy waits commits no Agent grant",
         "an iam configuration change and a member's create commit one after the other",
         "an Agent Owner binding deleted while its owner's deploy waits commits no Agent grant"

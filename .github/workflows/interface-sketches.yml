@@ -33,7 +33,7 @@ jobs:
           node-version: "24.22.1"
       - run: npm install --global pnpm@11.15.1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
+      - run: node ../ci/hosted-test.ts interface-sketches
       - name: Check generated scenes and previews
         run: pnpm check
       - name: Check diagram claims against the checked-out code

@@ -297,6 +297,7 @@
           },
           "platform-driver-openshell": {
             "aliasOf": "tests/integration/openshell-withdrawal-real.test.ts",
+            "aliasCase": "The Agent Gateway uses approved Platform contributions with a managed OpenShell Harness",
             "via": "verifyPlatformDriver",
             "otherConfigurations": ["kubernetes/Codex/OpenShell"],
             "fullIntegration": []

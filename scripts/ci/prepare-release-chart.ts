@@ -21,6 +21,7 @@ import {
   shaPattern,
 } from "./container-release/metadata.ts";
 import type { Image } from "./container-release/metadata.ts";
+import { runQaTest } from "./direct-tests.ts";
 import { verifyReleaseSource } from "./release-source.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -256,7 +257,7 @@ export async function prepareReleaseChart(directory: string, env: NodeJS.Process
       `${controller.destination}@${controller.digest}`,
       `${runtime.destination}@${runtime.digest}`,
     );
-    verifyPackagedMetadata(archive, env, receipt);
+    runQaTest("release-chart", () => verifyPackagedMetadata(archive, env, receipt));
     await writeFile(
       join(directory, "chart-preparation.json"),
       `${JSON.stringify(receipt, null, 2)}\n`,

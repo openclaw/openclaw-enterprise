@@ -478,7 +478,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } else if (command === "images" || command === "prepared-git-images") {
       await buildImages(step, { preparedGit: command === "prepared-git-images" });
     } else if (command === "run") {
-      await smoke();
+      const { runQaTest } = await import("./direct-tests.ts");
+      await runQaTest("first-agent-smoke", smoke);
       assert.deepEqual(
         completed,
         new Set(Object.values(scenarios)),

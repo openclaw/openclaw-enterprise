@@ -17,14 +17,15 @@ clusters, and provider services. The workflow collects the selected results in
 
 ## Trigger
 
-GitHub schedules Full Integration at 03:07 and 15:07 UTC each day. The workflow
-skips the tests if `main` has moved past the scheduled commit or that commit
-already has verified full coverage. Automatic starts must be at least 60 minutes
-apart and at least 15 minutes after the previous full run finishes.
+GitHub schedules the [Full tier](../ci.md#when-do-separate-integration-workflows-run)
+at 03:07 and 15:07 UTC. An unchanged `main` commit can run again. The workflow
+skips tests if `main` has moved past the scheduled commit, a full run is active
+or the cooldown still applies. An automatic run can start at least 60 minutes
+after the previous full run started and 15 minutes after it finished.
 
-The workflow checks eligibility before entering the queue. The reusable workflow
-checks again in the queue and confirms the admission receipt before starting
-the full suite. Missing admission metadata fails the check.
+The workflow checks eligibility before and after it enters the queue. It must
+confirm the admission receipt before setup. Unverifiable admission metadata
+fails the check. A successful preflight alone can mean the workflow skipped tests.
 
 Manual dispatch selects one supported `lane` or `all` on `main` and requires the
 dispatcher's [team approval](configuration.md#environments). On a PR, the
@@ -33,18 +34,25 @@ Ordinary CI and QA Advisory keep their own triggers.
 
 To qualify a full release, [Release OCE](../../release/README.md) calls Full Integration
 with `lane=all` for the selected commit in protected `main` history and
-requires a successful aggregate for that SHA in its own run. Release
-runs do not count toward scheduled coverage.
+requires a successful aggregate for that SHA in its own run and attempt.
+CI, schedule and PR results cannot qualify a release.
 
 ## Scenarios
 
-Dispatch Preflight checks environment policy. For `all`, the
+Dispatch Preflight checks environment policy. For an explicit `all`, the
 [planner](../../../scripts/ci/full-integration-plan.ts) selects `full-integ`
 from the approved source. It checks the resulting `full` group against the
 shared matrix and individual jobs before setup. A focused request keeps
 only the requested caller.
 The `openshell` caller can select several jobs. Logging Collector shares
 the full matrix and has a separate job for a focused request.
+
+On a schedule, the planner checks the complete job table first. It omits the
+configurations that [ordinary CI](required-checks.md) or [Advisory](qa-advisory.md)
+already covers. Advisory owns the four local k3d installation jobs.
+The schedule keeps all of `checks-baseline-2` because its upgrade starts from
+the first parent. [Compare the configurations](../ci.md#compare-test-selections)
+before changing a shared fixture.
 
 [QA Matrix](../../../.github/workflows/qa-matrix-full.yml) runs the selected
 feature tests. It calls [End2End](../../../.github/workflows/end2end-full.yml)
@@ -63,8 +71,8 @@ The workflow and aggregate stay at the trusted workflow commit.
 After preflight, the Shipped Installation QA Matrix and Slack Live can run in
 parallel on ordinary `main` runs. Release QA shares the Slack Live queue, which
 prevents overlap with Slack Live and serializes Slack jobs across runs.
-Some lanes are also selected by [CI](required-checks.md) or
-[QA Advisory](qa-advisory.md); those pages own automatic selection rules.
+The table includes explicit requests. Use the [tier preview](../ci.md#compare-test-selections)
+to see which jobs run on a schedule.
 
 | Setup and action                                                                                        | Expected outcome                                                                                                                                                                       | Test source                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -89,6 +97,12 @@ selects two distinct runtime images. It checks continuation through the producti
 upgrade and verifies that the stopped Agent first runs the new image when
 explicitly deployed after the upgrade. Its cancelled turn must stay cancelled.
 The scheduled Production TUI job exercises the regular revision cutover.
+
+### Populated OpenShell upgrade
+
+On an admitted scheduled run on `main`, **Populated OpenShell controller upgrade** installs the first-parent commit on disposable k3d with Helm 4 and PostgreSQL. The previous controller deploys a Dedicated OpenClaw Agent in the bundled OpenShell Sandbox. The Agent writes a unique marker to its workspace. The job runs `occ installation upgrade apply` with the candidate controller and keeps the runtime image fixed. It checks the Installation ID, saved Agent revision, and replacement API and Worker Pods. A fresh session with the same Agent must read the marker.
+
+Read `images.json` in the job artifact for the source commits and image digests. A successful `upgrade.json` records the upgrade duration and the workspace check. If apply fails, `upgrade-failure.json` lists the observed milestones. Check `lifecycle.json` for test counts and cleanup, and the job conclusion for the overall result. The rehearsal runs separately from the release aggregate while we collect timing and reliability data. [Lane manifest](../../../scripts/ci/test-suites/openshell-populated-upgrade.json)
 
 `all` selects the workflow's supported lanes, not every lane registered in the
 repository. [Manually prepared lanes](../manual-tests.md)
@@ -161,23 +175,26 @@ Check `Execute / Full Integration Aggregate`, the selected job conclusions, and 
 `full-results` artifacts for the tested commit. Apply the shared
 [result and cleanup requirements](run-lanes.md#results-and-cleanup) to each selected lane.
 
-Only the first attempt of a full run on `main` can publish the two schedule
-receipts. The admission receipt, `full-integration-admitted-v1`, expires after
-one day. The preflight uploads it
-after the run acquires the execution queue and repeats source and environment
-validation. It records admission before the lanes run, only when all are selected.
+For a scheduled run, check the 16 lanes in the aggregate and the separate
+[populated OpenShell upgrade](#populated-openshell-upgrade). Its result and
+cleanup appear in its own job. A schedule cannot issue a full-coverage marker
+or a release qualification.
 
-The execution receipt, `full-integration-exercised-v1-<sha>`, expires after
-seven days. The aggregate uploads it after it receives complete case evidence
-for the same SHA and attempt. Each lane must record successful final cleanup
-separately from file cleanup. Missing resource state cannot clear a previous cleanup
-failure on retry. It can accompany a red aggregate when all cases
-complete and case failures come from assertions. Setup errors, missing or skipped
-cases, unproved or failed cleanup, cancellation, focused runs, and retries cannot qualify. Use the run,
-attempt and tested SHA to bind either receipt. An absent receipt gives no
-execution proof. Use the aggregate for the pass or fail result. Later artifact
-export or upload failures still fail their job and aggregate; they do not undo
-completed execution or cleanup. Missing lane artifacts prevent qualification.
+After the queue checks, preflight uploads `full-integration-admitted-v1` on
+the first attempt of a scheduled or manual `all` run on `main`. This one-day
+receipt records admission only. Check the lane results for execution evidence.
+
+Only a manual `all` run on `main` can upload `full-integration-exercised-v1-<sha>`.
+It expires after seven days. Match the run, attempt and tested SHA.
+This marker records complete execution. Assertion failures can still make
+the aggregate fail. Setup errors, missing or skipped cases, incomplete
+cleanup, cancellation and retries prevent the marker. Its absence gives no
+execution proof. Use the aggregate for the pass or fail result.
+
+Each lane must record final cleanup separately from file cleanup. Missing
+resource state cannot clear an earlier cleanup failure. A later export or
+upload failure still fails the job and aggregate. Missing lane artifacts
+prevent qualification.
 
 The installed-Skipper lane publishes a sanitized passing receipt only after its
 test and owned-resource cleanup succeed. Complete full-scope results retain

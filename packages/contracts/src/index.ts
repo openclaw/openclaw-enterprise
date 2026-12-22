@@ -1499,6 +1499,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "delete",
   "deploy",
   "operate",
+  "interact",
   "administer",
   "read_logs",
   "manage_policy",
@@ -1509,6 +1510,17 @@ export const PERMISSION_ACTIONS = Object.freeze([
 ] as const);
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
+
+/** Older Roles may contain unused action pairs. The new chat action is Agent-only. */
+export function isKnownPermissionAction(
+  action: string,
+  resourceKind: string,
+): action is PermissionAction {
+  return (
+    (action !== "interact" || resourceKind === "agent") &&
+    PERMISSION_ACTIONS.some((candidate) => candidate === action)
+  );
+}
 
 /**
  * The actions some platform operation checks for each resource kind (the per-kind table in
@@ -1532,6 +1544,7 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
     "delete",
     "deploy",
     "operate",
+    "interact",
     "administer",
     "read_logs",
     "manage_policy",
@@ -2112,13 +2125,20 @@ export {
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
 
-export { PlatformManifestSchema, PlatformRegistrationSchema } from "./drivers/platform/index.ts";
+export {
+  PlatformManifestSchema,
+  PlatformManifestSourceSchema,
+  PlatformRegistrationSchema,
+} from "./drivers/platform/index.ts";
 export type {
   PlatformBinding,
   PlatformDriver,
   PlatformRegistration,
   PlatformRevisionContext,
   PlatformManifest,
+  PlatformManifestSource,
+  GatewayExtension,
+  GatewayExtensionDescriptor,
   PlatformSnapshot,
   PlatformConsumer,
   PlatformContainer,

@@ -187,7 +187,10 @@ jobs:
           const names = Object.keys(lanes).sort();
           assert.deepEqual(Object.keys(runTags).sort(), names, "Each lane needs an explicit tag list");
           const merge = "require-on-every-merge";
-          for (const tags of Object.values(runTags)) {
+          for (const lane of names) {
+            assert.match(lane, /^[a-z0-9-]+$/, "Invalid lane name");
+            assert.match(lanes[lane], /^\.\/test-suites\/[a-z0-9-]+\.json$/, "Invalid lane manifest");
+            const tags = runTags[lane];
             assert.ok(Array.isArray(tags), "Invalid run tags");
             if (tags.length) {
               assert.deepEqual(tags, tags.includes(merge) ? [merge, "full-integ"] : ["full-integ"], "Invalid run tags");
@@ -337,6 +340,8 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: node scripts/ci/check-test-ownership.ts "$BASE"
+      - name: Check automatic tiers and shared fixtures
+        run: node scripts/ci/preview-test-tiers.ts --summary
 
   native-images:
     name: Native Container Verification
@@ -496,6 +501,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
+          qa-index: ${{ strategy.job-index }}
           lane: ${{ matrix.lane }}
           profile: ${{ matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
@@ -540,6 +547,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
+          qa-index: ${{ strategy.job-index }}
           lane: ${{ matrix.lane }}
           # Startup 3 needs the images profile's Buildx setup only when building from source.
           profile: ${{ matrix.lane == 'images-runtime-startup-3' && needs.runtime-artifact.outputs.artifact-id != '' && 'docker-only' || matrix.profile }}
@@ -574,6 +583,7 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           qa-request: ci
+          ci-impact: ${{ toJSON(needs.impact.outputs) }}
           lane: runtime-image-fixture
           profile: postgres
           node-version: ${{ env.NODE_VERSION }}

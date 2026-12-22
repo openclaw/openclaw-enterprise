@@ -1142,7 +1142,6 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   await panel
     .getByLabel("Existing person’s Principal ID")
     .fill(fixture.provisionedAccounts[0].principal.id);
-  await panel.getByRole("checkbox").check();
 
   // The first write (the discovery Role) is rejected: its reason is shown.
   await page.route(`${policyPath}/roles`, reject);
@@ -1155,7 +1154,6 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
   await page.route(`${policyPath}/access-bindings`, reject);
-  await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await panel.getByText("Check the entered values and resource IDs", { exact: false }).waitFor();
   assert.equal(await panel.getByText(reason, { exact: false }).count(), 0);
@@ -1165,7 +1163,6 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   // The discovery Role now exists, so its rejected binding is the first write: reason shown.
   await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
-  await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await panel.getByText(reason, { exact: false }).waitFor();
   assert.equal(await panel.getByText("Check the entered values", { exact: false }).count(), 0);
@@ -1174,7 +1171,6 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   // A rejected binding removal also shows its reason.
   await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
-  await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
   const bindings = await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`);
