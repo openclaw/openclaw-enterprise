@@ -129,13 +129,17 @@ async function resolveJob(env) {
   assert.equal(env.CI_ADVISORY_PATHS, "");
   const suites = read("scripts/ci/test-suites.json");
   if (env.CI_QA_REQUEST === "full-integ") {
-    const { fullEnd2EndLane, fullIntegrationJobs } = await import("./full-integration-plan.ts");
+    const { fullEnd2EndLane, fullIntegrationJobs, scheduledFullJobs } =
+      await import("./full-integration-plan.ts");
     const request = read(env.GITHUB_EVENT_PATH).inputs?.lane ?? "all";
-    const jobs = fullIntegrationJobs(
-      suites,
-      read("scripts/ci/full-integration-lanes.json"),
-      request,
-    );
+    const matrix = read("scripts/ci/full-integration-lanes.json");
+    const scheduled = env.GITHUB_EVENT_NAME === "schedule";
+    if (scheduled) {
+      assert.equal(request, "all");
+    }
+    const jobs = scheduled
+      ? scheduledFullJobs(suites, matrix)
+      : fullIntegrationJobs(suites, matrix, request);
     assert.notEqual(env.GITHUB_JOB, fullEnd2EndLane);
     assert.ok(jobs[env.GITHUB_JOB]?.includes(lane));
   } else if (env.CI_QA_REQUEST === "ci") {

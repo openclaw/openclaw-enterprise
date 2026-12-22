@@ -254,6 +254,10 @@ export function planAdvisory({
   labels = undefined,
   eventName = "workflow_dispatch",
 }) {
+  assert.ok(
+    ["pull_request", "schedule", "workflow_dispatch"].includes(eventName),
+    "Unsupported Advisory event",
+  );
   const { select, resolved } = request(paths);
   const invocations = [];
   const seen = new Set();
@@ -287,9 +291,6 @@ export function planAdvisory({
     }
   }
   for (const [lane, entries] of lanes) {
-    if (lane === "dev-up-k3d" && eventName === "push") {
-      continue;
-    }
     if (lane === "openshell" && eventName === "schedule") {
       // Preserve the first largest shard's early slot and every other relative slot.
       const first = entries.reduce((a, b) =>
@@ -334,7 +335,8 @@ export function planAdvisory({
 // Only main dispatch can supply filters. A PR label selects its fixed callers
 // and never grants a new configuration to a path or to another event.
 export function planEvent(event, env) {
-  const eventName = env.GITHUB_EVENT_NAME;
+  // A missing event must not take the default for a local preview.
+  const eventName = env.GITHUB_EVENT_NAME ?? "";
   const labels = new Set((event.pull_request?.labels ?? []).map(({ name }) => name.toLowerCase()));
   const focused = eventName === "pull_request" && !labels.has("full-qa");
   const inputs = eventName === "workflow_dispatch" ? event.inputs : undefined;

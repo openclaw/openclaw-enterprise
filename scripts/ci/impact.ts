@@ -11,7 +11,7 @@ import {
   writeSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { TextDecoder } from "node:util";
+import { isDeepStrictEqual, TextDecoder } from "node:util";
 
 // A BOM in a Git path is filename data, not an encoding marker.
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -239,6 +239,15 @@ function suiteIndex(commit: string) {
   const tags = index.runTags;
   if (index.groups !== undefined || !isObject(tags) || Object.keys(tags).length !== lanes.size) {
     throw new InspectionError("suite index has an unexpected shape", "manifest_unavailable");
+  }
+  // A narrow run skips the workflow's full matrix check. Keep the OpenShell
+  // caller and its private models together even for an unrelated test edit.
+  if (
+    lanes.has("openshell-private-model") &&
+    (!isDeepStrictEqual(tags.openshell, ["full-integ"]) ||
+      !isDeepStrictEqual(tags["openshell-private-model"], ["full-integ"]))
+  ) {
+    throw new InspectionError("invalid OpenShell lane tags", "manifest_unavailable");
   }
   const ci = new Set<string>();
   for (const [lane, values] of Object.entries(tags)) {

@@ -1,14 +1,14 @@
 ---
 created: 2026-09-04
-updated: "2026-12-21 15:01"
-last_updated_session: "authoring-run/11e9601c-1fe0-4040-bd79-502e677f8b61"
+updated: "2026-12-21 15:51"
+last_updated_session: "authoring-run/bff5f085-3fd7-42ab-a556-3d9f6b6cc2d5"
 ---
 
 # GitHub Actions testing flow
 
 ## Overview
 
-[Coverage requirements](../testing/ci/required-checks.md)
+[CI](../testing/ci/required-checks.md) gates merge independently of schedules.
 
 ## Entry Points
 
@@ -21,7 +21,7 @@ last_updated_session: "authoring-run/11e9601c-1fe0-4040-bd79-502e677f8b61"
 ```mermaid
 graph TD
   A["CI event"] --> S["Select impact mode"]
-  AQ["Advisory event"] -->|eligible and verified| B
+  AQ["Advisory"] -->|verified| B
   A --> N["Audit and static checks"]
   S --> O["Check scenarios and setup"]
   O -->|full PR| Q["Report affected packages"]
@@ -47,7 +47,10 @@ graph TD
   PR["full-integ PR label"] -->|OCE approval and verified merge| V
   PR -->|stale| X
   V -->|skip tick| D
-  V -->|eligible| QF["Select full-integ cases"]
+  V -->|eligible schedule| SF["Select Full tier"]
+  SF --> QF["Select lanes"]
+  SF --> UP["Separate populated upgrade"]
+  V -->|approved request| QF
   QF -->|feature tests| E["QA Matrix jobs"]
   QF -->|installed Skipper Git| U["End2End job"]
   U --> T
@@ -83,55 +86,53 @@ or `k8s.ts:install`. `result.sh` checks cleanup.
 `parseArgs` rejects unknown flags and repeated `--test-name`.
 `selectLane` validates paths and names. `runFile` escapes and anchors them.
 
-After dependency setup, `scripts/ci/check-test-ownership.ts:checkRegistrations` checks
+`scripts/ci/check-test-ownership.ts:checkRegistrations` checks
 [owners](../testing/ci.md#register-a-test-under-a-scenario), [tags](../testing/scenario-taxonomy.md#read-the-selection-tags),
 profiles and callers. In full CI, `ci.yml:matrix` verifies mandatory runners and the runtime fixture.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external credentials.
 
-PRs use first-parent policy and diff. Verify second parent against PR head.
+PRs use first-parent policy and diff. Check the second parent against the PR head.
 Pushes use `before` policy for `before`→`after`. Preserve filename BOMs.
-Force pushes, older policies and missing history require full CI.
 `impact.ts:documentationPath` accepts approved Markdown, `docs/docs.json` and
-`specs/rfcs/**/*.png`. Generated API references, other images, executables and symlinks require full CI.
+`specs/rfcs/**/*.png`. Generated API references, other images, executables,
+symlinks, force pushes, old policies and missing history require full CI.
 
 Test-only PRs allow docs and matching manifests. Possible exports in either
 tree require full CI for dynamic imports. `.export()` stays eligible.
 Combine both trees’ lanes. Add `checks-baseline-2` for TypeScript or
 `checks-baseline-1` for fixtures alone. Other edits and test-only main pushes require full CI.
 
-`CI Required` checks impact, static checks, jobs and skips. Full/tests aggregate
-same-source results. Docs omits test artifacts.
+`CI Required` checks impact, static checks, skips and same-source results.
+Docs omits test artifacts.
 `affected-packages` reports dependents for verified full PRs.
 
-`qa-advisory.yml:eligibility` checks files, labels and focused PR commits.
-`scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
-before credentials. `advisoryJobs` groups jobs by setup and image.
-
-`scripts/ci/qa-matrix-jobs.mjs:selectedRow` matches the CI or Advisory job and index.
-`run-ci-lane` prepares and runs that selection. `selectedAdvisoryJob` rechecks after cleanup.
+Quality repeats every six hours, even on unchanged `main`.
+`qa-advisory.mjs:planAdvisory` checks [paths](../testing/ci.md#select-qa-advisory-by-feature)
+before credentials. `qa-matrix-jobs.mjs:selectedRow` checks job and index.
+`selectedAdvisoryJob` rechecks after cleanup.
 
 For [PRs](../testing/ci/full-integration.md#run-the-full-suite-on-a-pr),
-`scripts/ci/end2end/pr-request.ts:verifyFullIntegrationPrRequest` verifies
-requester approval, label and parents. `qa-matrix-full.yml` calls
-`scripts/ci/full-integration-preflight.ts:main` to recheck approval.
-PRs run `all` without release or schedule receipts.
-[Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
-`github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
+`pr-request.ts:verifyFullIntegrationPrRequest` checks approval, label and parents.
+Preflight rechecks approval for `all`.
+
+Every 12 hours [Full](../testing/ci/full-integration.md#trigger) rechecks
+`main`, active runs and cooldown under lock, regardless of prior coverage.
+`full-integration-schedule-history.ts` validates workflow IDs and unique job IDs per attempt page.
 `readUnmarkedClock` excludes explicit live targets.
-`full-integration-schedule-history.ts` validates workflow IDs before filtering
-and unique job IDs per attempt page.
 
 Scheduled GETs share one 502/503/504 retry unless `Retry-After` or zero quota
-prevents it. Admission and coverage share one short-list recheck (limit 100).
-Both require complete lists, nondecreasing totals and unchanged eligible
-artifact IDs, runs, SHAs and timestamps. Matching short pages justify only skips.
-Preflight rechecks the newest admission and verifies running steps or completed
-work in cooldown. Job timestamps cannot exceed run completion. Only skipped jobs
-can reverse them. “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
+prevents it. `readAdmissionMarkers` rechecks one short page (100 artifacts maximum).
+Admission requires complete results, nondecreasing totals and stable artifact IDs,
+runs, SHAs and timestamps. Matching short pages justify only skips.
+Job timestamps cannot exceed run completion. Only skipped jobs can reverse them.
+“Scheduled preflight diagnostic” shows stage and HTTP codes.
 Retries require [fresh approval](../testing/ci/configuration.md#environments).
 
-`scripts/ci/full-integration-plan.ts:fullIntegrationJobs` assigns
-[one job per lane](../testing/ci/full-integration.md#scenarios).
+`full-integration-plan.ts:fullIntegrationJobs` checks
+[requested lanes](../testing/ci/full-integration.md#scenarios).
+`scheduledFullJobs` omits configurations covered by CI and Quality.
+The [preview](../testing/ci.md#compare-test-selections) checks whole fixtures,
+including `checks-baseline-2` with its first-parent upgrade.
 Skipper Git (`end2end-full.yml`) and Local Kubernetes Installation each allow
 one job per ref. Slack Live shares its repository queue with release QA.
 
@@ -143,12 +144,9 @@ plus credential material. `scripts/ci/run-tests.ts:runLane` parallelizes only au
 
 Only the native IAM barrier test gets a disposable migrated database and both role connections outside `GITHUB_ENV`. Its unregistered supplier stays local. Verify production writers separately.
 
-Aggregates check `runtime-artifact` and its consumers, CI `image-lanes`,
-Full Integration's `image-lanes-same-sha` and Docker Model Runtime,
-and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
-
-`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and awaits both builds.
-`first-agent-smoke.ts:smoke` records three outcomes per installation.
+`runtime-artifact` serves selected image lanes, Docker Model Runtime and
+[Smoke](../testing/ci/first-agent-smoke.md).
+`first-agent-smoke.ts:smoke` records three outcomes per installation outside the gate.
 
 [run-ci-lane](../../.github/actions/run-ci-lane/action.yml) validates selections,
 runs tests and uploads sanitized results. Callers supply source, credentials,
@@ -279,6 +277,8 @@ Root hooks allow two seconds for reports (immediate on cleanup failure), with a
 60-second skipped-hook backstop. Failed resources remain recorded.
 
 `scripts/ci/runner-aggregate.ts:aggregateGroup` checks SHA, ownership, jobs and execution.
+Schedules recheck 16 lanes and cleanup, excluding the populated upgrade.
+They issue no coverage marker or release qualification.
 `skipper-release.ts:qualifySkipperRelease` also requires complete owning-file,
 source, image, journey and cleanup evidence.
 `scripts/ci/cleanup.ts:main` records cleanup. Complete mode retains its journal
@@ -308,6 +308,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 15:51: Trace automatic tiers and scheduled results. (authoring-run/bff5f085-3fd7-42ab-a556-3d9f6b6cc2d5 - 91a0d43f5996d6fd1354369dfdde82ac0211a6a7)
 
 - 2026-12-21 15:01: Trace direct tests. (authoring-run/11e9601c-1fe0-4040-bd79-502e677f8b61 - 8ef6c689d9a7aa3aefe39ccbb2b86ad8f48c9d49)
 

@@ -10,15 +10,12 @@ type UnmarkedEvent = "push" | "workflow_dispatch";
 const maximumRecentJobReads = 64;
 const legacyClockWindow = 60 * 60 * 1000;
 const admissionName = "full-integration-admitted-v1";
-const exercisedName = (sha: string) => `full-integration-exercised-v1-${sha}`;
 const preflight = "Dispatch Preflight";
-const aggregate = "Full Integration Aggregate";
 const admittedStep = "Confirm full admission marker";
-const exercisedStep = "Confirm full coverage marker";
 const executionPrefix = "Execute / ";
 const nonSuiteJobs = new Set([
   preflight,
-  aggregate,
+  "Full Integration Aggregate",
   "Approve manual integration",
   "Reject missing or inconsistent selection",
   // Earlier runs can still affect cooldown. Their CI lookup did not run the suite.
@@ -37,23 +34,16 @@ type Marker = {
 
 type MarkerList =
   { complete: true; markers: Marker[] } | { complete: false; candidate: Marker | undefined };
-type ReadMarkers = (name: string) => Promise<MarkerList>;
 
 const newestMarkerFirst = (a: Marker, b: Marker) => b.createdAt - a.createdAt || b.id - a.id;
 
 type History = {
   previousFull: PreviousFull;
   mainSha: string;
-  lastExercisedSha: string | null;
 };
 
 type HistoryOperation =
-  | "main-ref"
-  | "event-context"
-  | "admission-markers"
-  | "push-history"
-  | "manual-history"
-  | "coverage-markers";
+  "main-ref" | "event-context" | "admission-markers" | "push-history" | "manual-history";
 
 type FailureKind = "request-failed" | "invalid-metadata" | "incomplete-artifact-list";
 
@@ -69,7 +59,6 @@ class HistoryError extends Error {
 type UnknownHistory = {
   previousFull: { status: "unknown" };
   mainSha: null;
-  lastExercisedSha: null;
   failure?: { operation: HistoryOperation; kind: FailureKind };
 };
 
@@ -109,7 +98,7 @@ function rows(response: unknown, key: string): Json[] {
   return values.map(record);
 }
 
-function markerPage(response: unknown, name: string) {
+function markerPage(response: unknown) {
   const page = record(response);
   const items = page.artifacts;
   const count = page.total_count;
@@ -124,7 +113,7 @@ function markerPage(response: unknown, name: string) {
   const artifactIds = new Set<number>();
   for (const value of items) {
     const item = record(value);
-    requireValid(item.name === name && typeof item.expired === "boolean");
+    requireValid(item.name === admissionName && typeof item.expired === "boolean");
     const artifactId = id(item.id);
     // Even rows outside the schedule scope must represent distinct artifacts.
     requireValid(!artifactIds.has(artifactId));
@@ -157,49 +146,40 @@ function markerPage(response: unknown, name: string) {
   return { total: count, complete: count === items.length, markers: results };
 }
 
-function createMarkerReader(read: ReadGithub, currentRunId: number): ReadMarkers {
-  let canRecheck = true;
-  return async (name) => {
-    const query = new URLSearchParams({ name, per_page: String(pageSize) });
-    const path = `/actions/artifacts?${query}`;
-    const first = markerPage(await read(path), name);
-    let markers = first.markers;
-    if (!first.complete) {
-      if (!canRecheck || first.total > pageSize) {
-        throw new HistoryError("incomplete-artifact-list");
-      }
-      canRecheck = false;
-      const second = markerPage(await read(path), name);
-      const byRun = new Map(second.markers.map((marker) => [marker.runId, marker]));
-      const retained = first.markers.every((marker) => {
-        const current = byRun.get(marker.runId);
-        return (
-          current?.id === marker.id &&
-          current.sha === marker.sha &&
-          current.createdAt === marker.createdAt
-        );
-      });
-      // Only a complete replacement can feed admission and coverage history.
-      if (second.complete && second.total >= first.total && retained) {
-        markers = second.markers;
-      } else if (
-        name === admissionName &&
-        !second.complete &&
-        second.total === first.total &&
-        second.markers.length === first.markers.length &&
-        !byRun.has(currentRunId) &&
-        retained
-      ) {
-        return {
-          complete: false,
-          candidate: second.markers.sort(newestMarkerFirst)[0],
-        };
-      } else {
-        throw new HistoryError("incomplete-artifact-list");
-      }
-    }
-    return { complete: true, markers: markers.sort(newestMarkerFirst) };
-  };
+async function readAdmissionMarkers(read: ReadGithub, currentRunId: number): Promise<MarkerList> {
+  const query = new URLSearchParams({ name: admissionName, per_page: String(pageSize) });
+  const path = `/actions/artifacts?${query}`;
+  const first = markerPage(await read(path));
+  if (first.complete) {
+    return { complete: true, markers: first.markers.sort(newestMarkerFirst) };
+  }
+  if (first.total > pageSize) {
+    throw new HistoryError("incomplete-artifact-list");
+  }
+  // Retry a short page once. An incomplete history can only justify a skip.
+  const second = markerPage(await read(path));
+  const byRun = new Map(second.markers.map((marker) => [marker.runId, marker]));
+  const retained = first.markers.every((marker) => {
+    const current = byRun.get(marker.runId);
+    return (
+      current?.id === marker.id &&
+      current.sha === marker.sha &&
+      current.createdAt === marker.createdAt
+    );
+  });
+  if (second.complete && second.total >= first.total && retained) {
+    return { complete: true, markers: second.markers.sort(newestMarkerFirst) };
+  }
+  if (
+    !second.complete &&
+    second.total === first.total &&
+    second.markers.length === first.markers.length &&
+    !byRun.has(currentRunId) &&
+    retained
+  ) {
+    return { complete: false, candidate: second.markers.sort(newestMarkerFirst)[0] };
+  }
+  throw new HistoryError("incomplete-artifact-list");
 }
 
 async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json | null> {
@@ -252,22 +232,21 @@ function skippedFullPreparation(job: Json): boolean {
   });
 }
 
-function requireMarkerStep(jobs: Json[], jobName: string, stepName: string) {
-  const legacy = jobs.filter((job) => job.name === jobName);
-  const execution = jobs.filter((job) => job.name === executionPrefix + jobName);
+function requireAdmissionStep(jobs: Json[]) {
+  const legacy = jobs.filter((job) => job.name === preflight);
+  const execution = jobs.filter((job) => job.name === executionPrefix + preflight);
   requireValid(legacy.length <= 1 && execution.length <= 1);
   if (execution.length === 1 && legacy.length === 1) {
     // The outer dispatcher has a same-named preflight but never writes receipts.
     requireValid(
-      jobName === preflight &&
-        Array.isArray(legacy[0]?.steps) &&
-        !legacy[0].steps.map(record).some((step) => step.name === stepName),
+      Array.isArray(legacy[0]?.steps) &&
+        !legacy[0].steps.map(record).some((step) => step.name === admittedStep),
     );
   }
   const matches = execution.length ? execution : legacy;
   const [job] = matches;
   requireValid(matches.length === 1 && job?.status === "completed" && Array.isArray(job.steps));
-  const steps = job.steps.map(record).filter((step) => step.name === stepName);
+  const steps = job.steps.map(record).filter((step) => step.name === admittedStep);
   const [step] = steps;
   requireValid(steps.length === 1 && step?.status === "completed" && step.conclusion === "success");
   return { job, completedAt: timestamp(step.completed_at) };
@@ -420,7 +399,6 @@ async function readUnmarkedClock(
           eventSha: marker.sha,
           mainSha: marker.sha,
           previousFull: { status: "finished", startedAt, finishedAt },
-          lastExercisedSha: null,
         }).result === "admit",
       );
       continue;
@@ -454,11 +432,7 @@ async function readSkipFromShortPages(
     throw new HistoryError("incomplete-artifact-list");
   }
   const jobs = await attemptJobs(request, marker);
-  const { job: admissionJob, completedAt: admittedAt } = requireMarkerStep(
-    jobs,
-    preflight,
-    admittedStep,
-  );
+  const { job: admissionJob, completedAt: admittedAt } = requireAdmissionStep(jobs);
   const admissionStartedAt = timestamp(admissionJob.started_at);
   const admissionFinishedAt = timestamp(admissionJob.completed_at);
   requireValid(
@@ -565,7 +539,7 @@ async function readPrevious(
     }
     requireValid(run.status === "completed" && typeof run.conclusion === "string");
     const jobs = await attemptJobs(read, marker);
-    const { completedAt: admittedAt } = requireMarkerStep(jobs, preflight, admittedStep);
+    const { completedAt: admittedAt } = requireAdmissionStep(jobs);
     const suiteStartTimes = jobs
       .filter(
         (job) =>
@@ -588,32 +562,6 @@ async function readPrevious(
     }
   }
   return clock;
-}
-
-async function readCovered(
-  read: ReadGithub,
-  readMarkers: ReadMarkers,
-  mainSha: string,
-  currentRunId: number,
-): Promise<string | null> {
-  const coverage = await readMarkers(exercisedName(mainSha));
-  if (!coverage.complete) {
-    throw new HistoryError("incomplete-artifact-list");
-  }
-  for (const marker of coverage.markers) {
-    requireValid(marker.runId !== currentRunId && marker.sha === mainSha);
-    const run = await officialAttempt(read, marker);
-    if (!run) {
-      continue;
-    }
-    if (run.status !== "completed" || !["success", "failure"].includes(String(run.conclusion))) {
-      continue;
-    }
-    const jobs = await attemptJobs(read, marker);
-    requireMarkerStep(jobs, aggregate, exercisedStep);
-    return mainSha;
-  }
-  return null;
 }
 
 function combineClocks(marked: PreviousFull, legacy: PreviousFull): PreviousFull {
@@ -667,7 +615,6 @@ export async function readScheduleHistory(
     attemptReads.set(path, pending);
     return pending;
   };
-  const readMarkers = createMarkerReader(readHistory, currentRunId);
   try {
     const firstMain = await readMain();
     operation = "event-context";
@@ -675,15 +622,15 @@ export async function readScheduleHistory(
       sha(eventSha) === eventSha && id(currentRunId) === currentRunId && Number.isSafeInteger(now),
     );
     if (firstMain !== eventSha) {
-      return { previousFull: { status: "none" }, mainSha: firstMain, lastExercisedSha: null };
+      return { previousFull: { status: "none" }, mainSha: firstMain };
     }
     operation = "admission-markers";
     const markedManualRuns = new Set<number>();
-    const admission = await readMarkers(admissionName);
+    const admission = await readAdmissionMarkers(readHistory, currentRunId);
     if (!admission.complete) {
       const previousFull = await readSkipFromShortPages(request, admission.candidate, now);
       operation = "main-ref";
-      return { previousFull, mainSha: await readMain(), lastExercisedSha: null };
+      return { previousFull, mainSha: await readMain() };
     }
     const marked = await readPrevious(
       readHistory,
@@ -707,29 +654,12 @@ export async function readScheduleHistory(
         ? ({ status: "none" } as const)
         : await readUnmarkedClock(readHistory, "workflow_dispatch", now, markedManualRuns);
     const previousFull = combineClocks(observed, manual);
-    operation = "coverage-markers";
-    // Coverage cannot admit a run during cooldown. Keep the final ref check;
-    // a skipped lookup provides no evidence that this SHA was exercised.
-    const cadence = decideAdmission({
-      now,
-      eventSha,
-      mainSha: firstMain,
-      previousFull,
-      lastExercisedSha: null,
-    });
-    const lastExercisedSha =
-      cadence.result === "skip" &&
-      (cadence.reason === "active-full" || cadence.reason === "cooldown")
-        ? null
-        : await readCovered(readHistory, readMarkers, firstMain, currentRunId);
     operation = "main-ref";
-    const mainSha = await readMain();
-    return { previousFull, mainSha, lastExercisedSha };
+    return { previousFull, mainSha: await readMain() };
   } catch (error) {
     const unknown: UnknownHistory = {
       previousFull: { status: "unknown" },
       mainSha: null,
-      lastExercisedSha: null,
     };
     if (error instanceof HistoryError) {
       unknown.failure = { operation, kind: error.kind };
