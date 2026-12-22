@@ -460,6 +460,7 @@ export const PolicyUnicodeExecutable = story("policyUnicodeExecutable");
 export const PolicyDenialsMany = story("policyDenialsMany");
 export const PolicyRulesPopulated = story("policyRulesPopulated");
 export const PolicyDenialsEmpty = story("policyDenialsEmpty");
+export const PolicyDenialsHistory = story("policyDenialsHistory");
 export const PolicyDenialsDisabled = story("policyDenialsDisabled");
 export const PolicyDenialsUnsupported = story("policyDenialsUnsupported");
 export const PolicyDenialsNoSandboxDriver = story("policyDenialsNoSandboxDriver");
