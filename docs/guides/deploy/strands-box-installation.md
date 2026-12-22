@@ -437,13 +437,13 @@ producers and saved overrides (without `--all`). Workers can claim immediately.
 
 ```bash
 set -o pipefail
-target=(--kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT" --namespace "$CONTROL_NAMESPACE")
-prepared="$OCC_INPUT_DIRECTORY/bind-prepared"
-helm get values "$RELEASE" "${target[@]}" -o json |
-  jq -se --slurpfile expected "$prepared/api-values.json" \
+helm get values "${RELEASE:?}" --kubeconfig "${KUBECONFIG_FILE:?}" --kube-context "${CONTEXT:?}" \
+  --namespace "${CONTROL_NAMESPACE:?}" -o json |
+  jq -se --slurpfile expected "${OCC_INPUT_DIRECTORY:?}/bind-prepared/api-values.json" \
     'length==1 and (.[0]|type=="object") and .==$expected' >/dev/null || exit 1
-helm upgrade "$RELEASE" deploy/helm/openclaw-enterprise "${target[@]}" \
-  --values "$prepared/worker-values.json" --wait --timeout 10m
+helm upgrade "${RELEASE:?}" deploy/helm/openclaw-enterprise \
+  --kubeconfig "${KUBECONFIG_FILE:?}" --kube-context "${CONTEXT:?}" --namespace "${CONTROL_NAMESPACE:?}" \
+  --values "${OCC_INPUT_DIRECTORY:?}/bind-prepared/worker-values.json" --wait --timeout 10m
 ```
 
 Verify the hook, Worker Pod, mounted bytes, Installation ID, revision, unchanged rights,
