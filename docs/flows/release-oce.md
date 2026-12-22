@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 17:29"
-last_updated_session: "authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c"
+updated: "2026-12-21 17:38"
+last_updated_session: "authoring-run/b1a39efc-e2d3-4c49-862a-22351aa51c52"
 ---
 
 # OpenClaw Enterprise release flow
@@ -13,7 +13,8 @@ rehearsal qualifies the images, Helm chart, and CLI from one commit. A full
 publication verifies all four outputs before moving the selected image alias.
 Image-only publication runs the native image checks and skips Full Integration.
 With `bump_patch=true`, the same run publishes from a pinned release branch
-commit and then opens a version PR. Unrelated merges stay out of the release.
+commit and then opens one PR for the version and changelog. Unrelated merges
+stay out of the release and its notes.
 
 ## Entry Points
 
@@ -48,7 +49,8 @@ graph TD
   Approval -->|image-only recovery| ImageLock
   ImageLock --> Sha["Verify both immutable source tags"]
   Sha --> Alias
-  Alias -->|patch release| PR["Open the version PR against main"]
+  Alias -->|patch release| Notes["Add the changelog on a separate branch"]
+  Notes --> PR["Open one PR against main"]
 ```
 
 ## Execution Trace
@@ -132,18 +134,25 @@ the previous alias digests, verifies both source tags, then moves both aliases.
 The `container-publication-<run-id>-1` receipt identifies the two published images. The full release
 version tags, chart, CLI binaries, and GitHub Release belong to the qualified path.
 
-### 5. Open the version PR
+### 5. Prepare the changelog and open the PR
 
-After successful patch publication, `.github/workflows/release-oce.yml:jobs.closeout`
-requests a short-lived [OpenClaw Barnacle installation token](../release/configuration.md#overview).
-It uses that token to open a ready-for-review PR from the release branch to
-`main`. The PR checks start automatically. Normal review and merge rules
-apply. Keep the branch unchanged until merge.
+After publication, `.github/workflows/release-oce.yml:jobs.closeout` reads the
+[source selection job or image receipt](../release/receipts.md#patch-release-source)
+of the previous successful **Release OCE** publication, including image-only runs.
 
-If the token request or PR creation fails, the job reports a warning.
-It cannot use its read-only `GITHUB_TOKEN` to open the PR. Check for an
-existing PR. If none exists, open it from the summary's compare link.
-Do not publish again.
+`scripts/ci/release-changelog.ts:renderChangelog` follows first-parent Git
+history after that publication through the pinned release SHA. It groups changes by
+title prefix, lists each PR once and links to the commit when the Git message
+has no PR number. It skips automated version and changelog commits.
+
+The job creates `release-closeout-<version>` at the published commit and
+adds one commit for `CHANGELOG.md` and `CHANGELOG/<version>.md`. The original
+`release-patch-<version>` stays pinned. [OpenClaw Barnacle](../release/configuration.md#overview)
+opens one ready-for-review PR from the new branch to `main`. Checks start
+automatically. Normal review and merge rules apply.
+
+On failure, [recover the changelog PR](../release/README.md#recover-a-missing-changelog-pr)
+without publishing again.
 
 ### 6. Retry or recover a release
 
@@ -173,7 +182,7 @@ qualification record.
 
 - For a patch failure, compare the release branch head and its only parent
   with the release SHA and base in the source selection job name. Check the
-  publication receipts before deciding whether to recover or just open the PR.
+  publication receipts to determine whether to recover the release or the changelog PR.
 - For an ordinary admission failure, check whether the selected source belongs to the
   protected workflow commit's history. For a qualification failure, inspect
   that run's environment review and full-suite aggregate for the source SHA.
@@ -197,6 +206,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 17:38: Trace the changelog range and the PR branch after patch publication. (authoring-run/b1a39efc-e2d3-4c49-862a-22351aa51c52 - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 
 - 2026-12-21 17:29: Use a flat patch branch name so the existing `release` branch can stay in place. (authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 

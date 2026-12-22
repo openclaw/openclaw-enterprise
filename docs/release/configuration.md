@@ -20,9 +20,10 @@ organization Actions secret `GH_APP_PRIVATE_KEY`. Only the `closeout` job in
 Release OCE uses that key to request a short-lived installation token. It
 limits the token to this repository with `pull-requests: write`.
 
-The branch job requests `contents: write` for `GITHUB_TOKEN`. The `closeout`
-job limits `GITHUB_TOKEN` to `contents: read` and uses only the Barnacle token
-to open the version PR.
+The branch job uses `GITHUB_TOKEN` with `contents: write` to create the release
+branch. After publication, the `closeout` job uses `GITHUB_TOKEN` with
+`actions: read` to find the previous publication and `contents: write` to
+create the changelog branch. Only Barnacle opens the PR.
 
 Create a separate `container-publish` environment with no required reviewers or
 wait timer, administrator bypass disabled, and exactly one deployment rule:
