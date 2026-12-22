@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -290,6 +290,7 @@ on each installed runtime before rollout.
 
 ## Changelog
 
+- 2026-12-22 14:40 — Recorded the implementation and its verification limits. (authoring-run/e464c02c2ef70c6f - bb7302065ca34eaaadb32312e184b66715d4c0c0)
 - 2026-12-22 14:36 — Specified the Worker callback and launch-time authorization check. (authoring-run/e464c02c2ef70c6f - f5692feb0fe21ba3200a05c6e70836dd7b7de64e)
 - 2026-12-22 14:16 — Moved identity resolution to runtime launch and selected one default for all Agent checkouts. Removed the migration and remote matching. (authoring-run/e464c02c2ef70c6f - 807e303c6a021e7f08022bc3b80d17068788cd17)
 - 2026-12-22 13:38 — Kept Git defaults only in the Agent revision and removed Client and session caching. (authoring-run/e464c02c2ef70c6f - 807e303c6a021e7f08022bc3b80d17068788cd17)
