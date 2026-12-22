@@ -22,6 +22,8 @@ import {
   namespaceRefusal,
   canonicalSandboxSpec,
   sandboxCommand,
+  sandboxFixedSettingOwners,
+  sandboxFixedSettings,
   runtimeProviderSetupUpdate,
   verifyRuntimeProvider,
   type WorkspaceNodeBinding,
@@ -45,6 +47,7 @@ import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import {
   MANAGED_POLICY_BASELINE,
+  canonicalOpenShellPolicy,
   isAgentNetworkRule,
   matchesManagedPolicyBaseline,
   openShellPolicyBaselineDigest,
@@ -71,6 +74,12 @@ function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
     );
   }
 }
+
+/** OCE sets the scratch sizing of a managed Sandbox. An Installation value for it has no effect. */
+const MANAGED_SCRATCH = {
+  requests: { "ephemeral-storage": "256Mi" },
+  limits: { "ephemeral-storage": "1Gi" },
+} as const;
 
 /** Managed Workspace implementation used by the Kubernetes Harness runtime. */
 export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
@@ -195,12 +204,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       links,
       native: context.revision.harness.id === "openclaw",
     })});\n${command[index]}`;
-    const configuredResources = this.options.kubernetes.agentResources ?? {};
-    const resources = {
-      ...configuredResources,
-      requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
-      limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
-    };
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -215,15 +218,231 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         },
         environment,
         command,
-        resources,
-        filesystem: this.workspaceFilesystemPolicy(),
+        ...this.fixedLayout(),
       },
       mcpPolicies,
     );
   }
 
-  protected override workspaceFilesystemPolicy() {
-    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+  /** The layout inputs of the settings that OpenShell cannot change on a Sandbox that exists. */
+  private fixedLayout() {
+    const configuredResources = this.options.kubernetes.agentResources ?? {};
+    return {
+      resources: {
+        ...configuredResources,
+        requests: { ...asRecord(configuredResources.requests), ...MANAGED_SCRATCH.requests },
+        limits: { ...asRecord(configuredResources.limits), ...MANAGED_SCRATCH.limits },
+      },
+      suppliedResources: MANAGED_SCRATCH,
+      filesystem: this.workspaceFilesystemPolicy(),
+    };
+  }
+
+  /**
+   * Refuses a revision when its Agent's Sandbox has a setting that only a new Sandbox can
+   * change. It reads the gateway and changes nothing, so Compute can call it while the
+   * previous revision still runs in that Sandbox.
+   */
+  async verifyRetainedHarness(
+    context: SandboxNamespaceContext & Pick<SandboxHarnessContext, "revision">,
+  ): Promise<void> {
+    const { namespaceName, resourceName } = this.sandboxRef(context);
+    const client = this.gatewayClientForNamespace(namespaceName);
+    const workspace = workspaceName(context.namespace);
+    const selector = { workspace, name: resourceName };
+    let existing = await client.getSandbox(selector, context.signal);
+    if (existing === undefined) {
+      // The caller stops the serving revision after this check, and the stop cannot continue
+      // without the same confirmation. Fail here, while that revision still serves.
+      await this.requireVisibleWorkspace(client, context);
+      existing = await client.getSandbox(selector, context.signal);
+      if (existing === undefined) {
+        return;
+      }
+    }
+    this.verifyOwner(existing, context.namespace.id, context.revision.agentId);
+    // No earlier revision serves from a Sandbox that this revision owns, and preparation of a
+    // staged revision does not always compare it again.
+    if (existing.annotations[REVISION] === context.revision.id) {
+      return;
+    }
+    requireManagedTemplate(existing);
+    // `harnessSpec` gets these settings from the same layout and the same builder.
+    const desired = sandboxFixedSettings(this.options, this.fixedLayout());
+    // This purpose only relaxes the read: it returns the static policy even when the stored
+    // network rules no longer pass address verification.
+    const current = await client.getPolicyStatus?.(
+      { workspace, sandbox: existing.name },
+      context.signal,
+      "replace-stopped",
+    );
+    const refusal =
+      this.settleWorkload(existing.spec, desired).refusal ??
+      this.settlePolicy(
+        [existing.spec?.policy, ...(current === undefined ? [] : [current.policy])],
+        desired.policy,
+      ).refusal;
+    if (refusal !== undefined) {
+      throw refusal;
+    }
+  }
+
+  /**
+   * The differing settings that the retained Sandbox cannot keep. It keeps a value that it has
+   * for a field of `sandboxFixedSettings`, when the Installation does not set that value now.
+   * Any other difference is not a changed default: a field that OCE never sends, a field with
+   * one supported value, or a setting that the Sandbox does not have.
+   */
+  private refusedSettings(differing: readonly SettingDifference[]): string[] {
+    const owners = Object.entries(sandboxFixedSettingOwners(this.options, this.fixedLayout()));
+    return differing
+      .filter(({ name, absent }) => {
+        const installation = owners.find(([field]) => within(name, field))?.[1];
+        return (
+          installation === undefined ||
+          installation === "fixed" ||
+          absent ||
+          installation.some((owner) => within(name, owner) || within(owner, name))
+        );
+      })
+      .map(({ name }) => name);
+  }
+
+  /**
+   * Settles the workload settings that only a new Sandbox can change. The Sandbox keeps a
+   * differing setting that the Installation does not set: the result is the request with the
+   * retained value. Any other difference is a refusal.
+   */
+  private settleWorkload(
+    retained: OpenShellSandboxResponse["spec"],
+    requested: Readonly<Record<string, unknown>>,
+  ): RetainedSettlement {
+    const differing = workloadDifferences(retained, requested);
+    const refused = this.refusedSettings(differing);
+    const value =
+      refused.length === 0
+        ? withRetainedWorkload(
+            requested,
+            retained,
+            differing.map(({ name }) => name),
+          )
+        : requested;
+    return refused.length === 0 &&
+      isDeepStrictEqual(immutableWorkload(retained), immutableWorkload(value))
+      ? { value }
+      : {
+          value: requested,
+          refusal: retainedSettingsRefusal(
+            "SANDBOX_WORKLOAD_IMMUTABLE",
+            refused.length === 0 ? differing.map(({ name }) => name) : refused,
+          ),
+        };
+  }
+
+  /**
+   * The names of the kept filesystem settings that this Sandbox cannot keep. It keeps only the
+   * two path lists, and only when they hold the paths that the Driver's workload needs.
+   */
+  private refusedFilesystem(retained: unknown, kept: readonly string[]): string[] {
+    const filesystem = asRecord(
+      asRecord(canonicalOpenShellPolicy(fixedPolicy(retained)))?.filesystem,
+    );
+    const needed = this.workspaceFilesystemPolicy({
+      ...this.options,
+      policy: { ...this.options.policy, filesystem: {} },
+    });
+    const lacks = (list: "read_only" | "read_write") => {
+      const paths = filesystem?.[list];
+      return !Array.isArray(paths) || needed[list].some((path) => !paths.includes(path));
+    };
+    return [
+      ...kept.filter(
+        (name) =>
+          within(name, "policy.filesystem") &&
+          !within(name, "policy.filesystem.read_only") &&
+          !within(name, "policy.filesystem.read_write"),
+      ),
+      ...(["read_only", "read_write"] as const)
+        .filter(lacks)
+        .map((list) => `policy.filesystem.${list}`),
+    ];
+  }
+
+  /**
+   * Settles the static policy in the same way. `retained` holds the policy stored at creation
+   * and, when read, the current one. Both must agree on each setting that the Sandbox keeps.
+   */
+  private settlePolicy(retained: readonly unknown[], requested: unknown): RetainedSettlement {
+    const policy = asRecord(requested) ?? {};
+    const differences = (kept: unknown, other: unknown) =>
+      settingDifferences(
+        plainSetting(canonicalOpenShellPolicy(fixedPolicy(kept))),
+        plainSetting(canonicalOpenShellPolicy(fixedPolicy(other))),
+        "policy",
+      );
+    const names = (values: readonly SettingDifference[]) => [
+      ...new Set(values.map(({ name }) => name)),
+    ];
+    const differing = retained.flatMap((kept) => differences(kept, policy));
+    const refused = this.refusedSettings(differing);
+    const kept = names(differing);
+    if (refused.length === 0 && kept.some((name) => within(name, "policy.filesystem"))) {
+      refused.push(...retained.flatMap((value) => this.refusedFilesystem(value, kept)));
+    }
+    if (refused.length > 0) {
+      return {
+        value: policy,
+        refusal: retainedSettingsRefusal("SANDBOX_POLICY_IMMUTABLE", [...new Set(refused)]),
+      };
+    }
+    const value = withRetainedPolicy(policy, retained[0], names(differences(retained[0], policy)));
+    // The policy stored at creation and the current policy must not differ in a kept setting.
+    const drift = retained.flatMap((other) => differences(retained[0], other));
+    return retained.every((other) => sameOpenShellPolicy(fixedPolicy(other), fixedPolicy(value)))
+      ? { value }
+      : {
+          value: policy,
+          refusal: retainedSettingsRefusal(
+            "SANDBOX_POLICY_IMMUTABLE",
+            names(drift.length === 0 ? differing : drift),
+          ),
+        };
+  }
+
+  /**
+   * Settles the workload and the static policy for a request. It reads the current policy only
+   * when the policy stored at creation differs from the request.
+   */
+  private async settleRetainedSettings(
+    client: OpenShellGatewayClient,
+    context: SandboxHarnessContext,
+    existing: OpenShellSandboxResponse,
+    requested: Readonly<Record<string, unknown>>,
+  ): Promise<RetainedSettlement> {
+    const workload = this.settleWorkload(existing.spec, requested);
+    const stored = existing.spec?.policy;
+    if (
+      workload.refusal !== undefined ||
+      sameOpenShellPolicy(fixedPolicy(stored), fixedPolicy(requested.policy))
+    ) {
+      return workload;
+    }
+    const current = await client.getPolicyStatus?.(
+      { workspace: workspaceName(context.namespace), sandbox: existing.name },
+      context.signal,
+      "replace-stopped",
+    );
+    const policy = this.settlePolicy(
+      [stored, ...(current === undefined ? [] : [current.policy])],
+      requested.policy,
+    );
+    return policy.refusal === undefined
+      ? { value: { ...workload.value, policy: policy.value } }
+      : { value: requested, refusal: policy.refusal };
+  }
+
+  protected override workspaceFilesystemPolicy(options = this.options) {
+    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, [], options);
     return {
       ...filesystem,
       read_only: [
@@ -370,13 +589,17 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     sandbox: SandboxResourceRef,
     desired: Omit<OpenShellSandboxCreateRequest, "requestId">,
   ): Promise<SandboxResourceRef> {
-    const create = withManagedPolicyBaseline(desired);
     const client = this.gatewayClientForNamespace(context.namespace.name);
     const selector = { workspace: workspaceName(context.namespace), name: sandbox.resourceName };
     let existing = await client.getSandbox(selector, context.signal);
+    let created = false;
     if (existing === undefined) {
       try {
-        await client.createSandbox({ ...create, requestId: randomUUID() }, context.signal);
+        await client.createSandbox(
+          { ...withManagedPolicyBaseline(desired), requestId: randomUUID() },
+          context.signal,
+        );
+        created = true;
       } catch (error) {
         if (!(error instanceof OpenShellSandboxAlreadyExistsError)) {
           throw error;
@@ -389,6 +612,11 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     }
     this.verifyOwner(existing, context.namespace.id, context.revision.agentId);
     requireManagedTemplate(existing);
+    // A Sandbox that this call created has no earlier value to keep: it must equal the request.
+    const settled = created
+      ? exactWorkload(existing.spec, desired.spec)
+      : await this.settleRetainedSettings(client, context, existing, desired.spec);
+    const create = withManagedPolicyBaseline({ ...desired, spec: settled.value });
     const matches = (value: OpenShellSandboxResponse) =>
       isDeepStrictEqual(comparableWorkload(value.spec), comparableWorkload(create.spec)) &&
       value.workspace === create.workspace &&
@@ -398,11 +626,8 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       if (!stopped(existing)) {
         throw new Error("Stop the previous managed workload before updating its Sandbox.");
       }
-      if (!isDeepStrictEqual(immutableWorkload(existing.spec), immutableWorkload(create.spec))) {
-        throw new SandboxRevisionUnsupportedError(
-          "SANDBOX_WORKLOAD_IMMUTABLE",
-          "OpenShell workload update cannot change resources or other immutable Sandbox settings.",
-        );
+      if (settled.refusal !== undefined) {
+        throw settled.refusal;
       }
       if (client.updateSandbox === undefined || existing.resourceVersion === undefined) {
         throw new Error(
@@ -622,11 +847,9 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       context.signal,
       replacing ? "replace-stopped" : undefined,
     );
-    if (
-      !sameOpenShellPolicy(fixedPolicy(existing.spec?.policy), fixedPolicy(desired.policy)) ||
-      !sameOpenShellPolicy(fixedPolicy(current.policy), fixedPolicy(desired.policy))
-    ) {
-      throw new Error("Managed replacement cannot change static policy or middleware bindings.");
+    const { refusal } = this.settlePolicy([existing.spec?.policy, current.policy], desiredPolicy);
+    if (refusal !== undefined) {
+      throw refusal;
     }
     if (!current.requiresReplacement && sameOpenShellPolicy(current.policy, desired.policy)) {
       return existing;
@@ -792,6 +1015,21 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     await super.withdrawHarnessExposure(context);
   }
 
+  /**
+   * A Sandbox in a Workspace that the gateway hides from the controller also reads NOT_FOUND.
+   * A missing Sandbox is thus known only when the owned, active Workspace is visible.
+   */
+  private async requireVisibleWorkspace(
+    client: OpenShellGatewayClient,
+    context: SandboxNamespaceContext,
+  ): Promise<void> {
+    const owner = await client.getWorkspace(workspaceName(context.namespace), context.signal);
+    if (owner === undefined) {
+      throw new Error("Cannot confirm managed Sandbox absence.");
+    }
+    verifyActiveWorkspace(owner, context.namespace);
+  }
+
   private async cleanupWorkspace(context: SandboxNamespaceContext): Promise<void> {
     const client = this.gatewayClientForNamespace(context.namespace.name);
     const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
@@ -826,12 +1064,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     const selector = { workspace, name: this.agentSandboxName(revision.agentId) };
     const current = await client.getSandbox(selector, context.signal);
     if (current === undefined) {
-      // A hidden Sandbox also reads NOT_FOUND. Confirm Workspace visibility first.
-      const owner = await client.getWorkspace(workspace, context.signal);
-      if (owner === undefined) {
-        throw new Error("Cannot confirm managed Sandbox absence.");
-      }
-      verifyActiveWorkspace(owner, context.namespace);
+      await this.requireVisibleWorkspace(client, context);
       if ((await client.getSandbox(selector, context.signal)) !== undefined) {
         throw new Error("Managed Sandbox appeared during stop; retry reconciliation.");
       }
@@ -908,6 +1141,173 @@ function immutableWorkload(spec: OpenShellSandboxResponse["spec"]) {
   } = value;
   const { image: _image, labels: _labels, ...immutableTemplate } = asRecord(template) ?? {};
   return { ...rest, template: immutableTemplate };
+}
+
+/** The request value to use, and the refusal when the Sandbox cannot keep a differing setting. */
+interface RetainedSettlement {
+  readonly value: Readonly<Record<string, unknown>>;
+  readonly refusal?: SandboxRevisionUnsupportedError;
+}
+
+/** A setting whose values differ. `absent`: the retained Sandbox has no value for it. */
+interface SettingDifference {
+  readonly name: string;
+  readonly absent: boolean;
+}
+
+const RETAINED_REFUSALS = {
+  SANDBOX_WORKLOAD_IMMUTABLE:
+    "OpenShell workload update cannot change resources or other immutable Sandbox settings.",
+  SANDBOX_POLICY_IMMUTABLE:
+    "Managed replacement cannot change static policy or middleware bindings.",
+} as const;
+// The Worker logs a Compute failure message of at most this length.
+const REFUSAL_MESSAGE_LENGTH = 256;
+
+/** The names are Driver-owned setting paths. The message never holds a setting's value. */
+function retainedSettingsRefusal(
+  code: keyof typeof RETAINED_REFUSALS,
+  settings: readonly string[],
+): SandboxRevisionUnsupportedError {
+  const named = settings.filter((setting) => /^[A-Za-z0-9_./-]{1,64}$/u.test(setting));
+  const message = (shown: number) => {
+    const more = settings.length - shown;
+    const list = [...named.slice(0, shown), ...(more > 0 ? [`${more} more`] : [])].join(", ");
+    return `${RETAINED_REFUSALS[code]} Differing settings: ${list}.`;
+  };
+  const shown = [3, 2, 1].find(
+    (count) => count <= named.length && message(count).length <= REFUSAL_MESSAGE_LENGTH,
+  );
+  return new SandboxRevisionUnsupportedError(
+    code,
+    shown === undefined ? RETAINED_REFUSALS[code] : message(shown),
+  );
+}
+
+function within(setting: string, owner: string): boolean {
+  return setting === owner || setting.startsWith(`${owner}.`);
+}
+
+const PROTOBUF_VALUE_WRAPPERS = new Set([
+  "fields",
+  "structValue",
+  "stringValue",
+  "numberValue",
+  "boolValue",
+]);
+
+/** A setting value without its protobuf Struct and Value wrappers, so its name reads plainly. */
+function plainSetting(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(plainSetting);
+  }
+  const record = asRecord(value);
+  if (record === undefined) {
+    return value;
+  }
+  const keys = Object.keys(record);
+  const [only] = keys;
+  if (keys.length === 1 && only !== undefined && PROTOBUF_VALUE_WRAPPERS.has(only)) {
+    return plainSetting(record[only]);
+  }
+  return Object.fromEntries(keys.map((key) => [key, plainSetting(record[key])]));
+}
+
+/** The settings whose values differ. A list is one setting. */
+function settingDifferences(
+  retained: unknown,
+  requested: unknown,
+  name: string,
+): SettingDifference[] {
+  const left = retained === undefined ? {} : asRecord(retained);
+  const right = requested === undefined ? {} : asRecord(requested);
+  if (left === undefined || right === undefined) {
+    return isDeepStrictEqual(retained, requested) ? [] : [{ name, absent: retained === undefined }];
+  }
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])]
+    .sort()
+    .flatMap((key) =>
+      settingDifferences(left[key], right[key], name === "" ? key : `${name}.${key}`),
+    );
+}
+
+function workloadDifferences(
+  retained: OpenShellSandboxResponse["spec"],
+  requested: Readonly<Record<string, unknown>>,
+): SettingDifference[] {
+  return settingDifferences(
+    plainSetting(immutableWorkload(retained)),
+    plainSetting(immutableWorkload(requested)),
+    "",
+  );
+}
+
+/** The comparison for a Sandbox with no earlier value to keep. */
+function exactWorkload(
+  stored: OpenShellSandboxResponse["spec"],
+  requested: Readonly<Record<string, unknown>>,
+): RetainedSettlement {
+  return isDeepStrictEqual(immutableWorkload(stored), immutableWorkload(requested))
+    ? { value: requested }
+    : {
+        value: requested,
+        refusal: retainedSettingsRefusal(
+          "SANDBOX_WORKLOAD_IMMUTABLE",
+          workloadDifferences(stored, requested).map(({ name }) => name),
+        ),
+      };
+}
+
+function retainedEntry(
+  target: Record<string, unknown>,
+  source: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): void {
+  if (source?.[key] === undefined) {
+    delete target[key];
+  } else {
+    target[key] = source[key];
+  }
+}
+
+/** The request with the retained value of each named setting, taken whole at its owning field. */
+function withRetainedWorkload(
+  requested: Readonly<Record<string, unknown>>,
+  retained: OpenShellSandboxResponse["spec"],
+  settings: readonly string[],
+): Readonly<Record<string, unknown>> {
+  if (settings.length === 0) {
+    return requested;
+  }
+  const spec = { ...requested };
+  const template = { ...asRecord(requested.template) };
+  for (const setting of settings) {
+    const [field, templateField] = setting.split(".");
+    if (field === "template" && templateField !== undefined) {
+      retainedEntry(template, asRecord(retained?.template), templateField);
+    } else if (field !== undefined) {
+      retainedEntry(spec, retained, field);
+    }
+  }
+  return { ...spec, template };
+}
+
+function withRetainedPolicy(
+  requested: Readonly<Record<string, unknown>>,
+  retained: unknown,
+  settings: readonly string[],
+): Readonly<Record<string, unknown>> {
+  if (settings.length === 0) {
+    return requested;
+  }
+  const policy = { ...requested };
+  for (const setting of settings) {
+    const field = setting.split(".")[1];
+    if (field !== undefined) {
+      retainedEntry(policy, asRecord(retained), field);
+    }
+  }
+  return policy;
 }
 
 function providerNames(spec: OpenShellSandboxResponse["spec"]): string[] {

@@ -63,8 +63,9 @@ Repair reuses a matching immutable Gateway ConfigMap. If it is missing,
 Compute checks the current rendering. For oversized data, the Worker
 logs `worker.compute-prepare-failed` with code `KUBERNETES_CONFIGURATION_INVALID`,
 step `gateway_config_map` and a message that names the 1 MiB limit.
-The ConfigMap stays absent. Reduce the size and redeploy. Complete Stop
-first for an active staged managed-credential revision.
+The ConfigMap stays absent. Reduce the size and redeploy. For a running
+managed-credential version, check the
+[replacement rules](../agents.md#replace-managed-credential-version).
 
 ## Immutable runtime inputs
 

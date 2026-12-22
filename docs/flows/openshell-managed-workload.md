@@ -94,14 +94,19 @@ ownership on readback. A retry can adopt a committed config after a lost
 response. A retry for the same revision may renew its setup envelope.
 
 `reconcileHarness` verifies Namespace and Agent ownership and requires a
-confirmed stop for replacement. A difference in `immutableWorkload`, including
-sizing, raises `SANDBOX_WORKLOAD_IMMUTABLE` before update or start.
+confirmed stop for replacement. `settleWorkload` compares `immutableWorkload`,
+including sizing. `sandboxFixedSettingOwners` says which settings the
+Installation sets. The request keeps the retained value of a differing setting
+that the Sandbox has and the Installation does not set. Any other difference
+raises `SANDBOX_WORKLOAD_IMMUTABLE` before update or start, with the setting
+names. A Sandbox that this call created must equal the request.
 Before replacing runtime Provider material or reconciling the owned Sandbox,
 `requireManagedTemplate` refuses the old caller-config layout. The worker treats
 `SandboxRevisionUnsupportedError` as permanent. See
 [recovery before upgrade](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 `reconcilePolicy` reads the latest policy separately from the creation
-specification and checks the fixed policy, including middleware.
+specification. `settlePolicy` applies the same rule to the fixed policy,
+including middleware, and raises `SANDBOX_POLICY_IMMUTABLE`.
 For changed attachments, it clears base rules while stopped.
 `reconcileProviders` verifies that intermediate policy, detaches obsolete
 Providers, then attaches replacements. Readback after each write verifies
@@ -133,6 +138,12 @@ An incorrect or missing endpoint leaves the Sandbox stopped. After a lost
 exposure response, a retry adopts the stored endpoint. Once the new revision
 enrolls, the existing withdrawal path deletes the exposure again. Codex retains
 its service for the app-server transport.
+
+Before the worker stops a serving predecessor, Kubernetes Compute calls
+`ManagedOpenShellSandbox.verifyRetainedHarness`. The check reads the Sandbox and
+its policy, and the Workspace when it finds no Sandbox. It writes nothing. It makes the same template, `settleWorkload`
+and `settlePolicy` comparisons with `sandboxFixedSettings`, which also gives
+these settings to `sandboxLaunchSpec`. A refusal leaves the predecessor running.
 
 ### 3. Select storage paths and connect the node
 

@@ -1429,6 +1429,8 @@ interface OpenShellHarnessLayout {
   readonly workspaceMountPaths?: ReadonlyMap<string, string>;
   readonly environment?: Readonly<Record<string, string>>;
   readonly resources: Readonly<Record<string, unknown>>;
+  /** The quantities in `resources` that the layout sets in place of an Installation value. */
+  readonly suppliedResources?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly filesystem: ReturnType<typeof filesystemPolicy>;
   readonly command: readonly string[];
 }
@@ -1445,6 +1447,71 @@ function sandboxPolicySettings(
       run_as_user: options.policy.process.runAsUser,
       run_as_group: options.policy.process.runAsGroup,
     },
+  };
+}
+
+/**
+ * The launch settings that OpenShell cannot change on a Sandbox that exists. They come from the
+ * Driver options alone, so a Driver can compare them with a retained Sandbox before it renders
+ * a revision.
+ */
+export function sandboxFixedSettings(
+  options: OpenShellSandboxDriverOptions,
+  layout: Pick<OpenShellHarnessLayout, "resources" | "filesystem">,
+) {
+  return {
+    log_level: options.logLevel ?? "info",
+    template: {
+      resources: { fields: toProtobufStruct(layout.resources) },
+      ...(options.kubernetes.userNamespaces === undefined
+        ? {}
+        : { user_namespaces: options.kubernetes.userNamespaces }),
+    },
+    policy: sandboxPolicySettings(options, layout.filesystem),
+  };
+}
+
+type KeysOfUnion<Value> = Value extends unknown ? keyof Value : never;
+type SandboxFixedSettings = ReturnType<typeof sandboxFixedSettings>;
+/** The name of each field that `sandboxFixedSettings` gives. */
+type SandboxFixedSettingField =
+  | Exclude<keyof SandboxFixedSettings, "template" | "policy">
+  | `template.${KeysOfUnion<SandboxFixedSettings["template"]> & string}`
+  | `policy.${keyof SandboxFixedSettings["policy"] & string}`;
+
+/**
+ * Who sets each field of `sandboxFixedSettings`. A list holds the setting names under the field
+ * that the Driver options set now. OCE supplies every other value under that field, so a release
+ * can change it, and a retained Sandbox keeps the value that it has. `fixed` is a field with one
+ * supported value, which a retained Sandbox must have. A new field of the builder does not
+ * compile until it has an entry here.
+ */
+export function sandboxFixedSettingOwners(
+  options: OpenShellSandboxDriverOptions,
+  layout: Pick<OpenShellHarnessLayout, "suppliedResources">,
+): Readonly<Record<SandboxFixedSettingField, readonly string[] | "fixed">> {
+  const resources = Object.entries(options.kubernetes.agentResources ?? {}).flatMap(
+    ([kind, value]) => {
+      const configured = asRecord(value);
+      const supplied = layout.suppliedResources?.[kind] ?? {};
+      return configured === undefined
+        ? [`template.resources.${kind}`]
+        : Object.keys(configured)
+            // The layout replaces these quantities, so OCE supplies them even when the
+            // Installation has the same value.
+            .filter((name) => !Object.hasOwn(supplied, name))
+            .map((name) => `template.resources.${kind}.${name}`);
+    },
+  );
+  return {
+    log_level: options.logLevel === undefined ? [] : ["log_level"],
+    "template.resources": resources,
+    "template.user_namespaces":
+      options.kubernetes.userNamespaces === undefined ? [] : ["template.user_namespaces"],
+    "policy.version": "fixed",
+    "policy.filesystem": options.policy.filesystem === undefined ? [] : ["policy.filesystem"],
+    "policy.landlock": "fixed",
+    "policy.process": ["policy.process"],
   };
 }
 
@@ -1468,8 +1535,9 @@ function sandboxLaunchSpec(
     assertNoManagedMcpRouteOverlap(defaults, install);
     assertNoManagedMcpRouteOverlap(additions, install);
   }
+  const fixed = sandboxFixedSettings(options, layout);
   return {
-    log_level: options.logLevel ?? "info",
+    log_level: fixed.log_level,
     environment: {
       ...environment(
         requirements,
@@ -1483,13 +1551,10 @@ function sandboxLaunchSpec(
     template: {
       image: requirements.image,
       labels: { ...(layout.templateLabels ?? requirements.labels) },
-      resources: { fields: toProtobufStruct(layout.resources) },
-      ...(options.kubernetes.userNamespaces === undefined
-        ? {}
-        : { user_namespaces: options.kubernetes.userNamespaces }),
+      ...fixed.template,
     },
     policy: {
-      ...sandboxPolicySettings(options, layout.filesystem),
+      ...fixed.policy,
       network_policies: {
         ...defaults,
         ...additions,
@@ -2566,8 +2631,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   protected harnessFilesystemPolicy(
     workspacePath: string,
     mounts: readonly { readonly mount_path: string; readonly read_only: boolean }[],
+    options = this.options,
   ) {
-    return filesystemPolicy(this.options, { mount_path: workspacePath, read_only: false }, mounts);
+    return filesystemPolicy(options, { mount_path: workspacePath, read_only: false }, mounts);
   }
 
   protected abstract workspaceFilesystemPolicy(): OpenShellHarnessLayout["filesystem"];

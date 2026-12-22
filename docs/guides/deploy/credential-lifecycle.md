@@ -128,9 +128,11 @@ Rotation is not automatic.
 
 Create a replacement ChatGPT ServiceAccount and
 [issue its PAT](../../reference/service-accounts.md#account-and-credential-lifecycle)
-before the old token expires. For each intended consumer, Stop and wait until no
-active revision remains. Give the deployer and Agent exact `credential_source:operate`
-on the replacement Source, select it, deploy, and verify a model response.
+before the old token expires. For each intended consumer, check the
+[replacement rules](../../reference/agents.md#replace-managed-credential-version).
+If they require Stop, stop it and wait until no active revision remains. Give
+the deployer and Agent exact `credential_source:operate` on the replacement
+Source, select it, deploy, and verify a model response.
 After all consumers work, delete the old ServiceAccount to revoke its
 upstream token. If the Backend has
 been removed, [forced deletion](../../reference/service-accounts.md#force-delete-when-the-backend-is-gone)
@@ -188,9 +190,11 @@ Under **Model credential**, select a readable, ready built-in Codex OAuth Source
 in the same Namespace to reuse it, or choose **Sign in with OAuth** to start a
 new login. Saving requires exact Source `operate`. For later Plugin edits, use
 the saved Source. To replace a connection, select a compatible existing Source
-or sign in again; replacing a binding requires `operate` on both Sources. Stop
-the running Agent and wait until it has no active revision before deploying the
-new draft. Delete the old Source after removing its Agent references.
+or sign in again; replacing a binding requires `operate` on both Sources.
+Deploy the new draft. If the
+[replacement rules](../../reference/agents.md#replace-managed-credential-version)
+require Stop, first stop the Agent and wait until it has no active revision.
+Delete the old Source after removing its Agent references.
 
 Starting a login requires Agent-create and Source-create permissions in the
 Namespace. For an existing Agent, exact Agent `read` and `update` replace

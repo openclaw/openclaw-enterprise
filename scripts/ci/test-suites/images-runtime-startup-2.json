@@ -126,6 +126,7 @@
           "startup selects managed OpenShell without a selector and preserves storage ownership": "drivers/sandbox/openshell/provision",
           "Kubernetes final Agent cleanup deletes managed Sandbox state before shared resources and refuses foreign ownership": "drivers/sandbox/openshell/provision",
           "managed Harness rendering submits no PVC and keeps the bootstrap outside persistent state": "drivers/sandbox/openshell/provision",
+          "a new managed Sandbox without its sizing is not a retained Sandbox with earlier defaults": "drivers/sandbox/openshell/provision",
           "managed network policy replacement survives lost responses and gates activation": "drivers/sandbox/openshell/enforce-policy",
           "managed native replacement restores its startup exposure and withdraws it after enrollment": "drivers/sandbox/openshell/provision",
           "OpenShell retains the revision provider when Sandbox creation has an unknown outcome": "drivers/sandbox/openshell/provision",

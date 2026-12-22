@@ -213,6 +213,7 @@ export async function checkChannelPolicyDiagnostic() {
       namespaces: { lockNamespace: async () => undefined },
       agents: {
         lockAgent: async () => ({ activeRevisionId }),
+        findAgent: async () => ({ activeRevisionId }),
         findPredecessorReplacement: async () => undefined,
         recordPredecessorReplacement: async (_ns: string, _agent: string, operation: object) => ({
           ...operation,

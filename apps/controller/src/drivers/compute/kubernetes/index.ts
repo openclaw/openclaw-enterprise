@@ -259,6 +259,7 @@ import {
   DependencyUnavailableError,
   RuntimeDiagnosticsTransportError,
   SandboxRepositoryRecipientUnverifiedError,
+  SandboxRevisionUnsupportedError,
   imageReferenceProblem,
   keyedSettingPath,
   KubernetesSecretWriteForbiddenError,
@@ -1000,6 +1001,19 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
       code: cause.diagnosticCode,
       stage: failure.stage,
       errorClass: "OpenShellSandboxConfigurationFailure",
+    };
+  }
+  if (
+    cause instanceof SandboxRevisionUnsupportedError &&
+    (cause.code === "SANDBOX_WORKLOAD_IMMUTABLE" || cause.code === "SANDBOX_POLICY_IMMUTABLE")
+  ) {
+    // The Sandbox Driver writes this message. It names the settings of the retained Sandbox
+    // that differ and holds none of their values (issue 8997).
+    return {
+      code: cause.code,
+      stage: failure.stage,
+      errorClass: "SandboxRevisionUnsupportedError",
+      ...(diagnosticMessage(cause.message) ? { message: cause.message } : {}),
     };
   }
   if (cause instanceof ChannelPublicEgressPolicyConflict) {
@@ -7230,6 +7244,37 @@ export class KubernetesComputeDriver implements ComputeDriver {
       });
     } catch {
       return "unknown";
+    }
+  }
+
+  async verifyRetainedWorkload(revision: Readonly<AgentRevision>, signal: AbortSignal) {
+    if (
+      revision.compute.id !== this.id ||
+      revision.compute.implementation !== this.implementation
+    ) {
+      throw new Error("Refusing to verify another Compute Driver's AgentRevision.");
+    }
+    // Only a Sandbox Driver keeps a Harness workload across revisions.
+    const sandbox = this.sandboxDriverForRevision(revision);
+    if (!sandbox?.verifyRetainedHarness) {
+      return;
+    }
+    try {
+      await withComputeAbortSignal(signal, async () => {
+        const { name, external } = await this.resolveNamespace(revision.namespaceId);
+        const namespace = await this.getNamespace(name);
+        if (!namespace) {
+          return;
+        }
+        this.verifyNamespaceOwnership(namespace, { namespaceId: revision.namespaceId }, external);
+        const context = await this.sandboxNamespaceContext(
+          this.sandboxNamespaceForRevision(revision, name),
+          name,
+        );
+        await sandbox.verifyRetainedHarness!({ ...context, revision });
+      });
+    } catch (error) {
+      throw mapPrimaryFailure(error, transientKubernetesFailure);
     }
   }
 

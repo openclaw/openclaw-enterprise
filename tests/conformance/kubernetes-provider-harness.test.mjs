@@ -31,6 +31,7 @@ import { containerProgram } from "./kubernetes-workload-program-cases.ts";
 import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
+  SandboxRevisionUnsupportedError,
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
 import { boxCluster, boxEndpointFixture, selection } from "../fixtures/strands-box.ts";
@@ -593,6 +594,48 @@ test("provider Harness verified endpoint trust is projected before rollout and i
   providerCaBundle = untrusted.caBundle;
   await assert.rejects(fixture.activate(), /invalid immutable Kubernetes ConfigMap/);
   assert.deepEqual(configMap(trust.metadata.name), trust);
+});
+
+// Issue 8997: the Worker asks Compute before it stops a serving predecessor. Compute owns the
+// Namespace and passes the question to the selected Sandbox Driver, whose refusal must reach
+// the Worker unchanged so the deployment fails with that code.
+test("retained workload verification asks the Sandbox Driver in the revision's Namespace", async () => {
+  const fixture = providerEndpointFixture();
+  const { signal } = new AbortController();
+  // A Sandbox Driver without the member has no rule to check.
+  await fixture.driver.verifyRetainedWorkload(fixture.revision, signal);
+  const asked = [];
+  const refusal = new SandboxRevisionUnsupportedError(
+    "SANDBOX_WORKLOAD_IMMUTABLE",
+    "The retained workload has other sizing.",
+  );
+  fixture.sandbox.verifyRetainedHarness = async ({ namespace, revision }) => {
+    asked.push([namespace.id, namespace.name, revision.id]);
+    throw refusal;
+  };
+  await assert.rejects(
+    fixture.driver.verifyRetainedWorkload(fixture.revision, signal),
+    (error) => error === refusal,
+  );
+  assert.deepEqual(asked, [[fixture.revision.namespaceId, fixture.namespace, fixture.revision.id]]);
+  // The check reads only. Compute writes no Kubernetes object for it.
+  assert.deepEqual(fixture.writes, []);
+  // The Worker's failure event gets the Driver's code and message. The message names settings.
+  assert.deepEqual(fixture.driver.describePrepareRevisionFailure(refusal), {
+    code: "SANDBOX_WORKLOAD_IMMUTABLE",
+    stage: "prepare_revision",
+    errorClass: "SandboxRevisionUnsupportedError",
+    message: "The retained workload has other sizing.",
+  });
+  // Another Compute Driver's revision is never passed to this Driver's Sandbox.
+  await assert.rejects(
+    fixture.driver.verifyRetainedWorkload(
+      { ...fixture.revision, compute: { ...fixture.revision.compute, id: "other-compute" } },
+      signal,
+    ),
+    /another Compute Driver/,
+  );
+  assert.equal(asked.length, 1);
 });
 
 test("provider-owned storage uses API observation without a Harness claim", async () => {

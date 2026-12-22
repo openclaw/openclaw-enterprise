@@ -15,6 +15,10 @@ import {
   computeStopShouldYield,
   computeWorkWaiting,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import {
+  SandboxRevisionUnsupportedError,
+  TransientDependencyError,
+} from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
@@ -617,6 +621,81 @@ revisionTest(
       required((await fixture.activePointer(owner)).rows[0]).active_revision_id,
       first.id,
     );
+  },
+);
+
+// Issue 8997: a Compute Driver can compare the candidate with the workload that the Agent retains
+// while the predecessor still serves from it. The Worker asks before the stop. A refusal fails
+// the deployment with the Driver's code, and the Agent stays available.
+revisionTest(
+  "a redeploy that the retained workload refuses leaves the serving revision running",
+  async (fixture) => {
+    const owner = await fixture.agent("retained-refused", { executionMode: "dedicated" });
+    const driver = drainingExclusiveCompute(fixture, { drainMs: 4_000 });
+    const verified: string[] = [];
+    await fixture.start({
+      ...driver.compute,
+      async verifyRetainedWorkload(revision) {
+        verified.push(revision.id);
+        throw new SandboxRevisionUnsupportedError(
+          "SANDBOX_WORKLOAD_IMMUTABLE",
+          "The retained workload has other sizing.",
+        );
+      },
+    });
+    const first = await fixture.revision(owner, 1);
+    // A first deployment has no earlier revision, so the Worker does not ask.
+    await fixture.work(first, "succeeded");
+    assert.deepEqual(verified, []);
+    const replacement = await fixture.revision(owner, 2);
+    await assertWorkEnds(fixture, replacement, "failed_permanent", "SANDBOX_WORKLOAD_IMMUTABLE");
+    assert.deepEqual(verified, [replacement.id]);
+    assert.equal(driver.stopCalls(first), 0, "the serving revision is not stopped");
+    assert.deepEqual(runningFor(driver, owner), [first.id]);
+    assert.deepEqual(driver.prepared, [first.id], "the refused candidate is never prepared");
+    assert.equal(
+      required((await fixture.activePointer(owner)).rows[0]).active_revision_id,
+      first.id,
+    );
+    const { error } = await fixture.deploymentStatus(owner, replacement);
+    assert.equal(error?.code, "SANDBOX_WORKLOAD_IMMUTABLE");
+  },
+);
+
+// The comparison reads the Sandbox gateway. While that read fails, the Worker must not stop the
+// predecessor: the Agent keeps serving, and the redeploy continues when the gateway answers.
+revisionTest(
+  "a redeploy keeps its predecessor running while the retained workload cannot be read",
+  async (fixture) => {
+    const owner = await fixture.agent("retained-unread", { executionMode: "dedicated" });
+    const driver = drainingExclusiveCompute(fixture, { drainMs: 500 });
+    // Each entry is the number of predecessor stop calls when the Worker asked for the redeploy.
+    const stopsWhenAsked: number[] = [];
+    await fixture.start({
+      ...driver.compute,
+      async verifyRetainedWorkload() {
+        // Until the redeploy passes this check, only the predecessor was prepared.
+        stopsWhenAsked.push(
+          driver.prepared.reduce((calls, id) => calls + driver.stopCalls({ id }), 0),
+        );
+        if (stopsWhenAsked.length === 1) {
+          throw new TransientDependencyError(
+            "sandbox_gateway",
+            "unavailable",
+            "The Sandbox gateway is unavailable.",
+          );
+        }
+      },
+    });
+    const first = await fixture.revision(owner, 1);
+    await fixture.work(first, "succeeded");
+    const replacement = await fixture.revision(owner, 2);
+    await fixture.work(replacement, "succeeded", 30_000);
+    // The Worker asked before any stop, and asked again because the first read stopped nothing.
+    assert.deepEqual(stopsWhenAsked.slice(0, 2), [0, 0]);
+    assert.deepEqual(driver.overlaps, []);
+    assert.deepEqual(driver.harnessStops, [first.id]);
+    assert.equal(required(await fixture.currentAgent(owner)).activeRevisionId, replacement.id);
   },
 );
 

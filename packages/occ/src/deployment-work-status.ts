@@ -397,7 +397,9 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "SANDBOX_GATEWAY_UNAUTHORIZED":
       return "The Sandbox gateway refused the controller's identity, or the Workspace is gone, so cleanup is unconfirmed. Check the identity's token file and Workspace role and the gateway's signing-key refresh, then deploy, stop, delete or withdraw again.";
     case "SANDBOX_WORKLOAD_IMMUTABLE":
-      return "The requested workload differs from the retained Sandbox’s immutable settings. Ask an administrator to restore its original resource requests, limits and other workload settings, then deploy again.";
+      return "The requested workload differs from the retained Sandbox’s immutable settings. Ask an administrator to restore its original resource requests, limits and other workload settings, then deploy again. The Worker log names the settings that differ.";
+    case "SANDBOX_POLICY_IMMUTABLE":
+      return "The requested static policy differs from the retained Sandbox’s policy. Ask an administrator to restore its original filesystem and process policy settings, then deploy again. The Worker log names the settings that differ.";
     case "SANDBOX_RECREATION_REQUIRED":
       return "The retained Sandbox uses an unsupported workload configuration. Preserve its files, create a replacement Agent and restore the files before deleting the original Agent.";
     case "SANDBOX_POD_LABELS_NOT_PERMITTED":
