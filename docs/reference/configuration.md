@@ -19,9 +19,10 @@ Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 SecretRefs. The optional `secretBindings` field maps Gateway environment variables to
 ready static Credential Sources in the same Namespace. The selected TokenService
 stores the values separately. A reviewed Configuration Driver, bundled or installed, stores
-the native document in development and production. The bundled Kubernetes Driver stores
-`values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
-UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
+the native document in development and production. Kubernetes stores `values`
+in one `openclaw.json` ConfigMap entry. Saves of 1 MiB or more of UTF-8 JSON
+return `400 INVALID_REQUEST`. Shorten the settings and retry. Deployment checks
+the [rendered Gateway ConfigMap](drivers/compute-admission.md#gateway-configmap-size) separately.
 
 The default Configuration POST/PATCH limit is 6,488,064 bytes,
 6 × (1 MiB + 32 KiB), allowing six-byte JSON escapes throughout.
@@ -34,21 +35,23 @@ or Agent configuration.
 
 ## Installation startup configuration
 
-Set `OCC_CONFIG_PATH` to the absolute path of trusted YAML.
-Production requires it. Both processes must read the same file.
-The [production Kubernetes deployment guide](../guides/deploy/production-installation.md#configure-the-installation)
-owns the complete bundled-Driver Installation example, including immutable
-images, workload isolation, and projected ServiceAccount credentials. The
-[Driver package installation guide](drivers/selection.md#select-the-installed-driver)
-owns the installed IAM, Compute, and Configuration selection contract. The
-[Backend reference](backends.md) defines the optional `backend` array and its
-required related Driver membership. Backend configuration never enters native
-Agent Configuration documents. The optional `presets.includeDefaults` boolean
-adds bundled Agent Presets to Namespaces; it defaults to `false`. A
-`presets.files` entry named like a bundled default replaces that default with a
-startup warning. See
-[Preset initialization](presets.md#installation-defaults) for permissions,
-restart behavior, and preservation of existing copies.
+Production requires `OCC_CONFIG_PATH`, an absolute path to the same trusted YAML
+for API and worker. Optional `OCC_INSTALLATION_CHECKSUM` must match the lowercase
+SHA-256 hex digest of the exact bytes, including any final newline.
+Helm passes `controlPlane.installationChecksum` when set. A mismatch stops startup
+before parsing.
+
+See the [production example](../guides/deploy/production-installation.md#configure-the-installation)
+for immutable images, workload isolation and projected ServiceAccount credentials,
+[Driver selection](drivers/selection.md#select-the-installed-driver)
+for IAM, Compute and Configuration, and [Backends](backends.md) for the optional
+`backend` array and required Driver membership. Backend settings stay outside
+native Agent Configurations.
+
+`presets.includeDefaults` adds bundled Agent Presets to Namespaces (default
+`false`). A matching `presets.files` name replaces a default with a startup
+warning. See [Preset initialization](presets.md#installation-defaults) for
+permissions, restarts and existing copies.
 
 OCC resolves its persisted singleton Installation internally; Configuration and
 Secret Driver operations do not include Installation management. Installed
@@ -57,10 +60,13 @@ unsupported settings, and unavailable Drivers stop startup before requests run.
 
 [`sandboxNetworkPolicyDefaults`](repository-credentials/public-git-reads.md#select-the-default)
 selects optional Driver rules (`[]` disables them; omission uses Driver defaults).
-`sandboxNetworkPolicyCeiling` delegates bounded per-Agent network additions; it
-grants no access, and omission or `[]` delegates none. See
-[Sandbox policies](sandbox-policies.md#authority-and-admission) and
-[repository delegation](sandbox-policies.md#repository-network-policy).
+
+`sandboxNetworkPolicyCeiling` seeds the persistent network ceiling once. Later
+starts preserve saved rules; administrators change them through the API or
+Console. `sandboxNetworkPolicyCeilingOverwriteOnStartup` is rejected.
+See [Installation ceiling](sandbox-policies.md#installation-ceiling)
+for ownership, grant limits, and authorization.
+See [repository delegation](sandbox-policies.md#repository-network-policy).
 
 The optional `iam` block declares the
 [Default users](authorization/default-users.md#installation-iam-configuration)
@@ -82,10 +88,10 @@ or a backslash before the query is refused the same way; a backslash in the quer
 stays. A DNS name is unchanged. Unknown fields
 fail startup. The API exposes the URL only after an
 Installation `administer` check; the console hides the link when unset or
-unauthorized. The destination handles its own authentication. This setting does
-not select an OpenTelemetry exporter or embed a dashboard. Compose development
-can use this block alone with its default Drivers; mount the same file into API
-and worker containers.
+unauthorized. The destination handles authentication. In Compose development,
+mount the same YAML into API and worker containers to use the link with default
+Drivers. Use [`observability.tracing`](../guides/observability/agent-tracing.md)
+to enable Gateway export on Kubernetes.
 
 The optional `runtime` block declares a custom runtime image with dedicated
 native OpenClaw support:
@@ -344,6 +350,7 @@ after work ends. [Managed mode](agents/gateway-managed-mode.md) governs local ed
 - [Controller worker lifecycle](controller.md)
 - [Update and deploy Agent revisions](../guides/topics/agent-revisions.md)
 - [Agent Configuration, versions, and deployment](agents.md)
+- [Agent configuration schema](configuration/runtime-schema.md)
 - [Kubernetes Compute Driver](drivers/kubernetes-compute.md)
 - [Identity and access management](authorization.md)
 - [Configuration lifecycle implementation](../../packages/occ/src/configuration-operations.ts)

@@ -3,6 +3,9 @@ name: Prepare OCC CLI
 on:
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved main SHA for a patch release
+        type: string
       source_sha:
         required: true
         type: string
@@ -33,6 +36,7 @@ permissions:
   contents: read
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   CI_RUN_ID: ${{ inputs.ci_run_id }}
 
@@ -55,7 +59,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.22.1"
           package-manager-cache: false

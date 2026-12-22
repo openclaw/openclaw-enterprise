@@ -33,11 +33,13 @@ import {
   DependencyUnavailableError,
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
+import { boxCluster, boxEndpointFixture, selection } from "../fixtures/strands-box.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   tenant,
+  apiKeyAuth,
   authContext,
   digest,
   gatewayRouting,
@@ -78,16 +80,9 @@ test("Box keeps existing receiver revisions and refuses the other credential bou
   delete compute.network.gatewayClients;
   compute.network.gatewayTrustedProxyCidrs = routedGatewayConfiguration().trustedProxies;
   compute.network.providerHarness = { mode: "namespace", port: 18790 };
+  compute.network.excludedCidrs = boxCluster.excludedCidrs;
   const load = (stock, id = "strands-box-sandbox") => {
-    const configuration = {
-      kubernetes: {
-        seccompProfile: "oce-strands-box-v0.3.1.json",
-        nodeSelector: { "kubernetes.io/arch": "arm64" },
-        controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
-        ...(stock && { stockLauncher: { namespace: kubernetesNamespaceName(tenant.id) } }),
-      },
-      policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
-    };
+    const configuration = selection(stock ? kubernetesNamespaceName(tenant.id) : undefined);
     return loadInstallationFile(t, {
       ...installation,
       drivers: { ...installation.drivers, sandbox: { id, configuration } },
@@ -96,7 +91,16 @@ test("Box keeps existing receiver revisions and refuses the other credential bou
   const receiver = await load(false);
   const stock = await load(true);
   // Existing revisions must still resolve to the same Deployment without opting in.
-  const saved = routedRevision(receiver.computeDriver, { sandboxDriverId: "strands-box-sandbox" });
+  const revisionFor = ({ computeDriver, sandboxDriver }) =>
+    routedRevision(computeDriver, {
+      sandboxDriverId: sandboxDriver.id,
+      sandboxPolicy: sandboxDriver.admitNetworkPolicy([], 1),
+      harnessAuth: {
+        ...apiKeyAuth,
+        startup: { ...apiKeyAuth.startup, delivery: sandboxDriver.modelDelivery },
+      },
+    });
+  const saved = revisionFor(receiver);
   const namespace = { ...tenant, name: kubernetesNamespaceName(tenant.id) };
   assert.equal(
     receiver.sandboxDriver.harnessResource({ revision: saved, namespace }).resourceName,
@@ -112,32 +116,22 @@ test("Box keeps existing receiver revisions and refuses the other credential bou
     [stock, receiver],
   ]) {
     assert.equal(api.installation.drivers.sandbox.id, api.sandboxDriver.id);
-    const revision = routedRevision(api.computeDriver, { sandboxDriverId: api.sandboxDriver.id });
+    const revision = revisionFor(api);
     await assert.rejects(worker.computeDriver.prepareRevision(revision), {
       message: "AgentRevision is pinned to another SandboxDriver.",
     });
   }
 });
 
+function receiver(options = selection()) {
+  return new StrandsBoxSandboxDriver(options, { ...boxCluster, id: "sandbox-provider" });
+}
+
 test("the Box provisioner receives the private hook launcher and requires namespace proof during workspace setup", async () => {
-  const fixture = providerEndpointFixture();
-  const options = {
-    kubernetes: {
-      seccompProfile: "strands.json",
-      nodeSelector: { "kubernetes.io/arch": "arm64" },
-      controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
-    },
-    policy: { network: { endpoints: [] } },
-  };
-  const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
-  const routing = fixture.driver.options.gatewayRouting;
-  const box = new StrandsBoxSandboxDriver(options, {
-    id: fixture.sandbox.id,
-    authentication: { mode: "inCluster" },
-    dns,
-    routing,
-  });
-  fixture.sandbox.implementation = box.implementation;
+  const options = selection();
+  const box = receiver(options);
+  const fixture = boxEndpointFixture(box);
+  const { dns, routing, excludedCidrs } = boxCluster;
   fixture.sandbox.harnessHome = box.harnessHome;
   fixture.sandbox.validateWorkspaceSetup = box.validateWorkspaceSetup.bind(box);
   fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
@@ -166,7 +160,7 @@ test("the Box provisioner receives the private hook launcher and requires namesp
     "workload-hash",
     digest("test-transport", 64),
     undefined,
-    strandsBoxResourceInputs(context, options, labels, dns, routing),
+    strandsBoxResourceInputs(context, options, labels, dns, routing, excludedCidrs),
     [],
   ).find(({ kind }) => kind === "Deployment");
   const initializer = workload.spec.template.spec.initContainers.find(
@@ -182,16 +176,18 @@ for (const implementation of ["openshell", "strands-box"]) {
   test(
     implementation + " bootstraps the first Gateway with managed plugins and requests node setup",
     async () => {
-      const fixture = providerEndpointFixture({
+      const settings = {
         revisionOverrides: {
           plugins: {
             driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
             plugins: { "codex-plugin:linear@openai-curated-remote": { enabled: true } },
           },
         },
-      });
-      fixture.sandbox.implementation = implementation;
-      fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
+      };
+      const fixture =
+        implementation === "strands-box"
+          ? boxEndpointFixture(receiver(), settings)
+          : providerEndpointFixture(settings);
       const {
         driver,
         revision,
@@ -374,9 +370,7 @@ test("provider Harness reads a supervisor's held failure while its workspace nod
 });
 
 test("Strands reports a held workspace through its diagnostic Service before Pod readiness", async () => {
-  const fixture = providerEndpointFixture();
-  fixture.sandbox.implementation = "strands-box";
-  fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
+  const fixture = boxEndpointFixture(receiver());
   await endpointWithGateway(fixture);
   fixture.observePods([fixture.pod("starting", "False")]);
   for (const check of ["workspace-baseline", "state-migration", "gateway-state-lock"]) {

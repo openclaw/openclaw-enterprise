@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-11"
-last_updated_session: "authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed"
 ---
 
 # Agent provisioning flow
@@ -81,8 +81,7 @@ before fetching credentials or stopping a predecessor. Stop and cleanup remain a
 
 `apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and stages the audit event in the controller transaction.
 
-OCC checks Agent and Configuration `create` and Installation `administer`.
-Status and retry require the same grants. OCC validates the Configuration,
+`packages/occ/src/agent-provisioning-requests.ts:authorizeProvisioningRequest` checks Agent and Configuration `create` in the Namespace. Setting `gatewayManagedMode` to `false` also requires Installation `administer`. Status, retry and worker checks apply this condition to the saved plan. OCC validates the Configuration,
 workspace, execution mode and Harness authentication. It rejects cross-Namespace
 references and missing or `runtime` authentication. A taken Agent name returns
 `409`.
@@ -106,13 +105,13 @@ The `202` response contains `data.provisioning`, with the work ID and status URL
 
 `packages/occ/src/agent-provisioning-worker.ts:processAgentProvisioning`
 
-The worker checks its claim, Namespace readiness and authority before effects and commits.
+Before effects and commits, `fenceAgentProvisioning` checks the claim, Namespace readiness and requester permissions. It holds the account through commit. A disabled account stops further work.
 Retries reuse completed outputs. The worker saves the inline Configuration and bindings,
 creates a stopped Agent and records authentication, provider, plugin, repository and
 workspace selections. It grants the Agent's service principal access to the planned Sources
 under the Source locks from the same claim check.
 
-The bundled worker uses the Installation's selected repository policy for saved selections and first revision admission. A programmatic controller without this binding uses its registered repository Driver. After fencing the claim and checking that the Namespace is ready, the worker checks the saved selections before creating the Agent. The Configuration Driver may already have written the Configuration. If the check refuses, the worker creates no new Agent or revision and follows the existing Configuration recovery rules.
+The bundled worker uses Installation repository policy for saved selections and first deployment. A programmatic controller without this binding uses its registered repository Driver. After checking the claim and Namespace readiness, the worker checks saved selections. A refusal prevents Agent and revision creation. If the Configuration Driver already wrote the Configuration, normal recovery rules apply.
 
 Compute prepares runtime credentials without loopback HTTP. Kubernetes
 `apps/controller/src/drivers/compute/kubernetes/index.ts:provisionAgentRuntimeCredentials` confirms complete owned Secrets after
@@ -221,7 +220,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Debugging and Verification
 
-- Poll `data.provisioning.url` or `GET /namespaces/:namespaceId/agents/provision/:workId`; failed work reports a safe error. Status checks stored ownership and provisioning grants, while retry also revalidates the accepted plan. See [admission](#2-occ-admits-one-job) for refusal rules. Explicit pre-handoff retry uses the same URL plus `/retry` and an empty body; only the initiating actor can read or retry work. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
+- Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). For a pre-handoff retry, POST an empty body to that URL plus `/retry`. Retry revalidates the plan. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Status skips write-admission checks for repository selections, Plugin policy, runtime-image support, Compute planning and Harness compatibility. For a stored Source-backed job, it checks the caller's exact Source grant, a ready Source in the same Namespace, its TokenService owner and the selected Sandbox. If the Agent exists, status also checks its exact Source grant. Retry rechecks that Agent's repository selections before lifecycle checks and can refuse a readable job.
 - If a failed job's Credential Source or ServiceAccount was deleted, status and retry return `409`. Changed Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value. Other Compute refusals use fixed public text. A worker refusal fails that attempt with `PROVISIONING_REJECTED` after inspecting earlier unsettled writes. An unobservable write still retries. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
@@ -243,6 +242,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-14 16:56: Trace member admission and account checks (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-10 16:38: Clarify when Slack Source creation holds navigation. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)

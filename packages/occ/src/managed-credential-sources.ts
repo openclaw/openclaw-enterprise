@@ -1,10 +1,15 @@
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import { discoverGitHubRepositories, requireLiveClient } from "./github-discovery.ts";
-import { GIT_SOURCE_GRACE_MS } from "./ports/credential-sources.ts";
+import { GIT_SOURCE_GRACE_MS, type RepositoryTokenCopyRef } from "./ports/credential-sources.ts";
 import { driverOperation } from "./driver-operation.ts";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
+  canonicalSourceRepositoryCeiling,
+  GITHUB_SOURCE_PRESET_ID,
+  isRepositoryTokenSource,
   isSourceProviderPresetId,
+  SOURCE_REPOSITORIES_CONFIG_KEY,
+  SourceRepositoryCeilingError,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AuditEvent,
   type CredentialSource,
@@ -14,9 +19,9 @@ import {
   type GitHubAppInstallationCredentialSource,
   type Namespace,
   type PluginDriver,
-  type SourceProviderPresetId,
   type GitHubAppRepositorySelection,
   type StaticSourceRegistrationInput,
+  type GcpWorkloadIdentityRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
   type TokenServiceDriver,
@@ -28,7 +33,6 @@ import {
   credentialSourceMetadata,
   githubAppCredentialSourceMetadata,
   credentialSourceRef,
-  isManagedTokenServiceSource,
 } from "./credential-source-metadata.ts";
 import {
   AuthorizationDeniedError,
@@ -60,6 +64,7 @@ type CreateStaticCredentialSourceInput = Omit<
   "namespaceId" | "config"
 > & {
   readonly providerPreset?: string;
+  readonly repositoryCeiling?: string;
   readonly connectionTemplateId?: string;
 };
 
@@ -72,7 +77,9 @@ interface CreateGitHubAppSourceInput {
 }
 
 export type CreateManagedCredentialSourceInput =
-  CreateStaticCredentialSourceInput | CreateGitHubAppSourceInput;
+  | CreateStaticCredentialSourceInput
+  | CreateGitHubAppSourceInput
+  | Omit<GcpWorkloadIdentityRegistrationInput, "namespaceId">;
 
 export interface DeploymentGitHubAppSource {
   readonly credentialClientId: string;
@@ -81,13 +88,14 @@ export interface DeploymentGitHubAppSource {
   readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
 }
 
-export type UpdateManagedCredentialSourceInput =
+export type UpdateManagedCredentialSourceInput = (
   | (SourceUpdate & { readonly providerPreset?: string | null })
   | {
       readonly providerPreset: string | null;
       readonly secret?: never;
       readonly lifecycleConfig?: never;
-    };
+    }
+) & { readonly repositoryCeiling?: string };
 
 function assertManagedSourceLifecycleSettings(settings: Readonly<Record<string, string>>): void {
   if (Object.hasOwn(settings, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) {
@@ -95,12 +103,32 @@ function assertManagedSourceLifecycleSettings(settings: Readonly<Record<string, 
   }
 }
 
-function assertSourceProviderPreset(value: unknown): asserts value is SourceProviderPresetId {
-  if (!isSourceProviderPresetId(value)) {
+function assertSourceProviderPreset(value: unknown): void {
+  if (value !== GITHUB_SOURCE_PRESET_ID && !isSourceProviderPresetId(value)) {
     throw new CredentialSourceConfigError(
       SOURCE_PROVIDER_PRESET_CONFIG_KEY,
       "Choose an approved credential source provider preset.",
     );
+  }
+}
+
+function sourceRepositoryCeiling(preset: string | undefined, value: string | undefined) {
+  if (preset !== GITHUB_SOURCE_PRESET_ID && value === undefined) {
+    return undefined;
+  }
+  if (preset !== GITHUB_SOURCE_PRESET_ID || value === undefined) {
+    throw new CredentialSourceConfigError(
+      SOURCE_REPOSITORIES_CONFIG_KEY,
+      "Supply a repository ceiling with the github provider preset.",
+    );
+  }
+  try {
+    return canonicalSourceRepositoryCeiling(value);
+  } catch (error) {
+    if (!(error instanceof SourceRepositoryCeilingError)) {
+      throw error;
+    }
+    throw new CredentialSourceConfigError(SOURCE_REPOSITORIES_CONFIG_KEY, error.message);
   }
 }
 
@@ -113,6 +141,13 @@ function managedSourceConfig(
     delete config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
   } else if (input.providerPreset !== undefined) {
     config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] = input.providerPreset;
+  }
+  const ceiling = sourceRepositoryCeiling(
+    config[SOURCE_PROVIDER_PRESET_CONFIG_KEY],
+    input.repositoryCeiling ?? config[SOURCE_REPOSITORIES_CONFIG_KEY],
+  );
+  if (ceiling !== undefined) {
+    config[SOURCE_REPOSITORIES_CONFIG_KEY] = ceiling;
   }
   return config;
 }
@@ -132,6 +167,8 @@ interface ManagedCredentialSourceDependencies {
   readonly clock: () => Date;
   readonly selectedTokenServiceDriver: () => TokenServiceDriver;
   readonly pluginDrivers: () => readonly PluginDriver[];
+  readonly registeredRepositorySource?:
+    ((namespaceId: string, sourceId: string) => boolean) | undefined;
   readonly retireDelivery: (
     namespace: Readonly<Namespace>,
     source: CredentialSourceReference,
@@ -321,25 +358,21 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       namespaceId,
     };
     const staticInput = input.type === "static" ? input : undefined;
-    const owner = await dependencies.transactions.transact(async (state) => {
+    const { owner, config } = await dependencies.transactions.transact(async (state) => {
       await dependencies.authority.holdAuthority(state);
       await dependencies.authority.authorize(principalId, "create", collection);
       const namespace = await lockNamespace(state, namespaceId);
       if (namespace.status !== "ready") {
         throw new NamespaceNotReadyError();
       }
+      const preset = staticInput?.providerPreset;
+      if (preset !== undefined) {
+        assertSourceProviderPreset(preset);
+      }
       if (staticInput) {
         assertManagedSourceLifecycleSettings(staticInput.lifecycleConfig.settings);
-        if (
-          staticInput.providerPreset !== undefined &&
-          !isSourceProviderPresetId(staticInput.providerPreset)
-        ) {
-          throw new CredentialSourceConfigError(
-            SOURCE_PROVIDER_PRESET_CONFIG_KEY,
-            "Choose an approved credential source provider preset.",
-          );
-        }
       }
+      const ceiling = sourceRepositoryCeiling(preset, staticInput?.repositoryCeiling);
       if (
         staticInput?.connectionTemplateId !== undefined &&
         staticInput.providerPreset !== undefined
@@ -348,9 +381,19 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           "A Connection Template Source cannot use a model provider preset.",
         );
       }
-      if (staticInput?.connectionTemplateId !== undefined) {
+      if (input.type === "gcp-workload-identity") {
+        // The API identity can impersonate accounts for other Namespaces too.
+        await dependencies.authority.authorize(principalId, "administer", {
+          kind: "installation",
+          id: dependencies.installationId,
+        });
+      }
+      if (
+        (input.type === "static" || input.type === "gcp-workload-identity") &&
+        input.connectionTemplateId !== undefined
+      ) {
         const template = await state.connectionTemplates.findConnectionTemplate(
-          staticInput.connectionTemplateId,
+          input.connectionTemplateId,
         );
         if (
           !template ||
@@ -360,19 +403,40 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             "The Connection Template is unavailable in this Namespace.",
           );
         }
-        if (template.current.mode !== "static") {
-          throw new ResourceStateConflictError("Choose an approved Static Template.");
+        if (template.current.mode !== input.type) {
+          throw new ResourceStateConflictError(
+            input.type === "static"
+              ? "Choose an approved Static Template."
+              : "Choose a Google workload identity Template.",
+          );
         }
       }
       const owner = ownedTokenServiceDriver();
+      const type = input.type === "deployment" ? "github-app-installation" : input.type;
+      if (!owner.sourceRegistrationTypes.includes(type)) {
+        throw new ResourceStateConflictError(
+          "The selected TokenService does not support registering this Source type.",
+        );
+      }
       await state.audit.append(audit(collection, "registration_started"));
-      return owner;
+      return {
+        owner,
+        config: {
+          ...(preset !== undefined && { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: preset }),
+          ...(ceiling !== undefined && { [SOURCE_REPOSITORIES_CONFIG_KEY]: ceiling }),
+        },
+      };
     });
-    const providerPreset = staticInput?.providerPreset;
-    const config =
-      providerPreset === undefined ? {} : { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset };
     let registration: SourceRegistrationInput;
-    if (input.type === "static") {
+    if (input.type === "gcp-workload-identity") {
+      registration = {
+        type: input.type,
+        namespaceId,
+        name: input.name,
+        connectionTemplateId: input.connectionTemplateId,
+        serviceAccountEmail: input.serviceAccountEmail,
+      };
+    } else if (input.type === "static") {
       registration = {
         type: "static",
         namespaceId,
@@ -417,7 +481,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       throw error;
     });
     if (
-      !isManagedTokenServiceSource(created) ||
+      created === undefined ||
       created.namespaceId !== namespaceId ||
       created.tokenServiceInstanceId !== currentTokenServiceInstanceId() ||
       created.state !== "ready" ||
@@ -436,6 +500,13 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     ) {
       metadata = credentialSourceMetadata(created);
     } else if (
+      registration.type === "gcp-workload-identity" &&
+      created.type === registration.type &&
+      created.connectionTemplateId === registration.connectionTemplateId &&
+      created.serviceAccountEmail === registration.serviceAccountEmail
+    ) {
+      metadata = credentialSourceMetadata(created);
+    } else if (
       registration.type === "github-app-installation" &&
       created.type === "github-app-installation" &&
       created.credentialClientId === registration.credentialClientId
@@ -450,7 +521,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
               created.id,
             );
             if (
-              isManagedTokenServiceSource(locked) &&
+              locked !== undefined &&
               locked.state === "ready" &&
               !(await state.credentialSources.findBlockingReference(namespaceId, locked.id))
             ) {
@@ -478,6 +549,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       const ref = credentialSourceRef(created);
       await dependencies.iamPolicy.bindCreator(state, principalId, ref);
       const completed = audit(ref);
+      const providerPreset = config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       await state.audit.append(
         providerPreset === undefined
           ? completed
@@ -554,7 +626,6 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     const eligibleSources = await dependencies.transactions.read(async (state) =>
       (await state.credentialSources.listCredentialSources(namespaceId)).filter(
         (source) =>
-          isManagedTokenServiceSource(source) &&
           source.type === "github-app-installation" &&
           source.state === "ready" &&
           source.tokenServiceInstanceId === instanceId &&
@@ -619,6 +690,22 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     return source.id;
   }
 
+  async function refuseRepositoryTokenCopy(
+    principalId: string,
+    copy: RepositoryTokenCopyRef,
+    reason: "unreconciled_repository_source_write" | "unretired_repository_source_copy",
+  ): Promise<never> {
+    const { decision } = await dependencies.authority.authorizationDecision(principalId, "read", {
+      kind: "agent",
+      namespaceId: copy.namespaceId,
+      id: copy.agentId,
+    });
+    const agent = decision.allowed ? ` (${copy.agentId}/${copy.revisionId})` : "";
+    throw new ResourceStateConflictError(
+      `Repository token delivery requires retirement${agent}. Stop or redeploy the affected Agent. ${reason}.`,
+    );
+  }
+
   async function updateManagedCredentialSource(
     principalId: string,
     ref: { readonly namespaceId: string; readonly credentialSourceId: string },
@@ -652,11 +739,6 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       ) {
         throw new ResourceStateConflictError(
           "An issued ServiceAccount credential cannot be replaced through Source update.",
-        );
-      }
-      if (!isManagedTokenServiceSource(source)) {
-        throw new ResourceStateConflictError(
-          "The update does not match the credential source owner.",
         );
       }
       if (source.type !== "static") {
@@ -693,18 +775,45 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       const presetChanges =
         input.providerPreset !== undefined &&
         (input.providerPreset ?? undefined) !== source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
-      if (presetChanges && changesCredential) {
+      const isRepository = isRepositoryTokenSource(source);
+      if (presetChanges && (isRepository || input.providerPreset === GITHUB_SOURCE_PRESET_ID)) {
+        throw new ResourceStateConflictError("A Source's GitHub repository purpose is fixed.");
+      }
+      if (isRepository && input.secret !== undefined) {
+        const pending = await state.credentialSources.findRepositoryTokenCopy(
+          ref.namespaceId,
+          source.id,
+          true,
+        );
+        if (pending) {
+          await refuseRepositoryTokenCopy(
+            principalId,
+            pending,
+            "unreconciled_repository_source_write",
+          );
+        }
+      }
+      const nextConfig = managedSourceConfig(source, input);
+      const ceilingChanges =
+        nextConfig[SOURCE_REPOSITORIES_CONFIG_KEY] !==
+        source.config[SOURCE_REPOSITORIES_CONFIG_KEY];
+      if ((presetChanges || ceilingChanges) && changesCredential) {
         throw new ResourceStateConflictError(
-          "Change the provider preset separately from credential material or lifecycle settings.",
+          "Change credential source policy separately from credential material or lifecycle settings.",
+        );
+      }
+      if (ceilingChanges && dependencies.registeredRepositorySource?.(ref.namespaceId, source.id)) {
+        throw new ResourceStateConflictError(
+          "Remove the repository registration before changing the Source ceiling.",
         );
       }
       if (
-        presetChanges &&
+        (presetChanges || ceilingChanges) &&
         (await state.credentialSources.hasReferences(ref.namespaceId, source.id))
       ) {
         throw new ResourceStateConflictError("Provider preset changes require an unbound source.");
       }
-      return source;
+      return { source, nextConfig };
     };
     const metadata = (source: Readonly<CredentialSource>) => {
       if (source.type !== "static") {
@@ -723,13 +832,13 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     };
     if (!changesCredential) {
       return dependencies.transactions.transact(async (state) => {
-        const source = await authorize(state);
+        const { source, nextConfig } = await authorize(state);
         const updated = await state.credentialSources.updateCredentialSourceConfig(
           ref.namespaceId,
           source.id,
-          managedSourceConfig(source, input),
+          nextConfig,
         );
-        if (!isManagedTokenServiceSource(updated) || updated.type !== "static") {
+        if (updated === undefined || updated.type !== "static") {
           throw new ResourceStateConflictError("The credential source changed during update.");
         }
         await state.audit.append(completedAudit());
@@ -737,7 +846,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       });
     }
     const { source, owner } = await dependencies.transactions.transact(async (state) => {
-      const source = await authorize(state);
+      const { source } = await authorize(state);
       const owner = ownedTokenServiceDriver(source.tokenServiceInstanceId);
       await state.audit.append(audit(resource, "update_started"));
       return { source, owner };
@@ -766,7 +875,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         "TokenService",
       );
       if (
-        !isManagedTokenServiceSource(updated) ||
+        updated === undefined ||
         updated.id !== source.id ||
         updated.namespaceId !== source.namespaceId ||
         updated.tokenServiceInstanceId !== source.tokenServiceInstanceId
@@ -831,7 +940,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       const namespace = await lockNamespace(state, namespaceId);
       const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
       if (
-        !isManagedTokenServiceSource(source) ||
+        source === undefined ||
         source.type !== "oauth2-refresh-token" ||
         source.consent.revocationRequestedBy === undefined
       ) {
@@ -958,7 +1067,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       );
       if (
         deleteDenial !== undefined &&
-        (!isManagedTokenServiceSource(source) ||
+        (source === undefined ||
           source.type !== "oauth2-refresh-token" ||
           source.consent.ownerPrincipalId !== principalId)
       ) {
@@ -976,13 +1085,37 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           "Delete the owning ServiceAccount to revoke this issued credential.",
         );
       }
-      if (!isManagedTokenServiceSource(source)) {
-        throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
-      }
       if (!audit) {
         throw new ResourceStateConflictError("Source retirement requires audit evidence.");
       }
       ownedTokenServiceDriver(source.tokenServiceInstanceId);
+      if (source.type === "static" && isRepositoryTokenSource(source)) {
+        const pending = await state.credentialSources.findRepositoryTokenCopy(
+          namespaceId,
+          source.id,
+          true,
+        );
+        if (pending) {
+          await refuseRepositoryTokenCopy(
+            principalId,
+            pending,
+            "unreconciled_repository_source_write",
+          );
+        }
+        const copy = await state.credentialSources.findRepositoryTokenCopy(
+          namespaceId,
+          source.id,
+          false,
+        );
+        if (copy) {
+          await refuseRepositoryTokenCopy(principalId, copy, "unretired_repository_source_copy");
+        }
+        if (dependencies.registeredRepositorySource?.(namespaceId, source.id)) {
+          throw new ResourceStateConflictError(
+            "Remove the repository registration before deleting its Source.",
+          );
+        }
+      }
       const blocking = await state.credentialSources.findBlockingReference(namespaceId, source.id);
       if (blocking === "reference") {
         throw new ResourceStateConflictError(
@@ -1004,7 +1137,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         source.state === "deleting"
           ? source
           : await state.credentialSources.markCredentialSourceDeleting(namespaceId, source.id);
-      if (!isManagedTokenServiceSource(deleting)) {
+      if (deleting === undefined) {
         throw new ResourceStateConflictError("The Source changed during retirement.");
       }
       if (
@@ -1036,7 +1169,9 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     source: Readonly<CredentialSource>,
   ) {
     const owner = ownedTokenServiceDriver(source.tokenServiceInstanceId);
-    await retireSourceDelivery(namespace, source);
+    if (source.type !== "static" || !isRepositoryTokenSource(source)) {
+      await retireSourceDelivery(namespace, source);
+    }
     return driverOperation(
       () =>
         owner.removeSource(
@@ -1069,7 +1204,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         const store = state.credentialSources;
         const source = await store.lockCredentialSource(namespaceId, id);
         if (
-          !isManagedTokenServiceSource(source) ||
+          source === undefined ||
           source.type !== "github-app-installation" ||
           source.tokenServiceInstanceId !== instance ||
           !(await store.deferGitSourceCleanup(namespaceId, id, next, now)) ||

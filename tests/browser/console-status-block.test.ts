@@ -255,7 +255,6 @@ test("Share Agent refusals", async (t) => {
     const [recipient] = fixture.provisionedAccounts;
     assert.ok(recipient, "Share recipient was provisioned");
     await panel.getByLabel("Existing person’s Principal ID").fill(recipient.principal.id);
-    await panel.getByRole("checkbox").check();
     return { page, panel };
   }
 
@@ -275,7 +274,7 @@ test("Share Agent refusals", async (t) => {
         // Every existing word is kept.
         assert.equal(
           await alert.textContent(),
-          `${SHARE_REFUSAL} Refresh sharing to inspect current policy before another change. Request ID: ${FORBIDDEN_REQUEST_ID}`,
+          `${SHARE_REFUSAL} Select Retry to read current policy before another change. Request ID: ${FORBIDDEN_REQUEST_ID}`,
         );
         assertPaint(await statusPaint(alert), "danger", "Share refusal");
       },
@@ -315,7 +314,18 @@ test("Share Agent refusals", async (t) => {
       await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
       await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
       await page.route(`${iam(removalNamespace)}/access-bindings/*`, forbidden);
-      const remove = panel.getByRole("button", { name: "Remove binding", exact: true }).first();
+      await panel
+        .getByRole("list", { name: "Principal grants" })
+        .locator(":scope > li > details > summary")
+        .click();
+      await panel
+        .getByRole("button", { name: /^Actions for / })
+        .first()
+        .click();
+      await panel.getByRole("button", { name: "Remove binding", exact: true }).click();
+      const remove = panel
+        .getByRole("dialog", { name: "Remove binding?" })
+        .getByRole("button", { name: "Remove binding", exact: true });
       await remove.focus();
       await page.keyboard.press("Enter");
       const alert = panel.getByRole("alert").filter({ hasText: SHARE_REFUSAL });

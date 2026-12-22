@@ -50,7 +50,13 @@ export const CredentialSourceCreateDenied = story("credentialsSourceCreateDenied
 
 export const ConnectionTemplates = story("credentialsTemplateCatalog");
 export const ImportTemplate = story("credentialsImportTemplate");
+export const OAuthJwtBearer = story("credentialsJwtBearer", {
+  name: "OAuth JWT Bearer",
+  instructions:
+    "Switch from JWT Bearer to Authorization Code and back. Choose Use Google service account settings. Enter a name, scopes and destination, then save. Edit the Template and check that Grant type is locked. Set another token URL. Change the subject and scope placement, save and reopen to check the new version. This story simulates Template storage, not token exchange.",
+});
 export const EditWorkspaceServers = story("credentialsEditWorkspaceServers");
+export const ImportSharedMcp = story("credentialsImportSharedMcp");
 export const ImportGoogleWorkspace = story("credentialsImportGoogleWorkspace");
 export const PluginTemplatePrefill = story("credentialsPluginTemplatePrefill");
 export const PluginTemplateEdit = story("credentialsPluginTemplateEdit");
@@ -60,6 +66,8 @@ export const ConnectionTemplatesMobile = story("credentialsTemplateCatalog", {
   frameHeight: "844px",
 });
 export const CreateStaticTemplate = story("credentialsStaticTemplateCreate");
+export const WorkloadIdentityTemplate = story("credentialsWorkloadIdentityTemplate");
+export const OpenShellWorkloadIdentity = story("credentialsOpenShellWorkloadIdentity");
 export const EditStaticTemplate = story("credentialsStaticTemplateEdit");
 export const GoogleOAuthTemplate = story("credentialsGoogleTemplate");
 export const UnconfirmedTemplateSave = story("credentialsUnconfirmedTemplate");
@@ -95,3 +103,5 @@ export const GitHubAppVerificationFailed = story("credentialsGitHubAppVerificati
 export const RotateGitHubAppKey = story("credentialsRotateGitHubApp");
 export const RotateAfterApprovalChange = story("credentialsRotateAfterApprovalChange");
 export const MemberAccess = story("credentialsMemberAccess");
+
+export const CredentialsWorkloadIdentity = story("credentialsWorkloadIdentity");

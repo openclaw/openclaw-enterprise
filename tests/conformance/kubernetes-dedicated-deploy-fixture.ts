@@ -171,7 +171,7 @@ type DeleteRequest = NamespacedName & {
 };
 type WriteObject = (
   request: WriteRequest,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; create?: boolean },
 ) => Promise<FixtureObject>;
 
 type NamespacedWrites<Kind extends string> = Partial<
@@ -547,20 +547,39 @@ export function createDedicatedDeployKubernetesFixture(
   };
 
   function setupWrites<Kind extends string>(api: NamespacedWrites<Kind>, kind: Kind) {
-    const write: WriteObject = async ({ body, fieldManager }, { replace = false } = {}) => {
+    const write: WriteObject = async (
+      { body, fieldManager },
+      { replace = false, create = false } = {},
+    ) => {
       const previous = objects.get(key(kind, body.metadata.name, body.metadata.namespace));
       // Like the API server: every write bumps resourceVersion, and a replace that names a
       // stale one is a 409 Conflict (finding 1678). Two writes with the metadata of one read,
       // as workspaceNodeReady once did (#2750 review), fail here as they do live.
       const current = previous?.metadata.resourceVersion;
       const named = body.metadata.resourceVersion;
-      if (replace && previous !== undefined && named !== undefined && named !== current) {
+      if (
+        (replace || kind === "Deployment" || kind === "Service") &&
+        named !== undefined &&
+        named !== current
+      ) {
         throw Object.assign(
           new Error(
             `Operation cannot be fulfilled on ${kind} ${body.metadata.name}: the object has been modified`,
           ),
           { statusCode: 409 },
         );
+      }
+      if (previous && body.metadata.managedFields && body.spec === undefined) {
+        const updated = {
+          ...previous,
+          metadata: {
+            ...previous.metadata,
+            ...body.metadata,
+            resourceVersion: String(Number(current) + 1),
+          },
+        };
+        save(updated);
+        return updated;
       }
       const changed =
         kind === "Deployment" && JSON.stringify(previous?.spec) !== JSON.stringify(body.spec);
@@ -569,7 +588,7 @@ export function createDedicatedDeployKubernetesFixture(
           ? [
               {
                 manager: fieldManager,
-                operation: "Apply",
+                operation: create ? "Update" : "Apply",
                 apiVersion: (body as { apiVersion?: string }).apiVersion,
                 fieldsType: "FieldsV1",
                 fieldsV1: { "f:metadata": {}, "f:spec": {} },
@@ -618,7 +637,7 @@ export function createDedicatedDeployKubernetesFixture(
       return value;
     };
     api[`patchNamespaced${kind}`] = write;
-    api[`createNamespaced${kind}`] = write;
+    api[`createNamespaced${kind}`] = (request: WriteRequest) => write(request, { create: true });
     api[`replaceNamespaced${kind}`] = (request: WriteRequest) => write(request, { replace: true });
   }
   const remove = (

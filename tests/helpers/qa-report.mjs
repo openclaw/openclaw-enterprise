@@ -25,18 +25,23 @@ export function createQaReport(path, metadata) {
       });
     return writing;
   }
-  async function stage(parent, cell, name, work, scenario) {
+  async function stage(parent, cell, name, work, scenario, trace) {
     let value;
     await parent.test(name, { timeout: 1_800_000 }, async () => {
       const start = performance.now();
       const outcome = {
         cell,
         ...(scenario ? { scenario } : {}),
+        ...(trace ? { path: trace.path } : {}),
         stage: name,
         startedAt: new Date().toISOString(),
       };
       try {
         value = await work();
+        if (trace) {
+          // Store only the Agent IDs. The work result can include credentials.
+          outcome.agentIds = trace.agentIds(value);
+        }
         outcome.outcome = "passed";
       } catch (thrown) {
         // A replacement error when the original's text can't be redacted in place.

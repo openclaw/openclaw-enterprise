@@ -95,6 +95,15 @@ coverage. Human account controls also require native IAM, a current human sessio
 and a trusted browser origin. Changes to an enrolled account require coverage of
 its Principal's grants.
 
+The Driver must evaluate `interact` independently on the exact Agent for
+[HTTP chat](../agent-http-chat.md) and [native chat](../agent-native-admin.md#who-can-open-it).
+Only Agents support `interact`. A Driver that manages policy must accept that pair.
+For grant coverage, neither `operate` nor `administer` covers `interact`, and
+`interact` covers neither. The browser checks `administer` first. An IAM
+failure blocks admission. For an external policy store, copy matching Agent
+`operate` grants and deny Restrictions at the same scopes once at upgrade.
+Native IAM migrations cannot convert external policy.
+
 ### Namespace policy operations
 
 The [Namespace policy API](../authorization.md#manage-namespace-policy) requires

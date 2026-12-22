@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
+import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,6 +49,29 @@ type DiagnosticOptions = {
 };
 
 type ManifestOptions = { redactions?: readonly (string | undefined | null)[] };
+
+/** A single k3s server proxies requests to local Pods over its cni0 bridge. */
+export async function discoverPodProxySourceCidrs(kubectl: Kubectl) {
+  const nodes = JSON.parse(await kubectl("get", "nodes", "-o", "json")).items;
+  assert.equal(nodes.length, 1, "Pod proxy discovery requires a single k3s server");
+  const [network = ""] = String(nodes[0].spec?.podCIDR ?? "").split("/");
+  assert.ok(isIPv4(network), "the k3s server must have an IPv4 Pod CIDR");
+  // Any Pod address on the node routes through the bridge; skip the network and bridge
+  // addresses, which the kernel reports as local.
+  const octets = network.split(".").map(Number);
+  octets[3] = octets[3]! + 2;
+  const { stdout } = await execute(process.env.OCC_DOCKER_BIN ?? "docker", [
+    "exec",
+    nodes[0].metadata.name,
+    "ip",
+    "route",
+    "get",
+    octets.join("."),
+  ]);
+  const source = /\bdev\s+cni0\b.*\bsrc\s+(\S+)/u.exec(stdout)?.[1];
+  assert.ok(isIPv4(source ?? ""), "the API server must reach local Pods over the cni0 bridge");
+  return [`${source}/32`];
+}
 
 export function kubectlArguments(
   { kubeconfigPath, kubernetesContext }: Selection,
@@ -565,6 +589,42 @@ function resourceItems(value: unknown): unknown[] | undefined {
   return items;
 }
 
+/** The operator discovers cluster ranges before handing configuration to the scoped controller. */
+export async function realClusterExclusions(kubectl: Kubectl) {
+  const exclusions = new Set<string>();
+  const list = async (kind: string) => {
+    const items = resourceItems(JSON.parse(await kubectl("get", kind, "-o", "json")));
+    assert.ok(items?.length, `Missing ${kind} for cluster exclusions`);
+    return items;
+  };
+  const includeRanges = (ranges: unknown, kind: string) => {
+    assert.ok(Array.isArray(ranges) && ranges.length, `Missing ${kind} CIDRs`);
+    for (const cidr of ranges) {
+      assert.ok(typeof cidr === "string");
+      exclusions.add(cidr);
+    }
+  };
+  for (const value of await list("nodes")) {
+    const node = asRecord(value);
+    includeRanges(asRecord(node?.spec)?.podCIDRs, "Pod");
+    const addresses = asRecord(node?.status)?.addresses;
+    assert.ok(Array.isArray(addresses));
+    let hasNodeIp = false;
+    for (const address of addresses) {
+      const ip = asRecord(address)?.address;
+      if (typeof ip === "string" && isIP(ip)) {
+        exclusions.add(`${ip}/${isIP(ip) === 4 ? 32 : 128}`);
+        hasNodeIp = true;
+      }
+    }
+    assert.ok(hasNodeIp, "Missing node IP for cluster exclusions");
+  }
+  for (const value of await list("servicecidrs")) {
+    includeRanges(asRecord(asRecord(value)?.spec)?.cidrs, "Service");
+  }
+  return [...exclusions];
+}
+
 export function createKubernetesClient({
   selection,
   kubectl = (...args) => kubectlFor(selection, args),
@@ -844,8 +904,6 @@ export async function createKubernetesFixtureHarnessAuth(
     const snapshot = {
       method: "credential_source",
       sourceId: id,
-      sourceType: "static",
-      tokenServiceInstanceId,
       ...(mode === "dedicated" && { startup: { delivery: "direct", loginMode: "api_key" } }),
     } satisfies HarnessAuthSnapshot;
     const context: ComputeRevisionContext =
@@ -865,7 +923,10 @@ export async function createKubernetesFixtureHarnessAuth(
               },
             },
           };
-    return { snapshot, context };
+    const credentialSources = [
+      { sourceId: id, sourceType: "static", tokenServiceInstanceId },
+    ] as const;
+    return { snapshot, credentialSources, context };
   };
 }
 

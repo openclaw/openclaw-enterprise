@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-12-07
-last_updated_session: authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4
+updated: "2026-12-16"
+last_updated_session: "authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537"
 ---
 
 # Production Startup Flow
@@ -47,7 +47,8 @@ graph TD
     end
     subgraph Helm["Native Helm initialization and shared startup checks"]
         RD --> E["Run Helm install once with attempt marker"]
-        E --> F["Check Installation with Helm routing"]
+        E --> F["Check Installation file<br/>and Helm routing"]
+        F -->|Checksum mismatch| P
         F -->|Startup checks pass| V{"PostgreSQL before 17?"}
         V -->|Yes| P["Refuse initialization before migration DDL"]
         V -->|No| O{"Canonical migration history?"}
@@ -140,6 +141,12 @@ schema change. Preserve the Argo operation and Job evidence before retrying.
 
 ### 3. Run Helm initialization
 
+`deploy/helm/openclaw-enterprise/templates/_helpers.tpl:openclaw.podSecurity`
+omits the fixed UID and groups for the initialization Job, API, and worker when
+[admission assigns identity](../guides/deploy/openshift.md#let-openshift-assign-pod-identity).
+On OpenShift, verify the selected SCC on the admitted Pods, not on the rendered
+Job or Deployment templates.
+
 `internal/occcli/installation_receipt.go:installationInstallCommand` snapshots
 kubeconfig/chart/values, checks release states and syncs intent and its directory.
 A failed stdout notice names and preserves intent; dispatch stops. Otherwise the
@@ -169,6 +176,12 @@ rollout. `files/migrate-selected-image.cjs` validates `db:migrate:production`
 and forwards arguments in-process. Flags require `NODE_ENV=production`.
 Legacy entries accept only unflagged apply. `formatStartupConfigurationFailure`
 and `configurationLogDetails` report up to 32 field names.
+
+When `controlPlane.installationChecksum` is set, `openclaw.startupEnv` gives
+`OCC_INSTALLATION_CHECKSUM` to the Installation check, API and worker.
+`apps/controller/src/composition/startup-file.ts:startupConfiguration` compares
+it with the SHA-256 digest of the mounted bytes before parsing YAML. A mismatch
+stops startup before [IAM reconciliation](namespace-iam-policy.md#6-default-users-owners-and-deploy-time-grants).
 
 [Startup](../../apps/controller/src/composition/installation-config.ts) checks
 the selected Proxy against its Sandbox. [OpenShell custody](../reference/credential-sources/openshell.md)
@@ -397,6 +410,9 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 15:07: Trace Installation checksum verification before startup. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
+- 2026-12-11 10:02: Trace admission-assigned identity for Helm initialization and controller Pods (authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5 - e7893ec1990726686417e610f2dc3feb3633f056)
 
 - 2026-12-07 18:39: Trace direct Argo CD bootstrap and verification (UTC). (authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4 - 24f8eeae991a444bb4530b5070b26d4258d3583b)
 

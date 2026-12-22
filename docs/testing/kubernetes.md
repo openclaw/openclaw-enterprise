@@ -199,6 +199,8 @@ placement does not prove production node-pool isolation. Use the separate
 [Slack](slack.md) and [observability](local.md#kubernetes-observability-acceptance)
 suites for those outcomes.
 
+[Qualify OpenShift restricted-v2](openshift-restricted-v2.md) separately.
+
 ## Keycloak OIDC tests
 
 The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
@@ -320,7 +322,7 @@ routing policies, PostgreSQL or worker execution. Selecting only one image fails
 
 ### Native Gateway sharing
 
-The `gateway-routing` lane checks native browser access, `agent:operate` chat,
+The `gateway-routing` lane checks native browser access, `agent:interact` chat,
 administration denial, and WebSocket closure after permission withdrawal or
 session expiry. Its combined QA journey adds real Keycloak sign-in. See
 [Native Agent browser tests](native-agent-browser.md) for selection, prerequisites,

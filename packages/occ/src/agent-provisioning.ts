@@ -36,6 +36,7 @@ export interface AgentProvisioningConfigurationInput {
 }
 
 export interface ProvisionAgentInput {
+  readonly modelProviderId?: string;
   readonly development?: boolean;
   readonly requestId: string;
   readonly namespaceId: string;
@@ -314,6 +315,7 @@ export function normalizeGatewayManagedMode(value: unknown, defaultValue?: boole
 
 export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>): {
   readonly configuration: AgentProvisioningConfigurationInput;
+  readonly modelProviderId?: string;
   readonly harnessAuth: HarnessAuthBinding | null;
   readonly executionMode: HarnessExecutionMode;
   readonly development: boolean;
@@ -347,6 +349,9 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
       );
     }
   }
+  if (plan?.modelProviderId !== undefined && !isNonEmptyString(plan.modelProviderId)) {
+    throw new ScopeViolationError("The provisioning Model Provider identity is invalid.");
+  }
   let harnessAuth: HarnessAuthBinding | null;
   try {
     harnessAuth = normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null);
@@ -357,6 +362,7 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
   }
   return {
     configuration,
+    ...(plan?.modelProviderId === undefined ? {} : { modelProviderId: plan.modelProviderId }),
     harnessAuth,
     executionMode,
     development: plan?.development === true,

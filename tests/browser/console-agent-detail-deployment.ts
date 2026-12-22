@@ -8,7 +8,6 @@ import type {
   PluginFieldCatalog,
   PluginFieldsOptions,
 } from "/console/agents/plugin-fields.mjs";
-import type { SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
   OpenClawController,
@@ -27,7 +26,6 @@ import {
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
@@ -1144,7 +1142,6 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   await panel
     .getByLabel("Existing person’s Principal ID")
     .fill(fixture.provisionedAccounts[0].principal.id);
-  await panel.getByRole("checkbox").check();
 
   // The first write (the discovery Role) is rejected: its reason is shown.
   await page.route(`${policyPath}/roles`, reject);
@@ -1154,10 +1151,9 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   await page.unroute(`${policyPath}/roles`, reject);
 
   // The Role is created, then its binding is rejected: the outcome is partial, so generic text.
-  await panel.getByRole("button", { name: "Refresh sharing" }).click();
+  await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
   await page.route(`${policyPath}/access-bindings`, reject);
-  await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await panel.getByText("Check the entered values and resource IDs", { exact: false }).waitFor();
   assert.equal(await panel.getByText(reason, { exact: false }).count(), 0);
@@ -1165,25 +1161,31 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   assert.equal(list(roles.data).length, 1);
 
   // The discovery Role now exists, so its rejected binding is the first write: reason shown.
-  await panel.getByRole("button", { name: "Refresh sharing" }).click();
+  await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
-  await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await panel.getByText(reason, { exact: false }).waitFor();
   assert.equal(await panel.getByText("Check the entered values", { exact: false }).count(), 0);
   await page.unroute(`${policyPath}/access-bindings`, reject);
 
   // A rejected binding removal also shows its reason.
-  await panel.getByRole("button", { name: "Refresh sharing" }).click();
+  await panel.getByRole("button", { name: "Retry" }).click();
   await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
-  await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
   await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
   const bindings = await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`);
   assert.equal(list(bindings.data).length, 2);
   await page.route(`${policyPath}/access-bindings/*`, reject);
-  const removeBinding = panel.getByRole("button", { name: "Remove binding", exact: true });
-  // Removal deletes the binding at once, so it takes the destructive tone (finding 1967).
+  await panel
+    .getByRole("list", { name: "Principal grants" })
+    .locator(":scope > li > details > summary")
+    .click();
+  await panel.getByRole("button", { name: /^Actions for / }).click();
+  await panel.getByRole("button", { name: "Remove binding", exact: true }).click();
+  const removeBinding = panel
+    .getByRole("dialog", { name: "Remove binding?" })
+    .getByRole("button", { name: "Remove binding", exact: true });
+  // The destructive tone marks the confirmation that sends the deletion (finding 1967).
   assert.match(text(await removeBinding.getAttribute("class")), /\bbutton--danger\b/);
   await removeBinding.click();
   await panel.getByText(reason, { exact: false }).waitFor();
@@ -2409,12 +2411,10 @@ test("Agent detail preserves admitted revision history while draft edits change 
 async function createNativeModelConsoleFixture(
   t: TestContext,
   name: string,
-  grants: readonly SandboxNetworkGrant[],
   deliveryUnavailable?: () => boolean,
 ) {
   const installation = {
     ...buildSandboxInstallation(),
-    sandboxNetworkPolicyCeiling: [...grants],
     runtime: { nativeWorkerSupport: "custom-image" },
   };
   const core = new FakeSecretCoreV1Api();
@@ -2462,18 +2462,9 @@ async function createNativeModelConsoleFixture(
 }
 
 test("Agent detail saves plugin changes for the next revision without changing admitted revisions", async (t) => {
-  const grant = {
-    id: "codex-plugin-model",
-    binary: OPEN_SHELL_CODEX_BINARIES[0],
-    host: "chatgpt.com",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const identityGrant = { ...grant, id: "codex-plugin-identity", host: "auth.openai.com" };
-  const grants = [grant, identityGrant];
   const { fixture, namespace, state } = await createNativeModelConsoleFixture(
     t,
     "Plugin revision editing",
-    grants,
   );
   const pluginDriver = new CodexPluginDriver();
   assert.ok(fixture.controller instanceof OpenClawController);
@@ -2511,21 +2502,6 @@ test("Agent detail saves plugin changes for the next revision without changing a
     permissions: { credential_source: ["operate"] },
     resource: { kind: "credential_source", id: sourceId },
   });
-  const networking = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  assert.equal(
-    (await fixture.request("PATCH", `${networking}/editing`, { body: { enabled: true } })).status,
-    200,
-  );
-  const currentPolicy = await fixture.request("GET", networking);
-  assert.equal(currentPolicy.status, 200);
-  assert.equal(
-    (
-      await fixture.request("PUT", networking, {
-        body: { expectedVersion: currentPolicy.data.policy.version, additions: grants },
-      })
-    ).status,
-    200,
-  );
   const originalFetch = globalThis.fetch;
   const hosted = (name: string, displayName: string) => ({
     id: `plugin_browser_${name}`,
@@ -3242,8 +3218,10 @@ test("Agent draft browses compatible OCC plugins on Codex without a model creden
   await page.getByRole("button", { name: "Configure plugins" }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
+  // Codex can use hosted MCP servers, but Graph requires a direct HTTP credential binding.
   assert.equal(
-    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).count(),
+    await dialog.getByRole("button", { name: "Microsoft Graph", exact: true }).count(),
     0,
   );
   assert.deepEqual(
@@ -3302,17 +3280,10 @@ test("Dedicated OpenClaw credentials and plugins do not offer Codex-only control
 // Real Console, HTTP, IAM, and Compute admission; runtime observations use the existing wire
 // fixture. This proves submission and refusal/recovery, not a model turn or live cluster.
 test("Harness controls submit the latest request directly and recover from destination refusal", async (t) => {
-  const grant = {
-    id: "codex-inference",
-    binary: OPEN_SHELL_CODEX_BINARIES[0],
-    host: "api.openai.com",
-    ports: [{ from: 443, to: 443 }],
-  };
   let deliveryUnavailable = false;
   const { fixture, namespace } = await createNativeModelConsoleFixture(
     t,
     "Native model route",
-    [grant],
     () => deliveryUnavailable,
   );
   const base = `/namespaces/${namespace.id}`;
@@ -3360,17 +3331,6 @@ test("Harness controls submit the latest request directly and recover from desti
   const modelProvider = { baseUrl: "https://api.openai.com/v1" };
   const { page } = await newPage(t, fixture);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const networking = path + "/sandbox-policy/networking";
-  const editing = await fixture.request("PATCH", networking + "/editing", {
-    body: { enabled: true },
-  });
-  assert.equal(editing.status, 200, JSON.stringify(editing.body));
-  const policy = await fixture.request("GET", networking);
-  assert.equal(policy.status, 200, JSON.stringify(policy.body));
-  const saved = await fixture.request("PUT", networking, {
-    body: { expectedVersion: policy.data.policy.version, additions: [grant] },
-  });
-  assert.equal(saved.status, 200, JSON.stringify(saved.body));
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   await page.getByText("Use the Installation default at deployment.", { exact: true }).waitFor();

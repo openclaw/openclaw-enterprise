@@ -1,3 +1,4 @@
+import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
 import type {
   AuditContentSecret,
   BackgroundAuditDelivery,
@@ -5,13 +6,20 @@ import type {
   SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
-import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import {
-  pluginReleaseSummary,
-  type PluginRelease,
-  type PreparedTokenCurrentProof,
+  createPostgresAuditOtlp,
+  prepareAuditOtlp,
+  type AuditOtlpClaim,
+  type AuditOtlpEvent,
+  type AuditOtlpPrepareResult,
+  type AuditOtlpPreparedSelection,
+} from "./postgres-audit-otlp.ts";
+import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
+import type {
+  InspectedPluginPackage,
+  PluginRelease,
+  PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
-import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
 import type { SchemaAuthBoundaryV1 } from "../auth-persistence/schema-auth-boundary-v1.ts";
@@ -24,6 +32,7 @@ import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import { createPlatformReadView } from "../ports/platform-read-view.ts";
 import { postgresOAuthCredentials } from "./postgres-oauth-credentials.ts";
 import { postgresAuthenticationStates } from "./postgres-authentication-states.ts";
+import { postgresModelProviders } from "./postgres-model-providers.ts";
 import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
@@ -42,6 +51,7 @@ import {
   jsonObject,
   optionalText,
   queryAbandonedByClient,
+  queryTimeoutFailure,
   text,
   timestamp,
   type PostgresRow,
@@ -58,6 +68,7 @@ import {
   addLocalGroupMemberships,
   insertNativeIAMPrincipal,
   readNativeIAMState,
+  removeLocalGroupMemberships,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
 } from "./postgres-native-iam.ts";
@@ -76,7 +87,6 @@ import {
   observeAgentDeletionCompletion,
   observeProtectedAudit,
   observeReceiptAuthorization,
-  receiptAuthorizationEvent,
   type AgentDeletionAuditClaim,
   type ReceiptAuditDetails,
   type ReceiptAuditObserver,
@@ -102,13 +112,7 @@ import {
   type GatewayRuntimeReplayScope,
   type StoredGatewayRuntimeGrant,
 } from "./postgres-audit-runtime.ts";
-import type {
-  AuditEvent,
-  Installation,
-  Namespace,
-  InspectedPluginPackage,
-  Preset,
-} from "@openclaw-enterprise/contracts";
+import type { AuditEvent, Installation, Namespace, Preset } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 import {
   AuditAppendUnavailableError,
@@ -129,6 +133,9 @@ import {
   PLUGIN_ARCHIVE_CONFLICT,
   PLUGIN_ID_CONFLICT,
   catalogRelease,
+  type StoredPluginPackage,
+  storePluginPackage,
+  readPluginPackage,
   type PluginReleaseRepository,
 } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
@@ -159,7 +166,6 @@ export type {
 };
 
 export interface PostgresPlatformStateOptions {
-  readonly auditReceiptAuthorizations?: boolean;
   /** Installed Token Service binds its custody proof to this exact transaction. */
   readonly preparedTokenProof?:
     ((transaction: PostgresQueryClient) => PreparedTokenCurrentProof) | undefined;
@@ -223,6 +229,7 @@ interface TransactionContext {
   installationLoaded: boolean;
   /** A READ ONLY REPEATABLE READ unit: every statement sees one snapshot and nothing writes. */
   readonly readOnly: boolean;
+  readonly joinNestedReads: boolean;
   /** Statements issued on this unit so far, counted when each is issued. */
   statements: number;
   /** The policy this unit last read, with the statement count of the read that produced it. */
@@ -237,6 +244,7 @@ type TransactionWork<T> =
   | { readonly mode: "read-context"; readonly work: (context: TransactionContext) => Promise<T> }
   | {
       readonly mode: "write" | "read-committed";
+      readonly joinNestedReads?: boolean;
       readonly work: (state: PlatformUnitOfWork, context: TransactionContext) => Promise<T>;
     };
 
@@ -317,7 +325,6 @@ export class PostgresPlatformState implements PlatformStateStore {
   private readonly auditPool: PostgresPool;
   private readonly auditLifecycle: PostgresAuditLifecycle;
   private readonly runtimeAudit: ReturnType<typeof postgresRuntimeAudit>;
-  private readonly auditReceiptAuthorizations: boolean;
   private readonly queueOptions: PostgresWorkQueueOptions;
   private readonly preparedTokenProof: NonNullable<
     PostgresPlatformStateOptions["preparedTokenProof"]
@@ -332,7 +339,6 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.auditPool = options.auditPool ?? pool;
     this.preparedTokenProof =
       options.preparedTokenProof ?? (() => ({ current: async () => false }));
-    this.auditReceiptAuthorizations = options.auditReceiptAuthorizations === true;
     this.queueOptions = Object.freeze({ ...(options.workQueue ?? {}) });
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     this.auditDelivery = createBackgroundAuditDelivery({
@@ -370,6 +376,10 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   stopAuditLifecycle(): void {
     this.auditLifecycle.stop();
+  }
+
+  auditCleanupHealth() {
+    return this.auditLifecycle.health();
   }
 
   wakeAuditLifecycle(): void {
@@ -492,8 +502,21 @@ export class PostgresPlatformState implements PlatformStateStore {
     return addLocalGroupMemberships(context.client, principalId, groupIds);
   }
 
+  async removeLocalGroupMemberships(
+    unit: PlatformUnitOfWork,
+    principalId: string,
+    groupIds: readonly string[],
+  ): Promise<readonly string[]> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    return removeLocalGroupMemberships(context.client, principalId, groupIds);
+  }
+
   async close(): Promise<void> {
     const deadline = Date.now() + 1_000;
+    this.auditLifecycle.close();
     this.captureObserver.close();
     await this.auditDelivery.close(Math.max(0, deadline - Date.now()));
     if (this.auditPool !== this.pool) {
@@ -655,6 +678,12 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
+    const current = this.currentTransaction.getStore();
+    if (current?.joinNestedReads) {
+      return current.lifetime.run(() =>
+        work(createPlatformReadView(this.repositories(current), current.lifetime)),
+      );
+    }
     return this.execute({ mode: "read", work });
   }
 
@@ -668,8 +697,15 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   /** Observe changes committed while acquiring locks, regardless of the connection default. */
-  async transactReadCommitted<T>(work: (state: PlatformUnitOfWork) => Promise<T>): Promise<T> {
-    return this.execute({ mode: "read-committed", work: async (state) => work(state) });
+  async transactReadCommitted<T>(
+    work: (state: PlatformUnitOfWork) => Promise<T>,
+    options?: { readonly joinNestedReads: boolean },
+  ): Promise<T> {
+    return this.execute({
+      mode: "read-committed",
+      joinNestedReads: options?.joinNestedReads === true,
+      work: async (state) => work(state),
+    });
   }
 
   /**
@@ -807,6 +843,82 @@ export class PostgresPlatformState implements PlatformStateStore {
     await boundAgentAuditTransaction((statement, parameters) =>
       this.queryInTransaction(unit, statement, parameters),
     );
+  }
+
+  auditOtlpOutbox(installationId: string, destinationId: string) {
+    const outbox = createPostgresAuditOtlp(this.pool, installationId, destinationId);
+    const prepare = async <T>(
+      claim: AuditOtlpClaim,
+      ids: readonly string[],
+      authorize: () => Promise<boolean>,
+      selectPayload: (
+        events: readonly AuditOtlpEvent[],
+      ) => AuditOtlpPreparedSelection<T> | undefined,
+    ): Promise<AuditOtlpPrepareResult<T>> => {
+      if (ids.length === 0) {
+        return { status: "cancelled" };
+      }
+      let lockContended = false;
+      try {
+        return await this.transactWithNativeIAMAuthority(installationId, "read", async (unit) => {
+          const query = this.queryInTransaction.bind(this, unit);
+          const { namespaceId, agentId, principalId } = claim;
+          try {
+            await boundAgentAuditTransaction(query);
+            // Stop disabled or SCIM-deprovisioned human accounts from authorizing OTLP export.
+            if (!(await unit.installations.holdPrincipalAccount(principalId))) {
+              return { status: "cancelled" };
+            }
+            const held = await holdAgentAuditResource(
+              query,
+              installationId,
+              namespaceId,
+              agentId,
+              "evidence",
+            );
+            if (!held) {
+              const deleting = await query(
+                `SELECT 1 FROM occ.agents
+                   WHERE namespace_id = $1 AND id = $2 AND status = 'deleting'`,
+                [namespaceId, agentId],
+              );
+              return deleting.rowCount === 1 ? { status: "deferred" } : { status: "cancelled" };
+            }
+            if (
+              (await agentAuditHistoryCoverage(query, namespaceId, agentId)) ===
+                "legacy_incomplete" ||
+              !(await authorize())
+            ) {
+              return { status: "cancelled" };
+            }
+            // Acquire the shared metadata retention lock before reading policy or updating the outbox.
+            await query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
+              `occ-audit-metadata-retention:${installationId}`,
+            ]);
+            return await prepareAuditOtlp(query, claim, destinationId, ids, selectPayload);
+          } catch (error) {
+            const code =
+              error instanceof Error && "code" in error && typeof error.code === "string"
+                ? error.code
+                : undefined;
+            if (code === "55P03" || code === "57014") {
+              lockContended = true;
+            }
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (
+          lockContended ||
+          (error instanceof DependencyUnavailableError &&
+            error.message === "The platform persistence lock timeout expired.")
+        ) {
+          return { status: "deferred" };
+        }
+        throw error;
+      }
+    };
+    return { ...outbox, prepare };
   }
 
   async holdNativeIAMPolicyForRead(unit: PlatformUnitOfWork, installationId: string) {
@@ -1111,6 +1223,14 @@ export class PostgresPlatformState implements PlatformStateStore {
     // A statement the client abandoned (query_timeout) may still run on this connection;
     // a ROLLBACK would only queue behind it, so the connection is discarded instead.
     let abandoned = false;
+    const assertUsable = () => {
+      if (transportError !== undefined) {
+        throw transportError;
+      }
+      if (abandoned) {
+        throw queryTimeoutFailure();
+      }
+    };
     let unit: PlatformUnitOfWork | undefined;
     let result: T;
     let committedAuditEvents: readonly AuditEvent[];
@@ -1123,9 +1243,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         discard = true;
         throw error;
       }
-      if (transportError !== undefined) {
-        throw transportError;
-      }
+      assertUsable();
       try {
         await client.query(TRANSACTION_BEGIN[transaction.mode]);
       } catch (error) {
@@ -1135,17 +1253,13 @@ export class PostgresPlatformState implements PlatformStateStore {
         throw error;
       }
       started = true;
-      if (transportError !== undefined) {
-        throw transportError;
-      }
+      assertUsable();
       const runStatement = async <T>(query: () => Promise<T>): Promise<T> => {
         // Counted before anything can fail: a cached policy must not outlive a write
         // that was issued, even one whose outcome is unknown.
         context.statements += 1;
         lifetime.assertActive();
-        if (transportError !== undefined) {
-          throw transportError;
-        }
+        assertUsable();
         let result: T;
         try {
           result = await query();
@@ -1154,9 +1268,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           throw error;
         }
         lifetime.assertActive();
-        if (transportError !== undefined) {
-          throw transportError;
-        }
+        assertUsable();
         return result;
       };
       const context: TransactionContext = {
@@ -1174,6 +1286,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         installation: undefined,
         installationLoaded: false,
         readOnly: transaction.mode === "read" || transaction.mode === "read-context",
+        joinNestedReads:
+          transaction.mode === "read-committed" && transaction.joinNestedReads === true,
         statements: 0,
         nativeIAM: undefined,
         auditEvents: [],
@@ -1197,9 +1311,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       }
       const committedResult = await this.currentTransaction.run(context, run);
       await lifetime.finish();
-      if (transportError) {
-        throw transportError;
-      }
+      // A caught failure or one observed only while draining still prevents COMMIT.
+      assertUsable();
       committing = true;
       let completion: unknown;
       try {
@@ -1233,12 +1346,16 @@ export class PostgresPlatformState implements PlatformStateStore {
       }
       committedAuditEvents = context.auditEvents;
     } catch (error) {
-      discard ||= committing || transportError !== undefined || abandoned;
+      discard ||= committing;
       await lifetime.finish();
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
       if (started && !committing && transportError === undefined && !abandoned) {
         try {
-          await client.query("ROLLBACK");
+          // Never pool a client without confirmation that its transaction ended.
+          const reply: unknown = await client.query("ROLLBACK");
+          if ((reply as { command?: unknown } | null)?.command !== "ROLLBACK") {
+            discard = true;
+          }
         } catch {
           discard = true;
         }
@@ -1268,7 +1385,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.contexts.delete(unit);
       }
       try {
-        client.release(discard || transportError !== undefined);
+        // Draining can abandon a statement after the transaction callback has failed.
+        client.release(discard || transportError !== undefined || abandoned);
       } catch {
         cleanupFailed = true;
       }
@@ -1343,6 +1461,107 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
 
     const installations: InstallationRepository = {
+      getBootstrapActor: async () => {
+        const result = await client.query(
+          "SELECT actor_id FROM occ.audit_events WHERE kind = 'bootstrap' AND resource_kind = 'installation' ORDER BY occurred_at, id LIMIT 1",
+        );
+        const row = decodeQueryRows(result)[0];
+        return row === undefined ? undefined : text(row, "actor_id");
+      },
+      getAgentSystemPrompt: async () => {
+        const installation = await this.currentInstallation(context);
+        if (installation === undefined) {
+          return undefined;
+        }
+        const result = await client.query(
+          `SELECT installation_id, template, updated_at, updated_by
+           FROM occ.installation_agent_system_prompt WHERE installation_id = $1`,
+          [installation.id],
+        );
+        const row = decodeQueryRows(result)[0];
+        if (row === undefined) {
+          return undefined;
+        }
+        return immutableCopy({
+          installationId: text(row, "installation_id"),
+          // Empty text disables the addition. NULL selects the built-in template.
+          template: row.template as string | null,
+          updatedAt: timestamp(row, "updated_at"),
+          updatedBy: text(row, "updated_by"),
+        });
+      },
+      saveAgentSystemPrompt: async (prompt) => {
+        await this.requireInstallation(context, prompt.installationId);
+        await client.query(
+          `INSERT INTO occ.installation_agent_system_prompt
+             (installation_id, template, updated_at, updated_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (installation_id) DO UPDATE
+           SET template = EXCLUDED.template, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+          [prompt.installationId, prompt.template, prompt.updatedAt, prompt.updatedBy],
+        );
+        return immutableCopy(prompt);
+      },
+      holdSandboxNetworkPolicyCeiling: async (mode) => {
+        await client.query(
+          mode === "shared"
+            ? "SELECT pg_advisory_xact_lock_shared(hashtextextended('occ.installation.sandbox-network-policy-ceiling', 0))"
+            : "SELECT pg_advisory_xact_lock(hashtextextended('occ.installation.sandbox-network-policy-ceiling', 0))",
+        );
+      },
+      getSandboxNetworkPolicyCeiling: async () => {
+        const installation = await this.currentInstallation(context);
+        if (installation === undefined) {
+          return undefined;
+        }
+        const result = await client.query(
+          "SELECT installation_id, version, rules, updated_at, updated_by FROM occ.installation_network_policy_ceiling WHERE installation_id = $1",
+          [installation.id],
+        );
+        const row = decodeQueryRows(result)[0];
+        if (row === undefined) {
+          return undefined;
+        }
+        return immutableCopy({
+          installationId: text(row, "installation_id"),
+          version: Number(row.version),
+          rules: row.rules as InstallationSandboxNetworkPolicyCeiling["rules"],
+          updatedAt: timestamp(row, "updated_at"),
+          updatedBy: text(row, "updated_by"),
+        });
+      },
+      saveSandboxNetworkPolicyCeiling: async (ceiling, expectedVersion) => {
+        await this.requireInstallation(context, ceiling.installationId);
+        const result = await client.query(
+          `INSERT INTO occ.installation_network_policy_ceiling (installation_id, version, rules, updated_at, updated_by)
+          SELECT $1, $2, $3::jsonb, $4, $5 WHERE $6::integer = 0
+          ON CONFLICT (installation_id) DO NOTHING RETURNING installation_id`,
+          [
+            ceiling.installationId,
+            ceiling.version,
+            JSON.stringify(ceiling.rules),
+            ceiling.updatedAt,
+            ceiling.updatedBy,
+            expectedVersion,
+          ],
+        );
+        if (expectedVersion === 0) {
+          return result.rowCount === 1 ? immutableCopy(ceiling) : undefined;
+        }
+        const updated = await client.query(
+          `UPDATE occ.installation_network_policy_ceiling SET version = $2, rules = $3::jsonb, updated_at = $4, updated_by = $5
+          WHERE installation_id = $1 AND version = $6 AND $2::integer = $6::integer + 1 RETURNING installation_id`,
+          [
+            ceiling.installationId,
+            ceiling.version,
+            JSON.stringify(ceiling.rules),
+            ceiling.updatedAt,
+            ceiling.updatedBy,
+            expectedVersion,
+          ],
+        );
+        return updated.rowCount === 1 ? immutableCopy(ceiling) : undefined;
+      },
       findInstallation: async (installationId) => {
         const installation = await this.currentInstallation(context);
         return installation?.id === installationId ? immutableCopy(installation) : undefined;
@@ -1467,6 +1686,15 @@ export class PostgresPlatformState implements PlatformStateStore {
           [IAM_CONFIGURATION_LOCK_KEY],
         );
       },
+      consumeAgentInteractCheck: async () => {
+        const installation = await this.requireInitialized(context);
+        const result = await client.query(
+          `UPDATE occ.installation SET agent_interact_pending = false
+           WHERE id = $1 AND agent_interact_pending`,
+          [installation.id],
+        );
+        return result.rowCount === 1;
+      },
     };
 
     async function namespaceResourceExists(
@@ -1538,7 +1766,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
-               FOR UPDATE`,
+               FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];
@@ -1623,7 +1851,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         const existing = decodeQueryRows(
           await client.query(
             `SELECT id, name, existing_namespace, status, created_at, deleted_at
-               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR UPDATE`,
+               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];
@@ -1650,12 +1878,18 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       findPinned: async (namespaceId, digest) => {
         const result = await client.query(
-          `SELECT document - ARRAY['summary', 'presentation'] AS document FROM occ.plugin_releases
+          `SELECT document - 'presentation' AS document FROM occ.plugin_releases
            WHERE digest = $2 AND (namespace_id = $1 OR namespace_id IS NULL)
            ORDER BY namespace_id NULLS LAST LIMIT 1`,
           [namespaceId, digest],
         );
-        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+        const row = decodeQueryRows(result)[0];
+        if (!row) {
+          return undefined;
+        }
+        // Pins from before catalog summaries already contain the complete package.
+        const document = row.document as StoredPluginPackage | InspectedPluginPackage;
+        return "summary" in document ? readPluginPackage(document) : document;
       },
       list: async (namespaceId, ids, includeSource = false) => {
         const rows = decodeQueryRows(
@@ -1682,7 +1916,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                   COALESCE(document#>>'{presentation,logo}', document#>>'{presentation,logoDark}') AS logo
              FROM occ.plugin_releases
             WHERE published AND namespace_id IS NOT DISTINCT FROM $1
-            ORDER BY document->>'name', digest`,
+            ORDER BY document#>>'{summary,name}', digest`,
           [namespaceId],
         );
         return decodeQueryRows(result).map((row) =>
@@ -1691,14 +1925,16 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
       findPublished: async (namespaceId, pluginId) => {
         const result = await client.query(
-          `SELECT document - 'summary' AS document FROM occ.plugin_releases
+          `SELECT document FROM occ.plugin_releases
            WHERE namespace_id IS NOT DISTINCT FROM $1 AND document#>>'{summary,id}' = $2 AND published`,
           [namespaceId, pluginId],
         );
-        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+        const row = decodeQueryRows(result)[0];
+        return row && readPluginPackage(row.document as StoredPluginPackage);
       },
       publish: async (namespaceId, actorId, release) => {
-        const summary = pluginReleaseSummary(release);
+        const document = storePluginPackage(release);
+        const { summary } = document;
         // Installation publications overlap every Namespace, so serialize by release ID across scopes.
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
           "plugin_release:" + summary.id,
@@ -1706,8 +1942,9 @@ export class PostgresPlatformState implements PlatformStateStore {
         const found = await client.query(
           `SELECT digest, published, document->>'archiveSha256' AS archive
              FROM occ.plugin_releases
-            WHERE (published AND document#>>'{summary,id}' = $1 AND digest <> $2
-                   AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+            WHERE (document#>>'{summary,id}' = $1 AND digest <> $2
+                   AND ((published AND ($3::text IS NULL OR namespace_id IS NULL OR namespace_id = $3))
+                        OR (document#>>'{summary,version}' IS NOT NULL AND namespace_id IS NOT DISTINCT FROM $3)))
                OR (digest = $2 AND namespace_id IS NOT DISTINCT FROM $3)`,
           [summary.id, release.digest, namespaceId],
         );
@@ -1725,7 +1962,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
            ON CONFLICT (namespace_id, digest) DO UPDATE SET published = true`,
-          [namespaceId, release.digest, actorId, JSON.stringify({ ...release, summary })],
+          [namespaceId, release.digest, actorId, JSON.stringify(document)],
         );
         return true;
       },
@@ -1982,6 +2219,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       namespaces,
       configurations,
       oauthCredentials: postgresOAuthCredentials(client),
+      modelProviders: postgresModelProviders(client, () => this.requireInitialized(context)),
       connectionTemplates: postgresConnectionTemplates(client, () =>
         this.requireInitialized(context),
       ),
@@ -2002,30 +2240,6 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.observeWorkAudit(observation, context),
       ),
       preparedTokenProof: this.preparedTokenProof(client),
-      egressSendReceipts: postgresEgressSendReceipts(
-        client,
-        this.auditReceiptAuthorizations
-          ? async (input, authorization) => {
-              try {
-                const event = receiptAuthorizationEvent(authorization.association.execution, {
-                  policy: "egress_send",
-                  senderId: input.sender.id,
-                  senderGeneration: input.sender.generation,
-                  instanceId: input.instanceId,
-                  useId: input.useId,
-                  attemptId: input.attemptId,
-                });
-                if (event) {
-                  this.stageAudit(context, event);
-                } else {
-                  this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
-                }
-              } catch {
-                this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
-              }
-            }
-          : undefined,
-      ),
       provisioning: postgresProvisioning(client, {
         queue,
         requireInitialized: () => this.requireInitialized(context),

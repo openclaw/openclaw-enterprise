@@ -21,6 +21,7 @@ import {
   resources,
   missing,
   waitFor,
+  waitForReadyRevision,
   assertKubernetesFixtureAvailable,
   namespace,
   provisionFixtureAuth,
@@ -358,11 +359,12 @@ test(
       },
     };
     candidate.configuration.gateway.auth = gatewayAuth;
-    await waitFor("discovered Agent gateway and immutable revision to become ready", async () => {
-      const observation = await driver.prepareRevision(candidate, revisionContext(candidate));
-      assert.equal(observation.namespaceId, owner.id);
-      return observation.ready ? observation : undefined;
-    });
+    const observation = await waitForReadyRevision(
+      "discovered Agent gateway and immutable revision to become ready",
+      driver,
+      candidate,
+    );
+    assert.equal(observation.namespaceId, owner.id);
     const gateway = await assertReadyGateway(existingName, agentId, owner.id, candidate);
     const gatewayConfiguration = await resource(
       "configmap",
@@ -483,7 +485,12 @@ test(
     const platformNamespace = `oce-provisioning-${hash(installationId)}`;
     await kubectl("create", "namespace", platformNamespace);
     context.after(() => deleteNamespaces(platformNamespace));
-    const controller = await createScopedController(context, installationId, platformNamespace);
+    const controller = await createScopedController(
+      context,
+      installationId,
+      platformNamespace,
+      "openclaw-enterprise-worker",
+    );
     await kubectl(
       "patch",
       "clusterrole",
@@ -545,12 +552,13 @@ test(
       kubernetesNamespaceName,
       controller,
       platformNamespace,
+      gatewayName: gatewayRouting.gatewayName,
     });
   },
 );
 
 test(
-  "real Kubernetes Compute suppresses unchanged SSA writes across pending passes and activation while repairing drift, managedFields loss, deletion, and rejecting foreign ownership",
+  "real Kubernetes Compute suppresses unchanged writes, repairs drift and deletion, and rejects delayed Gateway writes and foreign ownership",
   { ...requiresKubernetes, timeout: 360_000 },
   async (context) => {
     await assertKubernetesFixtureAvailable();
@@ -570,20 +578,32 @@ test(
     const tenantNamespace = kubernetesNamespaceName(owner.id);
     context.after(() => deleteNamespaces(platformNamespace, tenantNamespace));
 
-    // Attach read-only pass-through counters on the real @kubernetes/client-node SDK patch methods.
+    // Save the real Gateway requests to deliver a second copy after replacement.
     const clients = await Reflect.get(driver, "clients").call(driver, "control");
+    const delayed = new Map();
     /** @type {Array<{ method: string; name: string }>} */
     const ssaPatches = [];
     const instrument = (target) => {
       for (const key of Object.getOwnPropertyNames(Object.getPrototypeOf(target))) {
-        if (!key.startsWith("patch") || typeof target[key] !== "function") {
+        const create = key === "createNamespacedDeployment" || key === "createNamespacedService";
+        if ((!key.startsWith("patch") && !create) || typeof target[key] !== "function") {
           continue;
         }
         const original = target[key].bind(target);
         target[key] = async (request, ...rest) => {
           const name =
             request?.name ?? request?.metadata?.name ?? request?.body?.metadata?.name ?? "unknown";
-          ssaPatches.push({ method: key, name });
+          if (
+            name.startsWith("gateway-") &&
+            (create ||
+              (request.force === false &&
+                (key === "patchNamespacedDeployment" || key === "patchNamespacedService")))
+          ) {
+            delayed.set(key, () => original(request, ...rest));
+          }
+          if (!create) {
+            ssaPatches.push({ method: key, name });
+          }
           return original(request, ...rest);
         };
       }
@@ -644,17 +664,8 @@ test(
     const ctx = revisionContext(candidate);
     const gatewayDeploymentName = gatewayName(agentId);
 
-    // 3) First prepareRevision applies all mutable resources; verify real Kubernetes populated managedFields.
-    const beforeFirstPrepare = ssaPatches.length;
+    // 3) The first pass creates the Gateway. Its fields must belong to Compute on later applies.
     await driver.prepareRevision(candidate, ctx);
-    const firstPreparePatches = ssaPatches.slice(beforeFirstPrepare);
-    assert.ok(
-      firstPreparePatches.some(
-        ({ method, name }) =>
-          method === "patchNamespacedDeployment" && name === gatewayDeploymentName,
-      ),
-      "first prepareRevision must SSA-patch the Gateway Deployment",
-    );
     const readDeploymentWithManagedFields = async (name) =>
       JSON.parse(
         await kubectl(
@@ -670,21 +681,14 @@ test(
       );
     const initialGateway = await readDeploymentWithManagedFields(gatewayDeploymentName);
     const initialGeneration = initialGateway.metadata.generation;
-    assert.ok(
-      (initialGateway.metadata.managedFields ?? []).some(
-        (entry) =>
-          entry.manager === "openclaw-enterprise-compute" &&
-          entry.operation === "Apply" &&
-          !entry.subresource,
-      ),
-      "real Kubernetes API server must record openclaw-enterprise-compute Apply managedFields",
-    );
 
     // 4) Wait for real readiness, then verify steady-state prepareRevision sends zero SSA PATCHes.
-    await waitFor("real Kubernetes Agent workloads to become ready", async () => {
-      const observation = await driver.prepareRevision(candidate, ctx);
-      return observation.ready ? observation : undefined;
-    });
+    await waitForReadyRevision(
+      "real Kubernetes Agent workloads to become ready",
+      driver,
+      candidate,
+      ctx,
+    );
     const beforeReadyRecheck = ssaPatches.length;
     assert.equal((await driver.prepareRevision(candidate, ctx)).ready, true);
     assert.deepEqual(
@@ -697,6 +701,15 @@ test(
     // Gateway Pod (kube-controller-manager updates Deployment.status without changing generation
     // or annotations), then verify prepareRevision still suppresses all SSA PATCHes.
     const steadyGateway = await readDeploymentWithManagedFields(gatewayDeploymentName);
+    assert.ok(
+      (steadyGateway.metadata.managedFields ?? []).some(
+        (entry) =>
+          entry.manager === "openclaw-enterprise-compute" &&
+          entry.operation === "Apply" &&
+          !entry.subresource,
+      ),
+      "real Kubernetes API server must record openclaw-enterprise-compute Apply managedFields",
+    );
     const steadyRv = steadyGateway.metadata.resourceVersion;
     const selector = Object.entries(steadyGateway.spec.selector.matchLabels)
       .map(([key, value]) => `${key}=${value}`)
@@ -729,10 +742,7 @@ test(
       [],
       "repeat prepareRevision after status-only Deployment resourceVersion bump must send zero SSA PATCHes",
     );
-    await waitFor("replacement Gateway Pod to become ready", async () => {
-      const observation = await driver.prepareRevision(candidate, ctx);
-      return observation.ready ? observation : undefined;
-    });
+    await waitForReadyRevision("replacement Gateway Pod to become ready", driver, candidate, ctx);
     await driver.activateRevision(candidate, ctx);
     const beforeRepeatActivate = ssaPatches.length;
     await driver.activateRevision(candidate, ctx);
@@ -811,20 +821,13 @@ test(
       "--wait=true",
     );
     assert.equal(await missing("service", gatewayDeploymentName, tenantNamespace), true);
-    const beforeDeleteRepair = ssaPatches.length;
-    await waitFor("deleted Gateway Service to be recreated and ready", async () => {
-      const observation = await driver.prepareRevision(candidate, ctx);
-      return observation.ready ? observation : undefined;
-    });
-    assert.equal(await missing("service", gatewayDeploymentName, tenantNamespace), false);
-    assert.ok(
-      ssaPatches
-        .slice(beforeDeleteRepair)
-        .some(
-          ({ method, name }) =>
-            method === "patchNamespacedService" && name === gatewayDeploymentName,
-        ),
+    await waitForReadyRevision(
+      "deleted Gateway Service to be recreated and ready",
+      driver,
+      candidate,
+      ctx,
     );
+    assert.equal(await missing("service", gatewayDeploymentName, tenantNamespace), false);
 
     // 9) Foreign ownership on an existing Service is rejected with zero mutating SSA writes.
     await kubectl(
@@ -856,6 +859,52 @@ test(
       "--overwrite",
     );
     await driver.stopRevision(candidate);
+
+    // 10) Use a fresh Agent so the managedFields reset above cannot affect replacement.
+    // Both revisions write the same objects with the same field manager.
+    delayed.clear();
+    const replacingAgent = `agt_${randomUUID()}`;
+    const first = revision(driver, readyOwner, replacingAgent, 1);
+    await driver.prepareRevision(first, revisionContext(first));
+    // An older Worker can Apply before the new Worker has transferred POST
+    // ownership. Its omitted annotation must disappear, unlike a third party's.
+    const name = gatewayName(replacingAgent);
+    for (const [kind, apiVersion, client] of [
+      ["Deployment", "apps/v1", clients.apps],
+      ["Service", "v1", clients.core],
+    ]) {
+      for (const [fieldManager, annotation] of [
+        ["openclaw-enterprise-compute", "old-worker-only"],
+        ["fixture-operator", "operator-only"],
+      ]) {
+        const metadata = {
+          name,
+          namespace: tenantNamespace,
+          annotations: { [annotation]: "true" },
+        };
+        await client[`patchNamespaced${kind}`](
+          { name, namespace: tenantNamespace, fieldManager, body: { apiVersion, kind, metadata } },
+          Reflect.get(driver, "patchOptions"),
+        );
+      }
+    }
+    await waitForReadyRevision("first Gateway to become ready for replacement", driver, first);
+    const stale = new Map(delayed);
+    const successor = revision(driver, readyOwner, replacingAgent, 2);
+    await waitForReadyRevision("successor Gateway to become ready", driver, successor);
+    for (const kind of ["Deployment", "Service"]) {
+      for (const verb of ["create", "patch"]) {
+        const resend = stale.get(`${verb}Namespaced${kind}`);
+        assert.ok(resend, `the Driver issued a ${verb} for the Gateway ${kind}`);
+        await assert.rejects(resend(), { code: 409 });
+      }
+      const active = await resource(kind.toLowerCase(), name, tenantNamespace);
+      assert.equal(active.metadata.annotations["openclaw.dev/agent-revision-id"], successor.id);
+      assert.equal(active.metadata.annotations["old-worker-only"], undefined);
+      assert.equal(active.metadata.annotations["operator-only"], "true");
+    }
+    await driver.stopRevision(successor);
+    await driver.stopRevision(first);
     await driver.deleteNamespace({ ...readyOwner, status: "deleting" });
   },
 );

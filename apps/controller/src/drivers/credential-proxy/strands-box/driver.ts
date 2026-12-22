@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PatchStrategy, type V1ConfigMap, type V1Secret } from "@kubernetes/client-node";
+import { revisionCredentialSourceSnapshot } from "@openclaw-enterprise/contracts";
 import type {
   CredentialDeploymentConfiguration,
   CredentialDeploymentContext,
@@ -99,6 +100,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     projected: Projection,
   ): Promise<ProjectionResult> {
     const verify = this.verifyProjection;
+    const snapshot = revisionCredentialSourceSnapshot(context.revision, source.id);
     const auth = context.revision.harnessAuth;
     const modelSource = context.revision.credentialDeployment!.bindings.find(
       ({ consumer }) => consumer.kind === "model",
@@ -109,7 +111,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (
       !verify ||
       auth.method !== "credential_source" ||
-      !auth.tokenServiceInstanceId ||
+      !snapshot?.tokenServiceInstanceId ||
       !modelSource ||
       auth.sourceId !== modelSource.id ||
       !bindingExists ||
@@ -118,7 +120,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       return { unavailable: "Strands Box needs the recorded TokenService and Source." };
     }
     const check = await verify(
-      { sourceRef: source, tokenServiceInstanceId: auth.tokenServiceInstanceId },
+      { sourceRef: source, tokenServiceInstanceId: snapshot.tokenServiceInstanceId },
       projected,
       context.signal,
     );
@@ -286,19 +288,9 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     return this.sandbox.harnessResource(context);
   }
 
-  async deployProxy(
-    context: CredentialDeploymentContext,
-    input: Parameters<CredentialProxyDriver["deployProxy"]>[1],
-  ) {
-    this.requireDeployment(context, input.deployment);
+  async deployProxy(context: CredentialDeploymentContext) {
+    context.signal.throwIfAborted();
     this.sandbox.requireStaged(context);
-    const policy = context.revision.credentialDeployment!;
-    if (
-      !isDeepStrictEqual(input.networkAccessPolicy, policy.networkAccessPolicy) ||
-      !isDeepStrictEqual(input.injectionPolicies, policy.injectionPolicies)
-    ) {
-      refuse();
-    }
     return {};
   }
 
@@ -307,16 +299,17 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     input: Parameters<CredentialProxyDriver["configureDeployment"]>[1],
   ) {
     const policy = context.revision.credentialDeployment;
+    if (!policy || !policy.bindings.length || input.bindings.length !== policy.bindings.length) {
+      refuse();
+    }
+    // A Box seed is immutable and represents the entire revision. Verify the set
+    // before resolving even one credential, including when adopting an existing seed.
+    const resolvers = new Map(
+      input.bindings.map(({ bindingRef, resolveCredential }) => [bindingRef, resolveCredential]),
+    );
     if (
-      !policy ||
-      input.bindings.length === 0 ||
-      input.bindings.length !== policy.bindings.length ||
-      input.bindings.some(
-        (supplied, index) =>
-          supplied.sharedProviderRef !== undefined ||
-          !isDeepStrictEqual(supplied.binding, policy.bindings[index]),
-      ) ||
-      !isDeepStrictEqual(input.injectionPolicies, policy.injectionPolicies)
+      resolvers.size !== policy.bindings.length ||
+      policy.bindings.some(({ bindingRef }) => typeof resolvers.get(bindingRef) !== "function")
     ) {
       refuse();
     }
@@ -332,13 +325,13 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       const seenSources = new Set<string>();
       const deliveries: DeliveryEntry[] = [];
       const sourceRefs: CredentialSourceReference[] = [];
-      for (const supplied of input.bindings) {
-        const sourceId = supplied.binding.sourceRef.id;
+      for (const { bindingRef, sourceRef } of policy.bindings) {
+        const sourceId = sourceRef.id;
         if (seenSources.has(sourceId)) {
           continue;
         }
         seenSources.add(sourceId);
-        const resolved = await supplied.resolveCredential();
+        const resolved = await resolvers.get(bindingRef)!();
         const rotating = isRotatingSourceType(bindingSourceType(context, sourceId));
         if (typeof resolved.credential === "string" && !isValidSecretValue(resolved.credential)) {
           throw new Error(
@@ -358,7 +351,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           value: resolved.credential,
           ...(resolved.expiresAt !== undefined ? { expiresAt: resolved.expiresAt } : {}),
         });
-        sourceRefs.push(supplied.binding.sourceRef);
+        sourceRefs.push(sourceRef);
       }
       const proofKey = randomBytes(32).toString("hex");
       const secret = material(target, input, proofKey, deliveries);
