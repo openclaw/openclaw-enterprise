@@ -223,6 +223,7 @@ for (const { name, accent, text, renderedAccent } of [
 test("matching page and surface colors keep the Agent tab overflow cue visible at phone width", async (t) => {
   const directory = await temporaryDirectory(t, "occ-browser-theme-");
   const page = "#F7F5F0";
+  const renderedPage = "rgb(247, 245, 240)";
   const text = "#17212B";
   const colors = {
     bg: page,
@@ -236,7 +237,9 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   };
   await writeFile(join(directory, "theme.json"), JSON.stringify({ schemaVersion: 1, colors }));
   const { fixture, namespace, agent } = await createThemeFixture(t, directory);
-  const { page: browserPage } = await newPage(t, fixture, mobile);
+  const { page: browserPage } = await newPage(t, fixture, {
+    context: { ...mobile.context, colorScheme: "light" },
+  });
   await login(
     browserPage,
     fixture,
@@ -249,6 +252,13 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
   });
   await nextFrames(browserPage);
   const styles = await frame.evaluate((node) => {
+    // The tab frame is transparent. Resolve the theme colors in its active scheme.
+    const probe = globalThis.document.createElement("span");
+    probe.style.backgroundColor = "var(--color-surface)";
+    probe.style.color = "var(--color-text)";
+    node.append(probe);
+    const { backgroundColor: surface, color: textColor } = globalThis.getComputedStyle(probe);
+    probe.remove();
     const before = globalThis.getComputedStyle(node, "::before");
     const after = globalThis.getComputedStyle(node, "::after");
     return {
@@ -259,29 +269,22 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
       beforeBackground: before.backgroundImage,
       afterBackground: after.backgroundImage,
       beforeLeft: before.left,
-      beforeRight: before.right,
-      afterLeft: after.left,
       afterRight: after.right,
-      surface: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-surface")
-        .trim(),
-      pageColor: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-bg")
-        .trim(),
-      textColor: globalThis
-        .getComputedStyle(globalThis.document.documentElement)
-        .getPropertyValue("--color-text")
-        .trim(),
+      surface,
+      pageColor: globalThis.getComputedStyle(globalThis.document.documentElement).backgroundColor,
+      textColor,
     };
   });
   assert.deepEqual(
     { page: styles.pageColor, surface: styles.surface },
-    { page, surface: page },
+    { page: renderedPage, surface: renderedPage },
     "the theme makes the page and tab surface match",
   );
-  assert.notEqual(styles.textColor, page, "the tab text still differs from the matching surfaces");
+  assert.notEqual(
+    styles.textColor,
+    styles.pageColor,
+    "the tab text still differs from the matching surfaces",
+  );
   assert.deepEqual(
     {
       moreBefore: styles.moreBefore,
@@ -297,8 +300,8 @@ test("matching page and surface colors keep the Agent tab overflow cue visible a
     },
     "both overflow cues stay active",
   );
-  assert.notEqual(styles.beforeBackground, "none");
-  assert.notEqual(styles.afterBackground, "none");
+  assert.match(styles.beforeBackground, /^linear-gradient\(/);
+  assert.match(styles.afterBackground, /^linear-gradient\(/);
   assert.deepEqual(
     {
       beforeLeft: styles.beforeLeft,
