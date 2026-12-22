@@ -144,14 +144,13 @@ Use the same reviewed file on the API and worker. A mismatch stops startup and
 keeps the check pending. After a successful check you can change chat and
 operations independently.
 
-If SCIM adopted and renamed a local Group, keep its original name in
-`iam`. That name identifies the Group. Startup preserves its current
-directory display name.
+If SCIM adopted a local Group, use its original name for any grant you
+want to keep, even after a directory rename. Removing its last binding
+leaves the Group's display name and SCIM roster intact.
 
-OCC adds the rows that are missing and updates a Role's permissions when they
-changed. It deletes each `binding_config_` binding that the configuration no
-longer lists, then each configured Role or local Group that the configuration no
-longer lists. If a binding that OCC did not configure, such as an Owner
+OCC adds missing rows and applies Role permission changes. It removes
+unlisted configured bindings first, then unlisted configured Roles and
+locally managed Groups. If a binding that OCC did not configure, such as an Owner
 binding, still uses a removed Role or Group, startup fails and lists up to
 three binding IDs. Restore the Role or Group in the configuration and restart the
 API and worker with the same `iam` value. Before retrying removal, verify any

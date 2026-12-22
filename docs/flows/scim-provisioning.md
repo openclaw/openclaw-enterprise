@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-22 15:10"
-last_updated_session: "authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5"
+updated: "2026-12-22 21:59"
+last_updated_session: "authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557"
 ---
 
 # SCIM provisioning flow
@@ -182,8 +182,11 @@ back adoption of a Group previously created under an allowlist.
 a separate IAM ID from the first approved name. Local Group names cannot
 produce that ID. A rename keeps it. `bindScimGroup` applies pending
 `group.scim` bindings through the IAM Driver in the first sync transaction.
-`applyIAMConfiguration` applies later grants under the same lock and
-preserves directory Groups when it removes a grant.
+When startup would retire a configured Group, `applyIAMConfiguration`
+checks its IAM ID under the same lock. In
+`packages/occ/src/state/postgres-native-iam.ts`, `scimLinkedGroupIds`
+reads the stored links even when provisioning is off. For an adopted
+Group, removing the last binding leaves the roster intact.
 `PostgresScimGroups.resolveBindings` checks the live directory link,
 current name and any pinned `externalId` before applying a new grant.
 It holds a PostgreSQL KEY SHARE lock on each live link until commit.
@@ -278,6 +281,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-22 21:59: Trace the new ownership check when removing an adopted Group’s last grant. (authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557 - abb2c254be772cd07fdfdd248cbd2bc01a771f40)
 - 2026-12-22 15:10: Trace retained bindings through Role edits and the first startup after the chat upgrade. (authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5 - 36dc8030f4dedfaca9cd60c5cc157f59f27ff065)
 - 2026-12-22 15:08: Trace User lookups during Group additions. (authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5 - 6244c46bf7b68eec2e2d46e357bf8cccb7ff42e1)
 - 2026-12-18 08:54: Trace which grant writes must finish before a Group can retire. (authoring-run/c85aff30-ca0e-4fe6-a560-9f1f6c3cf83f - 761111738a2aec87371fff92e900a514619108d8)

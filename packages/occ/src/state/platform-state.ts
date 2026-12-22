@@ -4264,6 +4264,7 @@ function repositories(
   };
 
   const iamPolicy: PlatformUnitOfWork["iamPolicy"] = {
+    scimLinkedGroupIds: async () => [],
     listRoles: async (namespaceId, ids) =>
       Object.freeze(
         Array.from(snapshot.roles.values())

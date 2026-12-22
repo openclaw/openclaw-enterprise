@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537"
+updated: "2026-12-22 21:59"
+last_updated_session: "authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557"
 ---
 
 # Namespace IAM Policy Flow
@@ -196,6 +196,7 @@ See [Default users](../reference/authorization/default-users.md).
   `listConfiguredPolicy` result. A mismatch rolls back the transaction, including
   the flag. Later startups can remove `interact` independently. The Driver creates
   missing rows, updates Roles and removes unlisted rows unless still bound.
+  [SCIM-owned Groups](./scim-provisioning.md) survive removal of their last grant.
   `createNamespace` fills gaps. `auditConfiguredPolicy` records changes.
 - **Membership.** The `createAuthAccount` route adds
   `controller.defaultUserGroupIds` to the account seed and its audit event as
@@ -291,6 +292,7 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-22 21:59: Describe which SCIM Groups survive grant removal. (authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557 - abb2c254be772cd07fdfdd248cbd2bc01a771f40)
 - 2026-12-16 15:07: Trace the first startup check and Owner chat grants. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-14 18:49: Trace provisioning grant audits. (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 2045b64290ef1b771bd5530ed88b718d414086b0)
 - 2026-12-14 23:41: Trace filtered AccessBinding and Role lists. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)

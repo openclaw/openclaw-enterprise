@@ -80,6 +80,17 @@ export class NativeIAMReader {
     return present;
   }
 
+  async scimLinkedGroupIds(client: PostgresQueryClient, ids: readonly string[]) {
+    if (ids.length === 0 || !(await this.hasScimGroups(client))) {
+      return [];
+    }
+    const links = await client.query(
+      "SELECT iam_group_id FROM occ.scim_groups WHERE iam_group_id = ANY($1::text[])",
+      [ids],
+    );
+    return decodeQueryRows(links).map((row) => text(row, "iam_group_id"));
+  }
+
   async read(
     context: NativeIAMReadContext,
     currentInstallation: () => Promise<Readonly<Installation> | undefined>,

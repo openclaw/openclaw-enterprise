@@ -101,6 +101,10 @@ If you keep this binding after unlisting `Editors`, later changes to
 `reader` still apply to its members. For example, adding `preset:create`
 to `reader` lets those members create Presets in `default`.
 
+If SCIM adopted a local `writers` Group and renamed it to `Authors`,
+keep `group: writers` for grants you want to retain. The selector
+`{ scim: Authors }` does not refer to that Group.
+
 ## Verify access after removal
 
 Once all API replicas use the new policy, enable Group provisioning
@@ -118,6 +122,12 @@ the directory.
    the removal can still finish afterward.
 4. Add the member back and confirm both requests return `200`. Delete the
    populated Group through your connector. Repeat the checks in step 3.
+
+To test revocation by an operator, repeat steps 1 and 2. Leave the test
+user in the Group. Remove the Role binding and restart the API and worker
+with that policy on every replica. Check the responses in step 3 in the
+existing session and after a fresh sign-in. The SCIM response to
+`GET /Groups/{id}` should still include the user.
 
 If the user keeps read access to the **same** Namespace through another
 Group, verify a permission unique to the test Group. For example, in a

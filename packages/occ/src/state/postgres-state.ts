@@ -2181,6 +2181,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
 
     const iamPolicy = postgresIAMPolicy(client, {
+      scimLinkedGroupIds: (ids) => this.nativeIAMReader.scimLinkedGroupIds(client, ids),
       requireInitialized: () => this.requireInitialized(context),
       lockNamespace: namespaces.lockNamespace,
     });

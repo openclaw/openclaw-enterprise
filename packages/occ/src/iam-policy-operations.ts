@@ -709,7 +709,16 @@ export function createIAMPolicyOperations({
         }
         return binding;
       });
-      const policy: IAMConfiguredPolicy = { ...desired, bindings };
+      // SCIM can adopt a configured Group without changing its local ID.
+      // Removing its last grant must leave the directory's roster intact.
+      const declared = new Set(desired.groups.map(({ id }) => id));
+      const omitted = current.groups.filter(({ id }) => !declared.has(id));
+      const linked = new Set(await state.iamPolicy.scimLinkedGroupIds(omitted.map(({ id }) => id)));
+      const policy: IAMConfiguredPolicy = {
+        ...desired,
+        groups: [...desired.groups, ...omitted.filter(({ id }) => linked.has(id))],
+        bindings,
+      };
       // The first startup must preserve the migration's grants. A failed check rolls
       // back the marker too. Later configuration changes may revoke chat independently.
       if (await state.installations.consumeAgentInteractCheck()) {

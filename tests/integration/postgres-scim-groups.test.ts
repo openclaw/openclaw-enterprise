@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
+import type { InstallationIAMConfiguration } from "../../packages/occ/src/index.ts";
 import { betterAuthIssuer } from "../../apps/controller/src/auth/configuration.ts";
 import { PostgresScimGroups } from "../../packages/occ/src/state/scim-groups.ts";
 import { PostgresScimUsers } from "../../packages/occ/src/state/scim-users.ts";
@@ -1124,7 +1125,7 @@ test(
           role: "reader",
           scope: "installation",
         } as const;
-        async function restart(
+        function compose(
           allowlist:
             | (
                 | string
@@ -1135,12 +1136,11 @@ test(
                   }
               )[]
             | undefined,
-          roleBindings: (typeof authorsGrant | typeof editorsGrant)[] = [editorsGrant],
+          roleBindings: InstallationIAMConfiguration["roleBindings"] = [editorsGrant],
           ownerRole?: "reader",
           enrollment?: unknown,
         ) {
-          await app?.close();
-          app = await fixture.composeApp(
+          return fixture.composeApp(
             {
               ...settings,
               ...(enrollment === undefined
@@ -1162,6 +1162,11 @@ test(
               },
             },
           );
+        }
+
+        async function restart(...policy: Parameters<typeof compose>) {
+          await app?.close();
+          app = await compose(...policy);
           base = (await app.listen({ host: "127.0.0.1", port: 0 })) + "/scim/v2";
           return app;
         }
@@ -1848,6 +1853,46 @@ test(
             });
           },
         );
+
+        await scenario.test("an adopted Group can lose its last configured grant", async () => {
+          const name = "proofreaders";
+          const unlinked = "reviewers";
+          await restart(undefined, [
+            { ...authorsGrant, group: name },
+            { ...authorsGrant, group: unlinked },
+          ]);
+          const { groups } = await nativeIAM();
+          const local = groups.find((row) => row.name === name);
+          const unused = groups.find((row) => row.name === unlinked);
+          assert.ok(local && unused);
+          const path = "/Groups/" + group(await create(name), 201).id;
+          const roster = group(await request(path, "PUT", groupInput("Proof desk", [first])));
+          assert.equal(await readNamespace(), 200);
+
+          // Apply the revocation on a new API replica. Check the next request
+          // on the old replica before a fresh sign-in can change membership.
+          const replica = await compose(undefined, []);
+          try {
+            await replica.ready();
+            assert.equal(await readNamespace(), 403);
+            const fresh = await signIn("group-small-first-external", first);
+            assert.equal(await readNamespace(fresh), 403);
+          } finally {
+            await replica.close();
+          }
+          const revoked = await nativeIAM();
+          assert.ok(revoked.groups.some((row) => row.id === local.id));
+          assert.ok(!revoked.groups.some((row) => row.id === unused.id));
+          assert.deepEqual(await readGroup(roster.id), roster);
+
+          // A new selector for the same display name must still be pending.
+          const selector = { scim: roster.displayName };
+          await restart([selector.scim], [{ ...authorsGrant, group: selector }]);
+          assert.equal(await readNamespace(), 403);
+          assert.equal((await request(path, "DELETE")).status, 204);
+          await restart(undefined, []);
+          assert.ok(!(await nativeIAM()).groups.some((row) => row.id === local.id));
+        });
       },
     );
   },
