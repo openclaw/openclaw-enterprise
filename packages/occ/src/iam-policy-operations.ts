@@ -896,7 +896,7 @@ export function createIAMPolicyOperations({
     if (configuration === undefined) {
       return Object.freeze({ roles: [], groups: directory, bindings: [] });
     }
-    const existingIds = new Set(directory.map(({ id }) => id));
+    const byId = new Map(existing.map((group) => [group.id, group]));
     const groupNames = new Set(configuration.defaultUserGroups);
     const bindings: AccessBinding[] = [];
     for (const { group, role, scope } of configuration.roleBindings) {
@@ -906,7 +906,7 @@ export function createIAMPolicyOperations({
         subjectId = configuredGroupId(group);
       } else {
         subjectId = configuredScimGroupId(group.scim);
-        if (!existingIds.has(subjectId)) {
+        if (!byId.has(subjectId)) {
           continue;
         }
       }
@@ -934,7 +934,12 @@ export function createIAMPolicyOperations({
       })),
       groups: [
         ...directory,
-        ...[...groupNames].map((name) => ({ id: configuredGroupId(name), name })),
+        // A configured Group adopted by SCIM can have a new display name.
+        // Reconciliation sets the name only when it creates the Group.
+        ...[...groupNames].map((name) => {
+          const id = configuredGroupId(name);
+          return byId.get(id) ?? { id, name };
+        }),
       ],
       bindings,
     });

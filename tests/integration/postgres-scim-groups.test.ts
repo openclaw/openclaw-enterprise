@@ -1154,7 +1154,10 @@ test(
               iamConfiguration: {
                 ...iamConfiguration,
                 ...(ownerRole === undefined ? {} : { ownerRole }),
-                roles: [{ id: "reader", permissions: ["namespace:read"] }],
+                roles: [
+                  { id: "reader", permissions: ["namespace:read"] },
+                  { id: "chat-operator", permissions: ["agent:operate", "agent:interact"] },
+                ],
                 roleBindings,
               },
             },
@@ -1306,10 +1309,33 @@ test(
         const editorsGroup = (await nativeIAM()).groups.find((row) => row.name === "Editors");
         assert.ok(editorsGroup);
         await scenario.test(
-          "a grant added after SCIM provisioning reaches existing members",
+          "the first restart after the chat migration preserves effective grants",
           async () => {
             assert.equal(await readNamespace(), 403);
-            await restart(undefined);
+            // The default Group still has its configured ID after the earlier SCIM rename.
+            assert.notEqual(localGroup.name, iamConfiguration.defaultUserGroups[0]);
+            const before = await nativeIAM();
+            await fixture.pool.query("UPDATE occ.installation SET agent_interact_pending = true");
+            // Approving Editors would grant new access during the migration.
+            await assert.rejects(restart(allowed), /startup IAM bindings differ/);
+            async function expectPending(pending: boolean) {
+              const result = await fixture.pool.query(
+                "SELECT agent_interact_pending FROM occ.installation",
+              );
+              assert.deepEqual(result.rows, [{ agent_interact_pending: pending }]);
+            }
+            await expectPending(true);
+
+            // Without approval, the same configuration cannot grant access.
+            await restart([]);
+            await expectPending(false);
+            assert.equal(await readNamespace(), 403);
+            assert.deepEqual(await nativeIAM(), before);
+          },
+        );
+        await scenario.test(
+          "a grant added after SCIM provisioning reaches existing members",
+          async () => {
             assert.equal(await readNamespace(), 403);
             // A new binding must not reach a Group that no longer matches the approved directory ID.
             await restart([{ displayName: "Editors", externalId: "different" }]);

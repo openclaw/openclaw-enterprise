@@ -144,6 +144,10 @@ Use the same reviewed file on the API and worker. A mismatch stops startup and
 keeps the check pending. After a successful check you can change chat and
 operations independently.
 
+If SCIM adopted and renamed a local Group, keep its original name in
+`iam`. That name identifies the Group. Startup preserves its current
+directory display name.
+
 OCC adds the rows that are missing and updates a Role's permissions when they
 changed. It deletes each `binding_config_` binding that the configuration no
 longer lists, then each configured Role or local Group that the configuration no
