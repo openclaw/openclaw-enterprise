@@ -537,6 +537,10 @@ export async function verifyNativeGitAgent(
         .map(({ binaries, ports }) => ({ binaries, ports })),
       [{ binaries: [{ path: "/**" }], ports: [443] }],
     );
+    await verifyRepositoryDiscovery(contributor.agentId, [
+      [writableRepository, "push+pr"],
+      [sibling, "read"],
+    ]);
     const proof = {
       repository: writableRepository,
       repositoryId: target.repositoryId,
@@ -777,6 +781,31 @@ export async function verifyNativeGitAgent(
     };
     assert.ok(result.choices?.[0]?.message?.role === "assistant");
     return result.choices[0].message.content?.trim() ?? "";
+  }
+
+  // Ask before any checkout, shell probe or user message names a repository. Keep the
+  // model reply out of assertion failures because it comes from a credentialed Agent.
+  async function verifyRepositoryDiscovery(
+    agentId: string,
+    grants: [string, "read" | "push" | "push+pr"][],
+  ) {
+    const reply = await chat(
+      agentId,
+      "Without using tools, list every managed repository in your instructions, one line per repository. " +
+        "Write the canonical owner/repo, one space, then read for read-only Git, push for Git write " +
+        "or push+pr for Git write with permission to create pull requests. Ignore other operations. " +
+        "Return only these lines, without bullets, headings or Markdown.",
+    );
+    const lines = reply
+      .toLowerCase()
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .sort();
+    const expected = grants.map(([repository, access]) => `${repository} ${access}`).sort();
+    assert.ok(
+      lines.length === expected.length && expected.every((line, index) => lines[index] === line),
+      "The first turn must identify exactly the selected repositories and distinguish Git and PR access.",
+    );
   }
 
   // The Harness runs the probes in its native shell. Management exec stages
@@ -1023,6 +1052,9 @@ export async function verifyNativeGitAgent(
     assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
   }
 
+  if (proof === "git") {
+    await verifyRepositoryDiscovery(reader.agentId, [[allowedName, "read"]]);
+  }
   if (openClaw) {
     assert.equal(revision.harness.id, "openclaw");
     assert.equal(revision.harness.mode, "dedicated");
@@ -1105,6 +1137,9 @@ export async function verifyNativeGitAgent(
       contributor.sandbox.spec.providers.includes(writerProvider) &&
       !contributor.sandbox.spec.providers.includes(gitProvider),
   );
+  await verifyRepositoryDiscovery(contributor.agentId, [
+    [allowedName, writer.scope.permissions.pull_requests === "write" ? "push+pr" : "push"],
+  ]);
   await verifyNativeGitPush({
     repository: allowedName,
     runReader: (script) =>

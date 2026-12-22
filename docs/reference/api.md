@@ -91,7 +91,7 @@ the paths.
 | [Authentication](#authentication) | 37 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
-| [Installation](#installation) | 26 operations |
+| [Installation](#installation) | 28 operations |
 | [Namespaces](#namespaces) | 15 operations |
 | [Agents](#agents) | 67 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
@@ -5050,6 +5050,8 @@ Browser consent completion page
 | Operation | Summary |
 | --- | --- |
 | [`GET /installation`](#get-installation) | Get the singleton Installation |
+| [`GET /installation/agent-system-prompt`](#get-installationagentsystemprompt) | Get the effective Agent system prompt template for future deployments |
+| [`PUT /installation/agent-system-prompt`](#put-installationagentsystemprompt) | Set the Agent system prompt template for future deployments |
 | [`GET /installation/audit-capture-policy`](#get-installationauditcapturepolicy) | Get the Installation audit capture policy |
 | [`PUT /installation/audit-capture-policy`](#put-installationauditcapturepolicy) | Set explicit Installation audit capture bounds |
 | [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer and cleanup health |
@@ -5161,6 +5163,119 @@ Example response
     "createdAt": "2026-10-01T12:00:00.000Z",
     "id": "ins_123e4567-e89b-42d3-a456-426614174000",
     "name": "Engineering"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/agent-system-prompt`
+
+<span id="get-installationagentsystemprompt"></span>
+
+Get the effective Agent system prompt template for future deployments
+
+**Operation ID:** `getInstallationAgentSystemPrompt`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.template` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "template": "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /installation/agent-system-prompt`
+
+<span id="put-installationagentsystemprompt"></span>
+
+Set the Agent system prompt template for future deployments
+
+**Operation ID:** `updateInstallationAgentSystemPrompt`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `template` | `string or null` | Yes | Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes. |
+
+Example request
+```json
+{
+  "template": "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.template` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "template": "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

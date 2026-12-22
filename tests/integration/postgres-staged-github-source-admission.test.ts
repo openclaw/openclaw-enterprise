@@ -1122,6 +1122,16 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         ({ consumer }) => consumer.kind === "repository",
       );
       assert.ok(revision && binding);
+      // The prompt lists only the two selected repositories, in canonical order.
+      const assertAccess = (saved: Readonly<AgentRevision>, permissions: string) =>
+        assert.deepEqual(saved.systemPrompt?.addition.match(/^- .+$/gm), [
+          `- fixture/repository — ${permissions}`,
+          `- fixture/second — ${permissions}`,
+        ]);
+      assertAccess(
+        revision,
+        "Git read-only, read issues, read pull requests, read checks, read commit statuses",
+      );
       const expectedReads = repositories
         .flatMap(({ repository, repositoryId }) => [
           ...["issues", "pulls"].flatMap((family) => [
@@ -1503,6 +1513,10 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         v.revisions.findRevision(namespaceId, id, result.json().data.id),
       );
       assert.ok(rev?.credentialDeployment && rev.sandboxPolicy);
+      assertAccess(
+        rev,
+        "Git read/write, read issues, read pull requests, read checks, read commit statuses, create issues, update issues, create pull requests, update pull requests, request pull request merges",
+      );
 
       // A mismatched Sandbox policy owner would make the revision unreadable and
       // prevent the next deploy from loading the Agent's revision history.
@@ -1852,6 +1866,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         .credentialDeployment!.bindings.find((p) => p.bindingRef === "repository")!
         .injectionPolicy.allowedRequests.filter((r) => r.host === "api.github.com");
       assert.deepEqual(api, []);
+      assertAccess(active!, "Git read-only");
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
@@ -1884,6 +1899,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         view.revisions.findRevision(namespaceId, actionsAgentId, actionsDeploy.json().data.id),
       );
       assert.ok(actionsRevision?.credentialDeployment);
+      assertAccess(actionsRevision, "Git read-only, read Actions logs");
       assert.deepEqual(
         actionsRevision.credentialDeployment.bindings
           .find(({ bindingRef }) => bindingRef === "repository")!
@@ -1949,6 +1965,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         view.revisions.findRevision(namespaceId, checksAgentId, checksDeploy.json().data.id),
       );
       assert.ok(checksRevision?.credentialDeployment);
+      assertAccess(checksRevision, "Git read-only, read checks");
       const checksApi = checksRevision.credentialDeployment.bindings
         .find(({ bindingRef }) => bindingRef === "repository")!
         .injectionPolicy.allowedRequests.filter(({ host }) => host === "api.github.com");
@@ -2114,6 +2131,7 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         view.revisions.findRevision(namespaceId, statusesAgentId, statusesDeploy.json().data.id),
       );
       assert.ok(statusesRevision?.credentialDeployment);
+      assertAccess(statusesRevision, "Git read-only, read commit statuses");
       assert.deepEqual(
         statusesRevision.credentialDeployment.bindings
           .find(({ bindingRef }) => bindingRef === "repository")!
@@ -2184,6 +2202,11 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
         view.revisions.findRevision(namespaceId, bothAgentId, bothDeploy.json().data.id),
       );
       assert.ok(bothRevision?.credentialDeployment);
+      // PR creation alone does not permit asking GitHub to merge the PR.
+      assertAccess(
+        bothRevision,
+        "Git read/write, read checks, read commit statuses, create pull requests",
+      );
       assert.deepEqual(
         bothRevision.credentialDeployment.bindings
           .find(({ bindingRef }) => bindingRef === "repository")!
@@ -2242,18 +2265,62 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       await approveInstallations();
       const savedBefore = await create(beforeCheckStatus(["read", "read"]));
       assert.equal(savedBefore.statusCode, 201, savedBefore.body);
+      const promptPath = "/installation/agent-system-prompt";
+      const custom = await request("PUT", promptPath, {
+        template:
+          "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}",
+      });
+      assert.equal(custom.statusCode, 200, custom.body);
       const savedBeforeDeploy = await request(
         "POST",
         `${base}/agents/${savedBefore.json().data.id}/deploy`,
         {},
       );
       assert.equal(savedBeforeDeploy.statusCode, 202, savedBeforeDeploy.body);
+      const bothReader = await state.read((view) =>
+        view.revisions.findRevision(
+          namespaceId,
+          savedBefore.json().data.id,
+          savedBeforeDeploy.json().data.id,
+        ),
+      );
+      assert.ok(bothReader?.credentialDeployment);
+      // Adding statuses to checks changes the prompt even though both use the same routes.
+      assert.deepEqual(
+        bothReader.credentialDeployment.bindings
+          .find(({ bindingRef }) => bindingRef === "repository")!
+          .injectionPolicy.allowedRequests.filter(({ host }) => host === "api.github.com"),
+        checksApi,
+      );
+      assertAccess(bothReader, "Git read-only, read checks, read commit statuses");
+      assert.ok(bothReader.systemPrompt);
+      assert.ok(
+        bothReader.systemPrompt.addition.startsWith(
+          "Summarize your findings.\nYou have access to these repositories. Ask before pushing.\n",
+        ),
+      );
+      assert.ok(!savedBeforeDeploy.body.includes("Ask before pushing"));
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
         checks: "read",
         statuses: "read",
       });
+
+      // A valid, small template can exceed the delivery limit only after grant expansion.
+      const oversized = await request("PUT", promptPath, {
+        template: "{{repository_access}}".repeat(300),
+      });
+      assert.equal(oversized.statusCode, 200, oversized.body);
+      const rejected = await request(
+        "POST",
+        base + "/agents/" + savedBefore.json().data.id + "/deploy",
+        {},
+      );
+      assert.equal(rejected.statusCode, 400, rejected.body);
+      assert.match(rejected.json().error.message, /16 KiB/);
+      const reset = await request("PUT", promptPath, { template: null });
+      assert.equal(reset.statusCode, 200, reset.body);
       Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
       Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
       return;
@@ -2444,6 +2511,9 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
       );
       assert.deepEqual(revision?.sandboxPolicy?.repositoryNetworkPolicy?.grants, [
         { repository: repository.repository, access: "read" },
+      ]);
+      assert.deepEqual(revision?.systemPrompt?.addition.match(/^- .+$/gm), [
+        "- fixture/repository — Git read-only",
       ]);
       const binding = revision?.credentialDeployment?.bindings.find(
         ({ consumer }) => consumer.kind === "repository",
@@ -6539,6 +6609,11 @@ for (const scenario of actionsAdmissionCases) {
             return result && first
               ? {
                   ...result,
+                  repositoryAccess: result.repositoryAccess.map(({ repository, access }) => ({
+                    repository,
+                    access,
+                    operations: [],
+                  })),
                   credentialRequests: result.credentialRequests.filter(
                     ({ host }) => host !== "api.github.com",
                   ),
@@ -6554,6 +6629,11 @@ for (const scenario of actionsAdmissionCases) {
       };
 
       const assertActionsApi = (revision: Readonly<AgentRevision>, enabled: boolean) => {
+        assert.deepEqual(revision.systemPrompt?.addition.match(/^- .+$/gm), [
+          enabled
+            ? "- fixture/repository — Git read-only, read Actions logs"
+            : "- fixture/repository — Git read-only",
+        ]);
         const requests = revision
           .credentialDeployment!.bindings.filter(({ bindingRef }) => bindingRef === "repository")
           .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests)

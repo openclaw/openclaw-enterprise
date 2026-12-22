@@ -1843,6 +1843,18 @@ export class OpenClawController {
     return this.composition.setupDiscovery.discoverConfigurations(principalId, context);
   }
 
+  async getInstallationAgentSystemPrompt(principalId: string) {
+    return this.composition.agentSystemPrompts.get(principalId);
+  }
+
+  async updateInstallationAgentSystemPrompt(
+    principalId: string,
+    template: string | null,
+    requestId?: string,
+  ) {
+    return this.composition.agentSystemPrompts.update(principalId, template, requestId);
+  }
+
   async initializeSandboxNetworkPolicyCeiling(actorId?: string) {
     return this.composition.sandboxPolicyOperations.initializeSandboxNetworkPolicyCeiling(actorId);
   }

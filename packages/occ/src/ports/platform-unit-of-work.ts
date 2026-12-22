@@ -72,6 +72,7 @@ export function bindPlatformUnitOfWork(
     ]),
     installations: bindRepository(repositories.installations, lifetime, [
       ...platformReadMethods.installations,
+      "saveAgentSystemPrompt",
       "holdSandboxNetworkPolicyCeiling",
       "saveSandboxNetworkPolicyCeiling",
       "createInstallation",

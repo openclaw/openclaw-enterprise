@@ -1289,6 +1289,14 @@
       "tag": "0163_agent_interact",
       "breakpoints": true,
       "sha256": "7f18b003e685edafb65606e8d9271ee812df17e84fbf42baee1eb247056b37e6"
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1787000000164,
+      "tag": "0164_agent_system_prompt",
+      "breakpoints": true,
+      "sha256": "56e7e0c033080395a9da9ddda166411943b9f255f573d0ee5d289588be20bcea"
     }
   ],
   "initialSchemaStates": {
@@ -2141,6 +2149,17 @@
       "ae0b66a12a7cb7669309b59725c52bbf05fcb85cb0b74d80c8eb43e3744fd9b5",
       "ae9ffeb768e1aa7cb25df3979eb12a6706526eecd66e7d3500e20c266aca8c69",
       "e6aae7db3006247af2d10ed1a7b5a2f4ef5c7208c5b1efa0d7a30cddabfc9f4e"
+    ],
+    "0918fc6f3869dff37aa1bf0b3616887110cb77d9d473af7be6426d68ef0d3f28": [
+      "069f8739e8c740e424f26d28e62005b06b261ca92bc789b7c5c80c3f4ba961d7",
+      "1565770fbc5bbd9ae60a1f86be825b6696e5201f1136f306f822a5932b9a885d",
+      "345165363931bec5f4b446b32fb17ef646a7f2a4ea6da20a6f7c958011e2d91f",
+      "3ff2d2f4217050e098a6130564b9b61e4509e596c8f3e084b5fc51624e8ed375",
+      "406026bb4bd5098d433842c2057c6643a78adde765ce1a86513b8074e8121bd1",
+      "53294b6961232d8216a15cbfd5b32a122b4a016525bdde24aaebaae1ed7aa362",
+      "6635f1a3bd99d9f0242fe8aa8eb501fc8754576c8a63824394d18d7d7d6fae58",
+      "96192b271981d29275b3fb7f7e51445c385bc4038cfd452aad3d9fbd7eb3d088",
+      "f56cf496ff23d4ff209f940d03cd29766d43ac381fa441696c9ea78dea41a794"
     ]
   },
   "catalogs": {
@@ -2280,7 +2299,8 @@
     "preJwtBearerTemplates": "681d627c64bf7ca95fdc77062ed089fa3cc9e18b880f3548f1fd9af21f6f29e1",
     "preRepositoryTokenSources": "06fad6b5095900f11cbd688a3077ad5423a700f92cd37295ce5fdb6188f8fde5",
     "preAgentInteract": "d030ef7414db7b5cb6262af0d38329848c0e9b7e9359a3d5b29c77c4e9be0626",
-    "completed": "ea487c76f01190bb5fdf7ad640643ade679a52e92fe5e29b8715674b917ee3aa"
+    "preAgentSystemPrompt": "ea487c76f01190bb5fdf7ad640643ade679a52e92fe5e29b8715674b917ee3aa",
+    "completed": "0918fc6f3869dff37aa1bf0b3616887110cb77d9d473af7be6426d68ef0d3f28"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-21"
-last_updated_session: "authoring-run/e4981697-0a02-4859-aeab-a075fd407d49"
+last_updated_session: "authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c"
 ---
 
 # Agent repository credential flow
@@ -35,6 +35,7 @@ graph TD
   Draft -->|One or more| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
+  Revision -->|Nonempty addition| Prompt["Gateway plugin supplies instructions"]
   Revision --> Git["Worker checks access"]
   Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
   Revision -->|Access reduced| Remove["Worker withdraws access"]
@@ -199,6 +200,13 @@ redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
 Source authority and request scope on INSERT; withdrawal remains mutable.
 
+`stagedAdmission.repositoryAccess` distinguishes operations that share routes,
+including checks and commit statuses. Before Compute admission,
+`packages/occ/src/agent-system-prompt.ts:resolveAgentSystemPrompt` verifies
+the grants and renders the [Installation template](../reference/settings.md#agent-system-prompt).
+OCC freezes `systemPrompt.addition` in the revision. Receipt recovery
+skips rendering.
+
 OCC freezes the Source and [approved requests](../reference/repository-credentials/access-levels.md).
 `stagedRepositoryAccessApproved` rechecks authority on recovery and renewal
 without expanding the grants. Verify uncertain writes before retrying. On downgrade or Client switch, renewal pauses
@@ -292,6 +300,10 @@ the control socket. See the [networking contract](../reference/drivers/kubernete
 Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
+
+Kubernetes mounts nonempty additions as `system-prompt.txt`.
+`deploy/runtime/managed-system-prompt/index.mjs:register` reads it once.
+Its `before_prompt_build` hook returns `appendSystemContext` without granting access.
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
 For issue creation, pull request creation or private reads, Compute maps
@@ -403,18 +415,6 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)
-
-- 2026-12-16 00:21: Check the deployed credentials and repository policy for prepared Git. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
-
-- 2026-12-15 22:55: Trace managed Git access with native request checks. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
-
-- 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
-- 2026-12-15 00:32: Trace shared GitHub admission and metadata access. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
-- 2026-12-15 00:23: Use one Console Git access choice for selected repositories. (authoring-run/a77e66ac-208d-4d99-aab3-6cda4b41b8f3 - 0b9b1f0b6e94bb97ee81663ea174a555a0870bed)
-
-- 2026-12-14 12:22: Restrict prepared Git to native sessions. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
-
-- 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
+- 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
 
 [Earlier changes](agent-repository-credentials/history.md)

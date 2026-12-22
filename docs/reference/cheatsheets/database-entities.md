@@ -19,6 +19,12 @@ Stores the single OCC Installation record.
 - `name`
 - `created_at`
 
+### `installation_agent_system_prompt`
+
+Stores the [Agent prompt override](../settings.md#agent-system-prompt).
+
+- `installation_id`, `template`, `updated_at`, `updated_by`
+
 ### `installation_network_policy_ceiling`
 
 Stores the Installation's versioned [network policy ceiling](../sandbox-policies.md#installation-ceiling).
@@ -31,7 +37,7 @@ Stores the Installation's versioned [network policy ceiling](../sandbox-policies
 
 ### `namespaces`
 
-Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes namespace they use.
+Tracks Namespaces and Kubernetes namespace assignments.
 
 - `id`
 - `name`
@@ -44,7 +50,7 @@ Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes 
 
 ### `agents`
 
-Stores Agent drafts, their desired runtime state, and the selected version reference.
+Stores Agent drafts, desired state and selected version.
 
 - `id`
 - `namespace_id`
@@ -108,11 +114,8 @@ For new revisions, `admitted_spec` records the selected Sources and any
 - `network_proxy_url`
 - `network_proxy_credential_source_id`, `network_proxy_token_service_instance_id`
 - `network_proxy_admission`: immutable Compute admission for the selected endpoint.
-- `first_deployment_digest`: nullable SHA-256 intent digest, permitted only on revision 1;
-  binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
-  Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
-  metadata, separate from `admitted_spec` and public revision responses.
-- `admitted_spec` (current revisions include optional `harness.modelProviderId`, requested `harness.overrides` and resolved `harness.configuration`)
+- `first_deployment_digest` (optional private SHA-256 of the [first deployment request](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery), revision 1 only)
+- `admitted_spec` includes optional `harness.modelProviderId`, requested `harness.overrides`, resolved `harness.configuration` and private `system_prompt.addition` (rendered text).
 - `admitted_at`
 
 ### `workspace_setups`

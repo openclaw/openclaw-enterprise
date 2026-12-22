@@ -38,7 +38,11 @@ import type {
   CredentialSourceRepository,
 } from "../ports/credential-sources.ts";
 import type { ModelProviderRepository } from "../ports/model-providers.ts";
-import type { InstallationRepository } from "../ports/installations.ts";
+import type {
+  InstallationAgentSystemPrompt,
+  InstallationRepository,
+} from "../ports/installations.ts";
+import { MAX_PROMPT_ADDITION_BYTES, MAX_PROMPT_TEMPLATE_BYTES } from "../agent-system-prompt.ts";
 import {
   publicNamespaceShape,
   type NamespaceRepository,
@@ -807,6 +811,18 @@ export function revisionCredentialSnapshotIssue(revision: RevisionCredentialSnap
 }
 
 function assertAdmittedAgentRevision(revision: AgentRevision): void {
+  const prompt = revision.systemPrompt;
+  if (
+    prompt !== undefined &&
+    (typeof prompt !== "object" ||
+      prompt === null ||
+      Object.keys(prompt).length !== 1 ||
+      typeof prompt.addition !== "string" ||
+      prompt.addition.includes("\0") ||
+      Buffer.byteLength(prompt.addition) > MAX_PROMPT_ADDITION_BYTES)
+  ) {
+    throw new ScopeViolationError("The AgentRevision system prompt is invalid.");
+  }
   const credentialIssue = revisionCredentialSnapshotIssue(revision);
   if (credentialIssue === "execution") {
     throw new ScopeViolationError("The AgentRevision credential delivery is inconsistent.");
@@ -920,6 +936,7 @@ function storedClient({
 }
 
 interface PlatformSnapshot {
+  agentSystemPrompt: Readonly<InstallationAgentSystemPrompt> | undefined;
   ceiling: Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined;
   installation: Readonly<Installation> | undefined;
   tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
@@ -1081,6 +1098,7 @@ function copyStoredMap<K, V>(source: ReadonlyMap<K, V>): Map<K, Readonly<V>> {
 
 function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
   return {
+    agentSystemPrompt: snapshot.agentSystemPrompt,
     ceiling: snapshot.ceiling,
     installation:
       snapshot.installation === undefined ? undefined : storedCopy(snapshot.installation),
@@ -1381,6 +1399,21 @@ function repositories(
       snapshot.audit.find(
         (event) => event.kind === "bootstrap" && event.resource.kind === "installation",
       )?.actorId,
+    getAgentSystemPrompt: async () => snapshot.agentSystemPrompt,
+    saveAgentSystemPrompt: async (prompt) => {
+      assertInitialized(snapshot);
+      if (
+        snapshot.installation!.id !== prompt.installationId ||
+        (prompt.template !== null &&
+          (typeof prompt.template !== "string" ||
+            prompt.template.includes("\0") ||
+            Buffer.byteLength(prompt.template) > MAX_PROMPT_TEMPLATE_BYTES))
+      ) {
+        throw new ScopeViolationError("Invalid Installation Agent system prompt.");
+      }
+      snapshot.agentSystemPrompt = immutableCopy(prompt);
+      return snapshot.agentSystemPrompt;
+    },
     getSandboxNetworkPolicyCeiling: async () =>
       snapshot.ceiling === undefined ? undefined : immutableCopy(snapshot.ceiling),
     holdSandboxNetworkPolicyCeiling: async () => undefined,
@@ -4921,6 +4954,7 @@ function finalizeAgentDeletion(
 /** Process-local, single-writer state. No restart or multi-process durability. */
 export class InMemoryPlatformState implements PlatformStateStore {
   private snapshot: PlatformSnapshot = {
+    agentSystemPrompt: undefined,
     ceiling: undefined,
     installation: undefined,
     tokenServiceInstance: undefined,
