@@ -491,6 +491,10 @@
       ],
       "ownership": {
         "cases": {
+          "the first-Agent command advertises its default and preserves explicit or recorded model selections": "agent/first-start",
+          "the first-Agent model check discovers the gateway in the tenant namespace": "agent/first-start",
+          "native terminal failures report only fixed failure codes": "agent/diagnose",
+          "the missed native handoff deadline reports only Pod readiness and fixed runtime output for its exact revision": "agent/diagnose",
           "first-Agent starts without installed workspace dependencies": "agent/first-start",
           "first-Agent applies the Name rule before local setup": "agent/first-start",
           "first-Agent accepts current Compose-backed Kubernetes development state": "agent/first-start",

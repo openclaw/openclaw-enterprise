@@ -5,7 +5,7 @@ rfc: ../../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** In progress. PRs 1–20 and three follow-ups merged. [PR 21](#7-remove-duplicate-automatic-runs) is in progress. PR 22 and [rollout checks](#remaining-work) remain open.
+- **Delivery status** PRs 1–21 and three follow-ups merged. [PR 22](#7-remove-duplicate-automatic-runs) is in progress. [Rollout checks](#remaining-work) remain open.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -135,7 +135,10 @@ including on unchanged `main`. CI Impact can skip the baseline on docs-only
 pushes. Those commits can have no automatic result for these files.
 Explicit Full still runs the entire baseline.
 
-- [ ] **PR 21. Remove 172 repeated file runs from scheduled Full.**
+- [x] **[PR 21](https://github.com/openclaw/openclaw-enterprise/pull/9041) — Remove 172 repeated file runs from scheduled Full.**
+  - [x] Merged at [`63618d2bd`](https://github.com/openclaw/openclaw-enterprise/commit/63618d2bd7ca358407f6ac4f8fa13f8c2bf4a720).
+        [PR CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/51175635750/job/158056995787)
+        passed 3,678 checks in all 173 files. File and lane cleanup passed.
   - [x] Compared selections at [`7d7e7b1bb`](https://github.com/openclaw/openclaw-enterprise/commit/7d7e7b1bb5f012bca9bccfc077a4f893d6aa2850).
         Mandatory and explicit Full retain all 173 files. The schedule omits
         129 integration files, 40 conformance files and three helpers.
@@ -160,24 +163,25 @@ Explicit Full still runs the entire baseline.
         omitted test needs the scheduled environment.
 
 - [ ] **PR 22. Give 13 First Agent support checks one automatic owner.**
-  - [ ] PR 21 removes [First Agent startup](../../../tests/integration/first-agent-startup.test.ts)
-        from scheduled Full. Use that file in Mandatory to run the four parents
-        and nine children together. Share one registration with the
-        [existing callers](../../../tests/integration/local-first-agent-real.test.mjs).
-        Keep two checks under `agent/first-start` and eleven under `agent/diagnose`.
-  - [ ] Remove only these support checks from two scheduled Quality executions
-        and three scheduled Full executions. Keep both [OpenShell](../../../scripts/ci/test-suites/openshell.json)
-        installations (Compose and Kubernetes) and [k3d Model Runtime](../../../scripts/ci/test-suites/k3d-model.json).
-        Verify Agent reuse, key replacement refusal, native redeployment, Compose UI
-        and six conditional Kubernetes audit checks. Add no job, installation or credentials.
-  - [ ] Update ownership, [Advisory selection](../../../scripts/ci/qa-advisory.mjs)
-        and [result checks](../../../scripts/ci/qa-advisory-results.ts) together.
-        Compare one unfiltered run of each tier. Require 13 named support results
-        in Mandatory, zero in Quality and zero in scheduled Full (65 to 13 total).
-        Reject missing, repeated, failed or skipped parents and children.
-        Preserve local, file, scenario, label, Merge QA, manual and release requests.
-        Verify `agent/diagnose` still selects its supporting checks on request.
-        Keep the existing results for explicit Full without adding a copy.
+  - [x] Shared [four parents and nine children](../../../tests/integration/local-first-agent-support-cases.mjs)
+        between [First Agent startup](../../../tests/integration/first-agent-startup.test.ts)
+        and the [live callers](../../../tests/integration/local-first-agent-real.test.mjs).
+        A local Mandatory run of the startup file passed 59 checks and cleanup.
+        The 13 additions matched two `agent/first-start` and eleven `agent/diagnose` results.
+  - [x] Compared selections with `d1f2ed39a`. Scheduled Quality omits 26 support
+        results and scheduled Full omits 39. Both keep the same jobs, files,
+        installations, credentials and cleanup. [Explicit requests](../../../docs/testing/ci.md#first-agent-support-checks)
+        keep all 30 Advisory paths, including `agent/diagnose`. Explicit Full
+        keeps the three original copies without adding one to startup.
+  - [x] Updated ownership, [Advisory selection](../../../scripts/ci/qa-advisory.mjs)
+        and [result checks](../../../scripts/ci/qa-advisory-results.ts).
+        Verified rejection of missing, repeated, failed and skipped results.
+  - [ ] Compare one unfiltered hosted run of each tier. Require 13 named support
+        results in Mandatory, zero in Quality and zero in scheduled Full (65 to 13).
+        Check both [OpenShell](../../../scripts/ci/test-suites/openshell.json)
+        installations and [k3d Model Runtime](../../../scripts/ci/test-suites/k3d-model.json).
+        Verify Agent reuse, key replacement refusal, native redeployment, Compose UI,
+        six conditional Kubernetes audit checks and cleanup.
 
 **Exit criteria for both PRs.** Apply the [four comparisons](../../rfcs/20261130-integration-test-strategy/merge.md#stage-2-exit-criteria).
 Match results by case, occurrence, scenario and configuration. Allow only
@@ -243,6 +247,8 @@ See [PRs 1–20, run comparisons and image digests](delivery.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 22:40 UTC — Record the PR 21 merge and PR 22 selection checks. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - d1f2ed39acde1db786af8e13a209141e76730089)
 
 - 2026-12-22 21:19 UTC — Record the decision to stop periodic baseline reruns and verify PR 21 locally. (authoring-run/01a22ed8-bc06-7203-825e-ca96d106c9fc - 7d7e7b1bb5f012bca9bccfc077a4f893d6aa2850)
 

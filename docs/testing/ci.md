@@ -384,6 +384,24 @@ selects only the OpenShell predecessor upgrade in that lane. A push starts
 the upgrade from the previous branch tip (`push.before`). The schedule uses
 the first parent (`HEAD^1`). These commits can differ after a multi-commit push.
 
+### First Agent support checks
+
+When automatic CI selects `checks-baseline-2`, [First Agent startup](../../tests/integration/first-agent-startup.test.ts)
+runs [13 shared checks](../../tests/integration/local-first-agent-support-cases.mjs).
+Two check model selection and discovery under `agent/first-start`.
+Eleven check failure reports under `agent/diagnose`. Each parent and child
+must pass once. If CI Impact skips the lane, neither schedule makes up the run.
+
+Scheduled Quality and Full keep the live OpenShell tests on Compose and
+Kubernetes. Full also keeps the k3d model test. They omit only the shared
+checks. The runner sets `OCC_TEST_FIRST_AGENT_SUPPORT=mandatory` for these
+files and automatic startup. Do not set it yourself.
+
+To repeat the diagnostics, [select `agent/diagnose`](#select-qa-advisory-by-feature).
+Local and explicit runs keep the checks with each selected live test file.
+An explicit Full run at this checkout runs them in all three files and
+skips them in startup. A support check alone cannot prove a live Agent works.
+
 ### When baseline tests run
 
 [Ordinary CI](ci/required-checks.md#scenarios) selects the existing baseline

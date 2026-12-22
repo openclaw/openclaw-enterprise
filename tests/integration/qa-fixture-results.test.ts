@@ -20,6 +20,8 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   const event = join(directory, "event.json");
   const report = join(directory, "qa-matrix-evidence/matrix.json");
   const matrixFile = "tests/integration/qa-matrix-real.test.mjs";
+  const compose = "tests/integration/local-first-agent-openshell-real.test.mjs";
+  const wrapper = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
   const matrix = {
     OCC_TEST_QA_INSTALLATION: "compose",
     OCC_TEST_QA_PRESET: "Codex",
@@ -33,7 +35,10 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   await mkdir(join(directory, "qa-matrix-evidence"));
 
   async function check(
-    request: string | { path: string; configuration: string },
+    request:
+      | string
+      | { path: string; configuration: string }
+      | { event: { schedule: string }; paths: string; index: number },
     names: string[],
     status: 0 | 1 | "wrong-row",
     overrides: Record<string, unknown> = {},
@@ -42,14 +47,13 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   ) {
     let lane: "qa-matrix" | "dev-up-k3d" | "openshell" | "gateway-routing" =
       file === matrixFile ? "qa-matrix" : "dev-up-k3d";
-    if (file.endsWith("openshell-k3d-real.test.mjs")) {
+    if (file === compose || file === wrapper) {
       lane = "openshell";
     } else if (file.endsWith("oidc-agent-chat-k3d-real.test.ts")) {
       lane = "gateway-routing";
     }
     const podman = file === matrixFile && matrix.OCC_TEST_QA_PRESET === "OpenClaw";
-    // Each fixture uses the first job in its family. The schedule request
-    // shares the runtime image with an OpenShell job.
+    // The OIDC schedule scenario shares the runtime image with an OpenShell job.
     const jobs = {
       "qa-matrix": podman ? "podman" : "qa",
       openshell: "openshell",
@@ -78,14 +82,16 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
       ...overrides,
     };
     await writeFile(join(directory, `results/${lane}.json`), JSON.stringify(result));
-    const merge = typeof request !== "string";
-    const paths = merge ? request.path : request;
+    const selection = typeof request === "string" ? { path: request } : request;
+    const merge = "configuration" in selection;
+    const scheduled = "event" in selection;
+    const paths = scheduled ? selection.paths : selection.path;
     const sender = { login: "maintainer", type: "User" };
     const repository = "openclaw/openclaw-enterprise";
-    const payload = merge
-      ? { sender, inputs: { merge_sha: sha, paths: `${paths}@${request.configuration}` } }
+    const dispatch = merge
+      ? { sender, inputs: { merge_sha: sha, paths: `${paths}@${selection.configuration}` } }
       : { inputs: { paths } };
-    await writeFile(event, JSON.stringify(payload));
+    await writeFile(event, JSON.stringify(scheduled ? selection.event : dispatch));
     await writeFile(summary, "");
     const options = {
       cwd: new URL("../../", import.meta.url),
@@ -94,7 +100,7 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
       env: {
         RUNNER_TEMP: directory,
         GITHUB_REF: "refs/heads/main",
-        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_EVENT_NAME: scheduled ? "schedule" : "workflow_dispatch",
         GITHUB_EVENT_PATH: event,
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_SHA: sha,
@@ -112,7 +118,7 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
             }
           : {}),
         GITHUB_JOB: jobs[lane],
-        CI_QA_INDEX: "0",
+        CI_QA_INDEX: scheduled ? String(selection.index) : "0",
         CI_SHARED_RUNTIME: String(lane === "gateway-routing"),
         CI_SELECTED_LANE: lane,
         CI_SELECTED_TEST_FILE: podman ? "" : file,
@@ -354,26 +360,55 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
 
   // The hosted Kubernetes wrapper creates a fresh installation. Its audit
   // reader must link the replacement turn as well as the first one.
-  const wrapper = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
   const { default: openShell } = await import("../../scripts/ci/test-suites/openshell.json", {
     with: { type: "json" },
   });
-  const sharedChecks = openShell.files.find(
-    (entry) => entry.path === "tests/integration/local-first-agent-openshell-real.test.mjs",
-  );
-  const audit = [
-    ...Object.keys(sharedChecks!.ownership.supportingChecks!),
-    "the first native worker reads its workspace and runs exec",
+  const sharedChecks = openShell.files.find((entry) => entry.path === compose);
+  const support = Object.keys(sharedChecks!.ownership.supportingChecks!);
+  const live = [
     "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
     "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution",
+  ];
+  const audit = [
+    ...live,
+    "the first native worker reads its workspace and runs exec",
     "dedicated OpenClaw links HTTP turns in the same session to their saved messages",
     ...["first", "replacement"].flatMap((stage) => [
       `dedicated OpenClaw links the saved message to the turn on the ${stage} revision`,
       `dedicated OpenClaw answers chat and records its model response on the ${stage} revision`,
     ]),
   ];
-  await check("observability/trace-audit", audit, 0, {}, wrapper);
-  await check("observability/trace-audit", audit.slice(0, -1), 1, {}, wrapper);
+  await check("observability/trace-audit", [...support, ...audit], 0, {}, wrapper);
+  await check("observability/trace-audit", [...support, ...audit.slice(0, -1)], 1, {}, wrapper);
+  await check("observability/trace-audit", audit, 1, {}, wrapper);
+  const diagnose = await check("agent/diagnose", [...support, ...live], 0, {}, compose);
+  assert.ok(diagnose.includes("| agent/diagnose | 0 | 11 |"));
+  await check("agent/diagnose", live, 1, {}, compose);
+
+  // The scheduled jobs keep both installations and the Kubernetes audit checks.
+  // Only Mandatory runs the shared First Agent checks automatically.
+  const { planEvent } = await import("../../scripts/ci/qa-advisory.mjs");
+  const { advisoryJobs } = await import("../../scripts/ci/qa-matrix-jobs.mjs");
+  const cron = { schedule: "17 */6 * * *" };
+  const plan = planEvent(cron, { GITHUB_EVENT_NAME: "schedule" });
+  const openShellJobs: typeof plan.invocations = advisoryJobs(plan.invocations).jobs.openshell;
+  for (const [path, titles] of [
+    [compose, live],
+    [wrapper, audit],
+  ] as const) {
+    const index = openShellJobs.findIndex((job) => job.file === path);
+    assert.ok(index >= 0, path);
+    const request = { event: cron, paths: plan.paths.join(","), index };
+    const planned = openShellJobs[index]!.cases.map(({ name }) => name);
+    assert.deepEqual(planned.sort(), [...titles].sort());
+    await check(request, titles, 0, {}, path);
+    const missing = await check(request, titles.slice(0, -1), 1, {}, path);
+    assert.ok(missing.includes(titles.at(-1)!));
+    const repeated = await check(request, [...titles, ...support], 1, {}, path);
+    for (const name of support) {
+      assert.ok(repeated.includes(`Unexpected scheduled case in ${path} — ${name}`));
+    }
+  }
 });
 
 test("Advisory timing distinguishes failed cleanup, skipped work and missing evidence", async (t) => {

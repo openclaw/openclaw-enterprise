@@ -31,8 +31,9 @@ Top-level `sandboxNetworkPolicyDefaults` remains independent of `stockBox.github
 - Set `["github-public-git"]` to select the public Git default explicitly.
 
 Review other grants and retire older revisions when restricting access.
-[Anonymous metadata reads](../../reference/repository-credentials/access-levels.md#public-repository-metadata)
-for selected repositories are separate from authenticated API permissions.
+[Repository metadata reads](../../reference/repository-credentials/access-levels.md#public-repository-metadata)
+use authenticated GETs for reviewed GitHub App grants. Broader REST operations
+require their own permissions.
 
 ## Keep the installation selection fixed
 
