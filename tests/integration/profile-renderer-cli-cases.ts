@@ -13,6 +13,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -32,6 +33,7 @@ import {
 } from "./profile-renderer-inputs.ts";
 import {
   repository,
+  checkoutWithoutDependencies,
   renderedProfileRouting,
   computeConfiguration,
   profileDriverConfiguration,
@@ -161,6 +163,7 @@ export function registerCliCases(): void {
   });
 
   const stockCommon = {
+    credentialDelivery: "managed",
     companionImage: `registry.example.invalid/box/companion@sha256:${"c".repeat(64)}`,
     policyVersion: "v1.36",
   };
@@ -191,6 +194,38 @@ export function registerCliCases(): void {
       stockBox,
     };
   }
+
+  test("stock-box profiles report missing validation dependencies and propagate unexpected faults", async (t) => {
+    const root = checkoutWithoutDependencies();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const directory = temporaryDirectorySync(t, "oce-stock-missing-dependencies-");
+    const input = { ...stockInput(bootstrap), sandboxNetworkPolicyDefaults: [] };
+    // Invoke the actual CLI from copied sources with no installed workspace or
+    // third-party modules. Refusal must remain useful to an operator installing OCE.
+    const error = await renderError(() => renderCli("stock-box", input, directory, root));
+    assert.ok(existsSync(join(directory, "preflight.json")), profileFailure(error).output);
+    const preflight = readPreflight(directory);
+    assert.equal(preflight.ok, false);
+    assert.ok(
+      preflight.errors.includes(
+        "Install dependencies with pnpm install to validate sandboxNetworkPolicyDefaults.",
+      ),
+    );
+    assert.equal(existsSync(join(directory, "values.yaml")), false);
+    assert.equal(existsSync(join(directory, "installation.yaml")), false);
+
+    // A loader evaluation fault is not a missing-dependency diagnostic. Inject
+    // it only in this isolated source copy and require the real CLI to propagate it.
+    writeFileSync(
+      join(root, "packages/contracts/src/index.ts"),
+      'throw new Error("Synthetic contracts load failure");\n',
+    );
+    const unexpected = await renderError(() => renderCli("stock-box", input, directory, root));
+    assert.match(profileFailure(unexpected).output, /Synthetic contracts load failure/);
+    assert.equal(existsSync(join(directory, "preflight.json")), false);
+    assert.equal(existsSync(join(directory, "values.yaml")), false);
+    assert.equal(existsSync(join(directory, "installation.yaml")), false);
+  });
 
   test("stock-box profile and admission pin the same Kubernetes image reference", async () => {
     const companionImage = `registry.example.invalid/box:RC1@sha256:${"c".repeat(64)}`;
@@ -254,12 +289,17 @@ export function registerCliCases(): void {
   });
 
   test("stock-box CLI binds only the managed tenant and loads the paired production drivers", async () => {
-    const before = renderCli("stock-box", stockInput(bootstrap));
-    const after = renderCli("stock-box", stockInput(bound));
-    for (const [output, target] of [
-      [before, bootstrap.bootstrapNamespace],
-      [after, bound.namespaceName],
-    ] as const) {
+    const rendered = ([undefined, [], ["github-public-git"]] as const).flatMap((selection) => {
+      const defaults = selection === undefined ? {} : { sandboxNetworkPolicyDefaults: selection };
+      const before = renderCli("stock-box", { ...stockInput(bootstrap), ...defaults });
+      const after = renderCli("stock-box", { ...stockInput(bound), ...defaults });
+      assert.notEqual(before.installation, after.installation);
+      return [
+        { output: before, target: bootstrap.bootstrapNamespace, selection, phase: "bootstrap" },
+        { output: after, target: bound.namespaceName, selection, phase: "bound" },
+      ];
+    });
+    for (const { output, target, selection, phase } of rendered) {
       const installation = loadYaml(output.installation);
       const values = loadYaml(output.values);
       const compute = objectAt(installation, "drivers", "compute", "configuration");
@@ -329,7 +369,7 @@ export function registerCliCases(): void {
           last = index;
         }
       };
-      if (output === before) {
+      if (phase === "bootstrap") {
         assert.ok(!Object.hasOwn(compute, "stockTenantAdmission"));
         ordered([
           /bootstrap Secret name unused/,
@@ -366,7 +406,7 @@ export function registerCliCases(): void {
       // This is the real production loader. The live guard/UID and the node
       // contract remain deployment checks, outside a file renderer.
       const manifests = helmSkip ? undefined : helmTemplate(output);
-      if (manifests && output === after) {
+      if (manifests && phase === "bound") {
         assert.match(manifests, /name: OCC_CHART_STRANDS_BOX_WORKER_READINESS\s+value: "enabled"/);
         assert.match(manifests, /resources: \[replicasets\]\s+verbs: \[get\]/);
         const routes = manifests
@@ -398,7 +438,19 @@ export function registerCliCases(): void {
           : profileChartRouting,
       };
       const runtime = await loadInstallationConfiguration({ mode: "production", environment });
+      assert.deepEqual(propertyAt(installation, "sandboxNetworkPolicyDefaults"), selection);
+      assert.deepEqual(
+        Object.keys(runtime!.sandboxDriver!.admitNetworkPolicy!([], 1).defaults),
+        selection?.length === 0 ? [] : ["oce-public-git-reads"],
+      );
       assert.equal(runtime?.installation.drivers.token_service?.id, "occ");
+      assert.ok(runtime?.nativeCredentialDelivery?.kind === "strands-box");
+      assert.equal(runtime.nativeCredentialDelivery.sandbox, runtime.sandboxDriver);
+      assert.equal(runtime.nativeCredentialDelivery.sandbox.modelDelivery, "proxy");
+      assert.deepEqual(propertyAt(installation, "drivers", "credential_proxy"), {
+        id: "strands-box-sandbox",
+        implementation: "strands-box",
+      });
       await assert.rejects(
         loadInstallationConfiguration({
           mode: "production",
@@ -407,7 +459,6 @@ export function registerCliCases(): void {
         /strandsBox.workerReadiness/,
       );
     }
-    assert.notEqual(before.installation, after.installation);
   });
 
   test("offline admission fixture renders only the bound stock Pod shape, before Agent creation", (t) => {
@@ -473,14 +524,34 @@ export function registerCliCases(): void {
     for (const container of containers) {
       assert.equal(propertyAt(container, "image"), stockCommon.companionImage);
     }
-    const box = containers.find((c) => propertyAt(c, "name") === "box-workload");
-    const env = arrayAt(box, "env");
-    assert.equal(env.length, 1);
-    assert.equal(propertyAt(env[0], "name"), "OCE_STRANDS_OPENAI_KEY");
-    assert.equal(propertyAt(env[0], "value"), undefined);
-    assert.ok(textAt(env[0], "valueFrom", "secretKeyRef", "name"));
     assert.equal(invoke(dir).status, 1);
     assert.deepEqual(readPrivateOutput(file), bytes);
+    const managedDir = dir;
+    const staged: unknown = JSON.parse(
+      readPrivateOutput(join(managedDir, "approved-deployment.json")).toString("utf8"),
+    );
+    assert.equal(propertyAt(staged, "metadata", "namespace"), pins.namespaceName);
+    const spec = objectAt(staged, "spec", "template", "spec");
+    const roles = [...arrayAt(spec, "initContainers"), ...arrayAt(spec, "containers")];
+    const launcher = arrayAt(spec, "containers")[1];
+    assert.equal(propertyAt(launcher, "name"), "box-workload");
+    assert.deepEqual(objectAt(launcher).env, [
+      { name: "OCE_STRANDS_POD_UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+    ]);
+    for (const role of roles) {
+      assert.equal(propertyAt(role, "image"), stockCommon.companionImage);
+      const mounts = arrayAt(role, "volumeMounts").filter((m) =>
+        ["stock-material", "stock-release"].includes(textAt(m, "name")),
+      );
+      assert.deepEqual(
+        mounts.map((m) => propertyAt(m, "name")).sort(),
+        role === launcher ? ["stock-material", "stock-release"] : [],
+      );
+      for (const mount of mounts) {
+        assert.equal(propertyAt(mount, "readOnly"), true);
+      }
+    }
+    save(site, stockInput(bootstrap));
 
     const refused = join(root, "refused");
     const negativeCases: readonly {
@@ -500,6 +571,11 @@ export function registerCliCases(): void {
       { file: tenant, value: { ...pins, data: { value: "invented" } }, restore: pins },
       { file: tenant, value: { ...pins, namespaceName: "oce-incorrect" }, restore: pins },
       { file: site, value: stockInput(bound), restore: stockInput(bootstrap) },
+      ...[undefined, "dedicated-key"].map((credentialDelivery) => ({
+        file: site,
+        value: stockInput({ ...bootstrap, credentialDelivery }),
+        restore: stockInput(bootstrap),
+      })),
     ];
     for (const entry of negativeCases) {
       if (entry.file) {
@@ -522,6 +598,14 @@ export function registerCliCases(): void {
     objectAt(site, "controlPlane").clusterPort = 443;
     const original = renderCli("stock-box", site);
     const commissioned = renderCli("stock-box", { ...site, stockBox: bound });
+    const noPublicSite = { ...site, sandboxNetworkPolicyDefaults: [] };
+    const noPublicDefaults = {
+      original: renderCli("stock-box", noPublicSite),
+      commissioned: renderCli("stock-box", {
+        ...noPublicSite,
+        stockBox: bound,
+      }),
+    };
     const tenant = {
       namespaceId: bound.namespaceId,
       namespaceName: bound.namespaceName,
@@ -703,11 +787,12 @@ export function registerCliCases(): void {
       step: string,
       values: Values,
       mounted: Values,
+      profiles = { original, commissioned },
     ) {
       const binding = direction === "bind";
       const count = propertyAt(values, "worker", "replicaCount");
-      const prior = binding ? original.installation : commissioned.installation;
-      const next = binding ? commissioned.installation : original.installation;
+      const prior = binding ? profiles.original.installation : profiles.commissioned.installation;
+      const next = binding ? profiles.commissioned.installation : profiles.original.installation;
       const predecessor = {
         name: textAt(values, "installation", "secretName"),
         uid: binding
@@ -799,6 +884,24 @@ export function registerCliCases(): void {
       const refused = join(root, "refused");
       // Exercise bind and zero-Worker recovery with unchanged mounted bytes.
       if (typeof count === "number") {
+        // Even matching external checksums cannot adopt an unsupported predecessor
+        // that lacks the managed Proxy. No staged files may survive this refusal.
+        const unsupported = objectAt(loadYaml(prior));
+        delete objectAt(unsupported, "drivers").credential_proxy;
+        const unsupportedBytes = JSON.stringify(unsupported);
+        const unsupportedValues = structuredClone(values);
+        objectAt(unsupportedValues, "controlPlane").installationChecksum = sha(unsupportedBytes);
+        save("values.json", unsupportedValues);
+        save("secret.json", { ...secret, data: data(unsupportedBytes) });
+        save("request.json", {
+          ...request,
+          predecessor: { ...predecessor, sha256: sha(unsupportedBytes) },
+        });
+        invoke(refused, "predecessor and transition", "unsupported predecessor without Proxy");
+        assert.equal(existsSync(refused), false);
+        save("values.json", values);
+        save("secret.json", secret);
+        save("request.json", request);
         const otherRelease = structuredClone(values);
         objectAt(otherRelease, "images").controller =
           `registry.example.invalid/other@sha256:${"a".repeat(64)}`;
@@ -809,10 +912,17 @@ export function registerCliCases(): void {
       }
       if (binding && typeof count === "number") {
         // Atomic mkdir must refuse even a pre-existing empty directory.
-        const preExistingEmpty = join(root, "empty-dir");
+        const preExistingEmpty = join(root, `${step}-empty-dir`);
         mkdirSync(preExistingEmpty, { mode: 0o700 });
         invoke(preExistingEmpty, "output path", "pre-existing empty out-dir");
         assert.deepEqual(readdirSync(preExistingEmpty), []);
+
+        // Binding cannot silently change the mounted public Git defaults.
+        save("different-defaults.json", noPublicSite);
+        save("request.json", { ...request, bootstrapSite: "different-defaults.json" });
+        invoke(refused, "predecessor and transition", "different public Git defaults");
+        assert.equal(existsSync(refused), false);
+        save("request.json", request);
 
         const stopped = structuredClone(values);
         objectAt(stopped, "worker").replicaCount = 0;
@@ -840,6 +950,10 @@ export function registerCliCases(): void {
         assert.equal(current.dev, substitute.dev);
         assert.equal(current.ino, substitute.ino);
         assert.equal(existsSync(refused), false);
+        // Each defaults selection repeats this proof with fresh owned parents.
+        for (const dirName of ["source", "displaced"]) {
+          rmSync(join(root, dirName), { recursive: true });
+        }
 
         // Verify every transition validation refusal directly against prepareStockBoxTransition
         // with specific error messages (avoiding 20+ redundant CLI/render subprocesses).
@@ -852,10 +966,15 @@ export function registerCliCases(): void {
           successorName,
           values,
           secret,
-          bootstrapInstallation: original.installation,
-          boundInstallation: commissioned.installation,
+          bootstrapInstallation: profiles.original.installation,
+          boundInstallation: profiles.commissioned.installation,
         };
         const cases: readonly [string, (input: typeof baseTransition) => void, RegExp][] = [
+          [
+            "different public Git defaults",
+            (i) => void (i.bootstrapInstallation = noPublicDefaults.original.installation),
+            /Unexpected change outside the stock tenant binding/,
+          ],
           [
             "missing database Secret",
             (i) => void delete objectAt(i.values, "database").secretName,
@@ -996,13 +1115,59 @@ export function registerCliCases(): void {
     const numeric = transition("bind", "bind", initial, startup);
     transition("unbind", "recover", numeric.api, numeric.successor);
 
-    // Helm also accepts --set-string worker.replicaCount=1. Recover after the
-    // API stage or retire after both stages using the same bound Secret.
+    // Exercise empty public defaults with Helm's --set-string worker.replicaCount=1.
+    // Both API-only recovery and full retirement must retain the same Proxy.
+    save("bootstrap.json", noPublicSite);
     const quoted = structuredClone(initial);
     objectAt(quoted, "worker").replicaCount = "1";
-    const boundStages = transition("bind", "bind-quoted", quoted, startup);
-    transition("unbind", "recover-quoted", boundStages.api, boundStages.successor);
-    transition("unbind", "retire", boundStages.worker, boundStages.successor);
+    objectAt(quoted, "controlPlane").installationChecksum = sha(
+      noPublicDefaults.original.installation,
+    );
+    const managedStartup = { ...startup, data: data(noPublicDefaults.original.installation) };
+    const boundStages = transition("bind", "bind-quoted", quoted, managedStartup, noPublicDefaults);
+    transition(
+      "unbind",
+      "recover-quoted",
+      boundStages.api,
+      boundStages.successor,
+      noPublicDefaults,
+    );
+    transition("unbind", "retire", boundStages.worker, boundStages.successor, noPublicDefaults);
+
+    // Explicit public defaults need no authenticated GitHub enrollment and must
+    // survive both the API-only recovery and full Worker stages unchanged.
+    const publicSite = { ...site, sandboxNetworkPolicyDefaults: ["github-public-git"] };
+    const publicProfiles = {
+      original: renderCli("stock-box", publicSite),
+      commissioned: renderCli("stock-box", { ...publicSite, stockBox: bound }),
+    };
+    save("bootstrap.json", publicSite);
+    const publicValues = structuredClone(initial);
+    objectAt(publicValues, "controlPlane").installationChecksum = sha(
+      publicProfiles.original.installation,
+    );
+    const publicStartup = { ...startup, data: data(publicProfiles.original.installation) };
+    const publicStages = transition(
+      "bind",
+      "bind-public",
+      publicValues,
+      publicStartup,
+      publicProfiles,
+    );
+    transition(
+      "unbind",
+      "recover-public",
+      publicStages.api,
+      publicStages.successor,
+      publicProfiles,
+    );
+    transition(
+      "unbind",
+      "retire-public",
+      publicStages.worker,
+      publicStages.successor,
+      publicProfiles,
+    );
   });
 
   test("stock-box CLI rejects mixed phases, unsafe inputs and stale deployment files", async (t) => {
@@ -1021,7 +1186,7 @@ export function registerCliCases(): void {
     );
     assert.equal(existsSync(join(dir, "installation.yaml")), false);
     assert.equal(existsSync(join(dir, "values.yaml")), false);
-    const invalid: [unknown, RegExp][] = [
+    const invalid: readonly (readonly [unknown, RegExp])[] = [
       [baseInput(), /stockBox is required/],
       [
         stockInput({ ...bootstrap, namespaceUid: bound.namespaceUid }),
@@ -1052,6 +1217,31 @@ export function registerCliCases(): void {
         /different digest/,
       ],
       [stockInput({ ...bound, agentGrants: [] }), /stockBox.agentGrants/],
+      ...[bootstrap, bound].flatMap(
+        (phase) =>
+          [
+            [
+              stockInput({ ...phase, credentialDelivery: undefined }),
+              /stockBox\.credentialDelivery/,
+            ],
+            [
+              stockInput({ ...phase, credentialDelivery: "dedicated-key" }),
+              /stockBox\.credentialDelivery/,
+            ],
+          ] as const,
+      ),
+      [stockInput({ ...bootstrap, credentialDelivery: null }), /stockBox\.credentialDelivery/],
+      [stockInput({ ...bound, credentialDelivery: "proxy" }), /stockBox\.credentialDelivery/],
+      ...[
+        null,
+        "github-public-git",
+        ["unknown"],
+        [1],
+        ["github-public-git", "github-public-git"],
+      ].map(
+        (sandboxNetworkPolicyDefaults) =>
+          [{ ...good, sandboxNetworkPolicyDefaults }, /sandboxNetworkPolicyDefaults/] as const,
+      ),
       [{ ...good, repository: repositoryConfiguration() }, /input.repository/],
       [{ ...good, codex: {} }, /input.codex/],
       [{ ...good, publicGithubRead: { enabled: true } }, /input.publicGithubRead/],

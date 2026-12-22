@@ -1482,7 +1482,7 @@
           "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties": "drivers/token-service/renew",
           "the Box credential deployment hook returns false for a refusal it names": "drivers/sandbox/strands-box/serve-model",
           "Strands Box compiles GitHub commit checks and statuses reads with guardRepositoryFamily and rejects writes": "drivers/repo/git-access",
-          "Strands Box renders Write as guarded issue and pull request write subtrees": "drivers/repo/write",
+          "Strands Box restricts metadata GETs and issue and pull request writes to approved paths": "drivers/repo/write",
           "Strands Box public Git reads render Cedar predicates, scope managed gitconfig/destinations, and reject direct github.com conflicts": "drivers/repo/read-public",
           "stock configuration accepts whole-Agent HTTP ports and rejects unsupported rules and profiles": "network/enforce-egress",
           "Strands Box limits static and rotating direct APIs to approved requests and refuses prefix overlaps": "network/enforce-egress",
@@ -1734,6 +1734,7 @@
         "cases": {
           "renderer advertises all supported profiles and renders openclaw and codex": "installation/initialize",
           "stock-box profile and admission pin the same Kubernetes image reference": "drivers/sandbox/strands-box/enforce-policy",
+          "stock-box profiles report missing validation dependencies and propagate unexpected faults": "installation/initialize",
           "stock-box CLI binds only the managed tenant and loads the paired production drivers": "drivers/sandbox/strands-box/enforce-policy",
           "offline admission fixture renders only the bound stock Pod shape, before Agent creation": "drivers/sandbox/strands-box/enforce-policy",
           "stock transition CLI stages bind and unbind from the mounted bytes and effective values": "drivers/sandbox/strands-box/enforce-policy",

@@ -45,8 +45,12 @@
                         "label": "Kubernetes"
                       },
                       {
-                        "page": "guides/deploy/eks-openshell-setup",
+                        "page": "guides/deploy/aws",
                         "label": "Amazon EKS"
+                      },
+                      {
+                        "page": "guides/deploy/eks-openshell-setup",
+                        "label": "EKS Preparation"
                       },
                       {
                         "page": "guides/deploy/argocd",
@@ -961,11 +965,13 @@
             "hidden": [
               "guides/quickstart",
               "guides/deploy/production-installation-preparation",
+              "guides/deploy/production-secret-namespace",
               "guides/deploy/production-upgrade-console",
               "guides/deploy/service-keys",
               "guides/deploy/oidc-upgrade",
               "guides/deploy/local-operations",
               "flows/installation-profile-rendering",
+        "flows/managed-stock-box-profile",
               "guides/deploy/published-images",
               "guides/deploy/prerequisite-diagnosis",
               "guides/deploy/production-tui",

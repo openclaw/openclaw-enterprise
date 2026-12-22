@@ -37,7 +37,7 @@ graph TD
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
   Revision -->|Nonempty addition| Prompt["Gateway plugin supplies instructions"]
   Revision --> Git["Worker checks access"]
-  Git -->|Fresh launch| Bot["Shared startup sets verified bot defaults if available"]
+  Git -->|Fresh launch| Bot["Optional Git identity"]
   Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
   Revision -->|Access reduced| Remove["Worker withdraws access"]
 ```
@@ -184,9 +184,10 @@ identity and grants. Legacy sessions include the configured deadline.
 
 `apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
 reuses ready Sources for exact repository sets and reachable permissions.
-`admitGitHubRepositoryCredentials` derives Git, API and credential-free
-[metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
-routes from the same grants on OpenShell and managed stock Box.
+`admitGitHubRepositoryCredentials` freezes Git and API routes. Verified App grants within API limits authenticate
+[27 metadata GETs](../reference/repository-credentials/access-levels.md#public-repository-metadata).
+Migration 0165 checks selectors. OpenShell groups 26 GETs and restores only
+anonymous root access. Box uses Cedar.
 Actions uses `/usr/local/bin/gh` on OpenShell and `/**` on Box.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
@@ -422,6 +423,5 @@ and Pod generation without printing credentials.
 
 - 2026-12-22 15:04: Cache bot identities. (authoring-run/4d258ec06913bf1b - 1cab952e8a5b6d11bf4173ff1063916e230bf695)
 - 2026-12-22 14:54: Trace owner-bound Git lookup. (authoring-run/e464c02c2ef70c6f - 49f00fbabbd9e3d4fc4129d6aa497c3d56e42bd2)
-- 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
 
 [Earlier changes](agent-repository-credentials/history.md)

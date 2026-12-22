@@ -1,3 +1,4 @@
+import { metadataPaths } from "../fixtures/github-metadata.ts";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
@@ -1519,15 +1520,18 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         : []),
     ];
     // Anonymous metadata depends only on the selected repository grant.
-    const metadata = request("api.github.com", "GET", `/repos/${fixtureRepository}`);
+    const metadata = metadataPaths(fixtureRepository).map((path) =>
+      request("api.github.com", "GET", path),
+    );
     const directRoute = request("api.github.com", "GET", "/user");
     const directBinding = deployment.bindings.find(
       ({ consumer }) => consumer.kind === "credential_source",
     );
     const expected = [
       modelRoute,
-      metadata,
+      metadata[0]!,
       ...(directSourceId ? [directRoute] : []),
+      ...(gitOnly ? [] : metadata.slice(1)),
       ...repository,
     ];
     assert.deepEqual(deployment.networkAccessPolicy.allowed, expected);
@@ -1542,7 +1546,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       })),
       [
         { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
-        { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+        {
+          bindingRef: "repository",
+          allowedRequests: (gitOnly ? repository : [...metadata, ...repository]).map(authenticated),
+        },
         ...(directBinding
           ? [
               {
@@ -2649,11 +2656,25 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               `/repos/${fixtureRepository}`,
               `/repositories/${fixtureRepositoryId}`,
             ];
+            // Box collapses nested credential destinations. Cedar still checks each method and path.
+            assert.ok(
+              inputs["box.toml"]!.includes(`"api.github.com:443/repos/${fixtureRepository}"`),
+            );
+            assert.ok(
+              inputs["policy.dw"]!.includes(`context.input.path == "/repos/${fixtureRepository}"`),
+            );
+            assert.ok(
+              !inputs["policy.dw"]!.includes(
+                `context.input.path like "/repos/${fixtureRepository}/*"`,
+              ),
+            );
             for (const prefix of checkPrefixes) {
               for (const resource of ["commits", "check-runs", "check-suites"] as const) {
                 const basePath = `${prefix}/${resource}`;
                 assert.ok(
-                  inputs["box.toml"]!.includes(`"api.github.com:443${basePath}"`),
+                  inputs["box.toml"]!.includes(
+                    `"api.github.com:443${prefix.startsWith("/repos/") ? prefix : basePath}"`,
+                  ),
                   basePath,
                 );
                 assert.ok(

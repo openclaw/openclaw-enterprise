@@ -32,6 +32,7 @@ import {
   writtenUserinfo,
 } from "../packages/utils/src/index.ts";
 import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
+import type { SandboxNetworkPolicyDefault } from "../packages/contracts/src/index.ts";
 import { sha256ImageReferenceProblem } from "../packages/occ/src/image-reference.ts";
 import {
   preparedRepositoryBackend,
@@ -199,6 +200,7 @@ interface ComputeConfiguration {
   };
 }
 interface RenderedInstallation {
+  sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   occ: { cluster: string };
   observability?: { url: string };
   backend: Backend[];
@@ -210,6 +212,7 @@ interface RenderedInstallation {
     compute: { id: string; configuration: ComputeConfiguration };
     secret: KubernetesDriver;
     token_service: Driver;
+    credential_proxy?: { id: string; implementation: "strands-box" };
     service_account?: Driver;
     sandbox?: Driver;
   };
@@ -1500,7 +1503,14 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
     input,
     "input",
     isStockBox
-      ? ["controlPlane", "runtime", "channels", "stockBox", "presets"]
+      ? [
+          "controlPlane",
+          "runtime",
+          "channels",
+          "stockBox",
+          "sandboxNetworkPolicyDefaults",
+          "presets",
+        ]
       : [
           "controlPlane",
           "runtime",
@@ -1513,6 +1523,35 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
     diagnostics,
   );
   const stockBox = isStockBox ? section(input, "stockBox", diagnostics) : undefined;
+  let sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
+  if (isStockBox) {
+    let rules: typeof import("../packages/contracts/src/index.ts") | undefined;
+    try {
+      rules = createRequire(import.meta.url)("../packages/contracts/src/index.ts");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "MODULE_NOT_FOUND" && code !== "ERR_MODULE_NOT_FOUND") {
+        throw error;
+      }
+      diagnostics.errors.push(
+        "Install dependencies with pnpm install to validate sandboxNetworkPolicyDefaults.",
+      );
+    }
+    if (rules !== undefined) {
+      try {
+        sandboxNetworkPolicyDefaults = rules.parseSandboxNetworkPolicyDefaults(
+          input.sandboxNetworkPolicyDefaults,
+        );
+      } catch (error) {
+        if (!(error instanceof rules.ConfigurationValidationError)) {
+          throw error;
+        }
+        diagnostics.errors.push(
+          ...error.error.details.map(({ path, message }) => `${path}: ${message}`),
+        );
+      }
+    }
+  }
   const controlPlane = section(input, "controlPlane", diagnostics);
   const runtime = section(input, "runtime", diagnostics);
   const channels = section(input, "channels", diagnostics, false);
@@ -1654,6 +1693,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
 
   return {
     stockBox,
+    sandboxNetworkPolicyDefaults,
     controlPlane,
     runtime,
     channels,
@@ -1865,7 +1905,7 @@ function configureStockBox(
 ) {
   const compute = installation.drivers.compute.configuration;
   const phase = stock.phase;
-  const common = ["phase", "companionImage", "policyVersion"];
+  const common = ["phase", "companionImage", "policyVersion", "credentialDelivery"];
   if (phase !== "bootstrap" && phase !== "bound") {
     diagnostics.errors.push("stockBox.phase must be bootstrap or bound.");
   } else {
@@ -1881,6 +1921,10 @@ function configureStockBox(
       diagnostics,
     );
   }
+  asString(stock, ["stockBox", "credentialDelivery"], diagnostics, {
+    validate: (mode) => mode === "managed",
+    description: "managed",
+  });
   if (stock.policyVersion !== "v1.36") {
     diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
   }
@@ -1987,6 +2031,10 @@ function configureStockBox(
       },
       policy: { networkPolicies: [] },
     },
+  };
+  installation.drivers.credential_proxy = {
+    id: installation.drivers.sandbox.id,
+    implementation: "strands-box",
   };
 
   diagnostics.warnings.push(
@@ -2492,6 +2540,9 @@ function buildRendered(
   };
 
   const installation: RenderedInstallation = {
+    ...(parsed.sandboxNetworkPolicyDefaults !== undefined && {
+      sandboxNetworkPolicyDefaults: parsed.sandboxNetworkPolicyDefaults,
+    }),
     occ: { cluster: clusterName },
     ...(observabilityUrl === undefined ? {} : { observability: { url: observabilityUrl } }),
     backend: [],
