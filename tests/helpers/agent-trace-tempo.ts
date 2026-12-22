@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 
 import { ensureImage } from "../../scripts/ci/image-pull.ts";
+import { execFile as prepareExec } from "../../scripts/ci/prepare-command.ts";
 import { waitUntil } from "./wait-for.ts";
 
 const exec = promisify(execFile);
@@ -24,7 +25,7 @@ export async function startAgentTraceTempo(t: TestContext) {
   );
   const image = /^ {2}tempo: (\S+@sha256:[0-9a-f]{64})$/m.exec(values)?.[1];
   assert.ok(image, "The observability demo chart must pin Tempo by digest.");
-  await ensureImage(image);
+  await ensureImage(image, { execFile: prepareExec });
   await exec("openssl", [
     "req",
     "-x509",

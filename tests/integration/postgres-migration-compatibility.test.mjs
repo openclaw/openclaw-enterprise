@@ -8265,6 +8265,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [161, "ALTER TABLE"],
                 [160, "GRANT"],
                 [159, "CREATE FUNCTION"],
                 [157, "ALTER TABLE"],
@@ -8438,6 +8439,10 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preAgentTraceReadRestriction") {
+          // Abort after replacing the constraint so rollback must restore the prior action set.
+          rollbackEvent = "ddl_command_end";
+          failAt = "";
         } else if (history === "preAgentInteract") {
           // Abort at the new column grant. The deny constraint must roll back too.
           failAt = "";
