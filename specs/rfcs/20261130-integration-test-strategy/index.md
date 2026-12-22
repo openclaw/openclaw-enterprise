@@ -7,7 +7,7 @@ author: kevinlin-openai
 # Proposal: QA Matrix and End2End for OpenClaw Enterprise
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Created** 2026-11-30. **Updated** 2026-12-15.
+- **Created** 2026-11-30. **Updated** 2026-12-21.
 - [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Capability map](capabilities.md) · [QA Advisory by topic](advisory.md) · [Other test sources](routing.md) · [Merge budget](merge.md) · [End2End use cases](end2end.md)
 
 ## Problem and Decision
@@ -84,7 +84,9 @@ This proposal changes no product capabilities, credentials or supported runtime 
 
 ## Implementation
 
-Follow the [ordered PR plan](../../plans/20261130-integration-test-strategy.md).
+[CI](../../../docs/testing/ci.md) separates automatic tiers from explicit requests.
+The [ordered PR plan](../../plans/20261130-integration-test-strategy.md) tracks
+release verification, Full Integration retirement and extra requests.
 Keep each existing caller until its replacement proves the same obligations.
 For a worked example, two [`console-secrets` outcomes](advisory.md#credentials-identity-and-installation)
 still use one invocation per configuration. Changing a topic must never

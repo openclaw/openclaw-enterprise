@@ -6,7 +6,7 @@ import type { TestContext } from "node:test";
 
 import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
 import { fullIntegrationLanes } from "../../scripts/ci/full-integration-preflight.ts";
-import { previewTestTiers, proposeTestTiers } from "../../scripts/ci/preview-test-tiers.ts";
+import { previewTestTiers, automaticTestTiers } from "../../scripts/ci/preview-test-tiers.ts";
 import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -22,41 +22,36 @@ function summaryIssues(stdout: string) {
 }
 
 function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: string[]) {
-  // Compare the proposed schedules with the workflow's actual preflight.
-  // Manual all, coordinated releases and the full-integ label still include
-  // the mandatory and k3d jobs.
-  const { live, proposed, explicit } = previewTestTiers();
+  const { live, explicit } = previewTestTiers();
   assert.deepEqual(explicit.all, jobsByLane);
   assert.deepEqual(explicit.release, jobsByLane);
   assert.deepEqual(explicit.labels["full-integ"], jobsByLane);
-  const scheduled = "openshell-populated-upgrade";
+  const upgradeJob = "openshell-populated-upgrade";
+  const populated = present(live.full.find((row) => row.lane === upgradeJob));
+  const candidates = { ...live, full: [...explicit.qualification, populated] };
   assert.deepEqual(
-    live.full.map((row) => row.lane),
-    [...Object.values(jobsByLane).flat(), scheduled],
+    explicit.qualification.map((row) => row.lane),
+    Object.values(jobsByLane).flat(),
   );
-  assert.deepEqual(proposed.mandatory.map((row) => row.lane).sort(), [...mandatory].sort());
-  // Full CI also uses the shared runtime for one Smoke installation. Its
-  // result protects publication outside CI Required and the Full schedule.
-  for (const { fullCi, full } of [live, proposed]) {
-    assert.equal(fullCi.jobs, mandatory.length + 1);
-    assert.deepEqual(
-      fullCi.outsideGate.map((row) => row.job),
-      ["first-agent-smoke"],
-    );
-    const smoke = present(fullCi.outsideGate[0]);
-    assert.equal(smoke.runtime, "same-run-artifact");
-    assert.deepEqual(Object.values(smoke.scenarios).sort(), [
-      "agent/deploy",
-      "drivers/channel/change-proxy",
-      "drivers/repo/revoke-reader",
-    ]);
-    assert.ok(!full.some((row) => row.job === smoke.job));
-  }
+  assert.deepEqual(live.mandatory.map((row) => row.lane).sort(), [...mandatory].sort());
+  // Smoke shares its image with CI but still owns its installation and publication check.
+  assert.equal(live.fullCi.jobs, mandatory.length + 1);
+  assert.deepEqual(
+    live.fullCi.outsideGate.map((row) => row.job),
+    ["first-agent-smoke"],
+  );
+  const smoke = present(live.fullCi.outsideGate[0]);
+  assert.equal(smoke.runtime, "same-run-artifact");
+  assert.deepEqual(Object.values(smoke.scenarios).sort(), [
+    "agent/deploy",
+    "drivers/channel/change-proxy",
+    "drivers/repo/revoke-reader",
+  ]);
+  assert.ok(!live.full.some((row) => row.job === smoke.job));
   // A push can span multiple commits. Its previous tip need not be the
   // candidate's first parent. Keep the scheduled upgrade with its fixture.
   const upgrade = "checks-baseline-2";
   const scheduledUpgrade = present(live.full.find((row) => row.lane === upgrade));
-  assert.ok(proposed.full.includes(scheduledUpgrade));
   assert.equal(scheduledUpgrade.upgradeFrom, "HEAD^1");
   assert.equal(
     present(live.mandatory.find((row) => row.lane === upgrade)).upgradeFrom,
@@ -64,16 +59,16 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
   );
   const covered = new Set([...mandatory.filter((name) => name !== upgrade), "dev-up-k3d"]);
   assert.deepEqual(
-    proposed.full,
-    live.full.filter((row) => !covered.has(row.lane)),
+    live.full,
+    candidates.full.filter((row) => !covered.has(row.lane)),
   );
   assert.deepEqual(
-    proposed.quality.filter((row) => row.lane === "dev-up-k3d").flatMap((row) => row.files),
-    present(live.full.find((row) => row.lane === "dev-up-k3d")).files,
+    live.quality.filter((row) => row.lane === "dev-up-k3d").flatMap((row) => row.files),
+    present(explicit.qualification.find((row) => row.lane === "dev-up-k3d")).files,
   );
   // A shared Full installation still serves both presets. Isolated Advisory
   // installations for Vault and Podman cannot substitute for these jobs.
-  const fullMatrix = present(proposed.full.find((row) => row.lane === "qa-matrix"));
+  const fullMatrix = present(live.full.find((row) => row.lane === "qa-matrix"));
   for (const installation of ["compose", "kubernetes"]) {
     const presets = present(fullMatrix.installations?.[installation]);
     assert.deepEqual(Object.keys(presets), ["OpenClaw", "Codex"]);
@@ -81,7 +76,7 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
       assert.equal(names.filter((name) => name === "console-secrets").length, 1);
     }
   }
-  const isolated = proposed.quality.filter((row) => row.lane === "qa-matrix");
+  const isolated = live.quality.filter((row) => row.lane === "qa-matrix");
   assert.equal(isolated.length, 6);
   assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Vault"));
   assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Podman/OpenShell"));
@@ -93,7 +88,7 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
     row === image ? { ...row, runtime: "source" } : row,
   );
   assert.throws(
-    () => proposeTestTiers({ ...live, mandatory: sourceBuild }),
+    () => automaticTestTiers({ ...candidates, mandatory: sourceBuild }),
     /Missing automatic coverage: images-runtime-startup/,
   );
 
@@ -101,7 +96,8 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
   // A copy on the same engine must not silently split a shared fixture.
   const podman = present(live.quality.find((row) => row.lane === "dev-up-podman"));
   const docker = { ...podman, lane: "additional-install", engine: "docker" };
-  const withJob = (job: typeof podman) => proposeTestTiers({ ...live, full: [...live.full, job] });
+  const withJob = (job: typeof podman) =>
+    automaticTestTiers({ ...candidates, full: [...candidates.full, job] });
   assert.ok(withJob(docker).full.includes(docker));
   assert.throws(() => withJob(podman), /Unexpected overlap: dev-up-podman/);
   assert.throws(
@@ -124,28 +120,46 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
     (step) => step.id === "fresh-plan",
   );
   assert.ok(freshStep, "preflight must publish the selected source matrix");
-  const freshOutput = join(directory, "fresh-output");
-  const fresh = spawnSync("bash", ["-e", "-c", text(freshStep.run)], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GITHUB_OUTPUT: freshOutput,
-      RUNNER_TEMP: directory,
-      GITHUB_SHA: "HEAD",
-      TEST_SOURCE: "HEAD",
-      SELECTED_LANE: "all",
-    },
-  });
-  assert.equal(fresh.status, 0, fresh.stderr);
-  const outputs = Object.fromEntries(
-    (await readFile(freshOutput, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => {
-        const separator = line.indexOf("=");
-        return [line.slice(0, separator), line.slice(separator + 1)];
-      }),
+  const plan = async (event: string) => {
+    const freshOutput = join(directory, event);
+    const fresh = spawnSync("bash", ["-e", "-c", text(freshStep.run)], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: event,
+        GITHUB_OUTPUT: freshOutput,
+        RUNNER_TEMP: directory,
+        GITHUB_SHA: "HEAD",
+        TEST_SOURCE: "HEAD",
+        SELECTED_LANE: "all",
+      },
+    });
+    assert.equal(fresh.status, 0, fresh.stderr);
+    return Object.fromEntries(
+      (await readFile(freshOutput, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const separator = line.indexOf("=");
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        }),
+    );
+  };
+  const outputs = await plan("workflow_dispatch");
+  const scheduled = await plan("schedule");
+  const selected = Object.values(jsonRecord(text(scheduled.jobs))).flat();
+  assert.deepEqual(JSON.parse(text(scheduled.scheduled_lanes)), selected);
+  assert.equal(outputs.scheduled_lanes, undefined);
+  assert.deepEqual(
+    selected,
+    previewTestTiers()
+      .live.full.filter((row) => row.lane !== "openshell-populated-upgrade")
+      .map((row) => row.lane),
   );
+  const shared = new Set(["checks-baseline-2", "k3d-observability-demo"]);
+  const scheduledRows = array(allRows).filter((row) => shared.has(text(record(row).lane)));
+  assert.deepEqual(JSON.parse(text(scheduled.matrix)), scheduledRows);
+  assert.equal(scheduledRows.length, 2);
   const freshMatrix = text(outputs.matrix);
   assert.equal(outputs.qa_request, "full-integ");
   const jobsByLane = jsonRecord(text(outputs.jobs));
@@ -243,7 +257,14 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   for (const event of ["schedule", "workflow_dispatch"]) {
     const context = {
       needs: {
-        preflight: { result: "success", outputs: { matrix: freshMatrix, run_all: "true" } },
+        preflight: {
+          result: "success",
+          outputs: {
+            ...(event === "schedule" ? scheduled : outputs),
+            run_all: "true",
+            selected_lane: "all",
+          },
+        },
       },
       github: {
         repository: "openclaw/openclaw-enterprise",
@@ -252,11 +273,23 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
         run_attempt: "1",
         event_name: event,
       },
-      fromJSON: JSON.parse,
+      success: () => true,
+      steps: {
+        "aggregate-full": { outcome: "success", outputs: { full_coverage_exercised: "true" } },
+      },
     };
+    const runs = (id: string) =>
+      workflowCondition(
+        present(present(aggregateJob.steps).find((step) => step.id === id)).if,
+        context,
+      );
+    assert.equal(runs("aggregate-scheduled"), event === "schedule");
+    assert.equal(runs("aggregate-full"), event !== "schedule");
+    // Even a stale or forged output cannot turn a reduced schedule into release proof.
+    assert.equal(runs("qualified"), event !== "schedule");
     assert.deepEqual(
       workflowCondition(record(record(matrixJob.strategy).matrix).include, context),
-      allRows,
+      event === "schedule" ? scheduledRows : allRows,
     );
     assert.equal(workflowCondition(matrixJob.if, context), true);
     assert.equal(workflowCondition(matrixJob.if, { ...context, cancelled: () => true }), false);
@@ -317,6 +350,7 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
         encoding: "utf8",
         env: {
           ...process.env,
+          GITHUB_EVENT_NAME: "workflow_dispatch",
           GITHUB_SHA: sha,
           GIT_CEILING_DIRECTORIES: directory,
           // This two-lane manifest has no OpenShell suite to split.

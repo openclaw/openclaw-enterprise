@@ -472,6 +472,9 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
   );
   const { github: pr } = prApprovalFixture();
   assert.ok(jobs.length > 0);
+  const schedule = selectedJobOutputs("schedule");
+  const all = selectedJobOutputs("all");
+  const coveredElsewhere = new Set(["image-lanes-same-sha", "runtime-image-fixture", "dev-up-k3d"]);
   for (const [name, job] of jobs) {
     for (const event_name of ["schedule", "workflow_dispatch", "pull_request"]) {
       const rehearsal = event_name === "pull_request";
@@ -491,6 +494,7 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
           outputs: {
             selected_lane:
               name === "logging-collector" && event_name === "workflow_dispatch" ? name : "all",
+            ...(event_name === "schedule" ? schedule : all),
             run_all: "true",
             has_keycloak_oidc_k3d: "true",
             pr_rehearsal: rehearsal ? "true" : "",
@@ -521,7 +525,9 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
         workflowCondition(job.if, context),
         name === "openshell-populated-upgrade"
           ? event_name === "schedule"
-          : event_name === "workflow_dispatch" || name !== "logging-collector",
+          : event_name === "workflow_dispatch" ||
+              (name !== "logging-collector" &&
+                !(event_name === "schedule" && coveredElsewhere.has(name))),
         `${name}: first attempt on ${event_name}`,
       );
       if (job.environment) {
@@ -1637,7 +1643,12 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
           run_attempt: "1",
           event_name: "workflow_dispatch",
         },
-        needs: { preflight: { result: "success", outputs: { selected_lane: lane } } },
+        needs: {
+          preflight: {
+            result: "success",
+            outputs: { selected_lane: lane, ...selectedJobOutputs(lane) },
+          },
+        },
       }),
       lane === "dev-up-k3d" || lane === "all",
     );

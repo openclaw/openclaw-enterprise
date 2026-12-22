@@ -28,7 +28,7 @@ import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-cove
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
 import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
-import { selectedJobOutputs } from "./full-integration-workflow-fixture.ts";
+import { selectedJobOutputs, workflowCondition } from "./full-integration-workflow-fixture.ts";
 
 function present<T>(value: T | null | undefined): T {
   assert.ok(value !== undefined && value !== null);
@@ -3582,8 +3582,10 @@ assert.equal(value, 1);
 
 test("unmapped, non-CI, referenced or irregular test files select full", async (t) => {
   const indexPath = "scripts/ci/test-suites.json";
-  const index = jsonRecord(present(suiteFiles()[indexPath]));
+  const files = suiteFiles(policy, { "openshell-private-model": [] });
+  const index = jsonRecord(present(files[indexPath]));
   const withTags = (changes: object) => ({
+    ...files,
     [indexPath]: JSON.stringify({ ...index, runTags: { ...record(index.runTags), ...changes } }),
   });
   const editA = editTest("tests/integration/postgres-a.test.mjs");
@@ -3653,7 +3655,13 @@ test("unmapped, non-CI, referenced or irregular test files select full", async (
       [editA, withTags({ openshell: undefined })],
       [editA, withTags({ postgres: ["require-on-every-merge"] })],
       [editA, withTags({ postgres: ["full-integ", "require-on-every-merge"] })],
-      [editA, { [indexPath]: JSON.stringify({ ...index, groups: { ci: ["postgres"] } }) }],
+      // Both OpenShell jobs require the same Full Integration caller even for unrelated edits.
+      [editA, withTags({ openshell: [] })],
+      [editA, withTags({ "openshell-private-model": ["require-on-every-merge", "full-integ"] })],
+      [
+        editA,
+        { ...files, [indexPath]: JSON.stringify({ ...index, groups: { ci: ["postgres"] } }) },
+      ],
     ],
   };
   await settle([
@@ -3835,6 +3843,10 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     ["missing opt-in entry", { index: withTags({ "dev-up-podman": undefined }) }],
     ["missing fixture tag", { index: withTags({ "runtime-image-fixture": ["full-integ"] }) }],
     ["unknown lane", { index: withTags({ unknown: [] }) }],
+    [
+      "invalid lane path",
+      { index: { ...index, lanes: { ...record(index.lanes), openshell: "../other.json" } } },
+    ],
     ["invalid tag", { index: withTags({ postgres: [...postgres, "other"] }) }],
     ["repeated tag", { index: withTags({ postgres: [...postgres, "full-integ"] }) }],
     ["missing full tag", { index: withTags({ postgres: ["require-on-every-merge"] }) }],
@@ -4399,23 +4411,14 @@ test("full integration selects images and gates runtime artifact consumers", (t)
   // This workflow uses !cancelled(), which disables GitHub's implicit success()
   // guard. A failed producer must therefore be rejected explicitly.
   const condition = present(present(workflow.jobs["image-lanes-same-sha"]).if);
+  const selection = selectedJobOutputs("all");
   for (const producer of ["success", "failure", "cancelled", "skipped"]) {
+    const values = context("all", producer);
+    Object.assign(values.needs.preflight.outputs, selection);
     for (const runAll of ["true", "false"]) {
+      values.needs.preflight.outputs.run_all = runAll;
       assert.equal(
-        evaluate(condition, {
-          cancelled: () => false,
-          github: {
-            repository: "openclaw/openclaw-enterprise",
-            ref: "refs/heads/main",
-            ref_type: "branch",
-            event_name: "schedule",
-            run_attempt: "1",
-          },
-          needs: {
-            preflight: { result: "success", outputs: { run_all: runAll } },
-            "runtime-artifact": { result: producer },
-          },
-        }),
+        workflowCondition(condition, values),
         producer === "success" && runAll === "true",
       );
     }
