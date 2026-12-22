@@ -7,17 +7,18 @@ See [setup](../guides/repository-credentials.md) and [credential delivery](../de
 
 ## Git commit identity
 
-With GitHub App read or write access, a fresh Agent runtime uses the verified
-App bot as the default Git author and committer. This applies to every checkout,
-including unrelated repositories. Global and local Git settings take precedence.
-Check both identities with `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`.
+On a fresh launch with GitHub App read or write access, the verified App bot
+becomes the default author and committer in every checkout, including unrelated
+repositories. Global and local Git settings override it. Check with
+`git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. Attribution grants
+no push access.
 
-Each Worker rechecks access before reuse. Console-managed and prepared Git
-share verified identities by GitHub origin and App ID until the Worker restarts.
+The credential owner rechecks access before reusing an App identity.
+Worker restarts clear the cache.
 
-If verification alone fails, the Worker logs `GIT_COMMIT_IDENTITY_UNAVAILABLE`
-and startup continues without defaults. Redeploy to retry. A container restart
-can reuse existing launch inputs. Attribution grants no push access.
+If verification alone fails, startup continues without defaults and logs
+`GIT_COMMIT_IDENTITY_UNAVAILABLE`. **Deploy a new version** to retry with
+the same settings. Launch retries and container restarts preserve the original result.
 
 ## Native OpenShell Git with TokenService
 

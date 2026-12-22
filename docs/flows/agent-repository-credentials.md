@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-22"
-last_updated_session: "authoring-run/4d258ec06913bf1b"
+last_updated_session: "authoring-run/e464c02c2ef70c6f"
 ---
 
 # Agent repository credential flow
@@ -259,8 +259,7 @@ protected sessions. TokenService handles Source-backed Git.
 ### 4. Deliver and retain one complete runtime generation
 
 `apps/controller/src/worker.ts:ControllerWorker.resolveLaunchIdentity`
-rechecks access before [cache lookup](../../apps/controller/src/drivers/repo/github/commit-identity.ts).
-Only a cache miss requires signing and bot verification for attribution.
+rechecks access. The credential owner [caches the verified bot](../../apps/controller/src/drivers/repo/github/commit-identity.ts) per App.
 [Startup](../../apps/controller/src/drivers/compute/runtime-startup.ts) sets [Git defaults](../reference/repository-credentials.md#git-commit-identity).
 
 `apps/controller/src/drivers/compute/kubernetes/repository-material.ts:repositoryMaterialSpec`
@@ -421,7 +420,6 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-22 15:04: Cache bot identities. (authoring-run/4d258ec06913bf1b - 1cab952e8a5b6d11bf4173ff1063916e230bf695)
-- 2026-12-22 14:54: Trace owner-bound Git lookup. (authoring-run/e464c02c2ef70c6f - 49f00fbabbd9e3d4fc4129d6aa497c3d56e42bd2)
+- 2026-12-22 15:54: Move bot lookup caching to each owner. (authoring-run/e464c02c2ef70c6f - d074662f03a36423c632dc7a788b79cf40806f47)
 
 [Earlier changes](agent-repository-credentials/history.md)

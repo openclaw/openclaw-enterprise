@@ -60,7 +60,7 @@ import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
 } from "../codex-device-authorization.ts";
-import type { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
+import { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
 import {
   createGitHubAppSourceIssuer,
   GitHubTokenRefusedError,
@@ -252,6 +252,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   private readonly githubApp: GitHubAppPolicy | undefined;
   private readonly projectedDelivery: boolean;
   private readonly githubAppIssuer: GitHubAppSourceIssuer;
+  private readonly gitIdentities: GitHubBotIdentityCache;
   private readonly renewingGitSources = new Map<string, Promise<boolean>>();
   // Earliest next due mint per Source after GitHub refused or throttled one, or its scope was refused.
   private readonly mintRetryAt = new Map<string, number>();
@@ -291,6 +292,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.githubApp = githubApp;
     this.projectedDelivery = projectedDelivery;
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
+    this.gitIdentities = new GitHubBotIdentityCache(this.githubAppIssuer);
   }
 
   private ownedRef(source: TokenServiceSourceInstance): CredentialSourceReference {
@@ -566,7 +568,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   async resolveGitCommitIdentity(
     source: Readonly<GitHubAppInstallationCredentialSource>,
     signal: AbortSignal,
-    identities: GitHubBotIdentityCache,
   ) {
     const { ref, origin } = await this.currentGitHubAppKey(source);
     signal.throwIfAborted();
@@ -574,7 +575,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       throw new ResourceStateConflictError("The GitHub App origin changed.");
     }
     const { appId } = source.scope;
-    return identities.resolve(this.githubAppIssuer, appId, signal, async (useJwt) => {
+    return this.gitIdentities.resolve(appId, signal, async (useJwt) => {
       return useJwt(await this.signAppAssertion(appId, ref, signal));
     });
   }

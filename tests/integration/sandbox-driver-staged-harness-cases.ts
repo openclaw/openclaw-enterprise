@@ -1290,6 +1290,18 @@ async function verifyPublicWorkerClone(t: TestContext, gitConfigFile: string): P
   assert.equal(redirected.stdout.trim(), `${await other.ref("refs/heads/main")}\trefs/heads/main`);
 }
 
+// Run the image's command against the fixture HOME. macOS can run the Node
+// programs directly; the production lock and its contention case run on Linux.
+function localStagedCommand(command: readonly string[], home: string) {
+  const node = command.indexOf("/usr/local/bin/node");
+  assert.ok(node >= 0);
+  const prefix = process.platform === "linux" ? command.slice(0, node) : [];
+  if (prefix.length) {
+    prefix[prefix.length - 1] = home;
+  }
+  return [...prefix, process.execPath, ...command.slice(node + 1)];
+}
+
 async function prepareLocalWorker(
   t: TestContext,
   command: unknown,
@@ -1326,11 +1338,37 @@ async function prepareLocalWorker(
     5000,
   );
   await prepare((command, stdin) => {
-    const { status } = spawnSync(process.execPath, command.slice(1), {
+    const local = localStagedCommand(command, home);
+    if (
+      process.platform === "linux" &&
+      command.at(-2) === STAGED_HARNESS_PREPARE &&
+      command.at(-1) !== "resolve"
+    ) {
+      // Overlap an identity-free retry with a successful preparation. Run the
+      // second process inside the first command's critical section and bound
+      // its lock wait to zero so neither process has to race a timer.
+      const retry = local.slice(0, -1);
+      const wait = retry.indexOf("--timeout");
+      if (wait >= 0) {
+        retry.splice(wait, 2, "--nonblock", "--conflict-exit-code", "76");
+      }
+      const probe = `
+        const retry = require("node:child_process").spawnSync(
+          ${JSON.stringify(retry[0])}, ${JSON.stringify(retry.slice(1))},
+          { input: ${JSON.stringify(stdin)} },
+        );
+        require("node:assert/strict").equal(retry.status, 76, "overlapping retry must not publish an empty identity");
+      `;
+      local[local.length - 2] = probe + STAGED_HARNESS_PREPARE;
+    }
+    const { status, stderr } = spawnSync(local[0]!, local.slice(1), {
       env: environment,
       input: stdin,
     });
-    assert.ok(status !== null);
+    assert.ok(status !== null, stderr.toString());
+    if (status === 1) {
+      assert.fail(stderr.toString());
+    }
     return status;
   });
   const plan = JSON.parse(readFileSync(planPath, "utf8"));
@@ -2133,7 +2171,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
       events.push("workspace-setup");
       return 0;
     }
-    const result = spawnSync(process.execPath, request.command.slice(1), {
+    const local = localStagedCommand(request.command, home);
+    const result = spawnSync(local[0]!, local.slice(1), {
       env: {
         ...request.environment,
         HOME: home,

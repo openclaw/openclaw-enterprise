@@ -11,7 +11,7 @@ import {
   requireCurrentGitHubScope,
 } from "../../../connections/github-app-enrollment.ts";
 import type { GitHubAppSourceIssuer } from "../../../connections/github-app-issuer.ts";
-import type { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
+import { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
 import { buildGitHubAppSource } from "../source-metadata.ts";
 import type { OpenShellTokenServiceOptions } from "./driver.ts";
 import { ownershipConflict } from "./provider.ts";
@@ -24,6 +24,7 @@ type Client = Awaited<ReturnType<Clients["find"]>>;
 /** Bind the Client's Workspace Secret to a Provider for native issuance and renewal. */
 export class OpenShellGitHub {
   private readonly issuer: GitHubAppSourceIssuer;
+  private readonly gitIdentities: GitHubBotIdentityCache;
   private readonly options: OpenShellTokenServiceOptions;
   private readonly clients: OpenShellClientSecrets;
 
@@ -35,6 +36,7 @@ export class OpenShellGitHub {
     this.options = options;
     this.clients = clients;
     this.issuer = issuer;
+    this.gitIdentities = new GitHubBotIdentityCache(this.issuer);
   }
 
   private checkedClient(client: Client, source: Source) {
@@ -72,17 +74,13 @@ export class OpenShellGitHub {
     return client;
   }
 
-  async resolveGitCommitIdentity(
-    source: Source,
-    signal: AbortSignal,
-    identities: GitHubBotIdentityCache,
-  ) {
+  async resolveGitCommitIdentity(source: Source, signal: AbortSignal) {
     const client = await this.options.state.read((view) => this.assertScope(source, view));
     if (client.githubOrigin !== undefined && client.githubOrigin !== this.issuer.origin) {
       ownershipConflict();
     }
     this.clients.assertSigningClient(client);
-    return identities.resolve(this.issuer, client.appId, signal, async (useJwt) => {
+    return this.gitIdentities.resolve(client.appId, signal, async (useJwt) => {
       return useJwt(await this.clients.signClientAssertion(client, signal));
     });
   }

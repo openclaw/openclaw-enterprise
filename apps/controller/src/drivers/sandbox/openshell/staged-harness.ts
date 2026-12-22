@@ -211,7 +211,12 @@ if (plan.state === "idle" && process.argv[1]) {
   const input = "process.env.${GIT_COMMIT_IDENTITY_ENVIRONMENT} = " + JSON.stringify(process.argv[1]) + ";\n";
   plan.command[wrapper.length] = input + ${JSON.stringify(gitCommitIdentityStartup())} + plan.command[wrapper.length];
 }
-fs.writeFileSync(planPath, JSON.stringify({ state: "prepared", command: plan.command, projections }), { mode: 0o600 });
+// A killed writer can leave a partial sibling. The next lock holder can
+// discard it without disturbing the last complete plan.
+const pending = planPath + ".pending";
+fs.rmSync(pending, { force: true });
+fs.writeFileSync(pending, JSON.stringify({ state: "prepared", command: plan.command, projections }), { mode: 0o600, flag: "wx" });
+fs.renameSync(pending, planPath);
 `;
 
 /** ExecSandbox receives the supervisor's current provider environment on each fresh launch. */

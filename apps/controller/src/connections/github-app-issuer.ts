@@ -100,6 +100,13 @@ function appJwt(appId: string, pem: string, now: number): string {
   }
 }
 
+// Validate the original number token. JSON.parse can round a fractional ID to a safe integer.
+function parseIdentity(text: string) {
+  return parseUnambiguousJson(text, (key, value, context) =>
+    key === "id" && typeof value === "number" ? parseGitHubNumericId(context?.source) : value,
+  );
+}
+
 function selectedScope(selection: GitHubAppRepositorySelection) {
   const repositories = selection.repositories;
   if (repositories.every(({ repositoryId }) => repositoryId !== undefined)) {
@@ -232,7 +239,12 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
     return origin + tokenPath(installationId);
   }
 
-  async function get(path: string, bearer: string | null, signal: AbortSignal) {
+  async function get(
+    path: string,
+    bearer: string | null,
+    signal: AbortSignal,
+    parse = parseUnambiguousJson,
+  ) {
     const reply = await request("GET", path, bearer, signal);
     try {
       return {
@@ -240,7 +252,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         link: reply.link,
         data:
           reply.status === 200
-            ? parseUnambiguousJson(new TextDecoder("utf-8", { fatal: true }).decode(reply.body))
+            ? parse(new TextDecoder("utf-8", { fatal: true }).decode(reply.body))
             : undefined,
       };
     } finally {
@@ -249,7 +261,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
   }
 
   async function app(appId: string, jwt: string, signal: AbortSignal) {
-    const record = asRecord((await get("/app", jwt, signal)).data);
+    const record = asRecord((await get("/app", jwt, signal, parseIdentity)).data);
     if (!record || typeof record.id !== "number" || record.id !== parseGitHubNumericId(appId)) {
       throw new Error("The GitHub App identity could not be verified.");
     }
@@ -290,7 +302,9 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
     now,
     get: (path: string, bearer: string, signal: AbortSignal) => get(path, bearer, signal),
     async publicUser(login: string, signal: AbortSignal) {
-      return asRecord((await get(`/users/${encodeURIComponent(login)}`, null, signal)).data);
+      return asRecord(
+        (await get(`/users/${encodeURIComponent(login)}`, null, signal, parseIdentity)).data,
+      );
     },
     app,
     installation,

@@ -1,9 +1,11 @@
+type JsonReviver = (key: string, value: unknown, context?: { source?: string }) => unknown;
+
 /** Parse grammar first, then report decoded duplicate names in each object.
  * Depth counts containing objects and arrays; a root object has depth 1. */
 export function parseJsonMembers(
   text: string,
   onDuplicate: (decodedName: string, depth: number) => void,
-  reviver?: (key: string, value: unknown, context?: { source?: string }) => unknown,
+  reviver?: JsonReviver,
 ): unknown {
   const parsed: unknown = JSON.parse(text, reviver);
   const stack: { keys: Set<string> | undefined; expectingKey: boolean }[] = [];
@@ -30,8 +32,12 @@ export function parseJsonMembers(
 }
 
 /** Strict consumers must never select a value from ambiguous JSON. */
-export function parseUnambiguousJson(text: string): unknown {
-  return parseJsonMembers(text, () => {
-    throw new Error("Ambiguous JSON members are unsupported.");
-  });
+export function parseUnambiguousJson(text: string, reviver?: JsonReviver): unknown {
+  return parseJsonMembers(
+    text,
+    () => {
+      throw new Error("Ambiguous JSON members are unsupported.");
+    },
+    reviver,
+  );
 }

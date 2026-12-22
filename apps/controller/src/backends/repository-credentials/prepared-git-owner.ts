@@ -16,7 +16,7 @@ import {
 } from "../../drivers/repo/github/access/origin.ts";
 import { createGitHubKeyOwner } from "../../drivers/repo/github/access/material.ts";
 import {
-  type GitHubBotIdentityCache,
+  GitHubBotIdentityCache,
   type GitHubIdentityIssuer,
 } from "../../drivers/repo/github/commit-identity.ts";
 import { createGitHubPreparationOwner } from "../../drivers/repo/github/access/prepared-owner.ts";
@@ -198,6 +198,10 @@ export async function startPreparedGitHubGitOwner(
   const apiOrigin = githubProviderOrigin(options.apiOrigin ?? "https://api.github.com");
   const ca = options.ca;
   const authority = preparationIssuerAuthority(apiOrigin, ca);
+  const identities =
+    options.identityIssuer?.origin === apiOrigin
+      ? new GitHubBotIdentityCache(options.identityIssuer)
+      : undefined;
   // Refuse a key that cannot sign before the worker reports ready, not at the first
   // preparation (finding 2217). Maintenance reads it again, so a rotated Secret applies.
   (await appSigningKey(options.privateKeyPath, app.appId, clock)).owner.close();
@@ -360,13 +364,12 @@ export async function startPreparedGitHubGitOwner(
   }
   return {
     use,
-    async resolveGitCommitIdentity(signal: AbortSignal, identities: GitHubBotIdentityCache) {
-      const issuer = options.identityIssuer;
-      if (!issuer || issuer.origin !== apiOrigin) {
+    async resolveGitCommitIdentity(signal: AbortSignal) {
+      if (!identities) {
         throw new Error("The prepared Git identity issuer is unavailable.");
       }
       const active = AbortSignal.any([signal, stop.signal]);
-      return identities.resolve(issuer, app.appId, active, async (useJwt) => {
+      return identities.resolve(app.appId, active, async (useJwt) => {
         const { owner } = await appSigningKey(options.privateKeyPath, app.appId, clock);
         try {
           active.throwIfAborted();

@@ -5,36 +5,38 @@ export type GitHubIdentityIssuer = Pick<GitHubAppSourceIssuer, "origin" | "app" 
 
 type WithAppJwt = <T>(use: (jwt: string) => Promise<T>) => Promise<T>;
 
-/** One per Worker. Call only after the credential owner checks the current grant. */
+/** Each credential owner has one issuer. Check the current grant before every lookup. */
 export class GitHubBotIdentityCache {
-  private readonly verified = new Map<string, GitCommitIdentity>();
-  private readonly pending = new Map<string, Promise<GitCommitIdentity>>();
+  private readonly issuer: GitHubIdentityIssuer;
+  private readonly entries = new Map<string, GitCommitIdentity | Promise<GitCommitIdentity>>();
+
+  constructor(issuer: GitHubIdentityIssuer) {
+    this.issuer = issuer;
+  }
 
   async resolve(
-    issuer: GitHubIdentityIssuer,
     appId: string,
     signal: AbortSignal,
     withJwt: WithAppJwt,
   ): Promise<GitCommitIdentity> {
     signal.throwIfAborted();
-    const key = issuer.origin + "/" + appId;
-    const hit = this.verified.get(key) ?? this.pending.get(key);
+    const hit = this.entries.get(appId);
     if (hit) {
       return hit;
     }
-    const lookup = withJwt((jwt) => verifyBot(issuer, appId, jwt, signal));
-    this.pending.set(key, lookup);
+    const lookup = withJwt((jwt) => verifyBot(this.issuer, appId, jwt, signal));
+    this.entries.set(appId, lookup);
     // A signer can outlive the launch deadline. Let the next launch retry immediately.
     const release = () => {
-      if (this.pending.get(key) === lookup) {
-        this.pending.delete(key);
+      if (this.entries.get(appId) === lookup) {
+        this.entries.delete(appId);
       }
     };
     signal.addEventListener("abort", release, { once: true });
     try {
       const identity = await lookup;
       signal.throwIfAborted();
-      this.verified.set(key, identity);
+      this.entries.set(appId, identity);
       return identity;
     } finally {
       signal.removeEventListener("abort", release);

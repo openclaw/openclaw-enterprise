@@ -2158,6 +2158,23 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     };
   }
 
+  // ExecSandbox can outlive its RPC. Lock HOME because prepare replaces the
+  // plan inode. The trailing slash prevents flock creating a file at HOME
+  // before setup. Activation holds this lock until the supervisor responds.
+  private stagedCommand(program: string, input?: string) {
+    return [
+      "/usr/bin/flock",
+      "--no-fork",
+      "--timeout",
+      "15",
+      `${this.harnessHome}/`,
+      "/usr/local/bin/node",
+      "-e",
+      program,
+      ...(input ? [input] : []),
+    ];
+  }
+
   async prepareStagedHarness(
     context: SandboxHarnessContext,
     projections: readonly CredentialProjection[],
@@ -2244,7 +2261,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         {
           workspace: workspaceName(context.namespace),
           sandbox: ref.resourceName,
-          command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_PREPARE, ...(input ? [input] : [])],
+          command: this.stagedCommand(STAGED_HARNESS_PREPARE, input),
           environment: { HOME: this.harnessHome },
           stdin: JSON.stringify(preparedProjections),
           timeoutSeconds: 30,
@@ -2275,7 +2292,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       {
         workspace: workspaceName(context.namespace),
         sandbox: ref.resourceName,
-        command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_ACTIVATE],
+        command: this.stagedCommand(STAGED_HARNESS_ACTIVATE),
         environment: { HOME: this.harnessHome },
         stdin: "",
         timeoutSeconds: 30,
