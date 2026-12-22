@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 
 import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
 import { fullIntegrationLanes } from "../../scripts/ci/full-integration-preflight.ts";
+import { previewTestTiers, proposeTestTiers } from "../../scripts/ci/preview-test-tiers.ts";
 import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -18,6 +19,95 @@ import {
 
 function summaryIssues(stdout: string) {
   return array(jsonRecord(stdout).issues).map(record);
+}
+
+function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: string[]) {
+  // Compare the proposed schedules with the workflow's actual preflight.
+  // Manual all, coordinated releases and the full-integ label still include
+  // the mandatory and k3d jobs.
+  const { live, proposed, explicit } = previewTestTiers();
+  assert.deepEqual(explicit.all, jobsByLane);
+  assert.deepEqual(explicit.release, jobsByLane);
+  assert.deepEqual(explicit.labels["full-integ"], jobsByLane);
+  const scheduled = "openshell-populated-upgrade";
+  assert.deepEqual(
+    live.full.map((row) => row.lane),
+    [...Object.values(jobsByLane).flat(), scheduled],
+  );
+  assert.deepEqual(proposed.mandatory.map((row) => row.lane).sort(), [...mandatory].sort());
+  // Full CI also uses the shared runtime for one Smoke installation. Its
+  // result protects publication outside CI Required and the Full schedule.
+  for (const { fullCi, full } of [live, proposed]) {
+    assert.equal(fullCi.jobs, mandatory.length + 1);
+    assert.deepEqual(
+      fullCi.outsideGate.map((row) => row.job),
+      ["first-agent-smoke"],
+    );
+    const smoke = present(fullCi.outsideGate[0]);
+    assert.equal(smoke.runtime, "same-run-artifact");
+    assert.deepEqual(Object.values(smoke.scenarios).sort(), [
+      "agent/deploy",
+      "drivers/channel/change-proxy",
+      "drivers/repo/revoke-reader",
+    ]);
+    assert.ok(!full.some((row) => row.job === smoke.job));
+  }
+  // A push can span multiple commits. Its previous tip need not be the
+  // candidate's first parent. Keep the scheduled upgrade with its fixture.
+  const upgrade = "checks-baseline-2";
+  const scheduledUpgrade = present(live.full.find((row) => row.lane === upgrade));
+  assert.ok(proposed.full.includes(scheduledUpgrade));
+  assert.equal(scheduledUpgrade.upgradeFrom, "HEAD^1");
+  assert.equal(
+    present(live.mandatory.find((row) => row.lane === upgrade)).upgradeFrom,
+    "push.before",
+  );
+  const covered = new Set([...mandatory.filter((name) => name !== upgrade), "dev-up-k3d"]);
+  assert.deepEqual(
+    proposed.full,
+    live.full.filter((row) => !covered.has(row.lane)),
+  );
+  assert.deepEqual(
+    proposed.quality.filter((row) => row.lane === "dev-up-k3d").flatMap((row) => row.files),
+    present(live.full.find((row) => row.lane === "dev-up-k3d")).files,
+  );
+  // A shared Full installation still serves both presets. Isolated Advisory
+  // installations for Vault and Podman cannot substitute for these jobs.
+  const fullMatrix = present(proposed.full.find((row) => row.lane === "qa-matrix"));
+  for (const installation of ["compose", "kubernetes"]) {
+    const presets = present(fullMatrix.installations?.[installation]);
+    assert.deepEqual(Object.keys(presets), ["OpenClaw", "Codex"]);
+    for (const names of Object.values(presets)) {
+      assert.equal(names.filter((name) => name === "console-secrets").length, 1);
+    }
+  }
+  const isolated = proposed.quality.filter((row) => row.lane === "qa-matrix");
+  assert.equal(isolated.length, 6);
+  assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Vault"));
+  assert.ok(isolated.some((row) => row.configuration === "integration-qa-pr/Podman/OpenShell"));
+
+  // A local source build cannot cover the scheduled test of the same file
+  // with the shared runtime. Fail closed if an expected match disappears.
+  const image = present(live.mandatory.find((row) => row.lane === "images-runtime-startup"));
+  const sourceBuild = live.mandatory.map((row) =>
+    row === image ? { ...row, runtime: "source" } : row,
+  );
+  assert.throws(
+    () => proposeTestTiers({ ...live, mandatory: sourceBuild }),
+    /Missing automatic coverage: images-runtime-startup/,
+  );
+
+  // The same installation files on Docker and Podman are distinct runs.
+  // A copy on the same engine must not silently split a shared fixture.
+  const podman = present(live.quality.find((row) => row.lane === "dev-up-podman"));
+  const docker = { ...podman, lane: "additional-install", engine: "docker" };
+  const withJob = (job: typeof podman) => proposeTestTiers({ ...live, full: [...live.full, job] });
+  assert.ok(withJob(docker).full.includes(docker));
+  assert.throws(() => withJob(podman), /Unexpected overlap: dev-up-podman/);
+  assert.throws(
+    () => withJob({ ...podman, files: [...podman.files, "extra.test.ts"] }),
+    /Split fixture: dev-up-podman/,
+  );
 }
 
 export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
@@ -61,6 +151,7 @@ export async function fullIntegrationMatrixCase(t: TestContext): Promise<void> {
   const jobsByLane = jsonRecord(text(outputs.jobs));
   const suites = jsonRecord(await readFile("scripts/ci/test-suites.json", "utf8"));
   const group = taggedGroups(suites).full;
+  checkScheduledFixtures(jobsByLane, taggedGroups(suites).ci);
   const partitions = [
     "openshell-policy",
     "openshell-installers",

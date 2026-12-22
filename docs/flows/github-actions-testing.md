@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-21 11:45"
-last_updated_session: "authoring-run/3d2ab4dc-266f-44fd-b2a5-95b7c4fa1e95"
+updated: "2026-12-21 15:01"
+last_updated_session: "authoring-run/11e9601c-1fe0-4040-bd79-502e677f8b61"
 ---
 
 # GitHub Actions testing flow
@@ -83,14 +83,13 @@ or `k8s.ts:install`. `result.sh` checks cleanup.
 `parseArgs` rejects unknown flags and repeated `--test-name`.
 `selectLane` validates paths and names. `runFile` escapes and anchors them.
 
-`CI Impact` installs dependencies. `scripts/ci/check-test-ownership.ts:checkRegistrations` checks
+After dependency setup, `scripts/ci/check-test-ownership.ts:checkRegistrations` checks
 [owners](../testing/ci.md#register-a-test-under-a-scenario), [tags](../testing/scenario-taxonomy.md#read-the-selection-tags),
-profiles and callers. For full CI, `ci.yml:matrix` checks `require-on-every-merge`
-against runners and the runtime image fixture.
+profiles and callers. In full CI, `ci.yml:matrix` verifies mandatory runners and the runtime fixture.
 [Ordinary CI](../testing/ci/required-checks.md#scenarios) needs no external credentials.
 
-PRs use the first parent's policy and diff. Verify the second parent against the head.
-Pushes use the `before` policy for `before`→`after`. Preserve filename BOMs.
+PRs use first-parent policy and diff. Verify second parent against PR head.
+Pushes use `before` policy for `before`→`after`. Preserve filename BOMs.
 Force pushes, older policies and missing history require full CI.
 `impact.ts:documentationPath` accepts approved Markdown, `docs/docs.json` and
 `specs/rfcs/**/*.png`. Generated API references, other images, executables and symlinks require full CI.
@@ -205,18 +204,19 @@ image pulls and again when creating the
 ### 3. Execute and account for actual cases
 
 `scripts/ci/run-tests.ts:runFile` calls `runner-process.ts:runNode`.
-`runner-reporter-output.ts:readFileEvidence` reads `reporter.ts:jsonLinesReporter` output.
-`installedOwners` matches [installed results](../testing/ci.md#read-installed-test-results)
-by title and parent ID. Missing owners fail the file.
+`runner-reporter-output.ts:scenarioOwners` matches [results](../testing/ci.md#read-installed-test-results)
+by title, registration coordinates and parent ID. Missing owners fail.
+`direct-tests.ts` checks [direct calls](../testing/ci.md#compare-test-selections) within existing jobs.
 `runner-lifecycle.ts:runCompleteLifecycle` forks each phase from the checkout.
 
 `tests/integration/qa-matrix-real.test.mjs:runScenario` shares installation and catalogs.
 `tests/helpers/qa-http-chat.ts:verifyQaHttpChat` checks recall and isolation.
 `tests/helpers/qa-installation.mjs:cleanupQaScenario` stops both chat Agents in `finally`.
 
-`runner-inputs.ts:normalizeFile` validates `file.env`. `fileInputEnv` excludes the
-Advisory journal owner from child tests. `runFile` merges filtered inherited/declared values, `lane.env`, preparation defaults, `file.env`, then generated values. `validateLaneInputsBeforeSideEffects` reads manifests before OpenShell
-preparation. `file.env` wins for model selectors. Unfocused
+`runner-inputs.ts:normalizeFile` validates `file.env`. `fileInputEnv` hides the Advisory journal owner from children.
+`runFile` merges filtered inputs, `lane.env`, preparation defaults, `file.env` and generated values, in order.
+`validateLaneInputsBeforeSideEffects` reads manifests before OpenShell setup.
+`file.env` selects models. Unfocused
 `openshell`, `openshell-policy`, and `openshell-installers` require both
 credentials. `scripts/k3d` passes `--selected-file` to `scripts/ci/prepare.ts`.
 
@@ -308,6 +308,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 15:01: Trace direct tests. (authoring-run/11e9601c-1fe0-4040-bd79-502e677f8b61 - 8ef6c689d9a7aa3aefe39ccbb2b86ad8f48c9d49)
 
 - 2026-12-21 11:45: Trace shared job selection. (authoring-run/3d2ab4dc-266f-44fd-b2a5-95b7c4fa1e95 - 268af50c3d6837421c8bccc497c5f16a660a9d7f)
 

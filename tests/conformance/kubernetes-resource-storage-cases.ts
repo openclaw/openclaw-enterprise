@@ -603,6 +603,7 @@ export function checkGatewayAndHarnessStorage() {
     if (embedded) {
       const replacement = storagePod(
         gatewayDeployment(true, {
+          extensions: [],
           name: "configuration-2",
           annotations: {},
           loggingLevel: "info",

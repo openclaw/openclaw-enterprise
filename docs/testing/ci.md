@@ -339,9 +339,33 @@ builds `ci` and `full` in tag order. The `openshell` caller also selects
 `openshell-private-model`. Register mandatory runners in [CI](../../.github/workflows/ci.yml)
 and check [Full Integration jobs](ci/full-integration.md#scenarios).
 For a [direct call](../../scripts/ci/direct-test-callers.json), record the
-source, command (`entry`), configuration and tags. Identify the scenario,
-owner file or selected files. Check generated rows and cleanup in the run.
-These checks cannot discover every command embedded in a script.
+source, command (`entry`), configuration, executor and tags. Identify the
+scenario, owner file or selected files. Use [QA Matrix or End2End](../../scripts/ci/direct-tests.ts)
+inside the existing job. The job keeps its setup, credentials, evidence,
+failure rules and teardown. Use `local` for local commands and `build` for
+upstream bridge tests in Docker builds. Check generated rows and cleanup
+in the run. The audit cannot discover every command embedded in a script.
+
+### Compare test selections
+
+Run `node scripts/ci/preview-test-tiers.ts --summary` to compare job,
+file and selector counts. Omit `--summary` to see the ordered files,
+shared installations, direct callers, aliases and explicit requests.
+
+- `live.fullCi` covers a full CI push with 21 mandatory test jobs and First Agent Smoke.
+  Smoke shares the runtime image and keeps its own installation outside
+  `CI Required`. CI Impact still selects the lanes for each change.
+- `live.quality` and `live.full` show the first eligible attempt on each
+  schedule. Only the Full schedule includes the OpenShell upgrade.
+- `proposed` removes a scheduled repeat only if a faster tier covers the
+  entire job under the same conditions. A partial match fails the preview.
+  Keep `checks-baseline-2` on both plans. A push tests an OpenShell upgrade
+  from the previous branch tip. The schedule uses the first parent, which
+  can differ after a multi-commit push. The preview changes no workflows.
+- `explicit` keeps full, focused, label and release requests separate.
+  A normal release uses its own source. This preview uses the current checkout.
+- `direct` and `selectors` describe callers and configurations. Some already
+  run in the listed jobs. Do not add these counts to job totals.
 
 ### When baseline tests run
 
@@ -370,6 +394,9 @@ beside the title and status. The same path can appear in several lanes.
 Compare each lane and configuration separately, including its source SHA,
 required cases and cleanup. A passing variant cannot qualify another.
 
+- Baseline and browser jobs match generated titles to the registration's
+  source file, line and column. Child checks inherit their parent test's
+  scenario. A missing or conflicting owner fails the file.
 - PostgreSQL, image, Kubernetes, logging, repository credential and Keycloak
   tests keep their existing jobs. A subtest uses its own assignment if present.
   Otherwise, it inherits its parent's owner. A suite cannot assign one owner
@@ -478,8 +505,29 @@ IPv4 address. An explicit setting takes precedence.
 
 Both cases use real model turns. Check that the Gateway reads a fresh
 service receipt and cannot write the shared output. The dedicated Harness
-must receive no Platform files. The broker checks projected identity with
-Kubernetes TokenReview. Broker data is synthetic. Qualify Kerberos separately.
+must receive no Platform mounts or extension code. The broker checks projected
+identity with Kubernetes TokenReview. Qualify Kerberos separately.
+
+Both cases deploy the [inline example](../../specs/rfcs/20261217-gateway-extensions.md#write-a-file-through-the-paired-node).
+Compare the source digest in the saved revision, audit event, immutable snapshot
+and Gateway module. Read `media/inbound/openclaw-staged-example/payload.bin`
+directly in the Harness workspace. Check for `00 01 02 ff`, then change
+only the Gateway input and verify the new bytes on the same revision.
+Count file writes across unchanged polls and a node reconnect. Expect no
+duplicates while connected and one fresh write on reconnect.
+Both cases start an extension whose service fails. Confirm the live
+registry reports `service-failed` and the Gateway stays unready. OCC can
+set `activeRevisionId` before activation. Check the deployment result,
+then verify the Worker clears the pointer and removes the failed
+revision's workloads and snapshot.
+
+The Harness holds a Linux read lease on a separate test file. A lease
+break signal confirms that File Transfer has started the overwrite.
+OpenShell requests Stop at that point. Native Kubernetes requests a
+replacement. After detach, check that the new Gateway has no extension
+directory, the Harness retains the last confirmed update and the retired
+service cannot overwrite the successor's file.
+
 Check stored deployment audit events in both cases. Guarded receipt replay
 must produce no second success event.
 

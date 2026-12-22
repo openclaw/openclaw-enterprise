@@ -4,13 +4,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { qaSelectors, selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
-import { runtimeImageSmokeTests } from "./container-release/native-smoke.ts";
+import { runtimeImageSmokeTests } from "./direct-tests.ts";
 import smokeScenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
 import { fullEnd2EndLane, fullIntegrationJobs } from "./full-integration-plan.ts";
 import { planAdvisory } from "./qa-advisory.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import catalog from "./qa-scenarios.json" with { type: "json" };
 import { isRecord, record } from "./records.ts";
+import { aliasCase } from "./selector-configurations.ts";
 import { isTestSource, reachable, testModule } from "./test-declarations.ts";
 import { baselineLanes, installedLanes, loadTestSuites } from "./test-suites.ts";
 
@@ -135,6 +136,7 @@ function checkSelectors(
     const before = prior?.selectors?.[name];
     if (before && !changedSource) {
       assert.deepEqual(selector.calls, before.calls, `${name}: keep the existing calls`);
+      assert.equal(selector.aliasCase, before.aliasCase, `${name}: keep the existing alias case`);
       assert.equal(aliasOf, before.aliasOf, `${name}: keep the existing alias`);
     }
     if (selector.calls !== undefined) {
@@ -157,12 +159,13 @@ function checkSelectors(
     if (aliasOf !== undefined) {
       assert.ok(
         typeof aliasOf === "string" &&
-          files.get(aliasOf)?.file.ownership?.cases &&
+          !selector.calls &&
           !targetWorkflow &&
           !advisory &&
           !advisoryLabels,
         `Invalid QA alias for ${name}`,
       );
+      aliasCase(aliasOf, files.get(aliasOf)?.file.ownership?.cases ?? {}, selector.aliasCase);
       continue;
     }
     assert.ok(
@@ -523,6 +526,7 @@ function checkDirectCallers(base: string, files: Index, runTags: Record<string, 
       source,
       entry,
       selection,
+      executor,
       tags,
       scenario,
       owners: reference,
@@ -537,6 +541,15 @@ function checkDirectCallers(base: string, files: Index, runTags: Record<string, 
       `${name}: missing caller entry`,
     );
     assert.ok(typeof selection === "string" && selection.trim(), `${name}: missing configuration`);
+    const local = !source.startsWith("scripts/ci/") && !source.startsWith(".github/");
+    const bridge =
+      source === ".github/workflows/container-check.yml" && entry === "openclaw-bridge-tests";
+    const journey = typeof scenario === "string" && end2end.has(scenario);
+    assert.equal(
+      executor,
+      local ? "local" : bridge ? "build" : journey ? "end2end" : "qa-matrix",
+      `${name}: wrong executor for this caller`,
+    );
     const key = JSON.stringify([source, selection]);
     assert.ok(!seen.has(key), `${name}: repeated direct configuration`);
     seen.add(key);

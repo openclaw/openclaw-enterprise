@@ -14,6 +14,7 @@ import {
   verifyEnvironment,
 } from "./container-release.ts";
 import { digestPattern } from "./container-release/metadata.ts";
+import { runQaTest } from "./direct-tests.ts";
 
 const cliWorkflow = `${repository}/.github/workflows/cli-release.yml@refs/heads/main`;
 const releaseWorkflow = `${repository}/.github/workflows/release-oce.yml@refs/heads/main`;
@@ -173,6 +174,38 @@ async function validate(env: NodeJS.ProcessEnv, publishing = false) {
   return { version: await releaseVersion(sourceSha), ciAttempt };
 }
 
+function verifyCliBinary(
+  path: string,
+  os: string,
+  arch: string,
+  version: string,
+  metadata: ReturnType<typeof releaseBuild>["metadata"],
+) {
+  const buildInfo = command("go", ["version", "-m", path]);
+  assert.match(buildInfo, new RegExp(`\tGOOS=${os}(?:\n|$)`, "u"));
+  assert.match(buildInfo, new RegExp(`\tGOARCH=${arch}(?:\n|$)`, "u"));
+  // Go omits -ldflags from BuildInfo when -trimpath is set (golang/go#52372).
+  assert.match(buildInfo, /\t-trimpath=true(?:\n|$)/u);
+  if (process.env.SOURCE_SHA) {
+    assert.match(buildInfo, new RegExp(`\tvcs.revision=${process.env.SOURCE_SHA}(?:\n|$)`, "u"));
+    assert.match(buildInfo, /\tvcs.modified=false(?:\n|$)/u);
+  }
+  if (process.platform === os && nativeArch === arch) {
+    assert.equal(command(path, ["--version"]).trim(), `occ ${version}`);
+    assert.match(command(path, ["--help"]), /Manage OpenClaw Control Plane resources/u);
+    // The selected source can predate the linker targets. Go silently ignores
+    // missing or unreachable -X symbols, so read back the packaged executable.
+    if (metadata) {
+      const actual: unknown = JSON.parse(command(path, ["version", "-o", "json"]));
+      assert.deepEqual(
+        actual,
+        metadata,
+        "Packaged CLI metadata differs from the coordinated release.",
+      );
+    }
+  }
+}
+
 async function packageCli(directory: string) {
   directory = resolve(directory);
   const version = await releaseVersion();
@@ -194,6 +227,7 @@ async function packageCli(directory: string) {
   }
   await mkdir(directory, { recursive: true });
   const checksums = [];
+  const testId = metadata ? "release-cli-coordinated" : "release-cli-standalone";
   for (const [os, arch] of platforms) {
     const name = assetName(version, os, arch);
     const path = join(directory, name);
@@ -202,29 +236,7 @@ async function packageCli(directory: string) {
       stdio: "pipe",
     });
     await chmod(path, 0o755);
-    const buildInfo = command("go", ["version", "-m", path]);
-    assert.match(buildInfo, new RegExp(`\tGOOS=${os}(?:\n|$)`, "u"));
-    assert.match(buildInfo, new RegExp(`\tGOARCH=${arch}(?:\n|$)`, "u"));
-    // Go omits -ldflags from BuildInfo when -trimpath is set (golang/go#52372).
-    assert.match(buildInfo, /\t-trimpath=true(?:\n|$)/u);
-    if (process.env.SOURCE_SHA) {
-      assert.match(buildInfo, new RegExp(`\tvcs.revision=${process.env.SOURCE_SHA}(?:\n|$)`, "u"));
-      assert.match(buildInfo, /\tvcs.modified=false(?:\n|$)/u);
-    }
-    if (process.platform === os && nativeArch === arch) {
-      assert.equal(command(path, ["--version"]).trim(), `occ ${version}`);
-      assert.match(command(path, ["--help"]), /Manage OpenClaw Control Plane resources/u);
-      // The selected source can predate the linker targets. Go silently ignores
-      // missing or unreachable -X symbols, so read back the packaged executable.
-      if (metadata) {
-        const actual: unknown = JSON.parse(command(path, ["version", "-o", "json"]));
-        assert.deepEqual(
-          actual,
-          metadata,
-          "Packaged CLI metadata differs from the coordinated release.",
-        );
-      }
-    }
+    runQaTest(testId, () => verifyCliBinary(path, os, arch, version, metadata));
     const digest = createHash("sha256")
       .update(await readFile(path))
       .digest("hex");
