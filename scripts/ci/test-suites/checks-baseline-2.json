@@ -373,6 +373,7 @@
           "approval review evidence tells a reviewer error from a deny judgement": "drivers/plugin/approve-action",
           "a failed reviewed read names the review outcome before the evidence": "drivers/plugin/approve-action",
           "QA model failure evidence preserves the failure and its admitted revision": "agent/diagnose",
+          "SCIM staging uses only its generated Group and approved rename": "identity/provision-users",
           "a failed image build keeps its failed step's output as redacted QA evidence": "tooling/select-tests",
           "the QA command runner records a failed image build step as redacted evidence": "tooling/select-tests",
           "QA command failures distinguish deadlines from signal exits without disclosing output": "tooling/select-tests",
