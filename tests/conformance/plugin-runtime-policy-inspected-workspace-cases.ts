@@ -146,6 +146,16 @@ export function registerInspectedWorkspaceCases() {
     ] as const) {
       assert.equal(permits(protocol, method, requestPath), false, `${method} ${requestPath}`);
     }
+    // Only the reconciliation upload sends Workspace file content. No other route may
+    // skip OpenShell's check for placeholder text in a request body.
+    const unchecked = endpoints.filter(
+      (item) => record(item).allow_uninspected_credentials !== undefined,
+    );
+    assert.equal(unchecked.length, 1);
+    const upload = record(unchecked[0]);
+    assert.equal(upload.allow_uninspected_credentials, true);
+    assert.equal(upload.protocol, "rest");
+    assert.equal(matches(upload.path, `${transfer}/reconciliations/${digest}`), true);
   });
 
   test("inspected Dedicated OpenClaw uses the enrolled native worker and exact bounded reply policy", async () => {
