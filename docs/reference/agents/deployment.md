@@ -259,6 +259,19 @@ records the refusal only after the stop succeeds (until then it waits as
 [`REFUSED_CANDIDATE_STOP_PENDING`](#pending-deployment-progress)). Other refused
 candidates stay until a later successful deployment, stop, deletion or
 [repository cleanup](../repository-credentials.md#deletion-and-restart).
+
+<a id="managed-versions-that-need-stop"></a>
+
+Deployment over a running version still needs
+[Stop](../agents.md#replace-managed-credential-version) and returns `409` when
+Stop is unfinished, when Compute has no exclusive replacement for the new
+version, or when the running version uses managed credential delivery and
+either the draft has GitHub App access or the Worker checks that version
+periodically (Strands Box, native repository credentials or Platform Drivers).
+A newer version ends those checks, even if the Worker refuses it before the
+stop. After a failed exclusive replacement, a Source withdrawal for the stopped
+version can stay pending until you stop the Agent or deploy again.
+
 After runtime failures such as `RUNTIME_MODEL_PROBE_FAILED` or
 `CONVERGENCE_DEADLINE_EXCEEDED`, existing workloads remain for diagnosis until
 redeployment, stop, deletion or repository cleanup removes them. Container logs

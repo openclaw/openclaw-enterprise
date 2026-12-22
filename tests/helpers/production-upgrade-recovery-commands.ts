@@ -1045,9 +1045,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         // The revision's Pods, as scripted (a dedicated Agent's two) or after an eviction or
         // replacement: a read by name finds a Pod that still exists, ended or not, as the
         // Kubernetes API does. The startup preflight's Pods are read below.
-        const pod = list(state.revisionPods, "revision Pods").find(
-          (item) => `pod/${field(field(item, "metadata"), "name")}` === resource,
-        );
+        const pod = [
+          ...list(state.revisionPods, "revision Pods"),
+          ...list(optionalField(state.sandboxPods, "items") ?? [], "Sandbox Pods"),
+        ].find((item) => `pod/${field(field(item, "metadata"), "name")}` === resource);
         if (!pod) {
           return fail(1, `Error from server (NotFound): pods "${resource.slice(4)}" not found`);
         }
@@ -1495,6 +1496,11 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       } else if (args.includes("get") && args.includes("pods")) {
         const initialization = args.some((a) => a.includes("component=initialization"));
         const revision = args.some((a) => a === `openclaw.dev/revision=${state.activeRevision}`);
+        // A Sandbox Driver owns the Harness Pod of a dedicated Agent. That Pod has the Agent's
+        // labels and no revision label, so only the exact Agent selector finds it.
+        const sandbox =
+          state.sandboxPods !== undefined &&
+          args.some((a) => a === field(state.sandboxPods, "selector"));
         const pairComponent = args.some((a) => a.includes("app.kubernetes.io/component=worker"))
           ? "worker"
           : args.some((a) => a.includes("app.kubernetes.io/component=api"))
@@ -1651,7 +1657,9 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
                 ? [{ status: { phase: "Running" } }]
                 : revision
                   ? (state.revisionPods ?? [state.gatewayReady ?? gatewayPod()])
-                  : [],
+                  : sandbox
+                    ? list(field(state.sandboxPods, "items"), "Sandbox Pods")
+                    : [],
           });
         }
       } else if (

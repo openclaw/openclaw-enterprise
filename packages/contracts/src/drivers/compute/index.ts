@@ -327,6 +327,8 @@ export interface ComputeDriver extends Driver {
    * preparation and supersedes their reconciliation once a newer exclusive
    * revision is admitted. Recovery uses a new revision, never an older snapshot.
    * Stop must wait for resource release; repeated calls must preserve durable data.
+   * When true, stopRevision must also remove the stopped revision's recorded managed
+   * credential delivery before it returns, because deployment admission relies on it.
    */
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;
