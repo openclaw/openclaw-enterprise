@@ -714,11 +714,12 @@ test("SCIM staging uses only its generated Group and approved rename", async (t)
   const first = generate();
   assert.equal(first.status, 0);
   assert.equal(first.stdout.length, 0);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
-  const values = await readFile(path, "utf8");
+  const readValues = () =>
+    protectedText(path, "QA Group values", { exactMode: 0o600, trim: false });
+  const values = await readValues();
   const { displayName, externalId } = qaGroupFromValues(values);
   assert.equal(generate().status, 1);
-  assert.ok((await readFile(path, "utf8")) === values, "second run overwrote the values");
+  assert.ok((await readValues()) === values, "second run overwrote the values");
 
   // Refuse real Group names, mismatched source IDs and IDs exposed in a name.
   const run = displayName.slice("scim-qa-".length);
