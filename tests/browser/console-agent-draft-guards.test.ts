@@ -1576,9 +1576,16 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   ]);
   assert.equal(clients[0].namespaceId, namespaceId);
   assert.equal(await access.getByRole("combobox").count(), 1);
-  await access.getByLabel("Repository grants", { exact: true }).selectOption("read");
+  const level = access.getByLabel("Repository grants", { exact: true });
+  assert.equal(await level.inputValue(), "write");
+  await level.selectOption("read");
   await access.getByRole("button", { name: "Save repository access" }).click();
-  await access.getByText("Saved access for acme/site.").waitFor();
+  await access.getByRole("button", { name: /acme\/site.*Read/ }).click();
+  assert.equal(await level.inputValue(), "read");
+  assert.equal(
+    await access.getByRole("button", { name: "Save repository access" }).isDisabled(),
+    true,
+  );
   await access.getByRole("button", { name: "Close" }).click();
 
   const { page: editor, agents } = await openRepositoryCreate(t, setup);
@@ -2262,9 +2269,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const manage = page.getByRole("button", { name: /Manage repositories for/ });
   await manage.click();
   await access.getByRole("button", { name: /acme\/renamed/ }).click();
-  const level = access.getByLabel("Repository grants", { exact: true });
-  assert.equal(await level.inputValue(), "none");
-  await level.selectOption("write");
+  assert.equal(await level.inputValue(), "write");
   await access.getByRole("button", { name: "Save repository access" }).click();
   await access.getByText("Saved access for acme/renamed.").waitFor();
   await access.getByRole("button", { name: "Close" }).click();
@@ -2421,7 +2426,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
 test("Shared GitHub Client edits preserve other grants and respect a separate Installation limit", async (t) => {
   const { fixture, namespaceId, github } = await discoveryConsole(t);
-  const operations = await fixture.createNamespace("Operations", { ready: true });
   const key = {
     appId: fixtureAppId,
     privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
@@ -2449,6 +2453,30 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const scoped = repositories(await register("Scoped", namespaceId));
   const sharedId = await register("Shared");
   const shared = repositories(sharedId);
+  const read = async (path: string) =>
+    (await fixture.request("GET", path + "?savedOnly=true")).data;
+
+  // A shared Client with one ready Namespace offers a grant without saving it.
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  const manage = page.getByRole("button", { name: "Manage repositories for Shared" });
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const engineering = access.getByLabel("Repository grants", { exact: true });
+  const save = access.getByRole("button", { name: "Save repository access" });
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/site/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
+  assert.equal(await save.isEnabled(), true);
+  await engineering.selectOption("none");
+  assert.equal(
+    await accessibleDescription(engineering),
+    "No repository access through this account.",
+  );
+  assert.equal(await save.isDisabled(), true);
+  await access.getByRole("button", { name: "Close" }).click();
+  assert.deepEqual((await read(shared)).limits, []);
+
+  const operations = await fixture.createNamespace("Operations", { ready: true });
   const site = { repositoryId: "73", repository: "acme/site" };
   const payroll = { repositoryId: "74", repository: "acme/payroll" };
   // Open a searchable account so a save must preserve the administrator's filter.
@@ -2460,8 +2488,6 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
       repository: "acme/project-" + id,
     })),
   ]);
-  const read = async (path: string) =>
-    (await fixture.request("GET", path + "?savedOnly=true")).data;
   // An existing Client grants Write on site. A separate administrator action
   // limits payroll to Read. The shared Client must not change either decision.
   const original = { ...site, namespaces: [{ namespaceId, access: "write" }] };
@@ -2479,15 +2505,11 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   });
   assert.equal(existing.status, 200);
 
-  const { page } = await newPage(t, fixture);
-  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.reload();
   const requests = apiRequests(page, fixture.origin);
-  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
-  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  await manage.click();
   const search = access.getByLabel("Find a repository");
   const assign = access.getByLabel("Assign a Namespace");
-  const engineering = access.getByLabel("Repository grants", { exact: true });
-  const save = access.getByRole("button", { name: "Save repository access" });
   await search.fill("site");
   await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
   assert.equal(await engineering.inputValue(), "write");
@@ -2497,16 +2519,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   );
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
-  assert.equal(
-    await accessibleDescription(operationsAccess),
-    "No repository access through this account.",
-  );
-  await operationsAccess.selectOption("read");
-  assert.equal(
-    await accessibleDescription(operationsAccess),
-    "Clone and fetch code without pushing changes.",
-  );
-  await operationsAccess.selectOption("write");
+  assert.equal(await operationsAccess.inputValue(), "write");
+  assert.equal(pathRequests(requests, "PUT", shared).length, 0);
   assert.equal(await access.getByRole("checkbox").count(), 0);
   assert.equal(
     await accessibleDescription(operationsAccess),
@@ -2520,6 +2534,13 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
     apiLimits: { pull_requests: "write" },
   };
   assert.deepEqual((await read(shared)).limits[0].namespaces, [...original.namespaces, added]);
+  await operationsAccess.selectOption("read");
+  assert.equal(
+    await accessibleDescription(operationsAccess),
+    "Clone and fetch code without pushing changes.",
+  );
+  await operationsAccess.selectOption("write");
+  assert.equal(await save.isDisabled(), true);
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
@@ -2528,6 +2549,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByRole("button", { name: /acme\/payroll/ }).click();
   await access.getByText(/Installation policy limits this repository to Read/).waitFor();
   await assign.selectOption(namespaceId);
+  assert.equal(await engineering.inputValue(), "none");
+  assert.equal(await save.isDisabled(), true);
   await engineering.selectOption("read");
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
@@ -2546,7 +2569,8 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByRole("button", { name: /acme\/site.*Operations.*Saved only/ }).waitFor();
   assert.equal(await access.getByRole("button", { name: /acme\/payroll/ }).count(), 0);
-  github.setRepositories([site, payroll, { repositoryId: "79", repository: "acme/docs" }]);
+  const docs = { repositoryId: "79", repository: "acme/docs" };
+  github.setRepositories([site, payroll, docs]);
   await access.getByRole("button", { name: "Check GitHub again" }).click();
   await access.getByRole("button", { name: /acme\/docs.*No grant/ }).waitFor();
   const restricted = { ...payroll, installationLimit: "read", namespaces: [] };
@@ -2563,7 +2587,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const savedSite = access.getByRole("button", { name: /acme\/site.*Operations/ });
   await savedSite.click();
   await assign.selectOption(namespaceId);
-  await engineering.selectOption("write");
+  assert.equal(await engineering.inputValue(), "write");
   github.installations[0]!.permissions.issues = "read";
   const refused = responseTo(page, "PUT", fixture.origin + shared);
   await save.click();
@@ -2596,6 +2620,33 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(githubSelection.access, "write");
   assert.equal(githubSelection.apiLimits.pull_requests, "write");
   assert.equal(githubSelection.issueCreation, false);
+
+  // Losing PR writes still permits pushes. Save must omit the PR limit.
+  await access.getByRole("button", { name: "Close" }).click();
+  github.installations[0]!.permissions.pull_requests = "read";
+  assert.equal((await fixture.request("GET", scoped)).status, 409);
+  await page.getByRole("button", { name: "Manage repositories for Scoped" }).click();
+  await access.getByRole("button", { name: /acme\/docs.*No grant/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
+  await save.click();
+  await access.getByText("Saved access for acme/docs.").waitFor();
+  assert.deepEqual((await read(scoped)).limits, [
+    original,
+    restricted,
+    { ...docs, namespaces: [{ namespaceId, access: "write" }] },
+  ]);
+  await access.getByRole("button", { name: "Close" }).click();
+
+  // After discovery records a Contents downgrade, PR permission alone cannot grant Git Write.
+  github.installations[0]!.permissions.pull_requests = "write";
+  github.installations[0]!.permissions.contents = "read";
+  assert.equal((await fixture.request("GET", shared)).status, 409);
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/docs.*No grant/ }).click();
+  await assign.selectOption(namespaceId);
+  assert.equal(await engineering.inputValue(), "none");
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No grant", "Read"]);
+  assert.equal(await save.isDisabled(), true);
 });
 
 test("GitHub saved-only edits preserve narrower Write grants after key rotation and respect caps and suspension", async (t) => {

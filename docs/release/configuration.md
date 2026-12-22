@@ -13,6 +13,17 @@ and CLI workflows instead require a successful entire `main` push CI conclusion
 and successful `CI Required` job for the exact source. First Agent Smoke must
 succeed when selected.
 
+For [automatic patch bumps](README.md#bump-the-patch-version), verify that
+OpenClaw Barnacle (GitHub App ID `2729701`) has access to
+`openclaw/openclaw-enterprise`. The repository needs access to the existing
+organization Actions secret `GH_APP_PRIVATE_KEY`. Only the `closeout` job in
+Release OCE uses that key to request a short-lived installation token. It
+limits the token to this repository with `pull-requests: write`.
+
+The branch job requests `contents: write` for `GITHUB_TOKEN`. The `closeout`
+job limits `GITHUB_TOKEN` to `contents: read` and uses only the Barnacle token
+to open the version PR.
+
 Create a separate `container-publish` environment with no required reviewers or
 wait timer, administrator bypass disabled, and exactly one deployment rule:
 branch `main`. The validator checks the name, bypass, and branch policy.

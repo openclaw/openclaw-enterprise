@@ -1126,14 +1126,21 @@
       "idx": 163,
       "version": "7",
       "when": 1787000000163,
-      "tag": "0163_workspace_live_writes",
+      "tag": "0163_agent_interact",
       "breakpoints": true
     },
     {
       "idx": 164,
       "version": "7",
       "when": 1787000000164,
-      "tag": "0164_workspace_live_writes_verified_revision",
+      "tag": "0164_workspace_live_writes",
+      "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1787000000165,
+      "tag": "0165_workspace_live_writes_verified_revision",
       "breakpoints": true
     }
   ]

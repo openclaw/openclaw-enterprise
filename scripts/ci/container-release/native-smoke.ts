@@ -5,41 +5,11 @@ import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { qaFiles } from "../direct-tests.ts";
 import { digestPattern, field, identity, isImage, match } from "./metadata.ts";
 import { inspectDigest, skopeo } from "./registry.ts";
 
-// CI runs the runtime startup tests in three lanes; the release smoke runs their
-// startup files one at a time, since some cases measure timing.
-// container-release.test.ts pins this list to the lane manifests.
-export const runtimeImageSmokeTests = Object.freeze([
-  "tests/helpers/workspace-gateway-relay-container.test.ts",
-  "tests/integration/codex-plugin-stdio-real.test.ts",
-  "tests/integration/runtime-image-startup.test.ts",
-  "tests/integration/runtime-image-gateway-workspace.test.ts",
-  "tests/integration/runtime-image-public-github-read.test.mjs",
-  "tests/integration/runtime-image-state-migration.test.ts",
-  "tests/integration/runtime-image-managed-files.test.ts",
-  "tests/integration/runtime-image-native-listener.test.ts",
-  "tests/integration/runtime-image-startup-probe.test.ts",
-  "tests/integration/runtime-image-codex-readiness.test.ts",
-  "tests/integration/runtime-image-startup-termination.test.ts",
-  "tests/integration/runtime-image-gateway-unclean-restart.test.ts",
-  "tests/integration/runtime-image-gateway-retained-state.test.ts",
-  "tests/integration/runtime-image-workspace-setup-lock.test.ts",
-  "tests/integration/runtime-image-gateway-peer.test.ts",
-  "tests/integration/runtime-image-native-worker.test.ts",
-  "tests/integration/runtime-image-node-state-permissions.test.ts",
-  "tests/integration/runtime-image-node-state-lock.test.ts",
-  "tests/integration/runtime-image-codex-local-plugins.test.ts",
-  "tests/integration/runtime-image-config-schema.test.ts",
-  "tests/integration/sandbox-driver-startup.test.ts",
-  "tests/integration/sandbox-driver-workspace-admission.test.ts",
-  "tests/integration/sandbox-driver-startup-validation.test.ts",
-  "tests/integration/sandbox-driver-installation-configuration.test.ts",
-  "tests/integration/sandbox-driver-ipv6-endpoints.test.ts",
-  "tests/integration/sandbox-driver-codex-app-server.test.ts",
-  "tests/integration/workspace-files-native.test.ts",
-]);
+export { runtimeImageSmokeTests } from "../direct-tests.ts";
 
 export async function smoke(directory: string | undefined, env: NodeJS.ProcessEnv) {
   assert.ok(isImage(env.IMAGE), "Expected IMAGE to be controller or runtime.");
@@ -47,6 +17,7 @@ export async function smoke(directory: string | undefined, env: NodeJS.ProcessEn
   assert.ok(["amd64", "arm64"].includes(arch));
   assert.equal(env.PLATFORM, `linux/${arch}`, "Smoke requires the target's native runner.");
   assert.ok(directory !== undefined, "An OCI layout directory is required.");
+  const files = qaFiles(`native-${env.IMAGE}-${arch}`);
   // Resolve native runtime tooling before loading an image that would need cleanup.
   const runtimePreparation = env.IMAGE === "runtime" ? await import("../prepare.ts") : undefined;
   assert.equal(inspectDigest(`oci:${directory}`), env.IMAGE_DIGEST);
@@ -117,26 +88,16 @@ export async function smoke(directory: string | undefined, env: NodeJS.ProcessEn
       });
     }
     console.log(`Smoke ${env.IMAGE} ${env.PLATFORM} @ ${field(descriptor, "digest")}`);
-    execFileSync(
-      process.execPath,
-      [
-        "--test",
-        "--test-concurrency=1",
-        ...(env.IMAGE === "controller"
-          ? ["tests/integration/production-image-startup.test.ts"]
-          : runtimeImageSmokeTests),
-      ],
-      {
-        env: {
-          ...env,
-          ...prepared?.env,
-          OCC_TEST_IMAGE_TIMEOUT_MULTIPLIER: "1",
-          [env.IMAGE === "controller" ? "OCC_TEST_PRODUCTION_IMAGE" : "OCC_TEST_RUNTIME_IMAGE"]:
-            loadedId,
-        },
-        stdio: "inherit",
+    execFileSync(process.execPath, ["--test", "--test-concurrency=1", ...files], {
+      env: {
+        ...env,
+        ...prepared?.env,
+        OCC_TEST_IMAGE_TIMEOUT_MULTIPLIER: "1",
+        [env.IMAGE === "controller" ? "OCC_TEST_PRODUCTION_IMAGE" : "OCC_TEST_RUNTIME_IMAGE"]:
+          loadedId,
       },
-    );
+      stdio: "inherit",
+    });
     assert.equal(inspectDigest(`oci:${directory}`), env.IMAGE_DIGEST);
     await writeFile(
       join(directory, "platform.json"),

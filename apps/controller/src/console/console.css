@@ -412,6 +412,47 @@ p {
     animation-duration: 1ms;
   }
 }
+/* Indeterminate progress always accompanies a text label. */
+.progress-spinner,
+.progress-label:not(button, :empty)::before,
+button.progress-label[aria-busy="true"]::before,
+form[aria-busy="true"] button.progress-label[type="submit"]::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  inline-size: var(--progress-size, 1em);
+  block-size: var(--progress-size, 1em);
+  border: 2px solid var(--progress-track, color-mix(in srgb, currentColor 25%, transparent));
+  border-block-start-color: var(--progress-color, currentColor);
+  border-radius: 50%;
+  animation: var(--progress-animation, progress-spin 0.9s linear infinite);
+}
+.progress-label::before {
+  margin-inline-end: var(--space-2);
+  vertical-align: -0.125em;
+}
+.badge.progress-label {
+  --progress-size: 0.85em;
+}
+@keyframes progress-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-spinner,
+  .progress-label {
+    --progress-animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .progress-spinner,
+  .progress-label::before {
+    --progress-track: GrayText;
+    --progress-color: CanvasText;
+    forced-color-adjust: none;
+  }
+}
 /* Loading text that appears only if its read outlasts 250 ms (findings 1444, 1449). */
 .delayed-status {
   animation: loading-delay 250ms;
@@ -1200,8 +1241,26 @@ p {
   gap: var(--space-3);
   margin-block: var(--space-5);
 }
-.collection-toolbar > input[type="search"] {
+.collection-search {
+  position: relative;
+  width: 100%;
   max-width: 360px;
+}
+.collection-search > input::-webkit-search-cancel-button {
+  display: none;
+}
+.collection-search > button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 1px;
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  padding: 0;
+  color: var(--color-text-muted);
+}
+.collection-search > input:placeholder-shown + button {
+  display: none;
 }
 .plugin-directory-toolbar {
   justify-content: flex-start;
@@ -1302,7 +1361,7 @@ p {
   border-radius: var(--radius-sm);
 }
 @container (min-width: 760px) {
-  input:focus + .agent-search-keys:not([hidden]),
+  .collection-search:has(input:focus) + .agent-search-keys:not([hidden]),
   .agent-list-toolbar:has(~ div .agent-table td:first-child > a:focus-visible) .agent-name-keys {
     display: flex;
   }
@@ -3070,7 +3129,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .form-field input,
 .form-field select,
 .form-field textarea,
-.collection-toolbar > input[type="search"],
+.collection-search > input,
 .plugin-directory-toolbar > select,
 .sandbox-policy input[type="search"],
 .sandbox-rule-collection > input[type="search"],
@@ -3095,13 +3154,19 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .field :is(input, select, textarea):is(:disabled, [readonly]),
 .form-field :is(input, select, textarea):is(:disabled, [readonly]),
-.collection-toolbar > input[type="search"]:is(:disabled, [readonly]),
+.collection-search > input:is(:disabled, [readonly]),
 .sandbox-policy :is(input[type="search"], select):is(:disabled, [readonly]),
 .plugin-control select:disabled,
 .plugin-json textarea:is(:disabled, [readonly]),
 .revision-selector select:disabled,
 .slack-approver-field select:disabled {
   box-shadow: none;
+}
+.collection-search > input {
+  min-height: max(var(--control-h), 44px);
+}
+.collection-search > input:not(:placeholder-shown) {
+  padding-inline-end: var(--space-12);
 }
 /* A fixed value (the inline Create Secret dialog's Binding key) reads as text, not as a field
    the reader could edit (finding 2370). */
@@ -3146,13 +3211,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   justify-content: flex-end;
   flex-wrap: wrap;
   margin-top: var(--space-5);
-}
-.namespace-search {
-  justify-content: flex-start;
-}
-.namespace-search > input[type="search"] {
-  flex: 1 1 190px;
-  min-width: 0;
 }
 .namespace-toolbar {
   display: flex;
@@ -3438,6 +3496,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-size: var(--text-sm);
 }
 .agent-namespace-icon {
+  --progress-size: 1rem;
   display: grid;
   place-items: center;
   flex: none;
@@ -3447,32 +3506,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: color-mix(in srgb, var(--status-tone) 12%, transparent);
   color: var(--status-tone);
 }
-.agent-namespace-icon::before {
+.agent-namespace-icon:empty::before {
   content: "";
   width: 0.75rem;
   height: 0.45rem;
   border: solid currentColor;
   border-width: 0 0 2px 2px;
   transform: translateY(-1px) rotate(-45deg);
-}
-.is-provisioning .agent-namespace-icon::before {
-  width: 1rem;
-  height: 1rem;
-  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
-  border-top-color: currentColor;
-  border-radius: 50%;
-  transform: none;
-  animation: namespace-provisioning-spin 0.9s linear infinite;
-}
-@keyframes namespace-provisioning-spin {
-  to {
-    transform: rotate(1turn);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .is-provisioning .agent-namespace-icon::before {
-    animation: none;
-  }
 }
 .agent-namespace-help-button {
   position: absolute;
@@ -4880,6 +4920,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 
 /* The grid gap spaces the form; a field's help and the acknowledgement's error sit under their
    control, as in every other field (UX plan C3). */
+.agent-access-form > .field,
 .agent-access-form > .form-field {
   margin: 0;
 }
@@ -5524,31 +5565,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-}
-.plugin-loading {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.plugin-loading::before {
-  content: "";
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--line);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: plugin-loading-spin 0.8s linear infinite;
-}
-@keyframes plugin-loading-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .plugin-loading::before {
-    animation: none;
-  }
 }
 .plugin-browser-status button {
   align-self: flex-start;

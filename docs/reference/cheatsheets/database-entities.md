@@ -14,6 +14,7 @@ For `drizzle.__drizzle_migrations`, see
 Stores the single OCC Installation record.
 
 - `github_policy_version` guards concurrent GitHub approval changes.
+- `agent_interact_pending` requires [startup verification](../authorization/default-users.md#how-occ-applies-the-configuration) after migration.
 - `id`
 - `name`
 - `created_at`
@@ -129,9 +130,8 @@ See the [workspace setup flow](../../flows/workspace-files.md).
 
 ### `workspace_live_writes`
 
-Records live API workspace write names, never content, per Namespace and
-Agent. `verified_revision_id` anchors the revision admitted with verification.
-See [workspace setup](../../flows/workspace-files.md).
+Records live API workspace write names, never content.
+`verified_revision_id` anchors its verified revision. See [workspace setup](../../flows/workspace-files.md).
 
 - `id`
 - `namespace_id`

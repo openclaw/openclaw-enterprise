@@ -1,13 +1,13 @@
 # Deploy native admin UI access
 
-Expose native Agent chat or administration on an isolated host through OCC. Require an OCE session and exact-Agent `operate` or `administer`. Configure [Local development](#local-development) or [production installation](production-installation.md) with [workspace routing](workspace-routing.md).
+Expose native Agent chat or administration on an isolated host through OCC. Require an OCE session and exact-Agent `interact` or `administer`. Configure [Local development](#local-development) or [production installation](production-installation.md) with [workspace routing](workspace-routing.md).
 
 ## Local development
 
 Local setup prepares private routing and the browser endpoint. When you
 [create an Agent in the console](../../reference/console/create-and-deploy.md),
 select **Enable browser chat** before **Create Agent**. After deployment,
-select **Open chat** with `operate` permission or **Open Agent UI** with
+select **Open chat** with `interact` permission or **Open Agent UI** with
 `administer` permission on that exact Agent.
 
 The checkbox supports ordinary creation and guided provisioning after Installation
@@ -28,7 +28,7 @@ browser onboarding and reopening the same conversation.
 - The Agent DNS suffix is required even with native access disabled. Use HTTPS hosts with a common non-public suffix. For `console.oce.example.com` and `agents.oce.example.com`, OCC derives the shared cookie domain `oce.example.com`. Every host receiving that cookie must be a trusted OCE ingress endpoint.
 - In shared-cookie mode, keep cookie domains disjoint across Installations. Identical scopes let a second sign-in overwrite the first cookie. Nested scopes can send duplicate cookies, which OCE rejects.
 - Each pilot Agent uses native trusted-proxy authentication with `occ-workspace-files` granted `operator.admin`, native `controlUi.enabled: true`, the derived Agent origin in `controlUi.allowedOrigins`, and a runtime qualified for delegated browser identity.
-- Users have exact Agent `operate` for chat or `administer` for administration. A runtime must enforce the narrow chat scopes before chat-only access is available.
+- Users have exact Agent `interact` for chat or `administer` for administration. A runtime must enforce the narrow chat scopes before chat-only access is available.
 
 <a id="steps"></a>
 
@@ -58,7 +58,7 @@ agentNativeAdmin:
 
 Host-only exchange requires guarded OIDC and HTTPS hosts on the same registrable
 site. Preserve the recovery user. Keep Google sign-in and sandbox preview disabled.
-The exchange creates no user or grant. Chat requires `operate` on the Agent.
+The exchange creates no user or grant. Chat requires `interact` on the Agent.
 Administration requires `administer` on that Agent. See the
 [session boundary](../../reference/agent-native-admin.md#host-only-session-exchange).
 
@@ -289,7 +289,7 @@ Match the refused request’s ID to `http.completed`. HTTP admission refusals ca
 | API startup fails with `AUTH_BASE_URL_INVALID`      | Check that Console and Agent DNS hosts share a non-public suffix. IP addresses and missing Agent domains are refused.                                                                                |
 | API startup fails with `AUTH_SECRET_INVALID`        | The `auth.secretKey` value in the `auth.secretName` Secret has at least 32 characters.                                                                                                               |
 | API startup fails with `AGENT_NATIVE_ADMIN_INVALID` | Native access enablement, Agent domain, public origin and private gateway routing.                                                                                                                   |
-| Console panel is hidden                             | Feature enablement and exact Agent `operate` or `administer` permission.                                                                                                                             |
+| Console panel is hidden                             | Feature enablement and exact Agent `interact` or `administer` permission.                                                                                                                            |
 | Panel or status API reports `stopped`               | A stopped Agent with no selected version returns only `data.status: "stopped"`, without an origin. Deploy the Agent if native admin access is intended.                                              |
 | Panel or status API reports `unavailable`           | No version is serving: there is no selected version yet, or a newer dedicated deployment stopped it and is starting or failed. Check Deployment activity, fix a failure, and redeploy.               |
 | Panel says browser chat is off                      | The selected version's Configuration does not turn on the browser UI. Follow [Configure each Agent](#configure-each-agent) to save the settings and deploy the draft.                                |

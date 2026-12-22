@@ -846,6 +846,10 @@
                     "label": "Metrics Scraping"
                   },
                   {
+                    "page": "guides/observability/agent-tracing",
+                    "label": "Agent Tracing"
+                  },
+                  {
                     "page": "guides/observability/demo",
                     "label": "Demo Stack"
                   },
@@ -1415,6 +1419,7 @@
               "flows/docker-compose-development/agent-execution",
               "flows/local-k3d-launcher",
               "flows/common-logging",
+              "flows/agent-turn-tracing",
               "flows/audit-ledger",
               "flows/audit-otlp-export",
               "flows/controller-worker",

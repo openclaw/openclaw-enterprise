@@ -401,10 +401,15 @@ NODE
 require_node
 
 case "${profile}" in
-  baseline)
+  baseline|baseline-upgrade)
     need_command git
     need_command tar
     need_command pnpm
+    if [[ "$profile" == baseline-upgrade ]]; then
+      install_kubectl
+      install_helm
+      install_yq
+    fi
     ;;
   browser)
     install_browser_dependencies

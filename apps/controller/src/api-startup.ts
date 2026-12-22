@@ -441,7 +441,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     logger,
     logging,
     ...(metrics === undefined ? {} : { metrics }),
-    ...(startupConfiguration.observability === undefined
+    ...(startupConfiguration.observability?.url === undefined
       ? {}
       : { observabilityUrl: startupConfiguration.observability.url }),
   };

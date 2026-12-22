@@ -50,6 +50,7 @@ import {
   detailUrl,
   fileBrowser,
   finishPluginConsent,
+  hasFocus,
   holdRequests,
   login,
   nativeValues,
@@ -1309,6 +1310,17 @@ test("A publisher pins a GitHub plugin, imports an archive marketplace and revie
   await details.waitFor({ state: "hidden" });
   await scope.selectOption("namespace");
   await release.waitFor();
+
+  // Choose a query and a scope that together hide the release. Clearing restores it in that scope.
+  const search = page.getByRole("searchbox", { name: "Search plugins", exact: true });
+  await search.fill("no matching release");
+  await page.getByRole("heading", { name: "No matching plugins", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Clear search", exact: true }).click({ timeout: 3000 });
+  await release.waitFor();
+  assert.equal(await search.inputValue(), "");
+  assert.ok(await hasFocus(search));
+  assert.equal(await scope.inputValue(), "namespace");
+
   await scope.selectOption("installation");
   assert.equal(await release.count(), 0);
 });

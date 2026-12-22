@@ -18,7 +18,13 @@ import type { AgentRevision, AuditEvent } from "../../packages/contracts/src/ind
 import { AuditCaptureObserver } from "../../packages/occ/src/audit-capture-observer.ts";
 import type { PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
-import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
+import {
+  createConsoleAppFixture,
+  denialsDuring,
+  grantMember,
+  memberRole,
+} from "../helpers/console-app.mjs";
+import { restrict } from "../helpers/iam-grants.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { listen } from "../helpers/listen.ts";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
@@ -191,6 +197,19 @@ test("HTTP chat authenticates and authorizes the exact Agent before reporting un
   assert.equal((await request(null)).status, 401);
   const reader = await f.createNamespaceMember("http-reader", namespace.id, [["read", "agent"]]);
   assert.equal((await request(await f.signIn(reader.credentials))).status, 403);
+  // HTTP always requires interact, including for people who administer the native browser.
+  for (const permission of ["operate", "administer"] as const) {
+    const label = `http-${permission}`;
+    const member = await f.createNamespaceMember(label, namespace.id, [
+      ["read", "agent"],
+      [permission, "agent"],
+    ]);
+    const session = await f.signIn(member.credentials);
+    assert.equal((await request(session)).status, 403);
+    grantMember(f, label, [["interact", "agent"]]);
+    // The Agent has no active revision. Only an authorized caller sees the outage.
+    assert.equal((await request(session)).status, 503);
+  }
   const hidden = await f.createNamespaceMember("http-hidden", namespace.id, [
     ["read", "namespace"],
   ]);
@@ -211,6 +230,11 @@ test("HTTP chat authenticates and authorizes the exact Agent before reporting un
       .status,
     400,
   );
+  // A matching deny wins even for the bootstrap administrator with all three grants.
+  restrict(f.policy, "interact", "agent", { namespaceId: namespace.id, resourceId: agent.id });
+  const restricted = await denialsDuring(f.auditSink, () => f.request("POST", path, { body }));
+  assert.equal(restricted.response.status, 403);
+  assert.deepEqual(restricted.denials, [{ action: "interact", kind: "agent", id: agent.id }]);
 });
 
 test("Docker Compute reports absent HTTP capability before the Agent is deployed", async (t) => {
@@ -284,11 +308,13 @@ test("HTTP chat conceals and audits an Agent outside a service key's Namespace",
   });
   assert.equal(issued.status, 201, JSON.stringify(issued.body.error));
   const before = f.auditSink.events.length;
-  const result = await f.request("POST", `/agents/${agent.id}/chat`, {
-    session: null,
-    headers: { "x-api-key": issued.data.key },
-    body: { messages: [{ role: "user", content: "Must not execute." }] },
-  });
+  const send = () =>
+    f.request("POST", `/agents/${agent.id}/chat`, {
+      session: null,
+      headers: { "x-api-key": issued.data.key },
+      body: { messages: [{ role: "user", content: "Must not execute." }] },
+    });
+  const result = await send();
   assert.equal(result.status, 404);
   const denial = f.auditSink.events
     .slice(before)
@@ -298,10 +324,13 @@ test("HTTP chat conceals and audits an Agent outside a service key's Namespace",
   assert.equal(denial.namespaceId, other.id);
   assert.deepEqual(denial.authorization, {
     principalId: principal.data.id,
-    action: "operate",
+    action: "interact",
     resource: { kind: "agent", id: agent.id, namespaceId: other.id },
   });
   assert.ok(!JSON.stringify(denial).includes(issued.data.key));
+  // An outage in another Namespace must not reveal an Agent outside this key's scope.
+  const outage = await f.withIamOutage(({ action }) => action === "interact", send);
+  assert.equal(outage.status, 404);
 });
 
 async function streamingChatFixture(
@@ -320,8 +349,7 @@ async function streamingChatFixture(
   );
   const { revision } = await f.seedActiveAgentRevision(namespace.id, agent.id);
   const member = await f.createNamespaceMember("chat-member", namespace.id, [
-    ["read", "agent"],
-    ["operate", "agent"],
+    ["interact", "agent"],
   ]);
   const session = await f.signIn(member.credentials);
   const path = `/agents/${agent.id}/chat`;
@@ -356,10 +384,10 @@ async function streamingChatFixture(
       signal: signal ?? null,
     });
   const post = () => f.fetch(makeRequest());
-  return { f, agent, revision, makeRequest, post };
+  return { f, agent, revision, principalId: member.principal.id, makeRequest, post };
 }
 
-test("an audit outage permits authorized HTTP chat and still denies a signed-in reader", async (t) => {
+test("HTTP chat fails closed on an IAM outage and preserves access rules on an audit outage", async (t) => {
   class FailingSink extends InMemoryAuditSink {
     failed = false;
     override async append(event: Parameters<InMemoryAuditSink["append"]>[0]) {
@@ -383,6 +411,14 @@ test("an audit outage permits authorized HTTP chat and still denies a signed-in 
     ["read", "agent"],
   ]);
   const signedInReader = await f.signIn(reader.credentials);
+  // An interact-only caller lacks read. An outage must not look like a hidden Agent.
+  const unavailable = await denialsDuring(sink, () =>
+    f.withIamOutage(({ action }) => action === "interact", post),
+  );
+  assert.equal(unavailable.response.status, 503);
+  await unavailable.response.text();
+  assert.deepEqual(unavailable.denials, []);
+  assert.equal(gatewayCalls, 0);
   sink.failed = true;
   const permitted = await post();
   assert.equal(permitted.status, 200);
@@ -397,7 +433,7 @@ test("an audit outage permits authorized HTTP chat and still denies a signed-in 
 
 test("HTTP chat records the reason for interruption during the final permission check", async (t) => {
   let forwarded = false;
-  const { f, agent, revision, makeRequest } = await streamingChatFixture(t, () => {
+  const { f, agent, revision, principalId, makeRequest } = await streamingChatFixture(t, () => {
     forwarded = true;
     return 'data: {"id":"completion-1"}\n\ndata: [DONE]\n\n';
   });
@@ -431,7 +467,7 @@ test("HTTP chat records the reason for interruption during the final permission 
       } else {
         const authorize = iam.authorize.bind(iam);
         const hold: typeof iam.authorize = async (input) => {
-          if (forwarded && input.action === "operate" && input.resource.id === agent.id) {
+          if (forwarded && input.action === "interact" && input.resource.id === agent.id) {
             reached.resolve();
             await resume.promise;
             return authorize(input).finally(settled.resolve);
@@ -464,14 +500,17 @@ test("HTTP chat records the reason for interruption during the final permission 
       if (scenario === "disconnect") {
         abort();
       } else if (scenario === "revocation") {
-        // Native IAM must see the revoked grant before it answers.
+        // Even a new operate grant cannot keep an existing chat alive after interact is revoked.
         const role = memberRole(f, "chat-member");
-        const index = role.permissions.findIndex(({ action }) => action === "operate");
+        const index = role.permissions.findIndex(({ action }) => action === "interact");
         assert.notEqual(index, -1);
-        const [removed] = role.permissions.splice(index, 1);
+        const [removed] = role.permissions.splice(index, 1, {
+          action: "operate",
+          resourceKind: "agent",
+        });
         t.after(() => {
           if (removed !== undefined) {
-            role.permissions.splice(index, 0, removed);
+            role.permissions.splice(index, 1, removed);
           }
         });
         resume.resolve();
@@ -492,7 +531,18 @@ test("HTTP chat records the reason for interruption during the final permission 
         ["openclaw.agents.chat.admitted", "openclaw.agents.chat.interrupted"],
       );
       assert.equal(recorded[0]?.reasonCode, undefined);
+      for (const event of recorded) {
+        assert.equal(event.actorId, principalId);
+        assert.deepEqual(event.authorization, {
+          principalId,
+          action: "interact",
+          resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
+        });
+      }
       const terminal = recorded[1]!;
+      if (scenario === "revocation") {
+        assert.equal(terminal.details?.interruptionReason, "recheck_failed");
+      }
       assert.equal(terminal.requestId, recorded[0]?.requestId);
       assert.equal(terminal.details?.revisionId, revision.id);
       assert.equal(terminal.outcome, "failure");
@@ -1000,9 +1050,9 @@ test("HTTP chat returns pre-header 502 before stalled terminal audit on final-ch
     await createChatRelayFixture(t, handlerRef);
   t.after(() => releaseUpstream?.());
 
-  // Create a dedicated member with operate permission so we can revoke their binding mid-turn.
+  // Create a dedicated member with interact permission so we can revoke their binding mid-turn.
   const member = await f.createNamespaceMember("chat-revoke-user", namespace.id, [
-    ["operate", "agent"],
+    ["interact", "agent"],
   ]);
   const memberSession = await f.signIn(member.credentials);
   const memberHeaders = withHost(authenticatedHeaders(memberSession));

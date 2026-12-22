@@ -76,6 +76,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- with $.Values.tracing.caConfigMap }}
+        - name: trace-ca
+          configMap:
+            name: {{ . | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
         {{- if $google }}
         - name: google-workload-identity
           projected:
@@ -417,6 +424,10 @@ spec:
             {{- end }}
             - name: NODE_ENV
               value: production
+            {{- with $.Values.tracing.caConfigMap }}
+            - name: OCC_TRACE_CA_CONFIG_MAP
+              value: {{ . | quote }}
+            {{- end }}
             - name: OCC_CONTROL_PLANE_AUDIT_ENABLED
               value: {{ ternary "true" "false" $.Values.controlPlaneAudit.enabled | quote }}
             {{- if eq $component "api" }}
@@ -445,9 +456,7 @@ spec:
             - name: OCC_METRICS_PORT
               value: {{ $.Values.metrics.port | quote }}
             {{- end }}
-            - name: OCC_CONFIG_PATH
-              value: /etc/openclaw/installation/installation.yaml
-            {{- include "openclaw.listenerEnv" $ | trim | nindent 12 }}
+            {{- include "openclaw.startupEnv" $ | trim | nindent 12 }}
             {{- if $omitOperator }}
             - name: OCC_CHART_OPENSHELL_OPERATOR_MOUNTED
               value: "false"
@@ -593,6 +602,11 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if $.Values.tracing.caConfigMap }}
+            - name: trace-ca
+              mountPath: /etc/openclaw/trace-ca
+              readOnly: true
+            {{- end }}
             {{- if $google }}
             - name: google-workload-identity
               mountPath: /var/run/secrets/google

@@ -132,7 +132,7 @@ No changes. Recording rides the Agent `operate` action the write already require
 
 | Entity                  | Change                                    | Persistence semantics                                                          |
 | ----------------------- | ----------------------------------------- | ------------------------------------------------------------------------------ |
-| `occ.workspace_live_writes` | New table: `id`, `namespace_id`, `agent_id`, `names` jsonb, `verified_revision_id` | One row per Agent; names validated as a 1–4 subset of the four file names; the anchor names the revision activated with the delivery; `ON DELETE CASCADE` with explicit termination cleanup; [migration 0163](../../migrations/0163_workspace_live_writes.sql) and [0164](../../migrations/0164_workspace_live_writes_verified_revision.sql) |
+| `occ.workspace_live_writes` | New table: `id`, `namespace_id`, `agent_id`, `names` jsonb, `verified_revision_id` | One row per Agent; names validated as a 1–4 subset of the four file names; the anchor names the revision activated with the delivery; `ON DELETE CASCADE` with explicit termination cleanup; [migration 0164](../../migrations/0164_workspace_live_writes.sql) and [0165](../../migrations/0165_workspace_live_writes_verified_revision.sql) |
 
 ### Driver contracts
 
@@ -182,9 +182,9 @@ small table — so no infrastructure is added and none is removed.
   command, the history manifest stays verifiable, and a database restored by
   `pg_dump`/`pg_restore` upgrades to and checks as completed. Verify with
   `pnpm db:migrate` on a fresh database, a database at the previous history head,
-  and a logical restore: the catalog digests through 0163 and 0164 and their nine
+  and a logical restore: the catalog digests through 0164 and 0165 and their nine
   restore aliases each were measured on PostgreSQL 18.6 from the completed archive
-  and restored canonical prefixes 51 and 63 through 161, each upgraded through the
+  and restored canonical prefixes 51 and 63 through 162, each upgraded through the
   matching migration.
 
 ## Delivery and verification

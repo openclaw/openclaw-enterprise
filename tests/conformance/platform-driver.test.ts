@@ -1,4 +1,10 @@
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import { exampleTransferManifest } from "../fixtures/platform/example-transfer.ts";
+import { WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding } from "../helpers/plugin-runtime.ts";
+import { extensionListing, launchGateway, readConfig } from "./plugin-runtime-policy-fixture.ts";
+import { gatewayRuntimeEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { withEnvironment } from "../helpers/environment.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
@@ -6,7 +12,8 @@ import { createInstallationDriverConfiguration } from "../helpers/installation-d
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { startupConfiguration } from "../../apps/controller/src/composition/startup-file.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -52,6 +59,220 @@ test("Platform declarations bind one file and deterministically normalize routes
   rmSync(registration.manifestPath);
   assert.deepEqual(driver.enableRouting(), [{ ...destinations[0], ports: [80, 443] }]);
   assert.deepEqual(driver.enableRouting(), driver.manifest.destinations);
+});
+
+test("inline Gateway code is pinned by decoded bytes and stays local to the loading process", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "platform-extension-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const registration = { id: "reports", manifestPath: join(dir, "manifest") };
+  const inline = 'export default function register(api) { api.logger.info("café") }\n';
+  const sha256 = createHash("sha256").update(inline).digest("hex");
+  const yaml = "version: 1\ngateway:\n  extensions:\n    - id: reporter\n      inline: |\n        ";
+  writeFileSync(registration.manifestPath, yaml + inline, { mode: 0o600 });
+  const api = new KubernetesManifestPlatformDriver(registration);
+  assert.deepEqual(api.manifest.gateway, { extensions: [{ id: "reporter", sha256 }] });
+  assert.equal(JSON.stringify(api).includes("café"), false);
+
+  // Simulate a Worker that received a different YAML block chomping mode.
+  writeFileSync(registration.manifestPath, yaml.replace("inline: |", "inline: |-") + inline);
+  const worker = new KubernetesManifestPlatformDriver(registration);
+  rmSync(registration.manifestPath);
+  assert.equal(api.lookupGatewayExtension("reporter", sha256), inline);
+  assert.equal(api.lookupGatewayExtension("other", sha256), undefined);
+  assert.equal(worker.lookupGatewayExtension("reporter", sha256), undefined);
+  assert.equal(
+    worker.lookupGatewayExtension(
+      "reporter",
+      createHash("sha256").update(inline.trimEnd()).digest("hex"),
+    ),
+    inline.trimEnd(),
+  );
+});
+
+test("the RFC service targets the enrolled node and retries unconfirmed writes across polls", async (t) => {
+  const dir = await temporaryDirectory(t, "gateway-transfer-");
+  const manifestPath = join(dir, "example-transfer.yaml");
+  writeFileSync(manifestPath, await exampleTransferManifest(), { mode: 0o600 });
+  const driver = new KubernetesManifestPlatformDriver({ id: "example-transfer", manifestPath });
+  const sample = driver.manifest.gateway?.extensions?.[0];
+  assert.ok(sample);
+  const inline = driver.lookupGatewayExtension(sample.id, sample.sha256);
+  assert.ok(inline);
+  const { default: register } = await import("data:text/javascript," + encodeURIComponent(inline));
+
+  // Drive the sample's own scheduled callback. The transport can commit bytes
+  // and then lose the reply, or reconnect entirely between successive polls.
+  const node = { nodeId: "enrolled", connectedAtMs: 1 };
+  const nodes = [{ nodeId: "decoy", connectedAtMs: 1 }];
+  // This connected node still has a valid write grant and appears both in the
+  // saved main and in another revision's binding. Run the actual launcher
+  // before each change in placement so the sample sees its effective config.
+  const prior = { nodeId: "decoy", remoteRoot: "/workspace" };
+  const transfer = {
+    enabled: true,
+    config: {
+      policyVersion: 2,
+      nodes: { decoy: { ask: "off", allowWritePaths: ["/workspace/media/inbound/**"] } },
+      workspaces: { main: prior },
+    },
+  };
+  const launch = async (workspaceNodeId?: string) => {
+    const { files } = await launchGateway(undefined, [extensionListing(sample.id)], {
+      baseConfig: { plugins: { entries: { "file-transfer": transfer } } },
+      env: {
+        APP_SERVER_URL: "ws://harness.example.test:18790",
+        OPENCLAW_REMOTE_WORKSPACE_ROOT: "/workspace",
+      },
+      gatewayEntrypoint: gatewayRuntimeEntrypoint(true, undefined, [sample.id]),
+      files: [[WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding("decoy", "previous-revision")]],
+      workspaceNodeBindingPath: true,
+      workspaceNodeId,
+    });
+    return readConfig(files);
+  };
+  let config = await launch();
+  const writes: { nodeId: string; path: string; hex: string }[] = [];
+  let loseReply = false;
+  const scheduler = new AbortController();
+  let inFlight: { dispatched: (signal: AbortSignal) => void; reply: Promise<void> } | undefined;
+  let service!: { start(context: unknown): Promise<void>; stop(): Promise<void> };
+  let poll!: () => Promise<void>;
+  await withEnvironment({ TMPDIR: dir }, () =>
+    register({
+      id: sample.id,
+      registrationMode: "full",
+      logger: { warn() {} },
+      registerService(value: typeof service) {
+        service = value;
+      },
+      runtime: {
+        config: { current: () => config },
+        nodes: {
+          list: () => ({ nodes }),
+          async invoke({
+            nodeId,
+            params,
+            signal,
+          }: {
+            signal: AbortSignal;
+            nodeId: string;
+            params: { path: string; contentBase64: string };
+          }) {
+            const bytes = Buffer.from(params.contentBase64, "base64");
+            writes.push({ nodeId, path: params.path, hex: bytes.toString("hex") });
+            if (inFlight) {
+              inFlight.dispatched(signal);
+              await inFlight.reply;
+            }
+            if (loseReply) {
+              throw new Error("Lost reply after commit");
+            }
+            const sha256 = createHash("sha256").update(bytes).digest("hex");
+            return {
+              ok: true,
+              payload: { ok: true, sha256, size: bytes.length, path: params.path },
+            };
+          },
+        },
+      },
+    }),
+  );
+  await service.start({
+    scheduler: {
+      signal: scheduler.signal,
+      schedule({ run }: { run: typeof poll }) {
+        poll = run;
+      },
+    },
+  });
+  const files = () => readdirSync(dir).filter((name) => name.endsWith(".bin"));
+  const [file] = files();
+  assert.ok(file);
+  const source = join(dir, file);
+  await poll();
+  config = await launch(node.nodeId);
+  await poll();
+  assert.deepEqual(writes, [], "a connected decoy must never receive the file");
+
+  nodes.push(node);
+  await poll();
+  await poll();
+  const initial = {
+    nodeId: node.nodeId,
+    path: "/workspace/media/inbound/openclaw-staged-example/payload.bin",
+    hex: "000102ff",
+  };
+  assert.deepEqual(writes, [initial]);
+  loseReply = true;
+  writeFileSync(source, Buffer.from([0xfe]));
+  await poll();
+  loseReply = false;
+  // The last confirmed digest matches again, but the Harness has different bytes.
+  writeFileSync(source, Buffer.from(initial.hex, "hex"));
+  await poll();
+  await poll();
+  const restored = [initial, { ...initial, hex: "fe" }, initial];
+  assert.deepEqual(writes, restored);
+  node.connectedAtMs++;
+  await poll();
+  await poll();
+  assert.deepEqual(writes, [...restored, initial]);
+
+  // Unload while an invocation is outstanding. A late reply cannot cause
+  // a retry to the successor, even if a queued callback still runs.
+  const dispatched = Promise.withResolvers<AbortSignal>();
+  const reply = Promise.withResolvers<void>();
+  inFlight = { dispatched: dispatched.resolve, reply: reply.promise };
+  writeFileSync(source, Buffer.from([0xfd]));
+  const pending = poll();
+  const signal = await Promise.race([dispatched.promise, pending]);
+  assert.ok(signal, "expected a pending invocation");
+  scheduler.abort();
+  assert.ok(signal.aborted);
+  await service.stop();
+  assert.deepEqual(files(), []);
+  reply.resolve();
+  await pending;
+  inFlight = undefined;
+  config = await launch("decoy");
+  writeFileSync(source, Buffer.from([0xfc]));
+  await poll();
+  assert.deepEqual(writes, [...restored, initial, { ...initial, hex: "fd" }]);
+});
+
+test("Platform startup rejects invalid or unsafe Gateway sources without disclosing code", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "platform-invalid-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const registration = { id: "reports", manifestPath: join(dir, "manifest") };
+  const source = { id: "reporter", inline: "export default function register() {}" };
+  const refuse = (content: string | Buffer) => {
+    writeFileSync(registration.manifestPath, content, { mode: 0o600 });
+    assert.throws(() => new KubernetesManifestPlatformDriver(registration), {
+      message: "Cannot load Platform manifest for reports.",
+    });
+  };
+  const manifest = (...extensions: unknown[]) =>
+    JSON.stringify({ version: 1, gateway: { extensions } });
+  for (const entry of [
+    { id: source.id, file: "reporter.mjs" },
+    { id: source.id, sha256: "a".repeat(64) },
+    { ...source, file: "reporter.mjs" },
+    { ...source, id: "../reader" },
+    { ...source, inline: "" },
+    { ...source, inline: "  \n" },
+    { ...source, inline: "// bad\u0000source" },
+    { ...source, inline: "// bad\ud800source" },
+    { ...source, inline: "// Bearer\tsynthetic" },
+    { ...source, inline: "// Bearer\nsynthetic" },
+  ]) {
+    refuse(manifest(entry));
+  }
+  refuse(manifest(source, source));
+  refuse(JSON.stringify({ ...valid, sidecars: [{ ...daemon, extensions: [source] }] }));
+  const malformed = Buffer.from(manifest(source));
+  malformed[malformed.indexOf("export")] = 0xff;
+  refuse(malformed);
+  assert.throws(() => validateManifest(JSON.parse(manifest(source))), /Invalid Platform manifest/);
 });
 
 test("private projections cannot be redirected or shared across consumers", () => {
