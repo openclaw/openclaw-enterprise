@@ -60,7 +60,7 @@ import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
 } from "../codex-device-authorization.ts";
-import { resolveGitHubBotIdentity } from "../../repo/github/commit-identity.ts";
+import type { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
 import {
   createGitHubAppSourceIssuer,
   GitHubTokenRefusedError,
@@ -566,14 +566,17 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   async resolveGitCommitIdentity(
     source: Readonly<GitHubAppInstallationCredentialSource>,
     signal: AbortSignal,
+    identities: GitHubBotIdentityCache,
   ) {
     const { ref, origin } = await this.currentGitHubAppKey(source);
     signal.throwIfAborted();
     if (origin !== undefined && origin !== this.githubAppIssuer.origin) {
       throw new ResourceStateConflictError("The GitHub App origin changed.");
     }
-    const jwt = await this.signAppAssertion(source.scope.appId, ref, signal);
-    return resolveGitHubBotIdentity(this.githubAppIssuer, source.scope.appId, jwt, signal);
+    const { appId } = source.scope;
+    return identities.resolve(this.githubAppIssuer, appId, signal, async (useJwt) => {
+      return useJwt(await this.signAppAssertion(appId, ref, signal));
+    });
   }
 
   private async createGitHubAppSource(

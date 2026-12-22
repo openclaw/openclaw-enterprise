@@ -11,7 +11,7 @@ import {
   requireCurrentGitHubScope,
 } from "../../../connections/github-app-enrollment.ts";
 import type { GitHubAppSourceIssuer } from "../../../connections/github-app-issuer.ts";
-import { resolveGitHubBotIdentity } from "../../repo/github/commit-identity.ts";
+import type { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
 import { buildGitHubAppSource } from "../source-metadata.ts";
 import type { OpenShellTokenServiceOptions } from "./driver.ts";
 import { ownershipConflict } from "./provider.ts";
@@ -72,13 +72,19 @@ export class OpenShellGitHub {
     return client;
   }
 
-  async resolveGitCommitIdentity(source: Source, signal: AbortSignal) {
+  async resolveGitCommitIdentity(
+    source: Source,
+    signal: AbortSignal,
+    identities: GitHubBotIdentityCache,
+  ) {
     const client = await this.options.state.read((view) => this.assertScope(source, view));
     if (client.githubOrigin !== undefined && client.githubOrigin !== this.issuer.origin) {
       ownershipConflict();
     }
-    const jwt = await this.clients.signClientAssertion(client, signal);
-    return resolveGitHubBotIdentity(this.issuer, client.appId, jwt, signal);
+    this.clients.assertSigningClient(client);
+    return identities.resolve(this.issuer, client.appId, signal, async (useJwt) => {
+      return useJwt(await this.clients.signClientAssertion(client, signal));
+    });
   }
 
   async source(

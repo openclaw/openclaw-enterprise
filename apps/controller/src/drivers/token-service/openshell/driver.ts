@@ -67,6 +67,7 @@ import {
   type GitHubAppIssuerOptions,
   type GitHubSigningClient,
 } from "../../../connections/github-app-issuer.ts";
+import type { GitHubBotIdentityCache } from "../../repo/github/commit-identity.ts";
 import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 import { OpenShellGitHub } from "./github-app.ts";
 import {
@@ -710,8 +711,9 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   resolveGitCommitIdentity(
     source: Readonly<GitHubAppInstallationCredentialSource>,
     signal: AbortSignal,
+    identities: GitHubBotIdentityCache,
   ) {
-    return this.github.resolveGitCommitIdentity(source, signal);
+    return this.github.resolveGitCommitIdentity(source, signal, identities);
   }
 
   async forceRefresh(

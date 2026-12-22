@@ -12,6 +12,9 @@ App bot as the default Git author and committer. This applies to every checkout,
 including unrelated repositories. Global and local Git settings take precedence.
 Check both identities with `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`.
 
+Each Worker rechecks access before reuse. Console-managed and prepared Git
+share verified identities by GitHub origin and App ID until the Worker restarts.
+
 If verification alone fails, the Worker logs `GIT_COMMIT_IDENTITY_UNAVAILABLE`
 and startup continues without defaults. Redeploy to retry. A container restart
 can reuse existing launch inputs. Attribution grants no push access.

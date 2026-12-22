@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-22"
-last_updated_session: "authoring-run/e464c02c2ef70c6f"
+last_updated_session: "authoring-run/4d258ec06913bf1b"
 ---
 
 # Agent repository credential flow
@@ -142,8 +142,8 @@ before applying the removal-only exception. A mismatch returns
 `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
 The Console offers **Reload draft** even for identical concurrent removals.
 Deployment rechecks selected IDs, names and permissions even on reuse.
-The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
-With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
+The [Worker](../../apps/controller/src/worker.ts) rechecks membership before activation.
+For OpenShell, the API and Worker read the saved key with [one operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console).
 On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
@@ -251,16 +251,16 @@ retains fences and disposal evidence after pruning. Transport failures prove no 
 Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
 [`sessionQuery`](../../apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts)
-require protocol 3 and an open `git-write` session on the active revision.
+require protocol 3 and an open `git-write` session matching `activeRevisionId`.
 Prepared Git excludes staged delivery, repository network policies and historical
 protected sessions. TokenService handles Source-backed Git.
 
 ### 4. Deliver and retain one complete runtime generation
 
 `apps/controller/src/worker.ts:ControllerWorker.resolveLaunchIdentity`
-rechecks access. The credential owner signs the App JWT. The [Repository Driver](../../apps/controller/src/drivers/repo/github/commit-identity.ts)
-verifies both identities. [Startup](../../apps/controller/src/drivers/compute/runtime-startup.ts)
-sets [Git defaults](../reference/repository-credentials.md#git-commit-identity).
+rechecks access before [cache lookup](../../apps/controller/src/drivers/repo/github/commit-identity.ts).
+Only a cache miss requires signing and bot verification for attribution.
+[Startup](../../apps/controller/src/drivers/compute/runtime-startup.ts) sets [Git defaults](../reference/repository-credentials.md#git-commit-identity).
 
 `apps/controller/src/drivers/compute/kubernetes/repository-material.ts:repositoryMaterialSpec`
 validates version bindings and hashes sorted reference/session pairs.
@@ -420,6 +420,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
+- 2026-12-22 15:04: Cache bot identities. (authoring-run/4d258ec06913bf1b - 1cab952e8a5b6d11bf4173ff1063916e230bf695)
 - 2026-12-22 14:54: Trace owner-bound Git lookup. (authoring-run/e464c02c2ef70c6f - 49f00fbabbd9e3d4fc4129d6aa497c3d56e42bd2)
 - 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
 

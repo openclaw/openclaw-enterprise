@@ -5,7 +5,7 @@ import test from "node:test";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/repo/github/access/origin.ts";
-import { resolveGitHubBotIdentity } from "../../apps/controller/src/drivers/repo/github/commit-identity.ts";
+import { GitHubBotIdentityCache } from "../../apps/controller/src/drivers/repo/github/commit-identity.ts";
 import type { GitHubPreparationAdmission } from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
 import { createGitHubPreparationOwner } from "../../apps/controller/src/drivers/repo/github/access/prepared-owner.ts";
 import type { GitHubPreparationDiagnostic } from "../../apps/controller/src/drivers/repo/github/access/provider-diagnostics.ts";
@@ -51,37 +51,80 @@ test("GitHub commit identity verifies the App and bot without sending the JWT to
   });
   const apiOrigin = await listen(t, server);
   const issuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca });
-  const lookup = () =>
-    resolveGitHubBotIdentity(issuer, "79", "synthetic-app-authorization", t.signal);
-  assert.deepEqual(await lookup(), {
+  const cache = new GitHubBotIdentityCache();
+  const lookup = (appId = "79", client = issuer, identities = cache) =>
+    identities.resolve(client, appId, t.signal, (useJwt) => useJwt("synthetic-app-authorization"));
+  const expected = {
     name: "review-tools[bot]",
     email: "9301+review-tools[bot]@users.noreply.github.com",
-  });
-  assert.deepEqual(requests, ["GET /app", "GET /users/review-tools%5Bbot%5D"]);
+  };
+  const verifiedRequests = ["GET /app", "GET /users/review-tools%5Bbot%5D"];
+  // Separate credential owners and concurrent launches on the same Worker share one lookup.
+  const secondOwner = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca });
+  assert.deepEqual(await Promise.all([lookup(), lookup("79", secondOwner)]), [expected, expected]);
+  assert.deepEqual(await lookup("79", secondOwner), expected);
+  assert.deepEqual(requests, verifiedRequests);
+
+  // Another App on this origin must verify its own identity, even after failed attempts.
+  app.id = 91;
+  app.slug = "other-tools";
+  const otherBot = { ...bot, login: "other-tools[bot]", id: 9302 };
+  const otherLookup = () => lookup("91");
   for (const invalid of [
-    { ...bot, login: "someone-else[bot]" },
-    { ...bot, type: "User" },
-    { ...bot, id: 0 },
-    { ...bot, id: Number.MAX_SAFE_INTEGER + 1 },
+    { ...otherBot, login: "someone-else[bot]" },
+    { ...otherBot, type: "User" },
+    { ...otherBot, id: 0 },
+    { ...otherBot, id: Number.MAX_SAFE_INTEGER + 1 },
   ]) {
     account = JSON.stringify(invalid);
-    await assert.rejects(lookup(), /bot identity could not be verified/);
+    await assert.rejects(otherLookup(), /bot identity could not be verified/);
   }
-  account = JSON.stringify(bot);
+  account = JSON.stringify(otherBot);
   status = 429;
   requests.length = 0;
-  await assert.rejects(lookup(), /bot identity could not be verified/);
-  assert.deepEqual(requests, ["GET /app", "GET /users/review-tools%5Bbot%5D"]);
+  await assert.rejects(otherLookup(), /bot identity could not be verified/);
+  assert.deepEqual(requests, ["GET /app", "GET /users/other-tools%5Bbot%5D"]);
   status = 302;
-  await assert.rejects(lookup(), /bot identity could not be verified/);
+  await assert.rejects(otherLookup(), /bot identity could not be verified/);
   assert(!requests.includes("GET /redirected"));
   requests.length = 0;
-  app.id = 91;
-  await assert.rejects(lookup(), /App identity could not be verified/);
   app.id = 79;
+  await assert.rejects(otherLookup(), /App identity could not be verified/);
+  app.id = 91;
   app.slug = "malformed\n[include]";
-  await assert.rejects(lookup(), /App slug is invalid/);
+  await assert.rejects(otherLookup(), /App slug is invalid/);
   assert.deepEqual(requests, ["GET /app", "GET /app"]);
+  status = 200;
+  app.slug = "other-tools";
+  const otherIdentity = await otherLookup();
+  assert.equal(otherIdentity.email, "9302+other-tools[bot]@users.noreply.github.com");
+  assert.deepEqual(await lookup(), expected);
+
+  // The same App ID on a second GitHub origin must not inherit the first bot.
+  app.id = 79;
+  const otherOrigin = await listen(
+    t,
+    createServer(tls, (req, res) => {
+      res.end(req.url === "/app" ? JSON.stringify(app) : account);
+    }),
+  );
+  const otherIssuer = createGitHubAppSourceIssuer({ apiOrigin: otherOrigin, ca: tls.ca });
+  assert.deepEqual(await lookup("79", otherIssuer), otherIdentity);
+  assert.deepEqual(await lookup(), expected);
+
+  // A signer that outlives the launch timeout must not block a retry or publish a late result.
+  requests.length = 0;
+  const restarted = new GitHubBotIdentityCache();
+  const deadline = new AbortController();
+  const signing = Promise.withResolvers<string>();
+  const late = restarted.resolve(issuer, "79", deadline.signal, async (useJwt) =>
+    useJwt(await signing.promise),
+  );
+  deadline.abort();
+  assert.deepEqual(await lookup("79", issuer, restarted), otherIdentity);
+  signing.resolve("synthetic-app-authorization");
+  await assert.rejects(late, { name: "AbortError" });
+  assert.deepEqual(requests, ["GET /app", "GET /users/other-tools%5Bbot%5D"]);
 });
 
 test("prepared issuer inherits the installation only for its explicit grant; unusable replies stay in custody", async (t) => {

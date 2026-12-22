@@ -14,10 +14,10 @@ author: kevinlin-openai
 
 ## Summary
 
-For a fresh Agent runtime, the Worker asks the selected credential owner
-to resolve the verified GitHub App bot name and email. Shared startup
-sets these as the default Git author and committer for **every checkout
-in that Agent**, including forks, unrelated clones and local repositories
+Each Worker verifies the GitHub App bot on first authorized use. It reuses
+the public name and email across authorized Agents until the Worker restarts.
+Shared startup sets these as the default Git author and committer for
+**every checkout in that Agent**, including forks, unrelated clones and local repositories
 with no remote. Local Git settings still take precedence.
 
 The Agent needs at least one approved Git read or write grant backed by
@@ -46,6 +46,8 @@ or prove who authorized a push.
 
 - **G3.** Use one implementation across supported execution paths. Keep
   credential delivery, network rules and repository authorization unchanged.
+- **G4.** Share verified bot identities across Agents on the same Worker.
+  Retry failed lookups on the next deployment.
 
 ## Non-goals
 
@@ -78,19 +80,21 @@ config:
 ---
 flowchart TB
   Worker["<b>Worker</b><br/>Check repository authority"] -.->|provide callback| Launch["<b>Compute or Sandbox</b><br/>Prepare new workload"]
-  Launch -.->|invoke Worker callback| Owner["<b>Credential owner</b><br/>Check signing authority and sign"]
-  Owner -.->|App assertion| Repo["<b>Repository Driver</b><br/>Verify App and bot"]
-  Repo -.->|return name and email| Launch
+  Launch -.->|invoke Worker callback| Owner["<b>Credential owner</b><br/>Check signing authority"]
+  Owner -.->|authorized use| Cache["<b>Worker cache</b><br/>GitHub origin and App ID"]
+  Cache -.->|miss| Repo["<b>Repository Driver</b><br/>Verify App and bot"]
+  Repo -.->|save name and email| Cache
+  Cache -.->|return name and email| Launch
   Launch -.->|launch inputs| Start["<b>Shared startup</b><br/>Set Git defaults"]
   Start -.->|one identity| Git["<b>Agent's Git</b><br/>All checkouts"]
 
   classDef owner fill:#eef4fa,stroke:#8294a8,color:#26364a
   classDef runtime fill:#edf6ef,stroke:#829d87,color:#264331
-  class Worker,Owner,Repo,Launch owner
+  class Worker,Owner,Cache,Repo,Launch owner
   class Start,Git runtime
 ```
 
-### Resolve once when the Worker prepares a launch
+### Authorize each launch
 
 The [Worker](../../apps/controller/src/worker.ts) checks current repository
 authority in `prepareAfterPredecessors`. After those checks, use the Agent's
@@ -106,18 +110,28 @@ The Worker binds the lookup to the credential owner it already authorized.
 - For a GitHub App Source, the selected [OCC](../../apps/controller/src/drivers/token-service/occ/driver.ts)
   or [OpenShell](../../apps/controller/src/drivers/token-service/openshell/github-app.ts)
   TokenService rechecks the Source, Client, installation endpoint and issuer
-  before signing. This works with existing Clients and reused Sources.
+  before cache access. This works with existing Clients and reused Sources.
 - For [prepared Git](../../docs/reference/repository-credentials/prepared-native-git.md),
   the [prepared owner](../../apps/controller/src/backends/repository-credentials/prepared-git-owner.ts)
-  signs for its configured App. Session creation and recovery stay unchanged.
+  checks the issuer origin for its configured App. Session creation and
+  recovery stay unchanged.
 
-Both paths use the same [Repository Driver verifier](../../apps/controller/src/drivers/repo/github/commit-identity.ts).
 The Worker passes only a callback to Compute. It never asks the repository
 policy to select an App a second time.
 
-### Verify the App and bot
+### Reuse a verified identity within one Worker
 
-The Driver applies the same checks on both paths.
+Console-managed Git and prepared Git share one in-memory cache per Worker.
+Both paths check current authority before using the cache. The key combines
+the trusted GitHub API origin and the App ID. A matching entry supplies only
+the verified public bot name and email. Never cache credentials, authorization
+decisions or failed lookups. A cache hit skips signing for attribution and
+both GitHub requests. Git credential issuance remains independent.
+Concurrent launches with the same key share one lookup.
+
+On first authorized use of a key, the credential owner signs an App JWT.
+The [Repository Driver](../../apps/controller/src/drivers/repo/github/commit-identity.ts)
+verifies the App and bot before the Worker saves the pair.
 
 1. Authenticate [`GET /app`](https://docs.github.com/en/rest/apps/apps#get-the-authenticated-app).
    Require the registered numeric App ID and a valid slug. Ignore the display
@@ -139,20 +153,19 @@ or move a key for attribution. If only identity resolution fails, continue
 without the managed default and warn the operator that Git may require an
 explicit identity. This includes timeouts, rate limits, an unavailable signer
 and invalid bot responses. Omit credentials and provider response bodies from
-warnings. Required App authentication and repository authorization failures
-still block launch.
+warnings. Retry on the next authorized deployment. Required App authentication
+and repository authorization failures still block launch.
 
 ### Launch and restart behavior
 
 Compute or the Sandbox calls the Worker only when preparing a new launch.
-The Worker rechecks authority before the credential owner signs.
 The callback stays in the control plane. Only its result reaches startup.
-A fresh launch resolves again, even for the same Agent revision. It can
-pick up a bot rename or recover from an earlier lookup failure. A container
-restart using existing launch inputs reuses those inputs. Status checks,
-credential renewal and maintenance of a running Harness must neither trigger
-a lookup nor replace its defaults. Existing Agents pick up the feature at
-their next fresh launch.
+A Worker restart clears the cache. The next authorized deployment can then
+pick up a bot rename. App registration and Worker startup do no identity
+lookups or scans. A container restart reuses its launch inputs. Status checks,
+credential renewal and maintenance of a running Harness leave the defaults
+unchanged and do no lookup. Existing Agents pick up the feature at their
+next fresh launch.
 
 ### Configure Git once at startup
 
@@ -201,8 +214,8 @@ No changes. Use existing Client, Source, Agent and repository checks.
 
 ### Database entities
 
-No changes. The identity exists only in launch inputs and runtime Git
-configuration. No migration, backfill or stored identity cache is required.
+No changes. The Worker keeps its cache in memory. No migration or backfill
+is required.
 
 ### Driver contracts
 
@@ -244,8 +257,9 @@ the signing key with its owner and avoids a separate admission-time lookup.
 
 - **AC-1 (G1, G2).** Grant an Agent read access to one repository and
   read/write access to another through the same real test App. Deploy
-  through the Console. Verify one bot lookup for the launch. Make a local
-  commit in each clean clone. Compare both identities from
+  through the Console on a Worker with an empty cache. Verify one bot
+  lookup for the launch. Make a local commit in each clean clone.
+  Compare both identities from
   `git log -1 --format='%an <%ae> | %cn <%ce>'` with the verified bot.
   Confirm the read-only repository still rejects a push.
 - **AC-2 (G2).** Check a retained clone, a new unrelated clone and a
@@ -253,18 +267,26 @@ the signing key with its owner and avoids a separate admission-time lookup.
   `git var GIT_COMMITTER_IDENT` to verify the same default with or without
   remotes. Set local `user.name` and `user.email` in one checkout. Only its
   identities should change. Verify isolation from another Agent.
-- **AC-3 (G1, G2).** After a successful launch, force a bot lookup timeout
-  on a fresh launch with the same revision. Expect a warning, no stale bot
-  and continued access within the grant. Restore lookup and launch again.
-  Verify recovery without changing the revision. Check a mismatched bot,
-  withdrawn access and unavailable signing for attribution. A failed required
-  credential or scope check must still block launch. Confirm that maintenance
-  and container restarts with unchanged inputs perform no lookup.
+- **AC-3 (G1, G2, G4).** Force a timeout on the first bot lookup. Expect
+  a warning, no managed default and continued access within the grant.
+  Restore lookup and redeploy the same Agent revision. Verify a new lookup
+  and the correct identity. Repeat with a mismatched bot and an unavailable
+  signer. A failed required credential or scope check must still block launch.
+  Confirm that maintenance and container restarts with unchanged inputs
+  perform no lookup.
 - **AC-4 (G3).** Repeat the commit check through real Agent tools on Kubernetes
   with OpenShell Codex, OpenShell OpenClaw, Strands Box Codex and prepared
   Codex. Check retained sessions, helpers, TLS, proxy and push restrictions.
   Verify no new Agent egress or signing material. Docker and Agents with
   only public Git access must receive no managed default.
+- **AC-5 (G3, G4).** On one Worker, deploy different Agents through
+  Console-managed Git and prepared Git with the same origin and App ID.
+  Verify one lookup for concurrent launches and no additional lookup
+  for a later deployment. Withdraw access and confirm
+  the cached identity cannot bypass authorization. Change only the App ID,
+  then only the origin. Each new pair requires its own lookup. Restart the
+  Worker and confirm the first authorized deployment repeats the lookup.
+  Registration and startup alone must perform none.
 
 ## Delivery and verification
 
@@ -277,6 +299,7 @@ on each installed runtime before rollout.
 
 ## Changelog
 
+- 2026-12-22 15:04 — Share verified bot identities across authorized launches on one Worker. (authoring-run/4d258ec06913bf1b - 1cab952e8a5b6d11bf4173ff1063916e230bf695)
 - 2026-12-22 14:54 — Bound the launch callback to the selected credential owner. Removed the second policy lookup. (authoring-run/e464c02c2ef70c6f - 49f00fbabbd9e3d4fc4129d6aa497c3d56e42bd2)
 - 2026-12-22 14:40 — Recorded the implementation and its verification limits. (authoring-run/e464c02c2ef70c6f - bb7302065ca34eaaadb32312e184b66715d4c0c0)
 - 2026-12-22 14:36 — Specified the Worker callback and launch-time authorization check. (authoring-run/e464c02c2ef70c6f - f5692feb0fe21ba3200a05c6e70836dd7b7de64e)

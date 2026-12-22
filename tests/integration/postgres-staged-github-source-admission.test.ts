@@ -49,6 +49,7 @@ import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox
 import type { StrandsBoxOptions } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
+import { GitHubBotIdentityCache } from "../../apps/controller/src/drivers/repo/github/commit-identity.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -5522,10 +5523,23 @@ test(
     };
     assert.ok((await broader.owner.resolveCredential(sharedSourceInstance, t.signal)).credential);
 
+    const identities = new GitHubBotIdentityCache();
+    const sharedSource = await state.read((view) =>
+      view.credentialSources.findCredentialSource(namespaceId, sharedSourceId),
+    );
+    assert.ok(sharedSource && sharedSource.type === "github-app-installation");
+    const bot = await broader.owner.resolveGitCommitIdentity(sharedSource, t.signal, identities);
+    assert.equal(bot.name, "fixture-app[bot]");
+
     // Tightening the Installation ceiling to remove org-b/other invalidates the shared Source for
     // resolution and renewal, AND forces deployment of an Agent requesting only "app" to skip the
     // over-broad shared Source and enroll a clean single-repository Source instead.
     const tightened = await composeForCeiling([{ repository: "org-b/app", access: "read" }]);
+    // A warm identity never authorizes another Source or replaces the current scope check.
+    await assert.rejects(
+      tightened.owner.resolveGitCommitIdentity(sharedSource, t.signal, identities),
+      /scope is no longer approved/,
+    );
     const mintsBeforeTightenedCheck = github.issuesOfTokens.length;
     await assert.rejects(
       () => tightened.owner.resolveCredential(sharedSourceInstance, t.signal),
@@ -5580,6 +5594,12 @@ test(
       ["org-b/app"],
     );
     await tightened.owner.assertCurrentGitHubAppSourceScope(cleanSource);
+    const callsBeforeReuse = github.trace.length;
+    assert.deepEqual(
+      await tightened.owner.resolveGitCommitIdentity(cleanSource, t.signal, identities),
+      bot,
+    );
+    assert.equal(github.trace.length, callsBeforeReuse);
     assert.ok(
       (
         await tightened.owner.resolveCredential(

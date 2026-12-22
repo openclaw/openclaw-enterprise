@@ -194,6 +194,7 @@ import {
   OwnershipFailure as ComputeOwnershipFailure,
   RevisionSnapshotConflict,
 } from "./drivers/compute/ownership-failure.ts";
+import { GitHubBotIdentityCache } from "./drivers/repo/github/commit-identity.ts";
 import type {
   NativeRepositoryWithdrawalSession,
   PreparedRepositoryGitMaterialState,
@@ -294,7 +295,10 @@ export interface ControllerWorkerOptions {
   readonly repositoryGitMaterial?: (
     revisionId: string,
   ) => Promise<PreparedRepositoryGitMaterialState>;
-  readonly resolvePreparedGitIdentity?: ResolveGitCommitIdentity;
+  readonly resolvePreparedGitIdentity?: (
+    signal: AbortSignal,
+    identities: GitHubBotIdentityCache,
+  ) => ReturnType<ResolveGitCommitIdentity>;
   /** The selected native prepared Git owner observes terminal custody for the exact sessions. */
   readonly observeNativeRepositoryWithdrawal?: (
     revision: Readonly<AgentRevision>,
@@ -1613,6 +1617,7 @@ export class ControllerWorker {
   private readonly emit: (event: Readonly<Record<string, unknown>>) => void;
   private readonly onHealthy: (() => Promise<void>) | undefined;
   private readonly onProgress: (() => Promise<void>) | undefined;
+  private readonly gitIdentities = new GitHubBotIdentityCache();
   private readonly resolvePreparedGitIdentity: ResolveGitCommitIdentity | undefined;
   private readonly repositoryGitMaterial: ControllerWorkerOptions["repositoryGitMaterial"];
   private readonly observeNativeRepositoryWithdrawal: ControllerWorkerOptions["observeNativeRepositoryWithdrawal"];
@@ -1804,7 +1809,11 @@ export class ControllerWorker {
     this.healthClock = options.healthClock ?? (() => performance.now());
     this.onProgress = options.onProgress;
     this.repositoryGitMaterial = options.repositoryGitMaterial;
-    this.resolvePreparedGitIdentity = options.resolvePreparedGitIdentity;
+    const { resolvePreparedGitIdentity } = options;
+    if (resolvePreparedGitIdentity) {
+      this.resolvePreparedGitIdentity = (signal) =>
+        resolvePreparedGitIdentity(signal, this.gitIdentities);
+    }
     this.observeNativeRepositoryWithdrawal = options.observeNativeRepositoryWithdrawal;
     this.repositoryPolicy = drivers?.repositoryPolicy;
     this.repositoryAdmission = drivers?.repositoryAdmission;
@@ -8258,7 +8267,8 @@ export class ControllerWorker {
         await owner.assertCurrentGitHubAppSourceScope(source);
         const access = source.scope.permissions.contents;
         if (access === "read" || access === "write") {
-          resolveGitCommitIdentity = (signal) => owner.resolveGitCommitIdentity(source, signal);
+          resolveGitCommitIdentity = (signal) =>
+            owner.resolveGitCommitIdentity(source, signal, this.gitIdentities);
         }
       }
       const repositoryInput = {

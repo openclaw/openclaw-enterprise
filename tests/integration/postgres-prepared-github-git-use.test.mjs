@@ -4,6 +4,8 @@ import { createPublicKey, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
+import { GitHubBotIdentityCache } from "../../apps/controller/src/drivers/repo/github/commit-identity.ts";
 import { TokenService } from "../../apps/controller/src/backends/token-service/service.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -614,7 +616,8 @@ test(
     const reports = [];
     let reported;
     const firstReport = new Promise((resolve) => (reported = resolve));
-    await f.startOwner({
+    const owner = await f.startOwner({
+      identityIssuer: createGitHubAppSourceIssuer({ apiOrigin: f.gh.origin, ca: f.gh.tls.ca }),
       privateKeyPath,
       tokenService,
       startWorker: false,
@@ -623,11 +626,18 @@ test(
         reported();
       },
     });
+    const identities = new GitHubBotIdentityCache();
+    const bot = await owner.resolveGitCommitIdentity(t.signal, identities);
+    assert.equal(bot.name, "fixture-app[bot]");
+    const calls = f.gh.trace.length;
     // A public key cannot sign. The admitted session still needs a token, so the pass reads it.
     await writeFile(
       privateKeyPath,
       createPublicKey(f.gh.privateKey).export({ type: "spki", format: "pem" }),
     );
+    // Reuse the verified public name without signing. This must not authorize token issuance.
+    assert.deepEqual(await owner.resolveGitCommitIdentity(t.signal, identities), bot);
+    assert.equal(f.gh.trace.length, calls);
     loop.start();
     // A pass that finds no source yet retries after 5 s; the test timeout bounds the wait.
     await firstReport;
