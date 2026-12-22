@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
-import { chartTooling, helmTemplate, parseProductionChart } from "../helpers/production-chart.ts";
+import {
+  chartTooling,
+  parseProductionChart,
+  productionValues,
+  renderProductionChart,
+} from "../helpers/production-chart.ts";
 
 type Data = Record<string, unknown>;
 
@@ -65,13 +70,66 @@ test(
     assert.deepEqual(preflight.errors, []);
     assert.deepEqual(preflight.warnings, []);
 
-    const documents = (await parseProductionChart(helmTemplate({ directory }))).map(record);
+    // Helm template omits release notes. Expose the chart's actual NOTES.txt separately
+    // so the NetworkPolicy comment cannot satisfy the release-note check (or vice versa).
+    const chartDirectory = join(directory, "chart");
+    cpSync("deploy/helm/openclaw-enterprise", chartDirectory, { recursive: true });
+    writeFileSync(
+      join(chartDirectory, "templates/notes-probe.yaml"),
+      'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: notes-probe}\ndata:\n  notes: {{ include (print .Template.BasePath "/NOTES.txt") . | quote }}\n',
+    );
+    const profile = {
+      chartDirectory,
+      valuesFiles: [join(directory, "values.yaml")],
+      omit: Object.keys(productionValues),
+    };
+    const { stdout: manifests } = await renderProductionChart({}, profile);
+    const documents = (await parseProductionChart(manifests)).map(record);
     const api = documents.find(
       (document) =>
         document.kind === "Deployment" &&
         record(document.metadata).name === "openclaw-enterprise-api",
     );
     assert.ok(api, "the API Deployment must render");
+    // Helm can retain either provider’s settings during an upgrade, even for a disabled provider.
+    const controlPlaneEgress = (document: Data) =>
+      document.kind === "NetworkPolicy" &&
+      record(document.metadata).name === "openclaw-enterprise-control-plane-egress";
+    const policy = documents.find(controlPlaneEgress);
+    assert.ok(policy);
+    assert.deepEqual(record(policy.spec).egress, [{}]);
+    assert.doesNotMatch(manifests, /egressCidrs/);
+    for (const provider of ["oidc", "google"]) {
+      const key = `auth.${provider}.egressCidrs`;
+      const { stdout: legacy } = await renderProductionChart(
+        { [`${key}[0]`]: "192.0.2.50/32" },
+        { ...profile, isUpgrade: true },
+      );
+      assert.doesNotMatch(legacy, /192\.0\.2\.50/);
+      const resources = (await parseProductionChart(legacy)).map(record);
+      const policyIndex = resources.findIndex(controlPlaneEgress);
+      assert.deepEqual(resources[policyIndex], policy);
+      // Parsing drops comments. Check the raw document at the same position.
+      const rawDocuments = legacy.split(/^---$/m).filter((document) => document.trim());
+      assert.equal(rawDocuments.length, resources.length);
+      const policyDocument = rawDocuments[policyIndex];
+      assert.ok(policyDocument);
+      const probe = resources.find(
+        (document) =>
+          document.kind === "ConfigMap" && record(document.metadata).name === "notes-probe",
+      );
+      assert.ok(probe);
+      const notes = record(probe.data).notes;
+      assert.ok(typeof notes === "string");
+      for (const [surface, text] of [
+        ["control-plane NetworkPolicy", policyDocument],
+        ["Helm release notes", notes],
+      ] as const) {
+        assert.ok(text.includes(key), `${surface} must warn about ${key}`);
+        assert.match(text, /WARNING: .*unrestricted egress.*verify .*independently/i, surface);
+      }
+    }
+
     const pod = record(record(record(api.spec).template).spec);
     const apiContainer = array(pod.containers)
       .map(record)
