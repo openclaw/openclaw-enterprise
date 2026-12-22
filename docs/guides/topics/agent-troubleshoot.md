@@ -88,7 +88,7 @@ For Kubernetes workload issues, see
 For `DEPENDENCY_UNAVAILABLE` or failed repair, check `worker.compute-prepare-failed`
 events (the Collector omits step and reason). For `KUBERNETES_CONFIGURATION_INVALID`
 at `gateway_config_map` naming 1 MiB, shorten the Configuration and redeploy
-(complete Stop first for active staged managed-credential revisions).
+(check the [replacement rules](../../reference/agents.md#replace-managed-credential-version)).
 
 `INVALID_GATEWAY_CONFIGURATION` fails a saved version without retries.
 When preparation fails, `worker.compute-prepare-failed` names the setting.

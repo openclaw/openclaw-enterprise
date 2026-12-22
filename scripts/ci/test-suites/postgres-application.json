@@ -223,7 +223,9 @@
           "the Worker retains failed-preparation cleanup while an abandoned Gateway Source revision cannot be read": "credentials/start-gateway",
           "Worker contract keeps a published revision active on maintenance credential failure when the Credential Proxy does not require runtime retirement": "drivers/credential-proxy/authorize",
           "Worker fails closed before prepareRevision on retained maintenance with a non-retiring Proxy and substitute ComputeDriver": "drivers/credential-proxy/authorize",
-          "staged predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration": "agent/deploy"
+          "staged predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration and replaces a running managed-credential revision without Stop": "agent/deploy",
+          "a running direct-delivery revision moves to managed credentials without Stop only with exclusive replacement": "agent/deploy",
+          "deployment admission keeps the Stop requirement for a running managed-credential revision with a Platform Driver": "agent/deploy"
         }
       },
       "expectedTests": [
@@ -374,6 +376,8 @@
         "a yielded redeploy overtaken by an Agent stop retries a failed predecessor stop before it ends stopped",
         "another Agent's optional wait ends for a yielded redeploy, which starts soon after its drain",
         "a redeploy refused before stopping its predecessor leaves the serving revision running",
+        "a redeploy that the retained workload refuses leaves the serving revision running",
+        "a redeploy keeps its predecessor running while the retained workload cannot be read",
         "a yielded redeploy whose last claim expires gets one more attempt, which finishes its predecessor stop",
         "a yielded redeploy refused on the extra attempt after its last claim expired finishes its predecessor stop"
       ]

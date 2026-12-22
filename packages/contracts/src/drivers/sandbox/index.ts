@@ -365,6 +365,16 @@ export interface SandboxDriver extends Driver {
   ): Promise<void>;
   provisionHarness?(context: SandboxHarnessContext): Promise<SandboxResourceRef>;
   /**
+   * Checks, without effects, that the Sandbox this Agent retains accepts the revision's
+   * settings that `provisionHarness` cannot change on it. Resolves when the Driver confirms that
+   * the Agent has no Sandbox, or when the Sandbox already belongs to this revision. Rejects when
+   * it cannot confirm that absence. Throws the permanent refusal that `provisionHarness` would throw for the same
+   * difference. Compute calls it while an earlier revision can still run in that Sandbox.
+   */
+  verifyRetainedHarness?(
+    context: SandboxNamespaceContext & Pick<SandboxHarnessContext, "revision">,
+  ): Promise<void>;
+  /**
    * Returns the provider-owned transport for the exact provisioned Harness. When present,
    * Compute must route the Agent Gateway through this endpoint instead of its native Harness
    * Service. Implementations must fail closed until the endpoint is observable and exact.

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-17
-last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
+updated: 2026-12-21
+last_updated_session: authoring-run/452d2b90-b92f-469d-baac-ae9dbaa3c320
 ---
 
 # Controller Worker Flow
@@ -96,6 +96,10 @@ The queue records the actor, owner and target. Revision work also records the
 Agent and revision IDs; lifecycle work records the Agent and `stopped` or
 `deleted` target. An idempotency key cannot change actor, owner or target. The API
 returns before Compute dispatch.
+
+`packages/occ/src/agent-deployment-admission.ts:refuseWithoutExclusiveReplacement`
+and the frozen revision's `requiresStoppedPredecessors` result apply the
+[managed credential replacement rules](../reference/agents.md#replace-managed-credential-version).
 
 For an already-deleting Agent, `packages/occ/src/agent-termination.ts:deleteAgent` leaves active
 work unchanged. After terminal failure, `operations.retryFailedAgentDeletion`
@@ -198,8 +202,12 @@ transaction cannot roll back.
 For [exclusive replacement](../reference/drivers/compute.md#production-revision-stages)
 (`requiresStoppedPredecessors`), `apps/controller/src/worker.ts:ControllerWorker.prepareRevision`
 checks scoped authority under Read Committed before recording the stop under the
-live claim. It closes credentials and stops earlier revisions, including failed
-candidates, before preparation. `PREDECESSOR_STOP_YIELDED` defers stops. Failing,
+live claim. A `verifyRetainedWorkload` refusal first keeps a serving version.
+It closes credentials and stops earlier revisions, including
+failed candidates, before preparation.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.stopRevision`
+removes managed credential delivery; a failure blocks preparation.
+`PREDECESSOR_STOP_YIELDED` defers stops. Failing,
 superseded and stopped Work must finish them. Maintenance cannot recreate stopped
 predecessors.
 
@@ -432,9 +440,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-21 16:24: Trace managed credential replacement without Stop. (authoring-run/452d2b90-b92f-469d-baac-ae9dbaa3c320 - cc22fe8c84a8d3f2f90391b7528129cacab00cf7)
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
-
-- 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

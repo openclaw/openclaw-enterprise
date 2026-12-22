@@ -8,6 +8,8 @@ This record preserves the dated changes to the controller worker flow. See the [
 
 ## Changelog
 
+- 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
 - 2026-12-11 16:51: Switch GitHub repository-assignment and installation-limit edit Namespace locks to `FOR NO KEY UPDATE`. (authoring-run/5574cbe8-2533-40f7-b8f0-495ee7eae134 - fd817ba36643cf0681ed52eebdfc9da5e6fcd3fa)
 - 2026-12-11 23:18: Use `FOR NO KEY UPDATE` for lifecycle, queue, and database-function `occ.namespaces` locks (`FOR UPDATE` for GitHub assignment/limit edits, `FOR SHARE` for other GitHub review paths) and link the locking test. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 0f9247778934ae4d5c89829f56e837bd40580496)
 - 2026-12-08 16:13: Classify cleanup metrics. (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)

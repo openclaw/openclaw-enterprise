@@ -1957,8 +1957,9 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       if (purpose !== "replace-stopped") {
         throw error;
       }
-      // A stopped successor can compare static restrictions. It must replace
-      // unverified network rules and confirm strict readback before starting.
+      // A stopped successor, and the check before its predecessor stops, can compare static
+      // restrictions. The successor must replace unverified network rules and confirm strict
+      // readback before starting.
       const { network_policies: _retired, ...fixed } = policy;
       return { ...status, policy: fixed, requiresReplacement: true };
     }

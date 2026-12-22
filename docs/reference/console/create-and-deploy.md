@@ -243,7 +243,7 @@ prove provider acceptance, runtime readiness, or a channel connection.
 ## Deploy a new version
 
 Select **Open draft**. Save credentials, channel bindings and Harness authentication.
-Before replacing a revision that uses Credential Proxy for inference, [stop the Agent](../agents/deployment.md#stop-and-resume).
+Before replacing a revision that uses Credential Proxy for inference, check whether the [replacement rules](../agents.md#replace-managed-credential-version) require [Stop](../agents/deployment.md#stop-and-resume).
 For a test deployment that needs [development mode](../agents/deployment.md#development-mode),
 select **Development mode** each time. Then select **Deploy new version**.
 The saved version shows your choice. A Preset or previous version cannot select it for you.

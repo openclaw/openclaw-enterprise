@@ -237,9 +237,10 @@ a newer plugin map can be overwritten by the one you read.
 ## Deploy the change
 
 If the Agent is running and either its active revision or its draft uses managed
-credential delivery, stop it and wait until its desired runtime state is
-`stopped` and `activeRevisionId` is empty. OCC rejects replacement from
-or to managed delivery over an active revision with `409`.
+credential delivery, check the
+[replacement rules](../../reference/agents.md#replace-managed-credential-version).
+When they require Stop, stop the Agent and wait until its desired runtime state
+is `stopped` and `activeRevisionId` is empty.
 
 Deploy the Agent and keep the returned version ID:
 

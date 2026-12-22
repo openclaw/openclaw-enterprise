@@ -104,13 +104,22 @@ Before upgrading a service installation that stores sizing in `driver_config`,
 copy each affected Agent’s retained files outside its Sandbox while it is running.
 After upgrading, create replacement Agents, restore and verify their files, then
 delete the originals. Keep `allow_driver_config` enabled until all Sandboxes that
-use it have been retired. Redeployment stops the predecessor before checking
-its template. Provisioning refuses the old layout with `SANDBOX_RECREATION_REQUIRED`,
-including on resume. Deleting an Agent removes its retained storage.
+use it have been retired. Redeployment checks the template before it stops the
+predecessor. It refuses the old layout with `SANDBOX_RECREATION_REQUIRED`,
+also on resume. Deleting an Agent removes its retained storage.
 
-Changing resource requests or limits on a retained Sandbox stops the predecessor
-and fails the deployment with `SANDBOX_WORKLOAD_IMMUTABLE`. Restore the original
-Installation sizing and deploy again to resume with the retained files.
+<a id="retained-sandbox-check"></a>
+
+A retained Sandbox keeps its resource requests and limits, log level, user
+namespace setting and static policy. Redeployment compares these settings with
+the Driver configuration before it stops the predecessor. A changed workload
+setting fails the deployment with `SANDBOX_WORKLOAD_IMMUTABLE`. A changed static
+policy fails it with `SANDBOX_POLICY_IMMUTABLE`. The Agent continues to run its
+current version. Restore the original Installation settings and deploy again.
+After a Stop, a deployment makes the same comparison and the Agent stays stopped.
+A missing Sandbox passes the comparison only while OCE can read the Namespace's
+Workspace. If it cannot, OCE retries, then fails the deployment. The current
+version keeps running.
 
 The Sandbox and runtime Provider names derive from the Agent ID. Stop and
 revision retirement retain the Sandbox and its storage. Replacement updates

@@ -7233,6 +7233,37 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
   }
 
+  async verifyRetainedWorkload(revision: Readonly<AgentRevision>, signal: AbortSignal) {
+    if (
+      revision.compute.id !== this.id ||
+      revision.compute.implementation !== this.implementation
+    ) {
+      throw new Error("Refusing to verify another Compute Driver's AgentRevision.");
+    }
+    // Only a Sandbox Driver keeps a Harness workload across revisions.
+    const sandbox = this.sandboxDriverForRevision(revision);
+    if (!sandbox?.verifyRetainedHarness) {
+      return;
+    }
+    try {
+      await withComputeAbortSignal(signal, async () => {
+        const { name, external } = await this.resolveNamespace(revision.namespaceId);
+        const namespace = await this.getNamespace(name);
+        if (!namespace) {
+          return;
+        }
+        this.verifyNamespaceOwnership(namespace, { namespaceId: revision.namespaceId }, external);
+        const context = await this.sandboxNamespaceContext(
+          this.sandboxNamespaceForRevision(revision, name),
+          name,
+        );
+        await sandbox.verifyRetainedHarness!({ ...context, revision });
+      });
+    } catch (error) {
+      throw mapPrimaryFailure(error, transientKubernetesFailure);
+    }
+  }
+
   async observeRevision(
     revision: Readonly<AgentRevision>,
     signal: AbortSignal,

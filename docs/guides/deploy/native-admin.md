@@ -191,7 +191,7 @@ The editor preserves Secret bindings. If someone saves a newer Configuration fir
 
 Do not set unsupported gateway authentication fields, `controlUi.dangerouslyDisableDeviceAuth`, or `controlUi.dangerouslyAllowHostHeaderOriginFallback`.
 
-If the current version uses staged managed credentials or the draft adds a staged managed model credential, [stop the Agent](../console/agent-details.md#stop-and-resume) before deployment. **Stop requested** can still mean shutdown is in progress. Use **Refresh stop status** until you see **No current version**. If the Stop row is hidden, check `GET /namespaces/<namespaceId>/agents/<agentId>`. Wait for `data.desiredRuntimeState` to be `"stopped"` and `data.activeRevisionId` to be absent.
+If the [replacement rules](../../reference/agents.md#replace-managed-credential-version) require Stop, [stop the Agent](../console/agent-details.md#stop-and-resume) before deployment. **Stop requested** can still mean shutdown is in progress. Use **Refresh stop status** until you see **No current version**. If the Stop row is hidden, check `GET /namespaces/<namespaceId>/agents/<agentId>`. Wait for `data.desiredRuntimeState` to be `"stopped"` and `data.activeRevisionId` to be absent.
 
 Deploy the updated Agent revision, then call the status route again and expect `data.status: "available"` with the same `data.origin`. For `stopped` or `unavailable`, follow the [troubleshooting checks](#troubleshooting) before changing configuration.
 

@@ -66,7 +66,8 @@ the client sends no server name. For a private CA, configure the supervisor’s
 `ca.crt`. If the cause is unclear, check the
 [supervisor logs](../topics/agent-troubleshoot.md#read-openshell-sandbox-and-supervisor-logs).
 If the [failed version remains selected](../../reference/agents/deployment.md#the-selected-version-after-a-failed-deployment),
-stop the Agent before replacing its managed credential route. Correct the route
+check whether the [replacement rules](../../reference/agents.md#replace-managed-credential-version)
+require Stop before you replace its managed credential route. Correct the route
 or trust settings and deploy again.
 
 ## Choose a model for dedicated Codex

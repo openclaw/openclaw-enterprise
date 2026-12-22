@@ -167,6 +167,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       (candidate.readSandboxLogs === undefined ||
         typeof candidate.readSandboxLogs === "function") &&
       (candidate.observeHarness === undefined || typeof candidate.observeHarness === "function") &&
+      (candidate.verifyRetainedHarness === undefined ||
+        typeof candidate.verifyRetainedHarness === "function") &&
       typeof candidate.cleanup === "function"
     );
   }
