@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-22"
-last_updated_session: "authoring-run/0eb44e5f-302b-43a4-b840-f944b40339ed"
+last_updated_session: "authoring-run/05ac8bd8-7dab-420f-9afe-e83315605a6a"
 ---
 
 # Run the Strands Box companion
@@ -174,18 +174,16 @@ replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
 ### Renewal after release
 
-Each Box has a `-refresh` Secret. For OAuth and Google workload identity,
-[TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
-renews once per Source and schedules retry before delivery. OCC can resend
-a saved version after restart or failure without delaying renewal.
-Cancellation reaches the Kubernetes write.
+Boxes own `-refresh` Secrets. [TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
+renews OAuth and Google Sources once, scheduling retries before delivery.
+OCC can resend saved versions after restart. Abort blocks dispatch; sent writes can complete.
 
-For each write, the [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
-checks the pinned Pod UID. [OCC](../../apps/controller/src/composition/token-service.ts)
-checks the Driver, revision, bindings, Git routes, pending withdrawals and
-`credential_source:operate` on this Source. Retry checks again and skips
-matching copies. Concurrent rotation can defer DNS updates. Persistent
-mismatches fail.
+Before guarded writes, [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+rereads Pod and Namespace after credential resolution.
+[OCC](../../apps/controller/src/composition/token-service.ts) then checks Driver,
+revision, bindings, Git routes, withdrawals and `credential_source:operate`
+before CREATE or PATCH. Retry and no-op updates require authorization; matching copies need no write. Concurrent rotation can defer DNS
+updates. Persistent mismatches fail.
 
 A missing initial Secret can be pending. Missing `tokens.json` fails.
 If a direct token expires during rotation, Proxy rereads once.
@@ -321,6 +319,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 19:57: Reauthorize renewal. (authoring-run/05ac8bd8-7dab-420f-9afe-e83315605a6a - 50855ee24e6562b5a0be9708a319cd6219a19dad)
 
 - 2026-12-22 19:39: Trace guarded managed writes and post-resolution checks. (authoring-run/0eb44e5f-302b-43a4-b840-f944b40339ed - c99734de5ed1a2502713df4a86cb24445af8a21f)
 - 2026-12-18 23:26: Include Google token delivery. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)

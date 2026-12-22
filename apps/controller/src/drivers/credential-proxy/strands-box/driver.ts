@@ -655,20 +655,28 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         value: resolved.credential,
         expiresAt: resolved.expiresAt,
       };
+      const unchanged = isDeepStrictEqual(tokens[source.id], next);
+      if (!unchanged) {
+        // Resolving a rotating credential can outlive the Pod. Check the listener
+        // and Pod again before committing material to the guarded Namespace.
+        if (scope.isStockNamespace) {
+          const current = await this.sandbox.renewalPod(source.namespaceId, copy, signal);
+          assertDeliveryActive(signal, isSettled);
+          if (current.podUid !== target.podUid || current.podName !== target.podName) {
+            throw new DependencyUnavailableError(
+              "The original Box Pod cannot receive this renewal.",
+            );
+          }
+        }
+        await scope.verifyNamespace(signal);
+      }
+      // These reads can outlive Stop, withdrawal or IAM revocation. Reauthorize
+      // before dispatch; this cannot recall a Kubernetes request already sent.
       await this.assertRenewalAuthorized(source, copy, signal, isSettled);
-      if (isDeepStrictEqual(tokens[source.id], next)) {
+      if (unchanged) {
         return;
       }
       const data = projectionData("tokens.json", { tokens: { ...tokens, [source.id]: next } });
-      // Resolving a rotating credential can outlive the Pod. Check the listener
-      // and Pod again before committing material to the guarded Namespace.
-      if (scope.isStockNamespace) {
-        const current = await this.sandbox.renewalPod(source.namespaceId, copy, signal);
-        assertDeliveryActive(signal, isSettled);
-        if (current.podUid !== target.podUid || current.podName !== target.podName) {
-          throw new DependencyUnavailableError("The original Box Pod cannot receive this renewal.");
-        }
-      }
       if (existing) {
         const resourceVersion = existing.metadata?.resourceVersion;
         if (!resourceVersion) {
@@ -676,8 +684,6 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
             "The Box refresh Secret is missing its resourceVersion.",
           );
         }
-        await scope.verifyNamespace(signal);
-        assertDeliveryActive(signal, isSettled);
         try {
           await scope.client.patch(
             {
@@ -706,8 +712,6 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
         }
       } else {
-        await scope.verifyNamespace(signal);
-        assertDeliveryActive(signal, isSettled);
         try {
           await scope.client.create({
             apiVersion: "v1",

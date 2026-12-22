@@ -5,6 +5,9 @@ import {
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
+import type { LookupOptions } from "node:dns";
+import dns from "node:dns/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
@@ -22,6 +25,7 @@ import type {
   KubernetesObjectApi,
   V1ConfigMap,
   V1Namespace,
+  V1NetworkPolicy,
   V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { AccessTokenGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
@@ -238,10 +242,13 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     key,
     create,
     creates,
+    patches,
+    patch: applyPolicyPatch,
     hooks,
   } = createStrandsBoxKubernetesStore({
     guardedCreate: true,
     onDuplicateCreate: "assert",
+    patchMode: "merge-in-place",
     hooks: {
       beforeCreate: () => {
         pairedWrites += 1;
@@ -250,7 +257,10 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         pairedWrites += 1;
       },
     },
-    patch(ref) {
+    patch(ref, ...args): KubernetesObject {
+      if (ref.kind === "NetworkPolicy") {
+        return applyPolicyPatch(ref, args[4]);
+      }
       assert.equal(key(ref), "Pod/launcher");
       assert.equal(ref.metadata!.namespace, namespace);
       const projection = ref.metadata!.annotations!["openclaw.dev/strands-box-projection"];
@@ -354,6 +364,95 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   const targetRef = await driver.provisionStagedHarness(context);
   const expected = { targetRef, configurationId };
   const { sandboxId } = targetRef;
+  await t.test(
+    "retained NetworkPolicy refuses Namespace drift during DNS resolution",
+    async (t) => {
+      const policyKey = `NetworkPolicy/${name}`;
+      const before = structuredClone(resources.get(policyKey));
+      assert.ok(before);
+      const created = creates.length;
+      const patched = patches.length;
+      const address = "10.57.33.21";
+      let driftDuringLookup = true;
+      let lookedUp = false;
+      const lookup = dns.lookup;
+      const resolver = t.mock.method(
+        dns,
+        "lookup",
+        async (host: string, options: LookupOptions) => {
+          if (host !== "api.openai.com") {
+            return lookup(host, options);
+          }
+          lookedUp = true;
+          if (driftDuringLookup) {
+            const drifted = structuredClone(commissioned);
+            drifted.metadata!.uid = randomUUID();
+            resources.set(key(commissioned), drifted);
+          }
+          // Only DNS is simulated. The Driver must derive the new private-address
+          // rule from the saved model route, then recheck the tenant before PATCH.
+          return [{ address, family: 4 }];
+        },
+      );
+      syncBuiltinESMExports();
+      t.after(() => {
+        resolver.mock.restore();
+        syncBuiltinESMExports();
+        resources.set(key(commissioned), commissioned);
+        resources.set(policyKey, before);
+      });
+      await assert.rejects(driver.provisionStagedHarness(context), OwnershipFailure);
+      assert.equal(lookedUp, true);
+      assert.equal(creates.length, created);
+      assert.equal(patches.length, patched, "drift must prevent the retained policy PATCH");
+      assert.deepEqual(resources.get(policyKey), before);
+
+      // The same DNS change must cause a real fixture-client PATCH once the
+      // commissioned tenant is restored; a no-op refresh would not prove the guard.
+      driftDuringLookup = false;
+      resources.set(key(commissioned), commissioned);
+      await driver.provisionStagedHarness(context);
+      assert.equal(patches.length, patched + 1);
+      const applied = resources.get(policyKey) as V1NetworkPolicy;
+      assert.ok(
+        applied.spec?.egress?.some((rule) =>
+          rule.to?.some((peer) => peer.ipBlock?.cidr === `${address}/32`),
+        ),
+      );
+    },
+  );
+  await t.test("missing diagnostic Service refuses Namespace drift during lookup", async (t) => {
+    const serviceKey = `Service/${name}-status`;
+    const original = resources.get(serviceKey);
+    assert.ok(original);
+    resources.delete(serviceKey);
+    const created = creates.length;
+    let observedMissing = false;
+    t.after(() => {
+      hooks.afterReadSnapshot = undefined;
+      resources.set(key(commissioned), commissioned);
+      resources.set(serviceKey, original);
+    });
+    // The first tenant check passes. Admission changes only after the Driver
+    // observes the missing Service, before its attempted recreation.
+    hooks.afterReadSnapshot = (id, resource) => {
+      if (id === serviceKey && resource === undefined) {
+        observedMissing = true;
+        const drifted = structuredClone(commissioned);
+        drifted.metadata!.labels!["pod-security.kubernetes.io/enforce"] = "privileged";
+        resources.set(key(commissioned), drifted);
+      }
+    };
+    await assert.rejects(driver.provisionStagedHarness(context), OwnershipFailure);
+    assert.equal(observedMissing, true);
+    assert.equal(creates.length, created, "drift must prevent Service recreation");
+    assert.equal(resources.has(serviceKey), false);
+    hooks.afterReadSnapshot = undefined;
+    resources.set(key(commissioned), commissioned);
+    await driver.provisionStagedHarness(context);
+    assert.deepEqual(creates.slice(created), [serviceKey]);
+    assert.equal(resources.has(serviceKey), true);
+  });
   assert.equal(resources.get("Deployment/" + name)!.metadata!.uid, sandboxId);
   const rs = {
     apiVersion: "apps/v1",
@@ -1700,18 +1799,24 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   let createConflicts = 0;
   let patchConflicts = 0;
   let onRefreshRead: (() => Promise<void>) | undefined;
+  let onNamespaceRead: (() => void) | undefined;
   const {
     client: kubernetes,
     resources,
     pods,
     create,
     patch,
+    creates,
+    patches,
   } = createStrandsBoxKubernetesStore({
     guardedCreate: true,
     onDuplicateCreate: "conflict",
     patchMode: "replace",
     hooks: {
       afterReadSnapshot(id) {
+        if (id === `Namespace/${namespace}`) {
+          onNamespaceRead?.();
+        }
         if (id === `Secret/${name}-refresh` && onRefreshRead) {
           return onRefreshRead();
         }
@@ -2217,6 +2322,67 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       });
     }
   }
+  async function checkFinalRenewalAuthority(operation: "create" | "patch") {
+    await t.test(
+      `-refresh ${operation} refuses authority lost during final Namespace read`,
+      async (t) => {
+        const before = structuredClone(resources.get(refreshKey));
+        assert.equal(before !== undefined, operation === "patch");
+        const created = creates.length;
+        const patched = patches.length;
+        let resolved = false;
+        let withdrew = false;
+        t.after(() => {
+          onNamespaceRead = undefined;
+          renewalAllowed = true;
+          if (before) {
+            resources.set(refreshKey, before);
+          } else {
+            resources.delete(refreshKey);
+          }
+        });
+        // The Pod and Namespace stay valid. Only authorization changes while the
+        // final asynchronous read completes, as with Stop, withdrawal or IAM revocation.
+        onNamespaceRead = () => {
+          if (resolved) {
+            renewalAllowed = false;
+            withdrew = true;
+          }
+        };
+        const result = await proxy
+          .notifyCredentialUpdated(
+            { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+            async () => {
+              resolved = true;
+              return { credential: randomUUID(), version: randomUUID(), expiresAt: sourceExpiry };
+            },
+            context.signal,
+          )
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+        assert.equal(withdrew, true, "the final Namespace read must observe the authority change");
+        assert.equal(
+          creates.length,
+          created,
+          "renewal dispatched CREATE after authority was withdrawn",
+        );
+        assert.equal(
+          patches.length,
+          patched,
+          "renewal dispatched PATCH after authority was withdrawn",
+        );
+        assert.deepEqual(resources.get(refreshKey), before);
+        assert.ok(result instanceof Error);
+        assert.equal(
+          Reflect.get(result, "code"),
+          "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT",
+        );
+      },
+    );
+  }
+  await checkFinalRenewalAuthority("create");
   await checkRenewalPod("create");
   await t.test(
     "-refresh create refuses Namespace drift before resolve without minting",
@@ -2317,6 +2483,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   });
   await expectCredentials(afterConcurrentCreate.tokens[repoSourceId].value);
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  await checkFinalRenewalAuthority("patch");
   await checkRenewalPod("patch");
   await t.test(
     "-refresh patch refuses Namespace drift between resolve and Secret patch",
