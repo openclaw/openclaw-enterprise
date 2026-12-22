@@ -4,6 +4,23 @@ export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gatew
 
 export default { title: "Pages/Create Agent" };
 
+export const AddModelProviderOnCreate = story("addModelProviderOnCreate");
+export const AddModelProviderTemplatesUnavailable = story("addModelProviderTemplatesUnavailable");
+export const CreateSavedProvider = story("createSavedProvider");
+export const CreateOAuthModelProvider = story("createOAuthModelProvider");
+export const CreateOAuthModelProviderDenied = story("createOAuthModelProviderDenied");
+export const CreatePresetOnlyProxy = story("createPresetOnlyProxy");
+export const CreateModelDiscoveryLoading = story("createModelDiscoveryLoading");
+export const CreateModelDiscoveryDenied = story("createModelDiscoveryDenied");
+export const CreateModelDiscoveryEmpty = story("createModelDiscoveryEmpty");
+export const CreateModelDiscoveryUnavailable = story("createModelDiscoveryUnavailable");
+export const CreateMultipleModels = story("createMultipleModels");
+export const CreateBuiltInModels = story("createBuiltInModels");
+export const CreateSavedProviderMissingKey = story("createSavedProviderMissingKey");
+export const CreateSavedProvidersLoading = story("createSavedProvidersLoading");
+export const CreateSavedProvidersUnavailable = story("createSavedProvidersUnavailable");
+export const CreateSavedProviderEnrollmentDenied = story("createSavedProviderEnrollmentDenied");
+
 export const CreateStart = { ...story("createStart"), name: "New form" };
 export const NamespaceProvisioning = {
   ...story("createNamespaceProvisioning"),
@@ -32,19 +49,43 @@ export const CreateInvalidConfiguration = {
   ...story("createInvalidConfiguration"),
   name: "Invalid Configuration JSON",
 };
+export const CreateConfigurationSettings = story("createConfigurationSettings");
+export const CreateConfigurationSettingsMobile = {
+  ...story("createConfigurationSettings", { frameWidth: "390px" }),
+  name: "Configuration in the Settings view at 390px",
+};
 export const CreateInvalidPluginSelections = {
   ...story("createInvalidPluginSelections", { frameHeight: "480px" }),
   name: "Invalid Plugin selections JSON",
 };
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
-  name: "Plugin discovery needs a service account credential",
+  name: "Imported skills with an API key",
+};
+export const CodexMixed = {
+  ...story("createCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("createCodexMcp"),
+  name: "Remote MCP with an API key",
+};
+export const CodexPublicMcp = {
+  ...story("createCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
+export const CodexPublicMcpRejected = {
+  ...story("createCodexPublicMcpRejected"),
+  name: "Public MCP requires an account",
+};
+export const OpenClawPublicMcp = {
+  ...story("createOpenClawPublicMcp"),
+  name: "OpenClaw public MCP with tool approval",
 };
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
   name: "Edit existing plugin policies",
 };
-export const PluginsCurated = story("createPluginsCurated");
 export const PluginAccountConsent = story("createPluginAccountConsent");
 export const PluginsDiscovered = story("createPluginsDiscovered");
 export const PluginsShortWindow = {
@@ -141,6 +182,7 @@ export const InterceptorPlainCredentialSource = story("createInterceptorPlainCre
 export const ExistingSourceDestinationMismatch = story(
   "createExistingSourceUnsupportedDestination",
 );
+export const CreateModelCredentialDialog = story("createModelCredentialDialog");
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
 export const GatewayBindingEmbedded = story("createGatewayBindingEmbedded");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");
@@ -193,6 +235,8 @@ export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharact
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
 export const AssignedGitHubRepositories = story("createAssignedGitHub");
+export const AssignedGitHubReadOnly = story("createAssignedGitHubReadOnly");
+export const AssignedGitHubRefresh = story("createAssignedGitHubRefresh");
 export const AssignedGitHubRecovery = {
   ...story("createAssignedGitHubRecovery"),
   name: "Retry after removing the last GitHub repository",
@@ -286,6 +330,10 @@ export const CreatePermissionRetryDenied = {
 export const CreateMember = {
   ...story("createMember"),
   name: "Member with Agent create",
+};
+export const CreateMemberProvisioning = {
+  ...story("createMemberProvisioning"),
+  name: "Member provisions a Dedicated Agent",
 };
 export const CreateMemberGrantRefused = {
   ...story("createMemberGrantRefused"),
@@ -428,3 +476,6 @@ export const RosterModelPrimary = {
 };
 
 export const CreateOAuthStartNavigation = story("createOAuthStartNavigation");
+
+export const CreateWorkloadIdentityEnrollment = story("createWorkloadIdentityEnrollment");
+export const CreateWorkloadIdentityProvider = story("createWorkloadIdentityProvider");

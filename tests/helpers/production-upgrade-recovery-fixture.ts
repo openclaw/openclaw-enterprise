@@ -35,6 +35,24 @@ import {
   type RecoveryTools,
 } from "./production-upgrade-recovery-tools.ts";
 
+function executeWithBrokenStderr(
+  command: string,
+  args: readonly string[],
+  options: Parameters<typeof execute>[2],
+) {
+  // Close the reader before launch and let subprocess restore the CLI's default SIGPIPE.
+  return execute(
+    "python3",
+    [
+      "-c",
+      "import os, subprocess, sys; r, w = os.pipe(); os.close(r); p = subprocess.run(sys.argv[1:], stderr=w); sys.exit(p.returncode if p.returncode >= 0 else 128 - p.returncode)",
+      command,
+      ...args,
+    ],
+    options,
+  );
+}
+
 type FakePostgres = Awaited<ReturnType<typeof startFakePostgres>>;
 type DatabaseAnswer = NonNullable<NonNullable<Parameters<typeof startFakePostgres>[0]>["onQuery"]>;
 type PreflightDatabase = NonNullable<Parameters<typeof runPreflight>[4]>;
@@ -78,6 +96,7 @@ type RecoveryChart = {
   values?(values: ChartValues): Record<string, unknown>;
   installation(installation: ChartInstallation): Record<string, unknown>;
   configMaps?: Record<string, { data: Record<string, string> }>;
+  environmentSecrets?: Record<string, Record<string, string>>;
 };
 
 type PluginDrivers = Record<string, unknown> | readonly unknown[];
@@ -89,6 +108,7 @@ export type RecoveryFixtureOptions = {
   candidates?: boolean;
   valuesExtension?: "json" | "yaml";
   controllerOnly?: boolean;
+  controlPlanePodIdentity?: "admission";
   channelTransition?: boolean;
   continuity?: { before: object; after: object } | null;
   repositoryCredentials?: boolean;
@@ -169,6 +189,7 @@ type RecoverySeed = {
     preflight?: RecoveryState;
     recoveryCandidateResources?: readonly object[];
     themeConfigMaps: NonNullable<RecoveryChart["configMaps"]>;
+    environmentSecrets: NonNullable<RecoveryChart["environmentSecrets"]>;
   };
 
 function assertChartValues(value: unknown): asserts value is ChartValues {
@@ -430,6 +451,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       candidates = false,
       valuesExtension = "json",
       controllerOnly = false,
+      controlPlanePodIdentity,
       channelTransition = false,
       continuity = null,
       repositoryCredentials = false,
@@ -578,6 +600,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     const collectorSecretName = "occ-demo-collector-config";
     let values = JSON.stringify({
       images: { controller },
+      ...(controlPlanePodIdentity && { controlPlane: { podIdentity: controlPlanePodIdentity } }),
       ...(collector
         ? { logging: { collector: { enabled: true, configSecretName: collectorSecretName } } }
         : {}),
@@ -714,6 +737,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         // and owns Harness identity, so Compute must not project ServicePrincipals.
         compute.servicePrincipalCredentials = { mode: "disabled" };
         const { backend, drivers } = createCredentialProxyInstallationConfiguration();
+        compute.network.excludedCidrs = drivers.compute.configuration.network.excludedCidrs;
         openShellTestToken = join(directory, "openshell-test-token");
         await writeFile(openShellTestToken, "fixture-only");
         // The image runs as a different user. Only this synthetic file is mounted.
@@ -770,6 +794,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       realChart: Boolean(chart),
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
+      environmentSecrets: chart?.environmentSecrets ?? {},
       kubeconfig: api?.kubeconfig ?? null,
       openShellTestToken,
       preflightResults,
@@ -866,7 +891,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         const current = list(drivers.plugin ?? [], "installed Plugin drivers");
         drivers.plugin = [
           ...current,
-          { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+          { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
         ];
       }
       await writeFile(join(directory, candidateValuesFile), JSON.stringify(candidateValues), {
@@ -924,6 +949,33 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       const value: unknown = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
       return record(value, "upgrade recovery fixture state.json");
     };
+    const cleanup = (executeCleanup: typeof execute, extra: string[]) => {
+      // Cleanup is a separate operator command with no deployment credentials,
+      // image selection, or mutable values/Installation inputs.
+      const cleanupEnv = { ...env, ...environment };
+      delete cleanupEnv.OCC_URL;
+      delete cleanupEnv.OCC_SERVICE_KEY_FILE;
+      delete cleanupEnv.OCC_CA_BUNDLE;
+      return executeCleanup(
+        script,
+        [
+          "--cleanup-preflight",
+          "--kubeconfig",
+          join(directory, "kubeconfig"),
+          "--context",
+          "selected",
+          "--namespace",
+          "system",
+          "--release",
+          release,
+          "--evidence-dir",
+          evidence,
+          ...extra,
+        ],
+        { cwd: repository, env: cleanupEnv },
+      );
+    };
+
     return {
       directory,
       ...evidenceFiles(evidence),
@@ -999,6 +1051,12 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       kubernetesReads: api?.reads ?? [],
       executionReads: api?.executionReads ?? [],
       accessReviews: api?.reviews ?? [],
+      // Set this option only after execute strips ambient shell startup settings.
+      resumeWithNocasematch: () =>
+        execute("/usr/bin/env", ["BASHOPTS=nocasematch", script, ...args, "--resume"], {
+          cwd: repository,
+          env,
+        }),
       run: (...extra: string[]) => {
         const entrypoint = channelTransition
           ? join(repository, "scripts/upgrade-channel-egress")
@@ -1011,46 +1069,11 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         upgradeProcess = result.child;
         return result;
       },
-      cleanup: (...extra: string[]) => {
-        // Cleanup is a separate operator command with no deployment credentials,
-        // image selection, or mutable values/Installation inputs.
-        const cleanupEnv = { ...env, ...environment };
-        delete cleanupEnv.OCC_URL;
-        delete cleanupEnv.OCC_SERVICE_KEY_FILE;
-        delete cleanupEnv.OCC_CA_BUNDLE;
-        return execute(
-          script,
-          [
-            "--cleanup-preflight",
-            "--kubeconfig",
-            join(directory, "kubeconfig"),
-            "--context",
-            "selected",
-            "--namespace",
-            "system",
-            "--release",
-            release,
-            "--evidence-dir",
-            evidence,
-            ...extra,
-          ],
-          { cwd: repository, env: cleanupEnv },
-        );
-      },
+      cleanup: (...extra: string[]) => cleanup(execute, extra),
+      cleanupWithBrokenStderr: (...extra: string[]) => cleanup(executeWithBrokenStderr, extra),
       runWithStderr: (fd: number) =>
         spawnResult("/bin/bash", ["--", script, ...args], { cwd: repository, env }, fd),
-      // Close the read end before launch; subprocess restores the CLI's default SIGPIPE.
-      runWithBrokenPipe: () =>
-        execute(
-          "python3",
-          [
-            "-c",
-            "import os, subprocess, sys; r, w = os.pipe(); os.close(r); p = subprocess.run(sys.argv[1:], stderr=w); sys.exit(p.returncode if p.returncode >= 0 else 128 - p.returncode)",
-            script,
-            ...args,
-          ],
-          { cwd: repository, env },
-        ),
+      runWithBrokenPipe: () => executeWithBrokenStderr(script, args, { cwd: repository, env }),
       state: readState,
       events: async () =>
         (await readFile(join(directory, "events"), "utf8")).trim().split("\n").filter(Boolean),

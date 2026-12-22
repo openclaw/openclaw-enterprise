@@ -172,7 +172,6 @@ test("An administrator can disconnect a registering OAuth Source but cannot sele
       name: "Unfinished login",
       type: "oauth2-refresh-token",
       state: "registering",
-      ownerCapability: "token_service",
       tokenServiceInstanceId: instanceId,
       createdAt: new Date().toISOString(),
       consent: {
@@ -673,11 +672,15 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
     body: {
       namespaceId: namespace.id,
       displayName: "External account",
-      mode: "manual",
-      issuer: externalIssuer,
-      authorizationUrl: `${externalIssuer}/authorize`,
-      tokenUrl: `${externalIssuer}/token`,
-      scopes: ["read"],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer: externalIssuer,
+        authorizationUrl: `${externalIssuer}/authorize`,
+        tokenUrl: `${externalIssuer}/token`,
+        scopes: ["read"],
+      },
       destinations: [{ host: "api.example.test", path: "/v1/**" }],
     },
   });

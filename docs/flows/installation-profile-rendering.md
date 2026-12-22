@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: "2026-12-22"
+last_updated_session: "authoring-run/fc81c3b5-453f-48b7-911f-d1e22fbc1e8f"
 ---
 
 # Installation Profile Rendering Flow
@@ -11,13 +11,11 @@ last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
 An operator passes a profile, JSON inputs, and output directory to
 `scripts/render-installation-profile.ts`. The renderer validates inputs, resolves omitted
 hosted Codex destinations, and writes paired Helm values, Installation YAML, and
-preflight. This flow ends at those files. Operators still prepare the cluster
-and Secrets, apply Helm, and configure hosted/runtime tokens, optional ChatGPT
-service accounts, the repository registry, and Slack consumers.
+preflight. This flow ends at those files. Operators still prepare and verify the deployment.
 
 ## Entry Points
 
-- Trigger: `node scripts/render-installation-profile.ts --profile openclaw|codex --input <json> --out-dir <dir>`.
+- Trigger: `node scripts/render-installation-profile.ts --profile openclaw|codex|stock-box --input <json> --out-dir <dir>`.
 - Source: `scripts/render-installation-profile.ts:runInstallationProfileCli`,
   and `scripts/render-installation-profile.ts:buildRendered`.
 - Assumptions: The caller runs from the repository root with installed
@@ -29,15 +27,15 @@ service accounts, the repository registry, and Slack consumers.
 ```mermaid
 graph TD
   A["Operator invokes renderer"] --> B["Parse profile, input path, and output directory"]
-  B --> C{"Profile is openclaw or codex?"}
+  B --> C{"Profile is openclaw,<br/>codex or stock-box?"}
   C -->|No| X["Exit before reading input"]
   C -->|Yes| P{"Input shares a generated file identity?"}
   P -->|Yes| Q["Refuse without changing existing files"]
   P -->|No| R["Clear prior generated files and preflight"]
-  R --> D["Load deploy/profiles/<profile>.json and input JSON"]
+  R --> D["Load profile and site JSON"]
   D --> E["Reject unsupported sections and fields"]
   E --> F["Build objects and validate consumed inputs"]
-  F --> G{"Any diagnostics errors?"}
+  F --> G{"Any errors?"}
   G -->|Yes| H["Write preflight.json with ok:false"]
   G -->|No| J["Render YAML"]
   J --> K["Write values.yaml and installation.yaml"]
@@ -54,7 +52,7 @@ Direct Node execution runs the CLI. Importing the module exposes the renderer
 and its refusal type without running the command.
 
 `parseArgs` accepts `--profile`, `--input`, and `--out-dir`; other flags fail
-before output. Profiles are `openclaw` or `codex`, with no `default`. JSON supplies
+before output. The profile is required. JSON supplies
 the release name and namespace for Helm and Installation settings.
 
 Before cleanup, the renderer compares the input file identity with each of its
@@ -117,10 +115,14 @@ domains, GatewayClass, gateway API key, database CA, ChatGPT admin and sign-in
 Secrets, gateway StorageClass, repository ConfigMap, Secret and Service names,
 and paired metrics selectors. Invalid values fail preflight.
 
-`signInProvider` checks GitHub, Google and OIDC Secret names and keys; client-ID
-and client-secret keys must differ after chart defaults. `dedicatedSecrets`
-refuses bootstrap, ChatGPT admin, database CA, gateway API key, sign-in and
-repository Secret collisions with `occ-installation-startup`, `occ-database`,
+`scripts/render-installation-profile.ts:renderOidc` accepts flat settings or
+[one to eight named providers](../reference/settings/oidc.md#multiple-oidc-providers).
+It checks keys, labels, enrollment and callback selection. `signInCredentials`
+checks Google and OIDC Secret references. The client ID and secret must use
+different keys after defaults. Named providers require explicit Secret names.
+
+`dedicatedSecrets` refuses bootstrap, ChatGPT admin, database CA, gateway API key,
+sign-in and repository Secret collisions with `occ-installation-startup`, `occ-database`,
 `occ-auth`, generated Gateway Secrets (`chartGatewaySecretNames`), enabled
 collector Secrets, or earlier listed Secrets. Only the two public CA Secrets
 may share.
@@ -170,20 +172,23 @@ The Helm values select the control-plane image, Better Auth base URL,
 bootstrap administrator, database and cluster egress CIDRs, API client
 selectors, DNS peer, metrics, native admin, private gateway routing, optional
 ChatGPT Backend mounting, optional logging collector, and optional repository
-credential sidecar. Gateway routing is always enabled. Native admin is enabled
-unless `controlPlane.github`, `controlPlane.google` or `controlPlane.oidc` renders external sign-in
-with `auth.recoveryUserId`, which Helm requires with native admin off. An
-optional `controlPlane.trustedProxy` renders `api.trustedProxy`. Its CIDRs were
+credential sidecar. Gateway routing is always enabled. The renderer enables
+native admin unless Google is configured. It rejects `controlPlane.github`.
+`renderExternalSignIn` emits `auth.recoveryUserId` with Google or OIDC.
+`toYaml` quotes ambiguous provider keys so Helm preserves them when it
+[configures the API](local-password-authentication.md#3-construct-session-authentication).
+
+Optional `controlPlane.trustedProxy` renders `api.trustedProxy`. Its CIDRs were
 already checked in step 3 with the API's `parseCidr` rules
 (`apps/controller/src/auth/client-address.ts`): a prefix of 1 through 32 for an
 IPv4-mapped address, and no range that covers every IPv4 peer. Like the chart,
 preflight also refuses a zone ID, which the API accepts.
 
-When `channels.managedEgress` is true, the renderer writes matching
-`channelEgress` Helm values and `runtime.channelEgress` Compute configuration.
-The operator supplies installation address exclusions. OCC derives its reserved
-listener from that configuration; Compute assigns each enabled Agent its own
-listener. See [channel egress](channel-egress.md).
+The renderer copies `channels.excludedCidrs` to Compute's `network.excludedCidrs`.
+`configureStockBox` sets `policy.networkPolicies: []`. This profile requires
+the exclusions and disables managed channels. With [managed channel egress](channel-egress.md),
+the renderer also supplies matching exclusions to Helm and `runtime.channelEgress`.
+OCC reserves a listener and Compute assigns one per enabled Agent.
 
 Repository values render only when the input explicitly sets
 `repository.enabled: true`. The renderer copies `repository.serviceName` only when the input sets it, and only
@@ -262,6 +267,12 @@ The report does not claim live readiness:
 Helm rendering, Secret creation, runtime proof, hosted discovery, Slack consumer
 activation, and repository registry creation need separate evidence.
 
+For stock bind and unbind, `scripts/prepare-stock-box-transition.ts:run` renders
+both phases, then compares `controlPlane.controllerImage` with Helm `images.controller`
+before writing staged values.
+A mismatch refuses output. Matching references preserve
+[zero-Worker unbind recovery](../guides/deploy/strands-box-installation.md#6-retire-or-recover).
+
 ## Debugging and Verification
 
 - Run `node --test tests/integration/profile-renderer.test.ts` to exercise the
@@ -270,7 +281,12 @@ activation, and repository registry creation need separate evidence.
   CIDRs and client address headers, namespaces, node selectors, sign-in Secret
   names and keys, controller images, claim names, Backend IDs and free-text
   values through the renderer and `helm template`, plus the API parser or
-  Compute where they apply.
+  Compute where they apply. Named cases check quoted keys, literal dollar
+  signs and dedicated Secret references.
+- `tests/integration/sign-in-chart-parity.test.ts` checks rendered sign-in
+  settings at API startup up to the database check. `tests/integration/oidc-ca-trust.test.ts`
+  checks that a named credential Secret cannot supply shared CA trust.
+  An installed upgrade and browser sign-in need separate verification.
 - Inspect `<out-dir>/preflight.json` first. `ok:false` means required input is
   missing or supplied input is invalid; `values.yaml` and `installation.yaml` are
   intentionally absent.
@@ -301,6 +317,11 @@ activation, and repository registry creation need separate evidence.
 
 ## Changelog
 
+- 2026-12-22 18:59: Trace the accompanying stock transition controller comparison. (authoring-run/fc81c3b5-453f-48b7-911f-d1e22fbc1e8f - 75590c0222887222201b5f0631871bf980539bb4)
+
+- 2026-12-15 00:32: Trace cluster exclusions and stock Box defaults. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
+
+- 2026-12-07 11:29: Trace named OIDC profile validation and Helm settings in the accompanying changes. (authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502 - 37dba659b79972e34f26a18c7fb809e408b013cf)
 - 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-03 16:46: Keep routing in Helm values. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-24 10:41: Render unrestricted API and refresh Worker egress without provider CIDRs. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)

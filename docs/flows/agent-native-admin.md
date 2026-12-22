@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
-updated: 2026-12-08
-last_updated_session: authoring-run/7496ae2a-37c5-4617-9200-4874909f270e
+updated: 2026-12-22
+last_updated_session: authoring-run/449e8675-0b21-4781-b5eb-4b8449a4f4c0
 ---
 
 # Agent Native Admin UI Flow
@@ -34,7 +34,9 @@ graph TD
   C4 --> A
   L["Local first-Agent selects Control UI"] --> L2["Create Agent, derive origin,<br/>save Configuration"]
   L2 --> A
-  A["Console opens Agent detail tab"] --> P{"operate and administer<br/>answers both false?"}
+  A["Console opens Agent detail tab"] --> P{"interact and administer<br/>both false?"}
+  A --> CP["Console follows deployment"]
+  CP -->|"success and selected version confirmed"| P
   P -->|yes| PH["Hide card, no request"]
   P -->|"no or unknown"| B["GET exact Agent native-admin status"]
   B --> C["Resolve OCC session and exact Agent browser principal"]
@@ -68,7 +70,7 @@ graph TD
   R -->|no| S["Reject request; audit exact-Agent authorization denial"]
   R -->|yes| T["Resolve current version, native config and Compute owner"]
   T -->|owner mismatch| RF["Refuse before key lookup or gateway connection"]
-  T -->|matching owner| U["Replace browser identity and credentials;<br/>send delegated subject and scope"]
+  T -->|matching owner| U["Replace browser identity and credentials;<br/>send delegated scope and opted-in credit details"]
   U --> EN{"Envoy matches delegated subject<br/>and accepts service key?"}
   EN -->|no| DEN["No browser access"]
   EN -->|yes, protected HTTP| NP["Gateway checks revision credential,<br/>scope and native profile"]
@@ -92,6 +94,9 @@ graph TD
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
 **Enable browser chat** sends `nativeAdmin: true`. The adapter derives Installation origin, rejects policy conflicts, and caps normalized Agent suffixes at 214 characters.
+
+With `OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED=true`, new browser Agents
+receive the verified-account mapping under `gateway.auth.trustedProxy.gitCoauthor`.
 
 `createAgent` requires Agent create, Configuration update, `expectedConfigurationGeneration` and an unreferenced Configuration. It saves policy and Agent atomically. Deploy it.
 
@@ -132,15 +137,19 @@ carries both rules and names the requested Agent revision.
 ### 1. Console renders native admin availability
 
 `apps/controller/src/console/agents/native-admin.mts:renderNativeAdminAccess`
+`apps/controller/src/console/agents/detail.mts:updateCurrentAgent`
 
 Agent detail checks `${path}/native-admin` unless permissions rule out access.
 Only `available` shows **Open chat** or **Open Agent UI**. A `403` hides both
 and caches the denial in `sessionStorage`. **Refresh** retries once with fresh
 affirmative permissions. Only a current, successful response clears that path.
 Navigation, reload and polling respect the denial. New sessions and tabs start
-fresh. `activeRevisionId` or `desiredRuntimeState`
-changes refresh access. Concurrent reads queue one follow-up. Shared cookies use
-`noopener noreferrer`. Step 5a checks window and origin, clears
+fresh. Changes to `activeRevisionId` or `desiredRuntimeState` refresh access.
+Deployment reconciliation checks access once when the completed version is
+selected and the Agent is set to run. It uses newer Agent state if a draft
+refresh supersedes the Agent read. Compute can publish the browser route
+after version selection. Concurrent checks queue one follow-up.
+Shared cookies use `noopener noreferrer`. Step 5a checks window and origin, clears
 `window.opener` on redemption, and closes on error.
 
 OCE owns durable configuration. Runtime notices use
@@ -155,7 +164,7 @@ See [Gateway managed mode](../reference/agents/gateway-managed-mode.md).
 A getter supplies the controller after bootstrap. Shared route
 admission remains in `apps/controller/src/index.ts`.
 
-`GET /namespaces/:namespaceId/agents/:agentId/native-admin` requires a human session and exact-Agent `operate` or `administer`, not `read`. Administration takes precedence over chat. Authorization and existence checks precede even `disabled`.
+`GET /namespaces/:namespaceId/agents/:agentId/native-admin` checks the human session, Agent and browser access before returning even `disabled`.
 
 <a id="3-shared-availability-resolver-checks-feature-and-active-revision-state" class="anchor-alias"></a>
 
@@ -165,9 +174,9 @@ admission remains in `apps/controller/src/index.ts`.
 `apps/controller/src/http/native-admin.ts:resolveNativeAdminAvailability`
 `packages/occ/src/agent-queries.ts:getAuthorizedActiveAgentRevision`
 
-`getAgentBrowserAccess` handles disabled access; `getBrowserAccessibleActiveAgentRevision` handles enabled access, requiring origin, domain and selected version. Both use `authorizeAgentAccess` and one Agent read. IAM failures propagate, never selecting chat.
+`getAgentBrowserAccess` handles disabled access. `getBrowserAccessibleActiveAgentRevision` requires origin, domain and selected version. Both call `packages/occ/src/agent-queries.ts:authorizeAgentAccess` and read the Agent once. Only an exact-Agent `administer` denial leads to an `interact` check. IAM failure blocks access.
 
-`ResourceConflictError` becomes only `status: "stopped"` for an authorized stopped Agent without a selected version, or for an operator whose Agent is stopping. `NoActiveAgentRevisionError` for a running Agent awaiting activation returns `unavailable`. Other dependencies, including IAM/State outages, remain `503` before gateway routing.
+`ResourceConflictError` becomes only `status: "stopped"` for an authorized stopped Agent without a selected version, or for chat during shutdown. `NoActiveAgentRevisionError` for a running Agent awaiting activation returns `unavailable`. Other dependencies, including IAM/State outages, remain `503` before gateway routing.
 
 OCC derives the selected version's target. An administrator viewing a non-running Agent receives `stopped` with the host and origin. For a newer exclusive replacement, OCC rechecks access to the selected predecessor. The saved record must name that predecessor and have phase `pre-stop`. OCC returns `unavailable` after the worker records [`stopping`](../reference/agents/planned-replacement.md) or if the matching record is missing.
 
@@ -206,7 +215,7 @@ Sign-out revokes the current session and expires its shared cookie. There is no 
 `createControllerAuth` and `createNativeAdminAccess` restrict host-only exchange to guarded OIDC without Google.
 
 Host-only launch requires the Console session, `x-occ-session-key`, Console
-Origin, and exact-Agent `operate` or `administer`. An intent binds that session, Principal,
+Origin, and exact-Agent `interact` or `administer`. An intent binds that session, Principal,
 Agent, Namespace, revision and origin. The landing page sets its challenge
 cookie; the opener confirms it. Redemption checks challenge and exchange, consumes
 and audits the intent, and sets the access cookie. It reuses an unexpired handle
@@ -229,8 +238,8 @@ except the Console host, even when native access is disabled.
 
 OCC authenticates the session or handle and resolves IAM identity. It requires
 `agent-<32 lowercase hex>.<configured domain>` before lookup, then rejects unknown,
-deleted or ambiguous Installation Agent references. It selects `admin` or `chat`
-and checks the version and Configuration.
+deleted or ambiguous Installation Agent references. It rechecks `administer` or `interact`,
+the version and Configuration.
 
 Attributable IAM denials receive one audit attempt despite the five-second
 admission timeout, disconnect or shutdown. Timely denials await the append before
@@ -242,25 +251,25 @@ For HTTP admission refusals, `http.completed` records a fixed `nativeAdmissionRe
 without URLs, cookies, identities or error text. Early guards and post-admission
 failures may omit it.
 
-See [navigation and sign-in rules](../reference/agent-native-admin.md#authorization-and-availability)
-for Console redirects, **Sign in**, and **Agent version changed**. Version
-refusals preserve cookies without relaunch. Permission refusals link to
-public-origin `/console/agents` or name the required permission in JSON, omitting
-Agent identity like unknown-host refusals.
+[Navigation and sign-in rules](../reference/agent-native-admin.md#authorization-and-availability)
+govern redirects, **Sign in**, and **Agent version changed**.
 
-Status and proxy checks share one Better Auth lookup for identity, expiry and
-attribution. Every WebSocket lease rechecks the original session, mode and Agent.
-After lifecycle/configuration checks, admission verifies both Compute owner
-fields. Mismatch returns HTTP `403` or closes an upgrading socket without an HTTP
-response before gateway-key lookup; failed leases close both sockets.
+Status and proxy checks share a Better Auth lookup for identity and expiry.
+Admission verifies both Compute owner fields. A mismatch returns HTTP `403`
+or closes an upgrading socket before gateway-key lookup.
 
 `apps/controller/src/gateway/native-admin-proxy.ts:proxyNativeAdminHttp`
 
-The HTTP proxy normalizes URLs up to 4,096 characters, checks exact Agent
-`Origin` (optional for GET/HEAD), and strips cookies, service keys and forwarding,
-identity, and scope headers. Over private HTTPS it preserves surviving
-`Content-Length`; otherwise, it uses chunked framing only when inbound headers
-specify framing.
+The HTTP proxy checks URLs up to 4,096 characters and exact Agent `Origin`
+(optional for GET/HEAD). It strips browser credentials and identity headers.
+It preserves surviving `Content-Length` and uses chunked encoding only for
+requests with inbound framing.
+
+`apps/controller/src/gateway/native-admin-git-coauthor.ts:nativeAdminGitCoauthor`
+
+Both proxies discard browser credit headers. For opted-in managed revisions,
+OCC signs verified parent-account details for the user and revision.
+OpenClaw verifies them for [Profile and Git credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details).
 
 Envoy requires the service key and delegated subject format. OpenClaw
 verifies the revision credential and scope before profile access.
@@ -283,7 +292,7 @@ Before Fastify routing, the API intercepts derived-host upgrades and tracks sock
 
 `apps/controller/src/gateway/native-admin-proxy.ts:proxyNativeAdminWebSocket`
 
-The proxy requires non-null exact Agent `Origin`, sanitizes the private HTTPS upgrade, and connects after upstream `101`. `onConnect` and `onClose` append `openclaw.agents.native_admin.websocket.connect` and `.close` with the same `connectionId` and `details.nativeAdmin.subject`. `closeReason` records lifecycle, revocation, dependency, client, upstream or shutdown. Admission renews every 25 seconds with a five-second timeout. Failed, denied, timed-out, session-changed, mode-changed, or version-changed lease checks close both sockets. Denial closure does not wait for the append; a late attributable lease denial still gets its single audit attempt. Reconnects authenticate the current cookie and use the selected version. Cookie replacement cannot transfer a socket to another session. Native chat does not renew the OCE session.
+The proxy requires non-null exact Agent `Origin`, sanitizes the private HTTPS upgrade, and connects after upstream `101`. `onConnect` and `onClose` append `openclaw.agents.native_admin.websocket.connect` and `.close` with the same `connectionId` and `details.nativeAdmin.subject`. `closeReason` records lifecycle, revocation, dependency, client, upstream or shutdown. OCC rechecks access every 25 seconds. Failure, denial, a five-second timeout or a different session, mode or version closes both sockets. Denial closure does not wait for the append; a late attributable lease denial still gets its single audit attempt. Reconnects authenticate the current cookie and use the selected version. Cookie replacement cannot transfer a socket to another session. Native chat does not renew the OCE session.
 
 `apps/controller/src/http/native-admin.ts:drainNativeAdminWork`
 
@@ -350,6 +359,10 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-18 11:48: Preserve the access check when a newer Agent read supersedes deployment reconciliation. (authoring-run/449e8675-0b21-4781-b5eb-4b8449a4f4c0 - 371f356275e06a8b00754f2ea82fbbab987fe344)
+- 2026-12-17 16:57: Recheck Console browser access after deployment success. Accompanying uncommitted changes. (authoring-run/1b392e72-1de9-444f-a9c0-4c6e1d8146ef - 450f2410099b588bdc4b8e2a3a4cd0f0f7b4a3fd)
+- 2026-12-16 15:07: Separate Agent chat and operation grants. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
+- 2026-12-15 12:13: Send verified account details for opted-in Git co-author credit. (authoring-run/326eb673-332d-4b34-887e-33e07f6ecd94 - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 - 2026-12-08 20:49: Refuse browser transport until activation publishes the browser rules for the selected Agent revision. Accompanying uncommitted changes. (authoring-run/7496ae2a-37c5-4617-9200-4874909f270e - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-04 00:56: Trace delegated subject matching before native authentication. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-03 16:46: Trace public preview publication and withdrawal. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
@@ -370,21 +383,5 @@ admin Configuration remains Pod-local.
 - 2026-11-12 00:02: Shorten relay trace. (authoring-run/bae4d18e-05ed-457e-9c6a-96ef2b959619 - cbca5166c168531ada145c95da19ef04c7a34488)
 
 - 2026-11-11 23:34: Clarify request framing. (authoring-run/2dccf6f5-0340-47b6-88a4-eb047f929fff - a8ccd21095bf8f651c8dbc270e069808251fd0db)
-
-- 2026-11-11 23:20: Document native admin HTTP relay handling. (authoring-run/30741f75-946a-4c47-952b-1afd8ff10888 - a8ccd21095bf8f651c8dbc270e069808251fd0db)
-
-- 2026-11-11 21:13: Describe hostname validation before Agent-reference lookup. (authoring-run/c70a6869-705d-495a-85dd-f0c603db8196 - dfbdd7bfa6ccfba7d3d2e6b28f2770988c0cfc0d)
-
-- 2026-11-11 20:31: Persist the first-Agent native UI scope-header requirement. (authoring-run/4eb36434-af9e-40b8-8958-e8a2f9f2b662 - be754f513bcfdee8c898c33df1fe37bff4581261)
-
-- 2026-11-11 18:51: Integrate admission classification; retain canonical domain refusal. (authoring-run/6c64aee6-cdeb-442f-b8bf-936f62eb5bc5 - d7f1a5a6196545a406f46a616278c123ab970095)
-
-- 2026-11-11 17:17: Normalize opt-in admission; accompanying changes. (authoring-run/73aeafdb-519f-47fb-b027-583d0eb74522 - a6d44b96ce4c4029e6e2e24be61b97d71da75df1)
-
-- 2026-11-11 09:26: Classify native admission failures. (authoring-run/28db5867-56df-4145-a1c5-07be7a7874ee - f0b9c002c0577bcc8854913b0eafa5449bd5fbe3)
-
-- 2026-11-11 01:50: Share the predecessor stop boundary. (authoring-run/01a17edc-73a7-74a3-86e5-aa8c53bfb1b9)
-
-- 2026-11-10 12:28: Describe delegated profiles, revision credentials, and private browser routing in accompanying implementation. Runtime qualification pending. (authoring-run/a88e2937-bfa9-4cff-8dfd-d108048d60d6 - eff92cc67c38da5f9f4b86a839fb3ce4281a28b6)
 
 [Agent native admin documentation history](agent-native-admin/history.md) preserves the older dated entries.

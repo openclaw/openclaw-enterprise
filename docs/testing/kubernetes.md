@@ -199,11 +199,17 @@ placement does not prove production node-pool isolation. Use the separate
 [Slack](slack.md) and [observability](local.md#kubernetes-observability-acceptance)
 suites for those outcomes.
 
+[Qualify OpenShift restricted-v2](openshift-restricted-v2.md) separately.
+
 ## Keycloak OIDC tests
 
 The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
-use a disposable Keycloak server, generated credentials, PostgreSQL and the
-in-process production API.
+use disposable Keycloak realms, generated credentials, PostgreSQL and the
+in-process production API. They cover single and named providers alongside
+[chart checks](../flows/installation-profile-rendering.md#debugging-and-verification).
+The `keycloak-oidc-k3d` [Full Integration](ci/full-integration.md#scenarios)
+lane tests [Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
+with `k3d`, `kubectl` and `helm`.
 
 ### Verified Keycloak flows
 
@@ -221,8 +227,9 @@ A skipped or missing case fails the lane.
 
 ### Run the Keycloak lane
 
-You need Node.js 24, Docker or Podman, OpenSSL, and
-[Chromium](local.md#console-browser-checks). Docker requires a free, bindable
+Use Linux with Node.js 24, Docker or Podman, OpenSSL, `certutil` and
+[sandboxed Chromium](local.md#console-browser-checks). The test imports the
+fixture CA into a temporary browser profile. Docker requires a free, bindable
 `127.0.0.1:443`. Set `OCC_DOCKER_BIN=podman` for Podman and keep
 `127.0.0.1:18443` free. The browser and host-side test requests use that socket
 while preserving the HTTPS issuer and certificate checks. Run one Keycloak
@@ -315,7 +322,7 @@ routing policies, PostgreSQL or worker execution. Selecting only one image fails
 
 ### Native Gateway sharing
 
-The `gateway-routing` lane checks native browser access, `agent:operate` chat,
+The `gateway-routing` lane checks native browser access, `agent:interact` chat,
 administration denial, and WebSocket closure after permission withdrawal or
 session expiry. Its combined QA journey adds real Keycloak sign-in. See
 [Native Agent browser tests](native-agent-browser.md) for selection, prerequisites,

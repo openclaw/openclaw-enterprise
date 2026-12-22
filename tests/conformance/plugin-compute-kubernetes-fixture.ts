@@ -9,12 +9,10 @@ import {
   createKubernetesComputeDriver,
   KubernetesComputeDriver,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import type { ImportedPluginMaterial } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-skills.ts";
-import type { PluginRuntimeSpec } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
+import type { PluginRuntimeSnapshot } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts";
 import type {
   AgentRevision,
   ComputeRevisionContext,
-  LegacyCredentialSource,
   HarnessWorkloadRequirements,
   LoggingLevel,
   PluginDeploymentWarning,
@@ -37,12 +35,6 @@ export type KubernetesObject<KindName extends Kind = Kind> = {
   type?: string;
 };
 
-type RuntimeSnapshot = {
-  name: string;
-  runtime: PluginRuntimeSpec;
-  importedMaterial?: ImportedPluginMaterial;
-};
-
 type GatewayConfiguration = {
   name: string;
   revision: number;
@@ -58,7 +50,6 @@ type GatewayConfiguration = {
 type PreparedAuth = {
   loginMode: HarnessWorkloadRequirements["loginMode"];
   environment: readonly V1EnvVar[];
-  credentialSource?: Readonly<LegacyCredentialSource>;
 };
 type PluginStatus = {
   revisionId: string;
@@ -142,11 +133,7 @@ interface KubernetesFixtureMethods {
   networkPolicies(owner: Ownership, target: Address): KubernetesObject<"NetworkPolicy">[];
   workspaceNodeName(revision: AgentRevision): string;
   pluginRuntimeOwnership(revision: AgentRevision): Ownership;
-  pluginRuntimeSnapshot(revision: AgentRevision): RuntimeSnapshot | undefined;
-  withImportedPluginMaterial(
-    snapshot: RuntimeSnapshot | undefined,
-    context: Partial<ComputeRevisionContext>,
-  ): Promise<RuntimeSnapshot | undefined>;
+  pluginRuntimeSnapshot(revision: AgentRevision): PluginRuntimeSnapshot | undefined;
   service(
     name: string,
     owner: Ownership,
@@ -179,13 +166,13 @@ interface KubernetesFixtureMethods {
     namespace: Address;
     images: Readonly<{ runtime: string; workspaceSetup: string }>;
     serviceAccountName: string;
-    role: "gateway" | "agent";
+    program: { kind: "gateway" } | { kind: "codex-app-server" };
     environment: Readonly<Record<string, string>>;
     loggingLevel: LoggingLevel;
     configuration?: GatewayConfiguration;
     embedded?: boolean;
     harnessAuth?: PreparedAuth;
-    pluginRuntime?: RuntimeSnapshot;
+    pluginRuntime?: PluginRuntimeSnapshot;
     pluginWarnings?: readonly PluginDeploymentWarning[];
   }): KubernetesObject;
 }

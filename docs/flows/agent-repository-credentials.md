@@ -1,15 +1,14 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63"
+updated: "2026-12-21"
+last_updated_session: "authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-OCC pins grants at deployment. OpenShell and Box enforce Source-backed access.
-[Prepared Git](#prepared-repository-sessions) uses a broker.
+OCC pins grants for OpenShell, Box and the [Prepared Git broker](#prepared-repository-sessions).
 Credential Design 1.0 excludes branch protection.
 [Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
 
@@ -24,7 +23,7 @@ Credential Design 1.0 excludes branch protection.
 
 ### TokenService Git
 
-Box and new OpenShell revisions admit Git routes for every Sandbox process.
+Every Sandbox process can use Git on managed stock Box and new OpenShell revisions.
 Older OpenShell revisions retain executable restrictions.
 
 ```mermaid
@@ -36,6 +35,7 @@ graph TD
   Draft -->|One or more| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
+  Revision -->|Nonempty addition| Prompt["Gateway plugin supplies instructions"]
   Revision --> Git["Worker checks access"]
   Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
   Revision -->|Access reduced| Remove["Worker withdraws access"]
@@ -121,19 +121,24 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. For an existing versioned
-GitHub assignment, the Console offers **Reload draft** if its preflight finds a
-change. Otherwise it sends the saved assignment version with a repository Save
-or Clear. An unassigned Agent has no saved version to submit.
+It reports `githubSelection.issueCreation` from the permissions in the review
+hash.
+[`repositoryEditor`](../../apps/controller/src/console/github-app-access.mts)
+preselects Write for eligible new grants. Saving Write includes
+`apiLimits.pull_requests: write` when permitted. Untouched grants retain their limits.
+`repositories.mts:createRepositoryFields` offers one [Git access choice](../reference/console/repository-access.md).
+`sharedWriteLimit` checks Git and PR limits; `keepSharedRead` prevents automatic
+upgrades. `accessIntent` preserves per-repository grants and reviews.
+If preflight finds a changed assignment, the Console offers **Reload draft**.
+Otherwise Save and Clear send the saved version. Unassigned Agents have none.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
-server's assignment version before discovery. At save,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
-authority. Under the Agent lock,
-`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks
-assignment authority and the prepared and any submitted versions before checking
-whether the edit only removes repositories. A mismatch returns
-`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
-offers **Reload draft** on first refusal, even for identical concurrent removals.
+server's assignment version before discovery.
+At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
+Under the Agent lock, `packages/occ/src/repository-policy.ts:validateRepositoryClientSelection`
+checks assignment authority, the prepared version and any submitted version
+before applying the removal-only exception. A mismatch returns
+`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
+The Console offers **Reload draft** even for identical concurrent removals.
 Deployment rechecks selected IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -176,23 +181,35 @@ identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
 `apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
-reuses ready Sources for exact repository sets and reachable permissions. `admitGitHubRepositoryCredentials` owns shared eligibility and GitHub
-request assembly for OpenShell and Box. Driver helpers select executable or
-whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
-Native compilers retain enforcement and withdrawal.
+reuses ready Sources for exact repository sets and reachable permissions.
+`admitGitHubRepositoryCredentials` derives Git, API and credential-free
+[metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+routes from the same grants on OpenShell and managed stock Box.
+Actions uses `/usr/local/bin/gh` on OpenShell and `/**` on Box.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
 adds credentialed GET run, job and artifact families per verified repository.
+`githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
+and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
+`githubRepositoryWriteRequests` adds `POST`, `PATCH`, `PUT` and `DELETE` on
+`issues/**` beside issue creation, and on `pulls/**` beside pull request creation,
+once pull request creation and the reads cover every repository. Both Drivers guard these writes like reads. Migration 0139 checks the caller, family and routes. GitHub permissions and branch protection limit
+merging, approving and deleting comments; GraphQL stays refused.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
 Source authority and request scope on INSERT; withdrawal remains mutable.
 
-The [access-level reference](../reference/repository-credentials/access-levels.md)
-owns publication, issue, read and download conditions. OCC freezes Source and
-requests. Worker and token delivery recheck authority through this function
-without expanding saved requests. Verify uncertain writes before
-retrying. On downgrade or Client switch, renewal pauses
+`stagedAdmission.repositoryAccess` distinguishes operations that share routes,
+including checks and commit statuses. Before Compute admission,
+`packages/occ/src/agent-system-prompt.ts:resolveAgentSystemPrompt` verifies
+the grants and renders the [Installation template](../reference/settings.md#agent-system-prompt).
+OCC freezes `systemPrompt.addition` in the revision. Receipt recovery
+skips rendering.
+
+OCC freezes the Source and [approved requests](../reference/repository-credentials/access-levels.md).
+`stagedRepositoryAccessApproved` rechecks authority on recovery and renewal
+without expanding the grants. Verify uncertain writes before retrying. On downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
 resumes after detachment. Independent per-peer refresh remains a follow-up.
 
@@ -227,18 +244,14 @@ within Work and revision bounds. Cleanup retries at its configured interval; oth
 obligations retain their code and retry at `age / 40`, capped by that interval and ten minutes.
 
 `createControlAdmission` reserves before release.
-`apps/controller/src/backends/repository-credentials/receipt-store.ts:RepositoryReceiptStore`
-retains fences and original-broker disposal evidence after pruning; transport failure proves no absence.
+[`RepositoryReceiptStore`](../../apps/controller/src/backends/repository-credentials/receipt-store.ts)
+retains fences and disposal evidence after pruning. Transport failures prove no absence.
 Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
-`apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts:sessionQuery`
-require protocol 3 with `preparedOnly` for native release.
-A different selected Git Driver can prepare after a disposed standing predecessor
-passes both bounds. `sessionQuery` checks immutable admission and preserves prior custody.
-
-`apps/controller/src/drivers/repo/access/protected-repository-git-installation.ts:selectedRepositoryGrantSql`
-shares per-member selection, Driver and expiry checks between production and
-withdrawal. Frozen identities reject session replacement. Transaction locks remain.
+[`sessionQuery`](../../apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts)
+require protocol 3 and an open `git-write` session on the active revision.
+Prepared Git excludes staged delivery, repository network policies and historical
+protected sessions. TokenService handles Source-backed Git.
 
 ### 4. Deliver and retain one complete runtime generation
 
@@ -288,6 +301,10 @@ Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
 
+Kubernetes mounts nonempty additions as `system-prompt.txt`.
+`deploy/runtime/managed-system-prompt/index.mjs:register` reads it once.
+Its `before_prompt_build` hook returns `appendSystemContext` without granting access.
+
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
 For issue creation, pull request creation or private reads, Compute maps
 `github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
@@ -315,18 +332,16 @@ for Source-backed requests.
 ### 6. Maintain, recover and retire ownership
 
 For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
-checks authority and reads the revision's refresh Secret before resolving the
-Source token. On a write conflict it repeats all three steps. An authorized
-write can finish after withdrawal starts.
+rechecks authority, reads the revision’s refresh Secret and resolves the token on
+each write attempt. Authorized writes can finish during withdrawal.
 
-When Box asks [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
-for a token, the process rereads the projection. Git and draft lookups share
-its per-Source history. Until this process observes a rotation, a missing or
-malformed entry can fall back to the unexpired startup token. Once it observes
-one, it refuses missing, malformed, expired or superseded entries and shorter
-expiries for the current version (`REAUTH_REQUIRED`). It cannot order unseen
-versions. Stop retires the Pod and its copies. Cached tokens can work until
-expiry or provider revocation.
+[`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
+rereads each token on demand. Git and draft lookups share per-Source history.
+Before the first observed rotation, missing or malformed entries can use the
+unexpired startup token. Afterwards, missing, malformed, expired or superseded
+entries and shorter current-version expiries fail with `REAUTH_REQUIRED`.
+`credsd` cannot order unseen versions. Stop retires the Pod and copies.
+Cached tokens can work until expiry or revocation.
 
 Maintenance uses 30 seconds, the sender interval or shorter Compute interval. Restart invalidates missing sessions without reminting.
 [Prepared custody](../../apps/controller/src/drivers/repo/github/access/prepared-postgres.ts)
@@ -400,18 +415,6 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)
-
-- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
-
-- 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
-- 2026-12-07 10:54: Combine Box skills and audit delivery. (authoring-run/b635de85-6cfe-4393-829e-159ee9203894 - cdd35464bea8a37cd46a8f4bcd591edee6535bac)
-- 2026-12-07 10:50: Record the managed Box skill default. (authoring-run/d800ee49-55bc-4316-9ac5-c056808cb602 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
-- 2026-12-07 10:43: Retain Box skill setup and retirement instructions. (authoring-run/f8f3ad87-cbf8-4843-a4c0-8429370d9af4 - 5c2d2c0775f95ae40cae5c82307446bcb4324062)
-- 2026-12-07 09:01: Distinguish unassigned Agents from saved accounts. (authoring-run/ae17c483-ed71-491a-92cf-52e3ff268d7b - aeff3bab7164521509f3bab0833aab2da86b3f78)
-- 2026-12-07 00:54: Clarify empty Box selections. (authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9 - 80f3cc8100da223d25944c299bdecf6d0a0bc43a)
-- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
-- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
-- 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
+- 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
 
 [Earlier changes](agent-repository-credentials/history.md)

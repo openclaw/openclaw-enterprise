@@ -3236,6 +3236,7 @@ const gatewayPrivatePaths = [
   ["client", "/home/node/.openclaw/client"],
   ["agent", "/home/node/.openclaw/agents/main/agent"],
   ["media", "/home/node/.openclaw/media"],
+  ["delivery-queue-media", "/home/node/.openclaw/delivery-queue-media"],
   ["worktrees", "/home/node/.openclaw/worktrees"],
   ["worktree-sources", "/home/node/.openclaw/worktree-sources"],
   ["skill-library", "/home/node/.openclaw/skill-library"],
@@ -3338,9 +3339,17 @@ async function assertDedicatedSkillSources(topology) {
       readGatewayFile: (path) =>
         readFileOrMissing(topology.gatewayPlacement, topology.gatewayPod.metadata.name, path),
       withNodeWritesDenied: async (run) => {
-        const snapshot = await gatewayCall(topology, "config.get", {});
-        const effective = snapshot.config.plugins.entries["file-transfer"].config;
-        const nodeId = effective.workspaces.main.nodeId;
+        // config.get projects only the plugin's enabled flag. Pairing writes the
+        // node policy to the Gateway's state directory, not the mounted config.
+        const effective = JSON.parse(
+          await execNode(
+            topology.gatewayPlacement,
+            topology.gatewayPod.metadata.name,
+            `const config = JSON.parse(require("node:fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
+             process.stdout.write(JSON.stringify(config.plugins.entries["file-transfer"].config));`,
+          ),
+        );
+        const nodeId = effective?.workspaces?.main?.nodeId;
         assert.equal(typeof nodeId, "string");
         const policy = effective.nodes[nodeId] ?? effective.nodes["*"];
         assert.ok(policy, "the workspace must have an effective node policy");
@@ -3786,8 +3795,8 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
   const completed = await assertConversation(topology, completedKey, completedNonce);
 
   async function startInterruptedWork(label) {
-    // A Gateway crash leaves the remote executor alive. Its finite command must
-    // finish before native recovery can adopt the thread without taking it over.
+    // A Gateway crash leaves the remote executor alive. Bound its work even when
+    // startup refuses to continue the turn without the original requester.
     const sleepSeconds = label === "gateway-process" ? 90 : 600;
     let sessionKey = `agent:main:${label}-${randomUUID()}`;
     let ownerProfileId;
@@ -3950,6 +3959,10 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     [completedKey, completed],
     [cancelled.sessionKey, cancelledHistory],
   ];
+  const countMessages = (history, role, text) =>
+    history.messages.filter(
+      (message) => message.role === role && messageText(message).trim() === text,
+    ).length;
   async function assertRefusedWork(replacement, interrupted) {
     const probeKey = `agent:main:replacement-ready-${randomUUID()}`;
     const probeNonce = `READY-${randomUUID()}`;
@@ -4059,6 +4072,30 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
           : undefined;
       });
       assert.equal(topology.gatewayPod.metadata.uid, previousUid);
+      // This direct chat has no requester saved at admission or in a channel
+      // shell receipt. SIGKILL prevents the Gateway from saving one at shutdown.
+      const isRunFailure = (message) => message.customType === "run-failed-before-reply";
+      await waitFor("the Gateway to report the interrupted run's failure", async () => {
+        const history = await readAvailableGatewayHistory(topology, interrupted.sessionKey, 100);
+        return history?.messages.some(isRunFailure);
+      });
+      const refused = await assertRefusedWork(replacement, interrupted);
+      const failures = refused.messages.filter(isRunFailure);
+      assert.equal(failures.length, 1, "a crash must produce exactly one refusal");
+      assert.ok(
+        messageText(failures[0]).includes(
+          "did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        ),
+        "the Gateway must refuse recovery because it cannot verify the original requester",
+      );
+      assert.equal(
+        countMessages(refused, "user", interrupted.prompt),
+        1,
+        "a crash must not replay the original input",
+      );
+      finished.push([interrupted.sessionKey, refused]);
+      context.diagnostic("Gateway process loss refused recovery without a saved requester");
+      continue;
     } else if (
       ["owner", "deployment", "explicit-stop", "revoked-owner", "configuration-change"].includes(
         replacement,
@@ -4223,10 +4260,6 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     // There is deliberately no second chat.send: only native startup recovery can
     // admit the continuation whose final answer this observer waits for.
     const description = `automatic interrupted-turn completion after ${replacement}`;
-    const countMessages = (history, role, text) =>
-      history.messages.filter(
-        (message) => message.role === role && messageText(message).trim() === text,
-      ).length;
     let lastObservation = () => "history=unavailable";
     const recovered = await waitFor(
       () => `${description} (${lastObservation()})`,
@@ -4759,10 +4792,11 @@ async function assertDedicatedNativeChildRelay(topology) {
   const prompt =
     `Call native Codex spawn_agent exactly once with message=${JSON.stringify(childTask)}. ` +
     "Wait for that child to finish, then return only its final answer verbatim. " +
-    "Do not answer for the child or use OpenClaw sessions_spawn.";
+    "Do not run shell commands yourself, answer for the child, or use OpenClaw sessions_spawn.";
   const reply = await requestDedicatedAgentTurn(topology, sessionKey, prompt);
-  // Gateway history can lag the HTTP response. Locate the native thread and its
-  // persisted answer only among assistant messages after this submission.
+  // Gateway history can lag the HTTP response. A later user message starts a
+  // different exchange, even if the same native parent handles it.
+  const nativeKey = (message) => message.idempotencyKey?.match(/^codex-app-server:([^:]+):(.+)$/);
   function waitForParentReplies(description, select) {
     return waitForGatewayHistory(topology, sessionKey, description, ({ messages }) => {
       const users = messages.filter(
@@ -4772,15 +4806,15 @@ async function assertDedicatedNativeChildRelay(topology) {
       if (!users.length) {
         return undefined;
       }
-      const parentId = (message) =>
-        message.idempotencyKey?.match(/^codex-app-server:([^:]+):/)?.[1];
-      const replies = messages
-        .slice(messages.indexOf(users[0]) + 1)
-        .filter((message) => message.role === "assistant" && parentId(message));
-      const parentIds = new Set(replies.map(parentId));
+      const afterPrompt = messages.slice(messages.indexOf(users[0]) + 1);
+      const nextUser = afterPrompt.findIndex((message) => message.role === "user");
+      const replies = afterPrompt
+        .slice(0, nextUser === -1 ? undefined : nextUser)
+        .filter((message) => message.role === "assistant");
+      const parentIds = new Set(replies.map((message) => nativeKey(message)?.[1]).filter(Boolean));
       assert.ok(parentIds.size <= 1, "the Gateway transcript must identify one native parent");
       const [threadId] = parentIds;
-      return threadId ? select(threadId, replies) : undefined;
+      return threadId ? select(threadId, replies.at(-1)) : undefined;
     });
   }
 
@@ -4812,8 +4846,22 @@ async function assertDedicatedNativeChildRelay(topology) {
   );
   await waitForParentReplies(
     "the persisted child answer on the selected Gateway parent",
-    (id, replies) =>
-      id === parentThreadId && replies.some((message) => matchesChild(messageText(message))),
+    (id, last) => {
+      // Opaque keys carry no phase. A structured key and the mirror metadata
+      // must identify the same final answer, even while history catches up.
+      const key = nativeKey(last);
+      const identity = last.__openclaw?.mirrorIdentity ?? key?.[2];
+      return (
+        id === parentThreadId &&
+        key?.[1] === id &&
+        typeof identity === "string" &&
+        /^[^:]+(?::assistant)?$/.test(identity) &&
+        (!key[2].includes(":") || key[2] === identity) &&
+        last.__openclaw?.runTerminal !== false &&
+        (last.stopReason == null || last.stopReason === "stop") &&
+        matchesChild(messageText(last))
+      );
+    },
   );
 }
 
@@ -4884,6 +4932,9 @@ export async function readDedicatedNativeChildEvidence(
       const command = ${JSON.stringify(nativeChildCommand)};
       const commandForms = new Set(["/bin/bash", "/bin/sh"].flatMap((shell) =>
         ["-c", "-lc"].map((flag) => shell + " " + flag + " '" + command + "'")));
+      const isStart = (item) => item.type === "subAgentActivity" && item.kind === "started";
+      const isSpawn = (item) => item.type === "collabAgentToolCall" && item.tool === "spawnAgent";
+      const isExecution = (item) => item.type === "commandExecution";
       const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
       (async () => {
         try {
@@ -4916,8 +4967,9 @@ export async function readDedicatedNativeChildEvidence(
             assert.ok(parentTurn?.status !== "failed" && parentTurn?.status !== "interrupted",
               "the linked native parent turn must succeed");
             const parentItems = parentTurn?.items ?? [];
-            const starts = parentItems.filter((item) => item.type === "subAgentActivity" && item.kind === "started");
-            const spawns = parentItems.filter((item) => item.type === "collabAgentToolCall" && item.tool === "spawnAgent");
+            assert.ok(!parentItems.some(isExecution), "only the child may run shell commands");
+            const starts = parentItems.filter(isStart);
+            const spawns = parentItems.filter(isSpawn);
             observation.startCount = starts.length;
             observation.spawnCount = spawns.length;
             assert.ok(starts.length <= 1 && spawns.length <= 1, "expected one native spawn per history projection");
@@ -4964,12 +5016,15 @@ export async function readDedicatedNativeChildEvidence(
                 }
                 const final = finalMessage?.text?.trim();
                 observation.finalUuid = typeof final === "string" && uuid.test(final) && !prompt.includes(final);
-                const commands = turn.items.filter((item) => item.type === "commandExecution" &&
-                  commandForms.has(item.command));
+                // Count every projected execution before validating the single allowed command.
+                const commands = turn.items.filter(isExecution);
                 observation.commandCount = commands.length;
+                assert.ok(!turn.items.some((item) => isStart(item) || isSpawn(item)),
+                  "the child must not delegate the probe");
                 const commandItem = commands[0];
                 observation.commandOutputPresent = typeof commandItem?.aggregatedOutput === "string";
                 observation.commandMatched = observation.finalUuid && commands.length === 1 &&
+                  commandForms.has(commandItem.command) &&
                   turn.items.indexOf(commandItem) < turn.items.indexOf(finalMessage) &&
                   (commandItem.source == null || commandItem.source === "agent" || commandItem.source === "unifiedExecStartup") &&
                   commandItem.status === "completed" && commandItem.exitCode === 0 &&

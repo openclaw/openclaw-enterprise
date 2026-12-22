@@ -19,13 +19,14 @@ import {
 } from "../../compute/workspace-setup-runtime.ts";
 import { nodeProgramArguments } from "../../compute/node-program.ts";
 import { resolverEgress } from "../../kubernetes/network-policy.ts";
-import { boxConfigFiles, parseStrandsBoxExcludedCidr } from "./config.ts";
+import { boxConfigFiles, ordinaryPermits } from "./config.ts";
+import { executionGrants } from "./network.ts";
 import {
   compileStockRoutes,
   GITHUB_GIT_ENV,
+  hasStrandsBoxPublicGitReads,
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
-  receiverEndpointPermits,
   refuse,
   responsesRoute,
   stockModelDelivery,
@@ -118,92 +119,24 @@ export function strandsBoxService(
   };
 }
 
-export const STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT = Object.freeze([
-  "0.0.0.0/8",
-  "10.0.0.0/8",
-  "100.64.0.0/10",
-  "127.0.0.0/8",
-  "169.254.0.0/16",
-  "172.16.0.0/12",
-  "192.0.0.0/24",
-  "192.0.2.0/24",
-  "192.88.99.0/24",
-  "192.168.0.0/16",
-  "198.18.0.0/15",
-  "198.51.100.0/24",
-  "203.0.113.0/24",
-  "224.0.0.0/4",
-  "240.0.0.0/4",
-] as const);
-
-// Omit ::ffff:0:0/96: Kubernetes validates IPv4-mapped IPv6 CIDRs as IPv4 and rejects them under ::/0; IPv4 private/reserved ranges are excluded by the 0.0.0.0/0 rule.
-export const STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT = Object.freeze([
-  "::/128",
-  "::1/128",
-  "64:ff9b::/96",
-  "64:ff9b:1::/48",
-  "100::/64",
-  "2001:db8::/32",
-  "fc00::/7",
-  "fe80::/10",
-  "ff00::/8",
-] as const);
-
-export type StrandsBoxEndpointEgressRule =
-  | {
-      readonly to: readonly [{ readonly ipBlock: { readonly cidr: string } }];
-      readonly ports: readonly [{ readonly protocol: "TCP"; readonly port: number }];
-    }
-  | {
-      readonly to: readonly [
-        { readonly ipBlock: { readonly cidr: string; readonly except: readonly string[] } },
-      ];
-      readonly ports: readonly [{ readonly protocol: "TCP"; readonly port: number }];
-    };
-
 export function strandsBoxEndpointEgress({
   cidr,
   port,
+  endPort,
+  except,
 }: {
   cidr: string;
   port: number;
-}): StrandsBoxEndpointEgressRule {
-  return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port }] };
+  endPort?: number;
+  except?: readonly string[];
+}) {
+  return {
+    to: [{ ipBlock: { cidr, ...(except && { except }) } }],
+    ports: [{ protocol: "TCP", port, ...(endPort && endPort !== port && { endPort }) }],
+  };
 }
 
-export function strandsBoxPublicHttps443Egress(
-  excludedCidrs: readonly string[] = [],
-): readonly StrandsBoxEndpointEgressRule[] {
-  const ipv4: string[] = [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT];
-  const ipv6: string[] = [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT];
-  const seenV4 = new Set<string>(ipv4);
-  const seenV6 = new Set<string>(ipv6);
-  for (const cidr of excludedCidrs) {
-    const parsed = parseStrandsBoxExcludedCidr(cidr);
-    if (!parsed) {
-      throw new Error("Invalid Strands Box excluded CIDR.");
-    }
-    if (parsed.family === 4) {
-      if (!seenV4.has(parsed.canonical)) {
-        seenV4.add(parsed.canonical);
-        ipv4.push(parsed.canonical);
-      }
-    } else if (!seenV6.has(parsed.canonical)) {
-      seenV6.add(parsed.canonical);
-      ipv6.push(parsed.canonical);
-    }
-  }
-  return [
-    {
-      to: [{ ipBlock: { cidr: "0.0.0.0/0", except: ipv4 } }],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-    {
-      to: [{ ipBlock: { cidr: "::/0", except: ipv6 } }],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-  ];
-}
+export type StrandsBoxEndpointEgressRule = ReturnType<typeof strandsBoxEndpointEgress>;
 
 export function strandsBoxGatewayEgress(routing: KubernetesGatewayRoutingOptions) {
   return {
@@ -285,11 +218,12 @@ export function strandsBoxResourceInputs(
   labels: Readonly<Record<string, string>>,
   dns: Parameters<typeof resolverEgress>[0],
   routing: KubernetesGatewayRoutingOptions,
+  excludedCidrs: readonly string[] = [],
 ) {
   const gateway = context.requirements.environment.some(
     ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
   );
-  const stock = stockModelDelivery(context, options);
+  const stock = stockModelDelivery(context, options, excludedCidrs);
   const networkPolicy = strandsBoxStaticNetworkPolicySpec(
     context,
     options,
@@ -299,7 +233,7 @@ export function strandsBoxResourceInputs(
     harnessPort(context),
     gateway,
   );
-  return { stock, networkPolicy };
+  return { stock, networkPolicy, excludedCidrs };
 }
 
 /** Prepared revision inputs drive projections; Box config contains no Secret values. */
@@ -311,7 +245,7 @@ export function strandsBoxResources(
   hash: string,
   transportHash: string,
   gateway: StrandsBoxGateway | undefined,
-  { stock, networkPolicy }: ReturnType<typeof strandsBoxResourceInputs>,
+  { stock, networkPolicy, excludedCidrs }: ReturnType<typeof strandsBoxResourceInputs>,
   endpointEgress: readonly StrandsBoxEndpointEgressRule[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
@@ -370,7 +304,31 @@ export function strandsBoxResources(
   }
   const staged = stock?.staged;
   const stagedSources = staged?.sources;
+  const publicGitReads = hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults);
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
+  const hasGit = hasRepository || publicGitReads;
+  // Only revisions with public reads narrow the header scope, so a revision saved
+  // without the default renders the same workload.json as before.
+  const managedGitRepositories =
+    hasRepository && publicGitReads
+      ? [
+          ...new Set(
+            (
+              context.revision.credentialDeployment?.bindings.find(
+                ({ consumer }) => consumer.kind === "repository",
+              )?.injectionPolicy.allowedRequests ?? []
+            ).flatMap((match) => {
+              if (match.host !== "github.com" || match.requestPolicy?.type !== "http") {
+                return [];
+              }
+              const parsed = /^\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\.git\//u.exec(
+                match.requestPolicy.path,
+              );
+              return parsed ? [parsed[1]!] : [];
+            }),
+          ),
+        ].sort()
+      : [];
   const hasDirectApi =
     context.revision.credentialDeployment?.bindings.some(
       ({ consumer }) => consumer.kind === "credential_source",
@@ -628,13 +586,12 @@ export function strandsBoxResources(
     mounts.push({ name: "workload-identity", mountPath: identity.token.mountPath, readOnly: true });
     read.push(identity.token.mountPath);
   }
-  if (hasRepository) {
+  if (hasGit) {
     if (seen.has("GIT_CONFIG_GLOBAL") || seen.has("GIT_TERMINAL_PROMPT")) {
       refuse();
     }
-    // inner.mjs writes /home/node/tmp/gitconfig with a phantom Basic extraHeader
-    // scoped to https://github.com/ so git 2.39+ sends the phantom preemptively
-    // on request #1 without /bin/sh or a credential helper binary.
+    // inner.mjs writes /home/node/tmp/gitconfig with sslVerify/followRedirects
+    // and scopes any phantom Basic extraHeader strictly to selected managed repos.
     environment.GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig";
     environment.GIT_TERMINAL_PROMPT = "0";
     seen.add("GIT_CONFIG_GLOBAL");
@@ -642,6 +599,8 @@ export function strandsBoxResources(
   }
   if (hasRepository) {
     read.push("/usr/local/lib/oce", BOX_SKILLS_DIRECTORY, "/usr/share/git-core");
+  } else if (publicGitReads) {
+    read.push("/usr/share/git-core");
   }
   const workspace = environment.OPENCLAW_WORKSPACE_DIR ?? "/home/node/workspace";
   if (!r.workspaceMounts.some((mount) => mount.mountPath === workspace && !mount.readOnly)) {
@@ -652,6 +611,7 @@ export function strandsBoxResources(
     transportHash,
     ...(stock && { stockTransport: true }),
     ...(staged && { stockStaged: staged }),
+    ...(managedGitRepositories.length > 0 && { managedGitRepositories }),
     // The split workspace node needs Gateway egress, but the nested Agent needs no tunnel.
     ...(gateway && !stock ? { gateway } : {}),
     command: roles ? roles.codex : r.command.slice(workloadStart),
@@ -664,22 +624,26 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
+  const defaults = executionGrants(context.revision, excludedCidrs);
+  const hasOrdinary = defaults.length > 0;
   const stockRoutes =
-    stagedSources && context.revision.credentialDeployment
+    staged && context.revision.credentialDeployment
       ? compileStockRoutes(
           context.revision.credentialDeployment,
           context.revision.credentialSources,
+          publicGitReads,
+          defaults,
         ).routes
-      : [responsesRoute()];
-  const extraExec = hasRepository
-    ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
-    : hasDirectApi
-      ? ["/usr/bin/curl"]
-      : [];
-  const agentEnv: Record<string, string> | undefined = hasRepository
+      : [responsesRoute(), ...ordinaryPermits(defaults).map((policy) => ({ policy, egress: "" }))];
+  const extraExec = [
+    ...(hasGit ? ["/usr/bin/git", "/usr/lib/git-core"] : []),
+    ...(hasRepository ? ["/usr/local/bin/gh"] : []),
+    ...(hasRepository || hasDirectApi || (stock && hasOrdinary) ? ["/usr/bin/curl"] : []),
+  ];
+  const agentEnv: Record<string, string> | undefined = hasGit
     ? {
         TMPDIR: "/home/node/tmp",
-        GH_CONFIG_DIR: "/home/node/tmp/gh",
+        ...(hasRepository && { GH_CONFIG_DIR: "/home/node/tmp/gh" }),
         GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
         GIT_TERMINAL_PROMPT: "0",
       }
@@ -711,9 +675,8 @@ export function strandsBoxResources(
         ...extraExec,
       ],
       ...(agentEnv ? { agentEnv } : {}),
-      network: stock
-        ? { routes: stockRoutes }
-        : { receiver: receiverEndpointPermits(options.policy.network) },
+      excludedCidrs,
+      network: stock ? { routes: stockRoutes } : { receiver: ordinaryPermits(defaults) },
     }),
   );
   const securityContext = {

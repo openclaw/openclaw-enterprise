@@ -51,6 +51,7 @@ import {
   STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
+  addProviderCredential,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
   modelCredentialPolicy,
@@ -62,6 +63,13 @@ import {
   createCredentialSourcePicker,
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
+import { providerSupportsCodex } from "../model-provider-options.mjs";
+import { openModelProviderEditor, providerTemplates } from "../model-providers.mjs";
+import { namedProviderChoices, providerModelTable } from "./named-provider-choices.mjs";
+import {
+  openCredentialSourceDialog,
+  type SourceEnrollmentTemplate,
+} from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
 import {
   ACCESS_NOT_INCLUDED,
@@ -77,6 +85,10 @@ import {
   createConfigurationCredentialBindings,
 } from "./configuration-credentials.mjs";
 import { workspaceFileProblem } from "./workspace.mjs";
+import {
+  configurationSchemaReader,
+  editableConfigurationViews,
+} from "./configuration-settings.mjs";
 import { namespaceNameProblem } from "../namespaces.mjs";
 import {
   createPresetFields,
@@ -86,19 +98,18 @@ import {
   refusedPresetVariables,
 } from "./presets.mjs";
 import { provisioningJob } from "./provisioning-job.mjs";
-import { createPluginDiscovery } from "./plugin-discovery.mjs";
+import { createPluginDiscovery, PLUGIN_CREDENTIAL_REQUIRED } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
+  retireChangedPluginConsent,
   retirePluginConsent,
   type SlotConnection,
 } from "./plugin-connection.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
-import { renderChannels } from "../channels.mjs";
-import { slack } from "../channels/slack.mjs";
+import { CHANNEL_PROVIDERS, renderChannels } from "../channels.mjs";
 import {
-  createSlackCredentialBindingFields,
-  slackCredentialBindingKeys,
-  SLACK_SECRET_BINDINGS,
+  channelCredentialBindingKeys,
+  createChannelCredentialBindingFields,
 } from "./credentials.mjs";
 import {
   createDirectCredentialSourcesEditor,
@@ -201,6 +212,51 @@ function configuredModelSelection(values: Record<string, unknown> | undefined): 
   return isObject(entry) ? entry.model : defaults;
 }
 
+function configuredCatalog(values: Record<string, unknown> | undefined, provider: string) {
+  const providers = objectFields(objectFields(values?.models).providers);
+  return objectFields(providers[provider]).models;
+}
+
+function primaryAndFallbackRefs(defaultModel: unknown, entries: unknown) {
+  const selections = [
+    defaultModel,
+    ...Object.values(objectFields(entries)).map((entry) => objectFields(entry).model),
+  ];
+  return new Set(
+    selections.flatMap((selection) => [
+      modelPrimary(selection),
+      ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
+    ]),
+  );
+}
+
+// A selectable catalog row has an explicit runtime policy. A routing hint or wildcard
+// alone does not select another model. The native allow list is optional.
+function configuredChoices(values: Record<string, unknown> | undefined) {
+  const defaults = objectFields(objectFields(values?.agents).defaults);
+  const ref = modelPrimary(configuredModelSelection(values));
+  const selected = new Set<string>();
+  if (!ref?.includes("/")) {
+    return selected;
+  }
+  const provider = ref.slice(0, ref.indexOf("/"));
+  selected.add(ref.slice(provider.length + 1));
+  const policies = objectFields(defaults.models);
+  const allow = objectFields(defaults.modelPolicy).allow;
+  const catalog = configuredCatalog(values, provider);
+  for (const row of isArray(catalog) ? catalog : []) {
+    const id = objectFields(row).id;
+    if (typeof id !== "string") {
+      continue;
+    }
+    const key = `${provider}/${id}`;
+    if (Object.hasOwn(policies, key) && (!isArray(allow) || allow.includes(key))) {
+      selected.add(id);
+    }
+  }
+  return selected;
+}
+
 export interface CreateAgentDraft {
   rendered: PresetLaunchSettings;
   presetOptions: PresetOptions;
@@ -209,6 +265,7 @@ export interface CreateAgentDraft {
   inputs: Record<string, string>;
   edited: boolean;
   manualModel: boolean;
+  multipleModels?: boolean;
   networkProxy?: NetworkProxyDraft;
   // The original native disable while the editor supplies Dedicated transport.
   nativeCodexEntry?: Record<string, unknown> | undefined;
@@ -222,8 +279,8 @@ export interface CreateAgentDraft {
   modelCredentialSource: CredentialSourceReference | null | undefined;
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
+  sharedGitAccess?: ReturnType<Repositories["sharedGitAccess"]>;
   directCredentialSources?: DirectCredentialSourceRowDraft[];
-  savedCredentialSource: CredentialSourceReference | undefined;
   savedConfiguration: SavedConfiguration | undefined;
   // The Preset chooser's selection and variables, applied or not.
   presetChoice?: PresetDraft | undefined;
@@ -357,9 +414,20 @@ function field(label: string, input: HTMLElement, hint?: string, error?: HTMLEle
   return node;
 }
 
-function configurationTemplate(harnessId: string, nativeProvider: string, providerModel: string) {
-  const providerId = harnessId === "codex" ? "codex" : nativeProvider;
-  const modelReference = `${providerId}/${providerModel}`;
+function configurationTemplate(
+  harnessId: string,
+  nativeProvider: string,
+  providerModel: string,
+  choices: readonly string[] = [],
+  providerId = harnessId === "codex"
+    ? "codex"
+    : nativeProvider.startsWith("mpr_")
+      ? "openai"
+      : nativeProvider,
+) {
+  const named = nativeProvider.startsWith("mpr_");
+  const ids = [...new Set([providerModel, ...choices])];
+  const references = ids.map((id) => `${providerId}/${id}`);
   let baseUrl =
     nativeProvider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
   if (harnessId === "codex") {
@@ -367,22 +435,25 @@ function configurationTemplate(harnessId: string, nativeProvider: string, provid
   }
   const provider = {
     [providerId]: {
-      baseUrl,
-      api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
-      models: [
-        {
-          id: providerModel,
-          name: providerModel,
-          ...(harnessId === "openclaw" && nativeProvider === "openai"
-            ? {
-                contextWindow: 128000,
-                maxTokens: 8192,
-                reasoning: true,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              }
-            : {}),
-        },
-      ],
+      // OCC resolves the saved provider's endpoint and model metadata when it creates a revision.
+      ...(named
+        ? {}
+        : {
+            baseUrl,
+            api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
+          }),
+      models: ids.map((id) => ({
+        id,
+        name: id,
+        ...(harnessId === "openclaw" && nativeProvider === "openai"
+          ? {
+              contextWindow: 128000,
+              maxTokens: 8192,
+              reasoning: true,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            }
+          : {}),
+      })),
     },
   };
 
@@ -393,8 +464,11 @@ function configurationTemplate(harnessId: string, nativeProvider: string, provid
       ? {
           agents: {
             defaults: {
-              model: modelReference,
-              models: { [modelReference]: { agentRuntime: { id: harnessId } } },
+              model: references[0]!,
+              models: Object.fromEntries(
+                references.map((ref) => [ref, { agentRuntime: { id: harnessId } }]),
+              ),
+              ...(references.length > 1 ? { modelPolicy: { allow: references } } : {}),
             },
           },
           models: { providers: provider },
@@ -424,29 +498,6 @@ const HARNESS_AUTH_REFUSAL = "Agent setting harnessAuth.method must be ";
 function runtimeBindingRefusal(refusal: string): string {
   const requirement = refusal.replace(/: change [^:]*$/u, ".");
   return `This Preset's operator-managed credentials need a Compute Driver that supplies them. ${requirement} Ask an Installation administrator to change the Preset's harnessAuth or the Compute Driver, or start without a Preset.`;
-}
-
-function createdStaticSource(
-  value: unknown,
-  namespaceId: string,
-  name: string,
-  preset: "openai" | "codex-pat" | undefined,
-): CredentialSourceReference {
-  const source = responseFields(value);
-  const config = responseFields(source.config);
-  if (
-    typeof source.id !== "string" ||
-    !source.id ||
-    source.namespaceId !== namespaceId ||
-    source.name !== name ||
-    source.type !== "static" ||
-    source.state !== "ready" ||
-    config.provider_preset !== preset ||
-    !sameValue(source.ref, { kind: "credential_source", namespaceId, id: source.id })
-  ) {
-    throw new Error("The response did not confirm the requested ready Credential Source.");
-  }
-  return { kind: "credential_source", namespaceId, id: source.id };
 }
 
 function createClientRequestId() {
@@ -792,7 +843,7 @@ export function renderCreateAgent(
         { className: "state-panel" },
         element("h2", {}, "Creating Agents is not available"),
         unavailable === notReady?.note
-          ? namespaceNote(notReady)
+          ? namespaceNote(context, notReady)
           : element("p", { role: "status" }, unavailable),
       ),
     );
@@ -907,8 +958,12 @@ function createNamespaceState(context: CreateAgentContext) {
 
 // A Namespace that is not ready keeps its note on the start page and the form, so the first
 // sign is never a refused credential save or submit (findings 1895, 1990).
-function namespaceNote(notReady: { note: string }) {
-  return statusBlock("warning", null, notReady.note, [], { role: "status" });
+function namespaceNote(context: CreateAgentContext, notReady: { note: string }) {
+  const provisioning = !context.namespaceMissing && context.namespace?.status === "provisioning";
+  const message = provisioning
+    ? element("span", { className: "progress-label" }, notReady.note)
+    : notReady.note;
+  return statusBlock("warning", null, message, [], { role: "status" });
 }
 
 // Takes the not-ready note's place on an open form once its Namespace is ready (finding 2024).
@@ -933,7 +988,7 @@ function renderAgentForm(
   let proxyFieldsForControls: ReturnType<typeof createNetworkProxyFields> | null = null;
   // A recheck replaces it once the Namespace becomes ready (finding 2012).
   let notReady = createNamespaceState(context);
-  let notReadyNote = notReady ? namespaceNote(notReady) : null;
+  let notReadyNote = notReady ? namespaceNote(context, notReady) : null;
   const agent: NonNullable<PresetLaunchSettings["agent"]> & { harnessAuth?: unknown } =
     rendered.agent ?? {};
   const workspaceFileNames = Object.keys(WORKSPACE_DEFAULTS);
@@ -1082,11 +1137,12 @@ function renderAgentForm(
   const embeddedOption = element("option", { value: "embedded" }, "Embedded");
   const mode = element("select", { id: "execution-mode" }, dedicatedOption, embeddedOption);
   const codexOption = element("option", { value: "codex" }, "Codex");
+  const openclawOption = element("option", { value: "openclaw" }, "OpenClaw");
   const harness = element(
     "select",
     { id: "agent-harness", "aria-describedby": "agent-harness-hint" },
     codexOption,
-    element("option", { value: "openclaw" }, "OpenClaw"),
+    openclawOption,
   );
   const harnessHint = element("p", { id: "agent-harness-hint", className: "hint" });
   const nativeHarnessWarning = statusBlock(
@@ -1130,12 +1186,45 @@ function renderAgentForm(
   const nativeProvider = element(
     "select",
     { id: "model-provider" },
-    element("option", { value: "openai" }, "OpenAI"),
-    element("option", { value: "anthropic" }, "Anthropic"),
+    element(
+      "optgroup",
+      { label: "Built-in providers" },
+      element("option", { value: "openai" }, "OpenAI"),
+      element("option", { value: "anthropic" }, "Anthropic"),
+    ),
   );
   nativeProvider.value = initialModel?.startsWith("anthropic/") ? "anthropic" : "openai";
-  const modelChoices = (provider = nativeProvider.value) =>
-    provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+  const providers = namedProviderChoices(
+    context,
+    nativeProvider,
+    draft.inputs?.nativeProvider,
+    refreshProviderModels,
+  );
+  function offeredModels() {
+    return providers.manual
+      ? [...configuredChoices(parseObject(configuration))].map((id) => ({ id, name: id }))
+      : providers.offered();
+  }
+  let loadingProviderTemplates = false;
+  const providerActionStatus = element("p", { className: "hint", role: "status" });
+  const addProvider = button("Add model provider", () => void addModelProvider(), { size: "sm" });
+  const providerActions = element("div", { hidden: true }, addProvider, providerActionStatus);
+  const providerFamily = () => (providers.named() ? "openai" : nativeProvider.value);
+  function modelOptions(provider = nativeProvider.value) {
+    const prompt = element("option", { value: "" }, "Choose a model");
+    if (provider.startsWith("mpr_")) {
+      return [
+        prompt,
+        ...offeredModels().map(({ id, name }) =>
+          element("option", { value: id }, name && name !== id ? `${name} · ${id}` : id),
+        ),
+      ];
+    }
+    const choices = provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+    return [prompt, ...choices.map((id) => element("option", { value: id }, id))];
+  }
+  const providerReference = () =>
+    providers.named() ? { modelProviderId: nativeProvider.value } : {};
   const useModelChoices = !binding && typeof initialModel !== "string";
   const model = element("input", {
     id: useModelChoices ? "agent-model-manual" : "agent-model",
@@ -1144,13 +1233,6 @@ function renderAgentForm(
     pattern: "\\S+",
   });
   model.value = initialModel?.split("/").slice(1).join("/") || "";
-  const apiKey = element("input", {
-    id: "provider-api-key",
-    type: "password",
-    required: false,
-    autocomplete: "off",
-    spellcheck: "false",
-  });
   const apiKeyOption = element("option", { value: "api_key" }, "OpenAI API key");
   const patOption = element("option", { value: "codex_pat" }, "Service Accounts");
   const oauthOption = element("option", { value: "device_login" }, "ChatGPT OAuth (Experimental)");
@@ -1165,14 +1247,8 @@ function renderAgentForm(
   const usesCodexLogin = () =>
     (binding?.method ?? authMethod.value) === "codex_pat" ||
     (!binding && authMethod.value === "device_login");
-  // A refused create can resume using the Source that attempt saved.
-  let savedCredentialSource = draft.savedCredentialSource;
   let modelCredentialSource = draft.modelCredentialSource;
   const authMethodField = field("Authentication method", authMethod);
-  const credentialLabel = element("label", { for: apiKey.id }, "API key");
-  const credentialHelp = element("p", { className: "hint", id: "provider-credential-help" });
-
-  apiKey.setAttribute("aria-describedby", credentialHelp.id);
   let manualModel = !useModelChoices;
   let nativeCodexEntry = draft.nativeCodexEntry;
   let pendingModelSettings = draft.pendingModelSettings;
@@ -1201,9 +1277,8 @@ function renderAgentForm(
   }
   const modelChoice = element(
     "select",
-    { id: "agent-model" },
-    element("option", { value: "" }, "Choose a model"),
-    ...modelChoices().map((id) => element("option", { value: id }, id)),
+    { id: useModelChoices ? "agent-model" : "agent-provider-model" },
+    ...modelOptions(),
   );
   const toggleModel = button("Enter model ID manually", () => {
     const values = readModelConfiguration();
@@ -1232,11 +1307,39 @@ function renderAgentForm(
     modelChoice,
     "Choose a model your credential can access, or enter another model ID manually.",
   );
+  let multipleModels = draft.multipleModels ?? false;
+  const checklist = providerModelTable(changeModel);
+  const toggleMultiple = button("Choose multiple models", () => {
+    const values = readModelConfiguration();
+    if (typeof values === "string") {
+      focusConfiguration();
+      return;
+    }
+    if (multipleModels && configuredChoices(values).size > 1) {
+      if (!applyModelChoices(values, model.value, [model.value])) {
+        return;
+      }
+    }
+    multipleModels = !multipleModels;
+    if (!multipleModels && !manualModel) {
+      modelChoice.value = model.value;
+      manualModel = modelChoice.value !== model.value;
+    }
+    updateControls();
+    if (multipleModels) {
+      checklist.fields.querySelector("input")?.focus();
+    } else {
+      (manualModel ? model : modelChoice).focus();
+    }
+  });
   const modelSection = element(
     "section",
     { className: "model-selection" },
-    ...(useModelChoices ? [choiceField, toggleModel] : []),
+    ...(!binding ? [choiceField, toggleModel] : []),
     modelField,
+    providers.notice,
+    checklist.fields,
+    ...(!binding ? [toggleMultiple] : []),
   );
   type ModelTextControl = typeof model | typeof configuration;
   const controlsWithEdits = new Set<ModelTextControl>();
@@ -1272,22 +1375,21 @@ function renderAgentForm(
     selectedModel = "",
     values = readModelConfiguration(),
   ) {
-    const nextModel = modelChoices().includes(selectedModel) ? selectedModel : "";
+    const choices = modelOptions();
+    const available = new Set(choices.map((entry) => entry.value));
+    const nextModel = available.has(selectedModel) ? selectedModel : "";
     if (values === "invalid-allow" || !canMergeModelCatalog(values, nextModel, resetTransport)) {
       return false;
     }
-    manualModel = !useModelChoices;
+    manualModel = !useModelChoices && !providers.named();
     setModelFieldValue(model, nextModel);
-    modelChoice.replaceChildren(
-      element("option", { value: "" }, "Choose a model"),
-      ...modelChoices().map((id) => element("option", { value: id }, id)),
-    );
+    modelChoice.replaceChildren(...choices);
     modelChoice.value = model.value;
     updateModelConfiguration(resetTransport, values);
     updateControls();
     return true;
   }
-  if (useModelChoices) {
+  if (!binding) {
     modelChoice.addEventListener("change", () => {
       const values = readModelConfiguration();
       if (values === "invalid-allow" || !canMergeModelCatalog(values, modelChoice.value)) {
@@ -1300,6 +1402,8 @@ function renderAgentForm(
       updateModelConfiguration(false, values);
     });
   }
+  const enrollmentKey = "credential-source-create-agent-model-credential";
+  const modelSourceStatus = element("p", { className: "hint", role: "status" });
   const selectedDraftSource =
     draft.inputs?.modelCredentialChoice !== "new" &&
     modelCredentialSource?.kind === "credential_source"
@@ -1311,17 +1415,26 @@ function renderAgentForm(
     label: "Model credential",
     addNew: {
       label: "Add new credential…",
-      initial: draft.inputs?.modelCredentialChoice === "new",
+      initial:
+        draft.inputs?.authMethod === "device_login" && draft.inputs.modelCredentialChoice === "new",
+      onCreate(): void | false {
+        if (authMethod.value === "device_login") {
+          return false;
+        }
+        if (!presets.refuseUnused()) {
+          openModelCredentialDialog();
+        }
+      },
     },
     initial: selectedDraftSource,
     ...(selectedDraftSource ? { currentId: selectedDraftSource.id } : {}),
     onChange(source) {
       edited = true;
-      apiKey.value = "";
+      modelSourceStatus.textContent = "";
       modelCredentialSource = source;
       resetPluginDiscovery();
       feedback.textContent = "";
-      updateControls();
+      refreshProviderModels();
     },
   });
   const modelSourceHint = element("p", { className: "hint", hidden: true });
@@ -1337,30 +1450,14 @@ function renderAgentForm(
       }
     },
   });
-  const newCredentialHelp = element(
-    "p",
-    { className: "hint" },
-    "This credential will be saved as a Credential Source for reuse and bound to the Agent.",
-  );
-  const transientCredentialField = element(
-    "div",
-    { className: "form-field" },
-    credentialLabel,
-    apiKey,
-    credentialHelp,
-    newCredentialHelp,
-  );
-  const savePatForDiscovery = button("Save service account token", () => {
-    void savePatSource();
-  });
-  savePatForDiscovery.hidden = true;
-  transientCredentialField.append(savePatForDiscovery);
   const authSection = element(
     "fieldset",
     { className: "harness-auth-fields" },
     element("legend", {}, "Model provider"),
     field("Provider", nativeProvider),
+    providerActions,
     field("Harness", harness),
+    providers.status,
     harnessHint,
     nativeHarnessWarning,
     nativeWorkersUnavailable,
@@ -1378,7 +1475,7 @@ function renderAgentForm(
         )
       : modelSourcePicker.field,
     modelSourceHint,
-    ...(!binding ? [oauthLogin.section, transientCredentialField] : []),
+    ...(!binding ? [modelSourceStatus, oauthLogin.section] : []),
     modelSection,
   );
   name.value = typeof agent.name === "string" ? agent.name : "";
@@ -1400,7 +1497,11 @@ function renderAgentForm(
   }
   const currentTemplate = () =>
     JSON.stringify(
-      configurationTemplate(harness.value, nativeProvider.value, model.value.trim()),
+      configurationTemplate(harness.value, nativeProvider.value, model.value.trim(), [
+        ...(multipleModels || providers.named()
+          ? configuredChoices(parseObject(configuration))
+          : []),
+      ]),
       null,
       2,
     );
@@ -1421,10 +1522,15 @@ function renderAgentForm(
     setModelFieldValue(configuration, currentTemplate());
     configurationError.clear();
     feedback.textContent = "";
+    configurationViews.sync();
     renderChannelEditor();
   });
   function pluginIdsValid(ids: unknown) {
     return ids === undefined || (isArray(ids) && ids.every((id) => typeof id === "string"));
+  }
+  // Codex controls require a valid allowlist when supplied; other Harness drafts stay editable.
+  function validModelPluginAllow(values: Record<string, unknown>, targetHarness = harness.value) {
+    return targetHarness !== "codex" || pluginIdsValid(objectFields(values.plugins).allow);
   }
   function readModelConfiguration(
     targetHarness = harness.value,
@@ -1439,17 +1545,26 @@ function renderAgentForm(
     if (values === undefined) {
       return diagnostic.kind === "number-range" ? "number-range" : "invalid-json";
     }
-    // Codex controls require a valid allowlist when supplied; other Harness drafts stay editable.
-    if (targetHarness !== "codex" || !Object.hasOwn(objectFields(values.plugins), "allow")) {
-      return values;
-    }
-    const allow = objectFields(values.plugins).allow;
-    if (pluginIdsValid(allow)) {
+    if (validModelPluginAllow(values, targetHarness)) {
       return values;
     }
     configurationError.show("Set plugins.allow to an array of strings, or remove the field.");
     focusConfiguration();
     return "invalid-allow";
+  }
+  function modelProviderKey(
+    values: ReturnType<typeof readModelConfiguration>,
+    resetTransport = false,
+  ) {
+    if (harness.value !== "codex") {
+      return providerFamily();
+    }
+    // An authored Codex configuration can use the openai/ prefix.
+    const ref =
+      typeof values === "string" ? undefined : modelPrimary(configuredModelSelection(values));
+    return !resetTransport && ref?.startsWith("openai/") && configuredHarnessId(values) === "codex"
+      ? "openai"
+      : "codex";
   }
   function canMergeModelCatalog(
     values: ReturnType<typeof readModelConfiguration>,
@@ -1460,10 +1575,8 @@ function renderAgentForm(
     if (typeof values === "string" || resetTransport || !selectedModel.trim()) {
       return true;
     }
-    const providerId = harness.value === "codex" ? "codex" : nativeProvider.value;
-    const catalog = objectFields(
-      objectFields(objectFields(values.models).providers)[providerId],
-    ).models;
+    const providerId = modelProviderKey(values);
+    const catalog = configuredCatalog(values, providerId);
     if (
       catalog === undefined ||
       (isArray(catalog) &&
@@ -1514,12 +1627,69 @@ function renderAgentForm(
     nativeCodexEntry = undefined;
     return restore;
   }
-  function updateModelConfiguration(resetTransport = false, values = readModelConfiguration()) {
+  function changeModel(id: string, include: boolean, makeDefault: boolean) {
+    const values = readModelConfiguration();
+    if (typeof values === "string") {
+      focusConfiguration();
+      return;
+    }
+    const choices = configuredChoices(values);
+    if (include) {
+      choices.add(id);
+    } else {
+      choices.delete(id);
+    }
+    let primary = model.value;
+    if (!primary || makeDefault) {
+      primary = id;
+    } else if (!include && id === primary) {
+      primary = "";
+    }
+    if (!applyModelChoices(values, primary, [...choices])) {
+      updateControls();
+    }
+  }
+
+  function applyModelChoices(values: Record<string, unknown>, primary: string, choices: string[]) {
+    const defaults = objectFields(objectFields(values.agents).defaults);
+    const allow = objectFields(defaults.modelPolicy).allow;
+    if (
+      (defaults.models !== undefined && !isObject(defaults.models)) ||
+      (defaults.modelPolicy !== undefined && !isObject(defaults.modelPolicy)) ||
+      (allow !== undefined && !(isArray(allow) && allow.every((ref) => typeof ref === "string")))
+    ) {
+      configurationError.show("Fix the model policy in Configuration JSON before changing models.");
+      focusConfiguration();
+      return false;
+    }
+    if (!canMergeModelCatalog(values, primary)) {
+      return false;
+    }
+    setModelFieldValue(model, primary);
+    updateModelConfiguration(false, values, choices);
+    return true;
+  }
+
+  function updateModelConfiguration(
+    resetTransport = false,
+    values = readModelConfiguration(),
+    choices?: readonly string[],
+  ) {
     if (typeof values === "string" || !canMergeModelCatalog(values, model.value, resetTransport)) {
       return;
     }
     retainPendingModel(values);
-    const next = configurationTemplate(harness.value, nativeProvider.value, model.value.trim());
+    const providerId = modelProviderKey(values, resetTransport);
+    if (multipleModels && choices === undefined) {
+      choices = model.value ? [...configuredChoices(values)] : [];
+    }
+    const next = configurationTemplate(
+      harness.value,
+      nativeProvider.value,
+      model.value.trim(),
+      choices,
+      providerId,
+    );
     const agents = objectFields(values.agents);
     const defaults = objectFields(agents.defaults);
     const models = objectFields(values.models);
@@ -1604,22 +1774,56 @@ function renderAgentForm(
             }),
           )
         : entries;
-    const selections = [
-      nextModel,
-      ...(isObject(nextEntries)
-        ? Object.values(nextEntries).map((entry) => objectFields(entry).model)
-        : []),
-    ];
-    const referencedModels = new Set(
-      selections.flatMap((selection) =>
-        typeof selection === "string"
-          ? [selection]
-          : [
-              modelPrimary(selection),
-              ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
-            ],
-      ),
-    );
+    const referencedModels = primaryAndFallbackRefs(nextModel, nextEntries);
+    // Keep selected alternatives independently of automatic fallback settings. A
+    // provider change drops the old selections along with the old transport.
+    const removed = new Set<string>();
+    if (choices || resetTransport) {
+      const previousProvider = previousModel?.split("/")[0];
+      const previousRefs = new Set(
+        [...configuredChoices(values)].map((id) => `${previousProvider}/${id}`),
+      );
+      const policies = next.agents?.defaults.models ?? {};
+      for (const [ref, policy] of Object.entries(policies)) {
+        referencedModels.add(ref);
+        modelSettings[ref] = { ...objectFields(modelSettings[ref]), ...policy };
+      }
+      for (const ref of previousRefs) {
+        if (!referencedModels.has(ref)) {
+          delete modelSettings[ref];
+          removed.add(ref);
+        }
+      }
+      const policy = objectFields(defaults.modelPolicy);
+      const allow = isArray(policy.allow) ? policy.allow : [];
+      const other = allow.filter((ref) => typeof ref !== "string" || !previousRefs.has(ref));
+      // A deselected fallback keeps its catalog row for automatic retries. With no
+      // explicit allow list, that row would immediately become selectable again.
+      const retainedFallback = [...referencedModels].some(
+        (ref) =>
+          typeof ref === "string" &&
+          Object.hasOwn(modelSettings, ref) &&
+          !Object.hasOwn(policies, ref),
+      );
+      if (
+        choices &&
+        (choices.length > 1 || other.length || allow.length === 1 || retainedFallback)
+      ) {
+        defaults.modelPolicy = {
+          ...policy,
+          allow: [...new Set([...Object.keys(policies), ...other])],
+        };
+      } else if (other.length !== allow.length) {
+        if (other.length) {
+          policy.allow = other;
+        } else {
+          delete policy.allow;
+          if (!Object.keys(policy).length) {
+            delete defaults.modelPolicy;
+          }
+        }
+      }
+    }
     if (previousModel && !referencedModels.has(previousModel)) {
       delete modelSettings[previousModel];
       if (nextEntries !== entries) {
@@ -1654,8 +1858,23 @@ function renderAgentForm(
       delete providers.anthropic;
       delete providers.codex;
       Object.assign(providers, next.models?.providers);
+    } else if (choices) {
+      // Keep operator-authored metadata, including rows still used for fallback.
+      const block = objectFields(providers[providerId] ?? next.models?.providers[providerId]);
+      const catalog = isArray(block.models) ? block.models : [];
+      const retained = catalog.filter(
+        (row) =>
+          !removed.has(`${providerId}/${objectFields(row).id}`) &&
+          !removed.has(String(objectFields(row).id)),
+      );
+      const ids = new Set(retained.map((row) => objectFields(row).id));
+      for (const row of next.models?.providers[providerId]?.models ?? []) {
+        if (!ids.has(row.id) && !ids.has(`${providerId}/${row.id}`)) {
+          retained.push(row);
+        }
+      }
+      providers[providerId] = { ...block, models: retained };
     } else if (selectedModel) {
-      const providerId = harness.value === "codex" ? "codex" : nativeProvider.value;
       const templateProvider = next.models?.providers[providerId];
       const provider = providers[providerId] ?? templateProvider;
       const existingProvider = objectFields(provider);
@@ -1732,15 +1951,84 @@ function renderAgentForm(
     feedback.textContent = "";
     renderChannelEditor();
   }
+  function refreshProviderModels() {
+    // After a rejected Agent save the credential can change, but the saved
+    // Configuration's model choices cannot. Retry must display those same IDs.
+    if (savedConfiguration) {
+      providers.showSaved(configuredChoices(parseObject(configuration)));
+      updateControls();
+      return;
+    }
+    void providers.discover(modelCredentialSource?.id, () => {
+      if (!providers.blocked && !providers.manual && !applyDiscoveredModels()) {
+        providers.retryAfterEdit();
+      }
+      updateControls();
+    });
+    updateControls();
+  }
+
+  function applyDiscoveredContextWindows(values: Record<string, unknown>) {
+    const provider = modelProviderKey(values);
+    const catalog = configuredCatalog(values, provider);
+    if (!isArray(catalog)) {
+      return;
+    }
+    const agents = objectFields(values.agents);
+    const refs = primaryAndFallbackRefs(objectFields(agents.defaults).model, agents.entries);
+    const windows = new Map(
+      providers.offered().map(({ id, contextWindow }) => [id, contextWindow]),
+    );
+    for (const row of catalog) {
+      if (!isObject(row) || typeof row.id !== "string" || row.contextWindow !== undefined) {
+        continue;
+      }
+      // Only a primary or fallback can use its full reference. Other prefixes belong to the ID.
+      const id = refs.has(row.id) ? row.id.slice(provider.length + 1) : row.id;
+      const limit = windows.get(id);
+      if (limit !== undefined) {
+        row.contextWindow = limit;
+      }
+    }
+  }
+
+  function applyDiscoveredModels() {
+    const values = readModelConfiguration();
+    if (typeof values === "string") {
+      return false;
+    }
+    // Keep explicit choices still offered by the new key. Use the provider
+    // default only if it is available and no checked model remains.
+    const available = new Set(providers.offered().map(({ id }) => id));
+    const previous = configuredChoices(values);
+    const retained = [...previous].filter((id) => available.has(id));
+    const preferred = providers.selected()?.defaultModelId;
+    if (!retained.length && preferred && available.has(preferred)) {
+      retained.push(preferred);
+    }
+    const primary = retained[0] ?? "";
+    if (primary === model.value && retained.length === previous.size) {
+      return true;
+    }
+    return applyModelChoices(values, primary, retained);
+  }
+
   function clearModelCredential() {
-    apiKey.value = "";
+    providers.clear();
+    modelSourceStatus.textContent = "";
     modelCredentialSource = null;
     modelSourcePicker.reset();
   }
   nativeProvider.addEventListener("change", () => {
+    providerActionStatus.textContent = "";
     // Operator-managed Presets retain the embedded harness required by their fixed binding.
+    const provider = providers.selected();
     const targetHarness =
-      nativeProvider.value === "anthropic" || binding?.method === "runtime" ? "openclaw" : "codex";
+      nativeProvider.value === "anthropic" ||
+      binding?.method === "runtime" ||
+      (provider && !providerSupportsCodex(provider))
+        ? "openclaw"
+        : "codex";
     const values = readModelConfiguration(targetHarness);
     if (values === "invalid-allow") {
       // The native select changed before preflight; retain the last applied provider.
@@ -1748,13 +2036,14 @@ function renderAgentForm(
       return;
     }
     appliedProvider = nativeProvider.value;
+    multipleModels = false;
     harness.value = targetHarness;
-    mode.value = harness.value === "codex" ? "dedicated" : "embedded";
+    mode.value = harness.value === "codex" || provider ? "dedicated" : "embedded";
     // A provider change must not send the previous provider's key to a different service.
     clearModelCredential();
     if (!binding) {
       authMethod.value = "api_key";
-      resetModelChoices(true, "", values);
+      resetModelChoices(true, provider?.defaultModelId, values);
     } else {
       updateModelConfiguration(true, values);
     }
@@ -1777,8 +2066,18 @@ function renderAgentForm(
     // Embedded is OpenClaw's default because dedicated OpenClaw needs a provisioning
     // Sandbox Driver; operators opt into it through Execution mode. An Installation that
     // refuses Embedded preselects Dedicated when it accepts that (#2670).
-    mode.value = harness.value === "codex" ? "dedicated" : defaultOpenClawMode();
+    mode.value =
+      harness.value === "codex" || providers.named() ? "dedicated" : defaultOpenClawMode();
     modeDefaulted = true;
+    if (providers.named()) {
+      // Both Harnesses use the same catalog. A lookup in flight has no rows yet,
+      // so keep the explicit choices until the selected key's results arrive.
+      if (typeof values !== "string") {
+        updateModelConfiguration(true, values, [...configuredChoices(values)]);
+      }
+      updateControls();
+      return;
+    }
     // Service account tokens cannot authenticate OpenClaw; require a new API key.
     if (
       !binding &&
@@ -1838,8 +2137,13 @@ function renderAgentForm(
         mode.value = "dedicated";
       }
     }
-    if (typeof ref === "string" && /^(openai|anthropic|codex)\//.test(ref)) {
-      if (!savedCredentialSource && !hasBoundModelCredential) {
+    if (providers.named()) {
+      const id = ref?.slice(ref.indexOf("/") + 1) ?? "";
+      modelChoice.replaceChildren(...modelOptions());
+      modelChoice.value = id;
+      setModelFieldValue(model, modelChoice.value);
+    } else if (typeof ref === "string" && /^(openai|anthropic|codex)\//.test(ref)) {
+      if (!hasBoundModelCredential) {
         const selectedProvider = ref.startsWith("anthropic/") ? "anthropic" : "openai";
         if (
           !binding &&
@@ -1861,6 +2165,9 @@ function renderAgentForm(
         manualModel = true;
         modelChoice.value = "";
       }
+    } else if (values && !ref && !pendingModelSelections && validModelPluginAllow(values)) {
+      setModelFieldValue(model, "");
+      modelChoice.value = "";
     }
     if (previousProvider !== nativeProvider.value || previousHarness !== harness.value) {
       resetPluginDiscovery();
@@ -1872,40 +2179,66 @@ function renderAgentForm(
   plugins.value = JSON.stringify(agent.plugins ?? {}, null, 2);
   const pluginsError = fieldError(plugins);
   plugins.addEventListener("input", pluginsError.clear);
-  let pluginDiscoveryCredential: "none" | "required" | null = null;
-  let catalogUnavailable = false;
   let pluginSlots: readonly AgentPluginCredentialSlot[] = [];
   let pluginConnectionNotice:
     { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
   let pluginHarness = harness.value;
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
-  // Codex serves curated plugins only to ChatGPT logins; API-key Agents get them disabled.
-  const apiKeyCodex = () =>
-    harness.value === "codex" && (binding?.method ?? authMethod.value) === "api_key";
+  const pluginCatalog = element(
+    "select",
+    { id: "agent-plugin-catalog" },
+    element("option", { value: "combined" }, "Bundled and imported plugins"),
+    element("option", { value: "default" }, "Hosted plugins"),
+  );
+  const catalogControl = field(
+    "Plugin catalog",
+    pluginCatalog,
+    "Remove all selections to switch catalogs.",
+  );
+  const pluginCatalogs = () =>
+    installationCapabilities?.pluginCatalogs?.filter(
+      (candidate) => candidate.harnessId === harness.value,
+    ) ?? [];
+  function currentPluginCatalog() {
+    const catalogs = pluginCatalogs();
+    return (
+      catalogs.find((item) => item.pluginDiscovery?.catalog === pluginCatalog.value) ?? catalogs[0]
+    );
+  }
+  function updateCatalogControl() {
+    const catalogs = pluginCatalogs().filter((item) => item.pluginDiscovery);
+    catalogControl.hidden = catalogs.length < 2;
+    const values = parseObject(plugins);
+    const [pluginId] = Object.keys(values ?? {});
+    pluginCatalog.disabled = !values || pluginId !== undefined;
+    if (pluginId && !catalogControl.hidden) {
+      // Selections share one Driver. The Installation lists the default for native IDs first.
+      const owner =
+        catalogs.find((item) => pluginId.startsWith(`${item.pluginPolicies.driver.id}:`)) ??
+        catalogs[0];
+      pluginCatalog.value = owner?.pluginDiscovery?.catalog ?? pluginCatalog.value;
+    }
+  }
+  function changePluginCatalog() {
+    pluginSlots = [];
+    applyPluginCapabilities();
+    pluginDiscovery.reset();
+  }
+  pluginCatalog.addEventListener("change", changePluginCatalog);
+  plugins.addEventListener("input", () => {
+    const previous = pluginCatalog.value;
+    updateCatalogControl();
+    if (pluginCatalog.value !== previous) {
+      changePluginCatalog();
+    }
+  });
   function discoveryCredential() {
-    if (catalogUnavailable || apiKeyCodex()) {
+    const discovery = currentPluginCatalog()?.pluginDiscovery;
+    if (!discovery) {
       return null;
     }
-    if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
-      return {};
-    }
-    if (
-      nativeProvider.value !== "openai" ||
-      harness.value !== "codex" ||
-      !["codex_pat", "credential_source", "device_login"].includes(
-        binding?.method ?? authMethod.value,
-      )
-    ) {
-      return null;
-    }
-    if (savedCredentialSource !== undefined) {
-      return {
-        credentialSource: {
-          kind: "credential_source" as const,
-          namespaceId,
-          id: savedCredentialSource.id,
-        },
-      };
+    if (discovery.credential === "none") {
+      return mode.value === "dedicated" ? {} : null;
     }
     const source = boundSource ?? modelCredentialSource;
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
@@ -1947,6 +2280,11 @@ function renderAgentForm(
       };
       pluginDiscovery.fields.refresh();
     },
+    clearPendingFeedback() {
+      if (pluginConnectionNotice?.retry) {
+        pluginConnectionNotice = undefined;
+      }
+    },
     async refreshSlot(slot) {
       const page = await pluginDiscovery.refreshCatalog();
       return page?.credentialSlots?.find(
@@ -1972,11 +2310,14 @@ function renderAgentForm(
   const pluginDiscovery = createPluginDiscovery({
     context,
     input: plugins,
+    catalogControl,
     canDiscover: () => Boolean(discoveryCredential()),
-    canPrefetch: () => pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
+      ...(!("pluginId" in body) &&
+        !catalogControl.hidden &&
+        pluginCatalog.value === "combined" && { catalog: "combined" }),
       harnessId: harness.value,
       ...body,
     }),
@@ -1991,27 +2332,25 @@ function renderAgentForm(
         : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
-      const policies = installationCapabilities?.pluginCatalogs?.find(
-        (candidate) => candidate.harnessId === harness.value,
-      )?.pluginPolicies;
-      pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+      applyPluginCapabilities();
     },
-    renderAccountConnection: (slot, stage) =>
-      pluginConnectionControl(context, slot, draftConnection, stage),
+    onAccountSelectionChange(slot) {
+      if (slot && draftConnection.feedback?.(slot)) {
+        pluginConnectionNotice = undefined;
+      }
+      retireChangedPluginConsent(draftConnection);
+    },
+    renderAccountConnection: (slot, stage, canStage) =>
+      pluginConnectionControl(context, slot, draftConnection, stage, canStage),
     unavailableMessage: () => {
-      if (catalogUnavailable) {
+      const discovery = currentPluginCatalog()?.pluginDiscovery;
+      if (!discovery) {
         return "This Installation has no plugin catalog for the selected Harness.";
       }
-      return apiKeyCodex()
-        ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
-        : pluginDiscoveryCredential === "none"
-          ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
-          : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
+      return discovery.credential === "none"
+        ? "Choose Dedicated mode to browse this catalog."
+        : PLUGIN_CREDENTIAL_REQUIRED;
     },
-    availableMessage: () =>
-      pluginDiscoveryCredential === "none"
-        ? "Load the installation's curated plugin catalog. Access and tool availability are checked separately."
-        : "Load plugins available to the selected credential. Your plugin selections stay unchanged.",
     createApproverField: (options) =>
       createSlackApproverField({
         context,
@@ -2022,21 +2361,20 @@ function renderAgentForm(
   const pluginFields = pluginDiscovery.fields;
   plugins.after(pluginsError.node);
   function applyPluginCapabilities() {
-    const capabilities = installationCapabilities;
-    const catalog = capabilities?.pluginCatalogs?.find(
-      (candidate) => candidate.harnessId === harness.value,
-    );
+    updateCatalogControl();
+    const catalog = currentPluginCatalog();
     const policies = catalog?.pluginPolicies;
-    const discovery = catalog?.pluginDiscovery;
-    catalogUnavailable = capabilities !== undefined && discovery === undefined;
-    pluginDiscoveryCredential = discovery?.credential ?? (catalogUnavailable ? null : "required");
-    pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+    pluginFields.setCapabilities(
+      policies
+        ? { ...policies, catalog: catalog.pluginDiscovery?.catalog, credentialSlots: pluginSlots }
+        : null,
+    );
     defaultApprovers.hidden = policies?.approvers?.agent !== true;
     directoryApproversAvailable = !defaultApprovers.hidden;
     directorySourcePicker.setActive(directoryApproversAvailable && !directorySetup.hidden);
     if (!defaultApprovers.hidden) {
       defaultApprovers.refreshNames();
-    } else if (capabilities && pluginApprovers !== undefined) {
+    } else if (installationCapabilities && pluginApprovers !== undefined) {
       pluginApprovers = undefined;
       defaultApprovers.refreshValue();
     }
@@ -2051,8 +2389,6 @@ function renderAgentForm(
     }
     pluginDiscovery.reset();
   }
-  apiKey.addEventListener("input", updatePatEnrollment);
-  name.addEventListener("input", updatePatEnrollment);
   for (const control of [nativeProvider, authMethod, harness]) {
     control.addEventListener("change", resetPluginDiscovery);
   }
@@ -2228,6 +2564,7 @@ function renderAgentForm(
         )
       : null;
   let pending = false;
+  let modelEnrollmentPending = false;
   let channelEnrollmentPending = false;
   let createPending = false;
   let outcomeUnknown = false;
@@ -2413,19 +2750,13 @@ function renderAgentForm(
       const configurationToKeep = savedAgent ? undefined : savedConfiguration;
       const confirmation = [
         "Discard this draft?",
-        savedCredentialSource
-          ? `Credential Source ${savedCredentialSource.id} will remain saved and can be reused or removed from Credentials.`
-          : "",
         configurationToKeep
           ? `Configuration ${configurationToKeep.id} will remain saved. A new draft can save another Configuration.`
           : "",
       ]
         .filter(Boolean)
         .join(" ");
-      if (
-        (!savedCredentialSource && !configurationToKeep && !discardsWork()) ||
-        window.confirm(confirmation)
-      ) {
+      if ((!configurationToKeep && !discardsWork()) || window.confirm(confirmation)) {
         context.setDiscardOnExit(true);
         context.navigate("agents");
       }
@@ -2556,9 +2887,6 @@ function renderAgentForm(
       draft.directCredentialSources ?? directCredentialSourceBindings(presetCredentialSources),
     reservedSourceIds: () => {
       const ids = new Set(presetNonDirectSources.map((entry) => entry.sourceId));
-      if (savedCredentialSource?.id) {
-        ids.add(savedCredentialSource.id);
-      }
       if (modelCredentialSource?.kind === "credential_source") {
         ids.add(modelCredentialSource.id);
       }
@@ -2609,6 +2937,7 @@ function renderAgentForm(
       {
         ...agent,
         scopedGrants: draft.scopedGrants,
+        sharedGitAccess: draft.sharedGitAccess,
         ...(draft.repositoryAccess ? { repositoryAccess: draft.repositoryAccess } : {}),
       },
       // New-Agent repository choices authorize Agent create: read them once an answer allows it,
@@ -2619,7 +2948,7 @@ function renderAgentForm(
   const pluginsPanel = element("div", {}, pluginFields.section);
   const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
     bindings: () => configurationSecretBindings,
-    excludedKeys: () => slackCredentialBindingKeys(parseObject(configuration)),
+    excludedKeys: () => channelCredentialBindingKeys(parseObject(configuration)),
     disabled: () => pending || outcomeUnknown || Boolean(savedConfiguration),
     onChange(key, binding) {
       configurationSecretBindings = changeConfigurationBinding(
@@ -2633,19 +2962,46 @@ function renderAgentForm(
     onStateChange: () => updateControls(),
   });
   context.holdWhileWriting({
-    writing: () => channelEnrollmentPending || gatewayCredentialBindings.pending(),
+    writing: () =>
+      modelEnrollmentPending ||
+      channelEnrollmentPending ||
+      networkProxyFields.enrollmentPending ||
+      gatewayCredentialBindings.pending(),
     // The open credential editor already reports that creation is in progress.
     held: () => undefined,
   });
+  const configurationField = field(
+    "Configuration JSON",
+    configuration,
+    "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
+    configurationError.node,
+  );
+  // The Agent page's Settings | JSON views, over this form's JSON. The tab names the document, so
+  // the header row has no heading.
+  const configurationViews = editableConfigurationViews({
+    editor: configuration,
+    json: configurationField,
+    schema: configurationSchemaReader(() =>
+      request(`${namespacePath(namespaceId)}/agents/configuration-schema`, {
+        revalidate: false,
+        rereadOnResume: true,
+      }),
+    ),
+    heading: false,
+    isCurrent: () => context.isCurrent(),
+    onUnreadable: () =>
+      configurationError.show("Correct the Configuration JSON before you switch to Settings."),
+  });
+  const inSettingsView = (node: Node) =>
+    configurationViews.head.contains(node) || configurationViews.settings.contains(node);
+  // What reveals the JSON, an error under it for one, also shows the JSON view.
+  configurationField.addEventListener(REVEAL_FIELD, () => configurationViews.show("json"));
   const configurationPanel = element(
     "div",
     {},
-    field(
-      "Configuration JSON",
-      configuration,
-      "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
-      configurationError.node,
-    ),
+    configurationViews.head,
+    configurationField,
+    configurationViews.settings,
     gatewayCredentialBindings.section,
     reset,
   );
@@ -2672,13 +3028,16 @@ function renderAgentForm(
       ["workspace", "Workspace files", workspacePanel],
     ],
     (panel) => {
-      if (!presetBadge || presetBadge.parentElement === panel) {
+      if (!presetBadge || panel.contains(presetBadge)) {
         return;
       }
       // On Basics the chooser can show a different, unapplied Preset. Keep the origin
       // beside the fields it filled. Channels lives outside the form.
       if (panel === basicsPanel) {
         presetSection.after(presetBadge);
+      } else if (panel === configurationPanel) {
+        // In the Settings | JSON row, so the editor stays still when a Preset arrives.
+        configurationViews.head.prepend(presetBadge);
       } else {
         panel.prepend(presetBadge);
       }
@@ -2713,10 +3072,12 @@ function renderAgentForm(
     { capture: true },
   );
   // The Preset chooser keeps its own variables, draft and checks: the form's do not include it.
-  const inPresetChooser = (target: EventTarget | null) =>
-    target instanceof Node && presetSection.contains(target);
+  // Nor do they include a control of the Settings view: its search and Section select change
+  // nothing, and a setting it changes reaches the form as an input event of the JSON.
+  const outsideFormDraft = (target: EventTarget | null) =>
+    target instanceof Node && (presetSection.contains(target) || inSettingsView(target));
   form.addEventListener("input", (event) => {
-    if (inPresetChooser(event.target)) {
+    if (outsideFormDraft(event.target)) {
       return;
     }
     edited = true;
@@ -2738,7 +3099,7 @@ function renderAgentForm(
     }
   });
   form.addEventListener("change", (event) => {
-    if (!inPresetChooser(event.target)) {
+    if (!outsideFormDraft(event.target)) {
       edited = true;
     }
   });
@@ -2753,15 +3114,11 @@ function renderAgentForm(
     modelChoice,
     configuration,
     plugins,
+    pluginCatalog,
     ...Object.fromEntries(workspaceInputs),
   };
   if (draft.inputs && useModelChoices) {
-    modelChoice.replaceChildren(
-      element("option", { value: "" }, "Choose a model"),
-      ...modelChoices(draft.inputs.nativeProvider).map((id) =>
-        element("option", { value: id }, id),
-      ),
-    );
+    modelChoice.replaceChildren(...modelOptions(draft.inputs.nativeProvider));
   }
   for (const [key, input] of Object.entries(draftInputs)) {
     const value = draft.inputs?.[key];
@@ -2777,7 +3134,7 @@ function renderAgentForm(
   // Whether the reader changed this form itself, not only the Preset variables before it.
   let changedHere = false;
   const markTouched = (event: Event) => {
-    if (inPresetChooser(event.target)) {
+    if (outsideFormDraft(event.target)) {
       return;
     }
     touched ||= event.isTrusted;
@@ -2804,6 +3161,7 @@ function renderAgentForm(
       Object.entries(draftInputs).map(([key, input]) => [key, input.value]),
     ),
     manualModel,
+    multipleModels,
     networkProxy: networkProxyFields.draft(),
     pluginApprovers,
     edited,
@@ -2817,19 +3175,14 @@ function renderAgentForm(
     oauthLogin: oauthLogin.capture(),
     repositoryAccess: repositories.access(),
     scopedGrants: repositories.scopedGrants(),
+    sharedGitAccess: repositories.sharedGitAccess(),
     directCredentialSources: directCredentialSources.capture(),
-    savedCredentialSource,
     savedConfiguration,
   });
   // A changed form, Preset variables changed and not used yet, or resources a refused Create
   // saved would lose work on reload.
   const unsavedDraft = (captured?: CreateAgentDraft) =>
-    Boolean(
-      captured?.touched ||
-      captured?.presetChoice?.touched ||
-      captured?.savedCredentialSource ||
-      captured?.savedConfiguration,
-    );
+    Boolean(captured?.touched || captured?.presetChoice?.touched || captured?.savedConfiguration);
   // A refused Create leaves the form to fix and retry, so it is a draft again: the reload warning
   // and the kept form survive it (finding 1934). A draft restores only the saved resources, so an
   // uncertain outcome, an admitted provisioning job or a repository
@@ -2963,7 +3316,7 @@ function renderAgentForm(
       defaultApprovers.refreshDirectory();
       pluginDiscovery.update();
     }
-    const referenced = new Set(slackCredentialBindingKeys(values));
+    const referenced = new Set(channelCredentialBindingKeys(values));
     const removed = Object.keys(stagedNativeSlackBindings).filter((key) => !referenced.has(key));
     if (removed.length && !savedConfiguration) {
       const next = { ...configurationSecretBindings };
@@ -3053,10 +3406,11 @@ function renderAgentForm(
         }
       },
     });
-    const excludeKeys = slack.support(values).supported
-      ? SLACK_SECRET_BINDINGS.map(({ key }) => key)
-      : [];
-    const bindingKeys = slackCredentialBindingKeys(values).filter(
+    // A supported channel's drawer binds its own credentials.
+    const excludeKeys = CHANNEL_PROVIDERS.filter((provider) => provider.support(values).supported)
+      .flatMap((provider) => provider.secretBindings)
+      .map(({ key }) => key);
+    const bindingKeys = channelCredentialBindingKeys(values).filter(
       (key) => !excludeKeys.includes(key),
     );
     const bindingFieldsKey = JSON.stringify([bindingKeys, Boolean(savedConfiguration)]);
@@ -3067,7 +3421,7 @@ function renderAgentForm(
         (rendered.configuration?.secretBindings as SecretBindings | undefined);
       credentialBindingFields = {
         key: bindingFieldsKey,
-        field: createSlackCredentialBindingFields(context, {
+        field: createChannelCredentialBindingFields(context, {
           values,
           bindings: configurationSecretBindings,
           ...(currentBindings ? { currentBindings } : {}),
@@ -3111,6 +3465,7 @@ function renderAgentForm(
   }
   const usesModelSourcePicker = () => !binding;
   const dedicatedModelDelivery = () => installationCapabilities?.dedicatedModelDelivery;
+  const supportsSavedProviders = () => installationCapabilities?.savedModelProviders === true;
   function modelDeliveryRefusal() {
     if (!capabilityDiscoveryDone) {
       return "The Console must check model credential delivery before you can add a credential.";
@@ -3126,14 +3481,10 @@ function renderAgentForm(
   }
   const oauthDeliveryUnavailable = () =>
     !modelCredentialPolicy(mode.value, dedicatedModelDelivery(), "oauth").available;
-  const usesNewStaticSource = () =>
-    !binding && authMethod.value !== "device_login" && modelSourcePicker.creating;
   const usesExistingModelSource = () => usesModelSourcePicker() && !modelSourcePicker.creating;
   const hasUnrelatedCredentialSources = () => {
     const modelSourceId =
-      binding?.method === "credential_source"
-        ? binding.sourceId
-        : (savedCredentialSource?.id ?? modelCredentialSource?.id);
+      binding?.method === "credential_source" ? binding.sourceId : modelCredentialSource?.id;
     return (
       presetNonDirectSources.some((entry) => entry.sourceId !== modelSourceId) ||
       directCredentialSources.hasRows() ||
@@ -3149,8 +3500,7 @@ function renderAgentForm(
     provisionableExecutionModes.has(mode.value);
   // Every step of a provisioning plan needs a ready Namespace, so the API would refuse it; a
   // draft plan still saves (finding 2007, #2867).
-  const provisioningWaitsForNamespace = () =>
-    Boolean(notReady) && (shouldProvision() || (!savedCredentialSource && usesNewStaticSource()));
+  const provisioningWaitsForNamespace = () => Boolean(notReady) && shouldProvision();
   // A Namespace that takes no new Agent, draft or not: an adopted one still provisioning, which
   // becomes ready by waiting, or one that turned failed or deleting, or went missing, while the
   // form was open, which never does (finding 2022). A refocus still rechecks it.
@@ -3168,7 +3518,9 @@ function renderAgentForm(
     !savedAgent &&
     !provisioningAttempt &&
     !namespaceEnded() &&
-    (provisioningWaitsForNamespace() || namespaceRefusesAgents());
+    (provisioningWaitsForNamespace() ||
+      namespaceRefusesAgents() ||
+      (Boolean(notReady) && usesModelSourcePicker()));
   const recheckNamespace = async () => {
     clearTimeout(namespaceTimer);
     namespaceTimer = undefined;
@@ -3214,7 +3566,7 @@ function renderAgentForm(
       notReady = next;
       // Swap the note in place and keep its height, so the field being edited below it does not
       // jump mid-edit (finding 2024). A ready Namespace says so where the warning was.
-      const replacement = next ? namespaceNote(next) : namespaceReadyNote();
+      const replacement = next ? namespaceNote(context, next) : namespaceReadyNote();
       if (notReadyNote) {
         replacement.style.minHeight = `${notReadyNote.getBoundingClientRect().height}px`;
         // A new width reflows the form anyway; the reserved space would then only stay empty.
@@ -3246,13 +3598,10 @@ function renderAgentForm(
       void recheckNamespace();
     });
   }
-  // A Preset's binding, or the service account token this form saved, fixes the harness.
-  const credentialLocksHarness = () =>
-    binding?.method === "runtime" ||
-    (authMethod.value === "codex_pat" && savedCredentialSource !== undefined);
+  const credentialLocksHarness = binding?.method === "runtime";
   // Kubernetes Compute refuses a Dedicated Agent it cannot place with "Dedicated Agents need
   // <setting> …" and then advises Embedded OpenClaw (finding 2391). Where this form cannot select
-  // it (a Preset's binding, a saved service account token or a saved Configuration fixes the
+  // it (a Preset's binding or a saved Configuration fixes the
   // harness to Codex, or the installation's Sandbox Driver refuses Embedded execution), quote only
   // the requirement, as for a Sandbox Driver's setting refusal (findings 2392, 2396). A Compute
   // Driver's refusal of an operator-managed binding names what an operator changes instead.
@@ -3262,7 +3611,7 @@ function renderAgentForm(
     }
     return !text.startsWith(PLACEMENT_REFUSAL) ||
       (!(capabilityDiscoveryDone && !openclawModeUsable("embedded")) &&
-        (harness.value === "openclaw" || !(savedConfiguration || credentialLocksHarness())))
+        (harness.value === "openclaw" || !(savedConfiguration || credentialLocksHarness)))
       ? text
       : `${settingRequirement(text)} Ask an operator to configure it.`;
   };
@@ -3330,7 +3679,12 @@ function renderAgentForm(
     for (const node of form.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLTextAreaElement
     >("button, input, select, textarea")) {
-      if (repositories?.section.contains(node) || presetSection.contains(node)) {
+      // The Settings view follows the Configuration JSON's lock below.
+      if (
+        repositories?.section.contains(node) ||
+        presetSection.contains(node) ||
+        inSettingsView(node)
+      ) {
         continue;
       }
       node.disabled = planLocked;
@@ -3349,6 +3703,9 @@ function renderAgentForm(
     ]) {
       node.disabled ||= Boolean(savedConfiguration);
     }
+    // Provider, model and template changes write the JSON; Settings shows what they wrote.
+    configurationViews.setReadOnly(configuration.disabled);
+    configurationViews.sync();
     for (const node of actions.querySelectorAll("button")) {
       node.disabled = pending;
     }
@@ -3359,7 +3716,7 @@ function renderAgentForm(
     }
     nativeAdmin.disabled ||= Boolean(savedConfiguration) || !nativeAdminAvailable;
     let nativeAdminHint =
-      "Open this Agent in the browser after deployment. Agent operate permission allows chat; Agent administer permission also allows native administration.";
+      "Open this Agent in the browser after deployment. Agent interact permission allows chat; Agent administer permission also allows native administration.";
     if (!capabilityDiscoveryDone) {
       nativeAdminHint = "Browser chat availability depends on installation capabilities.";
     } else if (!nativeAdminAvailable) {
@@ -3375,6 +3732,7 @@ function renderAgentForm(
     } else {
       pluginDiscovery.update();
     }
+    updateCatalogControl();
     pluginFields.setDisabled(planLocked);
     channelEditor.toggleAttribute("inert", planLocked || saved);
     proxyFieldsForControls?.setDisabled(planLocked || saved);
@@ -3386,14 +3744,25 @@ function renderAgentForm(
     }
     oauthLogin.setActive(usesOAuth && modelSourcePicker.creating);
     oauthLogin.setDisabled(planLocked || saved || oauthDeliveryUnavailable());
-    // Anthropic and a runtime binding fix the mode too; with a pending or saved form they keep it
-    // natively disabled. The Codex harness lock is applied below, once its hint is set.
+    providerActions.hidden =
+      context.installationAdmin !== true ||
+      Boolean(binding) ||
+      !supportsSavedProviders() ||
+      namespacePermissions?.agents?.create === false;
+    addProvider.disabled = nativeProvider.disabled;
+    addProvider.setAttribute("aria-busy", String(loadingProviderTemplates));
+    const provider = providers.selected();
+    const named = providers.named();
+    // The Codex Harness lock is applied below, after its hint is set.
     const modeNativelyDisabled =
-      mode.disabled || nativeProvider.value === "anthropic" || binding?.method === "runtime";
+      named ||
+      mode.disabled ||
+      nativeProvider.value === "anthropic" ||
+      binding?.method === "runtime";
     // Why the harness choice is locked, without the request in flight: the hint must not change
     // while Create is pending, or it shifts the refusal the form just scrolled into view.
     const harnessChoiceLocked =
-      saved || outcomeUnknown || requestAdmitted || credentialLocksHarness();
+      saved || outcomeUnknown || requestAdmitted || credentialLocksHarness;
     harness.disabled ||= pending || harnessChoiceLocked;
     const dedicatedRefused = capabilityDiscoveryDone && !openclawModeUsable("dedicated");
     const nativeRefused = dedicatedRefused && harness.value === "openclaw";
@@ -3418,10 +3787,14 @@ function renderAgentForm(
     // A setting refusal names the setting to change, not another Sandbox Driver (finding 2373).
     // Its last sentence advises "Select Codex, or ask an operator to …"; quote only the
     // requirement when this form cannot select Codex: a Preset's binding locks the harness, or
-    // Anthropic hides it (finding 2392). A saved or bound model credential also locks the
+    // Anthropic hides it (finding 2392). A bound model credential also locks the
     // provider, so switching to OpenAI is not offered then either.
-    const codexSelectable = !harnessChoiceLocked && nativeProvider.value !== "anthropic";
-    const providerLocked = Boolean(savedCredentialSource) || hasBoundModelCredential;
+    codexOption.hidden =
+      nativeProvider.value === "anthropic" || Boolean(provider && !providerSupportsCodex(provider));
+    codexOption.disabled = codexOption.hidden;
+    openclawOption.hidden = Boolean(provider && dedicatedRefused);
+    openclawOption.disabled = openclawOption.hidden;
+    const codexSelectable = !harnessChoiceLocked && !codexOption.disabled;
     const dedicatedRefusalReason = dedicatedSettingRefusal
       ? `its settings refuse Dedicated OpenClaw. ${codexSelectable ? dedicatedSettingRefusal : settingRequirement(dedicatedSettingRefusal)}`
       : "it cannot run Dedicated OpenClaw.";
@@ -3434,23 +3807,28 @@ function renderAgentForm(
       // Anthropic hides Codex: name the provider switch the Driver's advice leaves out, when the
       // form still allows it.
       noOpenClawAdvice =
-        harnessChoiceLocked || providerLocked
+        harnessChoiceLocked || hasBoundModelCredential
           ? " Ask an operator to change that setting."
           : " Choose OpenAI with the Codex harness, or ask an operator to change that setting.";
     }
-    const modeRefusal = sandboxDriverOutage
-      ? SANDBOX_DRIVER_OUTAGE
-      : noOpenClawMode
-        ? binding?.method === "runtime"
-          ? `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason} This Preset's operator-managed credentials require OpenClaw. Ask an Installation administrator, or start without a Preset.`
-          : `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason}${noOpenClawAdvice}`
-        : openclawEmbeddedRefused && mode.value === "embedded"
-          ? binding?.method === "runtime"
-            ? "This Preset's operator-managed credentials require Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Ask an Installation administrator, or start without a Preset."
-            : nativeProvider.value === "anthropic"
-              ? "Anthropic uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution."
-              : "Embedded OpenClaw is unavailable: this installation selects a Sandbox Driver, which requires Dedicated execution. Select Dedicated under Runtime details."
-          : (runtimeBindingRefused ?? "");
+    const modeRefusal =
+      named && (!provider || !supportsSavedProviders())
+        ? "The saved provider is unavailable. Choose another provider or refresh the page."
+        : named && harness.selectedOptions[0]?.disabled
+          ? "This Harness cannot use the saved provider. Choose a compatible Harness or another provider."
+          : sandboxDriverOutage
+            ? SANDBOX_DRIVER_OUTAGE
+            : noOpenClawMode
+              ? binding?.method === "runtime"
+                ? `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason} This Preset's operator-managed credentials require OpenClaw. Ask an Installation administrator, or start without a Preset.`
+                : `OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and ${dedicatedRefusalReason}${noOpenClawAdvice}`
+              : openclawEmbeddedRefused && mode.value === "embedded"
+                ? binding?.method === "runtime"
+                  ? "This Preset's operator-managed credentials require Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Ask an Installation administrator, or start without a Preset."
+                  : nativeProvider.value === "anthropic"
+                    ? "Anthropic uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution."
+                    : "Embedded OpenClaw is unavailable: this installation selects a Sandbox Driver, which requires Dedicated execution. Select Dedicated under Runtime details."
+                : (runtimeBindingRefused ?? "");
     if (openclawModeUnavailable.textContent !== modeRefusal) {
       openclawModeUnavailable.textContent = modeRefusal;
     }
@@ -3495,9 +3873,6 @@ function renderAgentForm(
           : namespaceEnded()
             ? "This Namespace cannot hold new Agents, so Create Agent is unavailable."
             : "Create Agent is unavailable until this Namespace is ready.";
-      } else if (!modeUnavailable && notReady && !savedCredentialSource && usesNewStaticSource()) {
-        nextStatus =
-          "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
       } else if (needsRepositoryRecovery) {
         // The recovery panel gives the next step instead of promising a save or deployment.
         nextStatus = "";
@@ -3518,7 +3893,7 @@ function renderAgentForm(
           ? notReady
             ? "Dedicated Agents are provisioned and deployed when created, so this Namespace must be ready first. Create Agent is unavailable until then."
             : "Dedicated Agents are provisioned and deployed when created."
-          : presetModelSource || usesNewStaticSource() || usesExistingModelSource()
+          : presetModelSource || usesExistingModelSource()
             ? "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation."
             : capabilitiesUnreadable
               ? // Without the Installation's capabilities, deploying may need an administrator.
@@ -3534,6 +3909,11 @@ function renderAgentForm(
     // The harness hint states what this Agent will run; Runtime details keep the installation's
     // conditions (finding 1904).
     const harnessOutcome = () => {
+      if (provider) {
+        const format =
+          provider.protocol === "openai-responses" ? "OpenAI Responses" : "OpenAI Chat Completions";
+        return `${format} · Dedicated execution · ${provider.baseUrl}`;
+      }
       const anthropic = nativeProvider.value === "anthropic";
       if (harness.value === "codex") {
         // "Will run" only once the Installation's capabilities are known.
@@ -3569,8 +3949,6 @@ function renderAgentForm(
     };
     nativeHarnessWarning.hidden =
       harness.value !== "openclaw" || mode.value !== "dedicated" || nativeRefused;
-    codexOption.hidden = nativeProvider.value === "anthropic";
-    codexOption.disabled = nativeProvider.value === "anthropic";
     harnessHint.textContent =
       harnessChoiceLocked && usesPat
         ? "This saved service account token requires Codex. Create a new draft without a Preset to use OpenClaw with an API key."
@@ -3603,8 +3981,9 @@ function renderAgentForm(
           " Switching harnesses keeps the Codex plugin disabled in this draft. If this draft can be deployed, Dedicated Codex enables it at runtime.";
       }
     }
-    nativeProvider.disabled ||= providerLocked;
-    authMethod.disabled ||= Boolean(savedCredentialSource);
+    nativeProvider.disabled ||= hasBoundModelCredential;
+    authMethod.disabled ||= named;
+    authMethodField.hidden = named;
     apiKeyOption.textContent =
       nativeProvider.value === "anthropic" ? "Anthropic API key" : "OpenAI API key";
     patOption.hidden = harness.value !== "codex";
@@ -3612,24 +3991,29 @@ function renderAgentForm(
     oauthOption.hidden = harness.value !== "codex";
     oauthOption.disabled = harness.value !== "codex" || oauthDeliveryUnavailable();
     const existingSource = usesExistingModelSource();
-    credentialLabel.textContent = usesPat ? "Service account token" : "API key";
-    let credentialMethod: "oauth" | "codex_pat" | "api_key" = "api_key";
-    if (usesOAuth) {
-      credentialMethod = "oauth";
-    } else if (usesPat) {
-      credentialMethod = "codex_pat";
-    }
-    const policy = modelCredentialPolicy(mode.value, dedicatedModelDelivery(), credentialMethod);
+    const policy = selectedModelPolicy();
     const refusal = modelDeliveryRefusal();
-    const canEnroll = policy.available && !refusal;
-    const enteringKey = usesNewStaticSource() && canEnroll && !savedCredentialSource;
-    transientCredentialField.hidden = !enteringKey;
+    const unconfirmed =
+      usesModelSourcePicker() && !usesOAuth && context.drafts.get(enrollmentKey) === true;
     modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
-    modelSourcePicker.setAddNewDisabled(Boolean(savedConfiguration) || !canEnroll);
-    modelSourcePicker.setActive(usesModelSourcePicker(), policy.purpose);
-    modelSourcePicker.setDisabled(planLocked || Boolean(savedAgent || savedCredentialSource));
+    modelSourcePicker.setAddNewDisabled(
+      Boolean(savedConfiguration || notReady || refusal) ||
+        !policy.available ||
+        unconfirmed ||
+        modeUnavailable,
+    );
+    modelSourcePicker.setActive(
+      usesModelSourcePicker() && (!named || Boolean(provider)),
+      policy.purpose,
+    );
+    modelSourcePicker.setDisabled(planLocked);
     let hint = "";
-    if (usesModelSourcePicker() && refusal) {
+    if (unconfirmed) {
+      hint =
+        "Credential Source creation has an unknown outcome. Check Credential Sources and reload before creating another Source.";
+    } else if (usesModelSourcePicker() && notReady) {
+      hint = "Creating a Credential Source requires a ready Namespace.";
+    } else if (usesModelSourcePicker() && refusal) {
       hint = refusal;
     } else if (harness.value === "openclaw" && mode.value === "embedded") {
       hint = EMBEDDED_SOURCE_HINT;
@@ -3657,52 +4041,41 @@ function renderAgentForm(
     }
     modelSourceHint.textContent = hint;
     modelSourceHint.hidden = !hint;
-    newCredentialHelp.textContent =
-      "This credential will be saved as a Credential Source for reuse and bound to the Agent.";
-    savePatForDiscovery.hidden = !usesPat || !enteringKey;
-    updatePatEnrollment();
-    if (usesPat) {
-      apiKey.placeholder = "at-…";
-      credentialHelp.replaceChildren(
-        "Use a workspace service account token for dedicated Codex. In ",
-        element(
-          "a",
-          { href: "https://admin.openai.com/", target: "_blank", rel: "noopener noreferrer" },
-          "OpenAI admin",
-        ),
-        ", choose your workspace, open Service accounts, and create a token with Codex scope.",
-      );
-    } else if (nativeProvider.value === "openai") {
-      apiKey.placeholder = "sk-…";
-      credentialHelp.replaceChildren(
-        "Use an OpenAI API key with API billing. ",
-        element(
-          "a",
-          {
-            href: "https://platform.openai.com/api-keys",
-            target: "_blank",
-            rel: "noopener noreferrer",
-          },
-          "Create an API key",
-        ),
-        ".",
-      );
-    } else {
-      apiKey.placeholder = "sk-ant-…";
-      credentialHelp.textContent = "Use an Anthropic API key for embedded OpenClaw.";
-    }
-    apiKey.required = enteringKey;
-    apiKey.disabled ||= !enteringKey;
-    startOver.disabled = pending || outcomeUnknown || saved || Boolean(savedCredentialSource);
+    startOver.disabled = planLocked || saved;
     // Shown only while it can act, so no unavailable action sits in the refusal.
     changePresetVariables.hidden = startOver.disabled;
     // A Preset replaces the form, so it is chosen only while Start over could be.
     presets.setLocked(startOver.disabled);
-    if (useModelChoices) {
-      choiceField.hidden = manualModel;
-      modelField.hidden = !manualModel;
-      model.required = manualModel;
-      modelChoice.required = !manualModel;
+    if (!binding) {
+      const showList = named || multipleModels;
+      toggleModel.hidden = showList || !useModelChoices;
+      choiceField.hidden = showList || manualModel;
+      modelField.hidden = showList || !manualModel;
+      model.required = !showList && manualModel;
+      modelChoice.required = !showList && !manualModel;
+      toggleMultiple.hidden = named;
+      toggleMultiple.disabled ||= Boolean(savedConfiguration);
+      providers.retry.disabled = planLocked || Boolean(savedConfiguration);
+      checklist.fields.hidden = !showList || providers.blocked;
+      checklist.fields.disabled =
+        checklist.fields.hidden || planLocked || Boolean(savedConfiguration);
+      if (showList) {
+        const values = parseObject(configuration);
+        checklist.fields.inert = !values;
+        const selected = configuredChoices(values);
+        const ids =
+          nativeProvider.value === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+        const offered = named
+          ? offeredModels()
+          : [...new Set([...ids, ...selected])].map((id) => ({ id }));
+        checklist.render(offered, model.value, selected, providers.manual);
+        setText(
+          toggleMultiple,
+          selected.size > 1 ? "Use only the default model" : "Choose one model",
+        );
+      } else {
+        setText(toggleMultiple, "Choose multiple models");
+      }
       toggleModel.textContent = manualModel
         ? "Choose a model from the list"
         : "Enter model ID manually";
@@ -3817,11 +4190,6 @@ function renderAgentForm(
       line.scrollIntoView({ block: "nearest" });
     }
   }
-  function updatePatEnrollment() {
-    savePatForDiscovery.disabled =
-      pending || outcomeUnknown || Boolean(notReady) || !name.value.trim() || !apiKey.value.trim();
-  }
-
   async function validateAgentPlan(body: Record<string, unknown>) {
     await request(`${namespacePath(namespaceId)}/agents/validate`, {
       method: "POST",
@@ -3830,114 +4198,138 @@ function renderAgentForm(
     });
   }
 
-  function modelSourceEnrollment() {
-    const refusal = modelDeliveryRefusal();
-    if (refusal) {
-      feedback.textContent = refusal;
-      return null;
+  function selectedModelPolicy() {
+    const method = authMethod.value;
+    const provider = providers.selected();
+    if (provider) {
+      return {
+        purpose: provider,
+        preset: undefined,
+        available: supportsSavedProviders(),
+      };
     }
-    const policy = modelCredentialPolicy(
+    return modelCredentialPolicy(
       mode.value,
       dedicatedModelDelivery(),
-      authMethod.value === "codex_pat" ? "codex_pat" : "api_key",
+      method === "api_key" || method === "codex_pat" ? method : "oauth",
     );
-    if (!policy.available) {
-      feedback.textContent =
-        "This model delivery profile does not support the selected credential method.";
-      return null;
-    }
-    return policy;
   }
 
-  async function enrollModelSource(agentName: string, preset: "openai" | "codex-pat" | undefined) {
-    const sourceName = `${agentName.slice(0, 150)} model credential`;
-    const response = await request(`${namespacePath(namespaceId)}/credential-sources`, {
-      method: "POST",
-      expectedStatus: 201,
-      body: {
-        name: sourceName,
-        type: "static",
-        secret: apiKey.value,
-        ...(preset === undefined ? {} : { config: { provider_preset: preset } }),
+  function modelCredentialHelp(template?: SourceEnrollmentTemplate) {
+    const provider = providers.selected();
+    if (provider) {
+      if (template?.mode === "gcp-workload-identity") {
+        return `Use this service account for ${provider.displayName} at ${provider.baseUrl}. It stays in Credentials even if you discard this draft.`;
+      }
+      return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where the Agent can use this key.`;
+    }
+    if (authMethod.value === "codex_pat") {
+      return element(
+        "p",
+        { className: "hint" },
+        "Use a workspace service account token for Dedicated Codex. In ",
+        element(
+          "a",
+          { href: "https://admin.openai.com/", target: "_blank", rel: "noopener noreferrer" },
+          "OpenAI admin",
+        ),
+        ", choose your workspace, open Service accounts, and create a token with Codex scope.",
+      );
+    }
+    if (nativeProvider.value === "anthropic") {
+      return "Use an Anthropic API key for Embedded OpenClaw.";
+    }
+    return element(
+      "p",
+      { className: "hint" },
+      "Use an OpenAI API key with API billing. ",
+      element(
+        "a",
+        {
+          href: "https://platform.openai.com/api-keys",
+          target: "_blank",
+          rel: "noopener noreferrer",
+        },
+        "Create an API key",
+      ),
+      ".",
+    );
+  }
+
+  function openModelCredentialDialog() {
+    const provider = providers.selected();
+    if (provider) {
+      void addProviderCredential(context, provider, modelSourcePicker, openSourceDialog);
+    } else {
+      openSourceDialog();
+    }
+  }
+
+  function openSourceDialog(template?: SourceEnrollmentTemplate) {
+    const policy = selectedModelPolicy();
+    const agentName = name.value.trim();
+    const method = authMethod.value;
+    openCredentialSourceDialog(context, {
+      anchor: modelSourcePicker.control,
+      preset: policy.preset,
+      template,
+      initialName: agentName && `${Array.from(agentName).slice(0, 150).join("")} model credential`,
+      isCurrent: () =>
+        !notReady &&
+        !selectedModeUnavailable() &&
+        authMethod.value === method &&
+        selectedModelPolicy().purpose === policy.purpose,
+      deliveryHint: modelCredentialHelp(template),
+      async beforeCreateKey() {
+        const values = parseObject(configuration);
+        if (!values) {
+          throw new Error("Fix the Configuration JSON before adding a model credential.");
+        }
+        // The Agent name, model and other bindings may still be incomplete. Check placement
+        // before custody. Agent save checks the complete plan with the confirmed Source ID.
+        try {
+          await validateAgentPlan({
+            configuration: { kind: "agent", values },
+            ...providerReference(),
+            executionMode: mode.value,
+            harnessAuth: { method },
+          });
+        } catch (cause) {
+          const failure = requestFailure(cause);
+          if (failure.status === 401) {
+            throw cause;
+          }
+          throw new Error(
+            withRequestId(followableRefusal(rejectionMessage(cause)), failure.requestId),
+            { cause },
+          );
+        }
+      },
+      onCreated(source) {
+        modelSourcePicker.selectCreated(source);
+        modelSourceStatus.textContent = `Credential Source saved: ${source.id}. It remains in Credentials if you discard this draft.`;
+      },
+      onUnconfirmed() {
+        // Never retain the secret or replay an uncertain create on a restored form.
+        const capture = () => true;
+        context.drafts.track(enrollmentKey, capture);
+        context.drafts.unsavedWhen(enrollmentKey, () => false);
+        context.drafts.record(enrollmentKey, capture);
+      },
+      onBusy(busy) {
+        modelEnrollmentPending = busy;
+        pending = busy;
+        if (context.isCurrent()) {
+          updateControls();
+        }
       },
     });
-    apiKey.value = "";
-    savedCredentialSource = createdStaticSource(response, namespaceId, sourceName, preset);
-    modelSourcePicker.setCurrent(savedCredentialSource);
-    return savedCredentialSource;
   }
-  async function savePatSource() {
-    if (savePatForDiscovery.hidden || savePatForDiscovery.disabled) {
-      return;
-    }
-    // Saving locks the chooser, so resolve any unused selection first.
-    if (presets.refuseUnused()) {
-      return;
-    }
-    const values = parseObject(configuration, configurationError);
-    if (values === undefined) {
-      focusConfiguration();
-      return;
-    }
-    pending = true;
-    feedback.textContent = "";
-    updateControls();
-    let enrollmentStarted = false;
-    try {
-      // The Agent's placement must be admissible before any credential enters custody.
-      // There is no Source ID to validate until enrollment succeeds.
-      await validateAgentPlan({
-        name: name.value.trim(),
-        configuration: { kind: "agent", values, secretBindings: configurationSecretBindings },
-        executionMode: mode.value,
-        harnessAuth: { method: "codex_pat" },
-      });
-      const enrollment = modelSourceEnrollment();
-      if (!enrollment) {
-        focusFeedbackLine(feedback);
-        return;
-      }
-      enrollmentStarted = true;
-      await enrollModelSource(name.value.trim(), enrollment.preset);
-      if (context.isCurrent()) {
-        showSavedStatus();
-      }
-    } catch (cause) {
-      const error = requestFailure(cause);
-      if (error.status === 401) {
-        apiKey.value = "";
-        context.onExpired();
-        return;
-      }
-      outcomeUnknown =
-        enrollmentStarted && ![400, 403, 404, 409, 429, 501].includes(error.status ?? 0);
-      if (outcomeUnknown) {
-        apiKey.value = "";
-      }
-      if (context.isCurrent()) {
-        feedback.textContent = outcomeUnknown
-          ? "The credential save could not be confirmed. Check Credential Sources before retrying."
-          : enrollmentStarted
-            ? describeFailure(error, {
-                need: {
-                  task: "enrolling a service account token",
-                  grant: "Credential Source create on this Namespace",
-                },
-              })
-            : followableRefusal(rejectionMessage(cause));
-      }
-    } finally {
-      pending = false;
-      if (context.isCurrent()) {
-        updateControls();
-      }
-    }
-  }
+
   function showSavedStatus() {
     savedStatus.replaceChildren(
       ...[
         [
-          savedCredentialSource ? `Credential Source saved: ${savedCredentialSource.id}.` : "",
           savedConfiguration ? `Configuration saved: ${savedConfiguration.id}.` : "",
           savedAgent ? `Agent saved: ${savedAgent.id}.` : "",
           credentialGrantRefused ? "" : "Retries reuse these resources.",
@@ -3951,7 +4343,7 @@ function renderAgentForm(
       ].filter((node) => node !== null),
     );
   }
-  if (savedCredentialSource || savedConfiguration) {
+  if (savedConfiguration) {
     showSavedStatus();
   }
   renderChannelEditor();
@@ -4022,13 +4414,86 @@ function renderAgentForm(
     }
     capabilityDiscoveryDone = true;
   }
+  async function loadProviders(createdId?: string) {
+    const previous = nativeProvider.value;
+    if (!(await providers.load(openclawModeUsable("dedicated")))) {
+      return false;
+    }
+    // Switch before restoring the draft so we don't requery the previous provider with its key.
+    if (
+      createdId &&
+      !nativeProvider.disabled &&
+      nativeProvider.value === previous &&
+      providers.select(createdId)
+    ) {
+      return true;
+    }
+    if (providers.named()) {
+      modelChoice.replaceChildren(...modelOptions());
+      modelChoice.value = model.value;
+      refreshProviderModels();
+    }
+    return false;
+  }
+  async function addModelProvider() {
+    if (loadingProviderTemplates || presets.refuseUnused()) {
+      return;
+    }
+    const isCurrent = () => context.isCurrent() && addProvider.isConnected;
+    loadingProviderTemplates = true;
+    providerActionStatus.textContent = "Loading Connection Templates…";
+    updateControls();
+    try {
+      const templates = await providerTemplates(context);
+      if (!isCurrent()) {
+        return;
+      }
+      providerActionStatus.textContent = "";
+      if (nativeProvider.disabled) {
+        return;
+      }
+      openModelProviderEditor(context, {
+        parent: context.view,
+        templates,
+        onReload: () => void loadProviders(),
+        async onSaved(saved) {
+          const selected = await loadProviders(saved.id);
+          if (!isCurrent()) {
+            return;
+          }
+          providerActionStatus.textContent = selected
+            ? "Model provider saved. Choose a matching Model credential."
+            : "Model provider saved. Check its availability in the Provider list.";
+        },
+      });
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      if (requestFailure(error).status === 401) {
+        context.onExpired();
+        return;
+      }
+      providerActionStatus.textContent =
+        "Could not load Connection Templates. Select Add model provider to retry.";
+    } finally {
+      loadingProviderTemplates = false;
+      if (isCurrent()) {
+        updateControls();
+      }
+    }
+  }
   function afterCapabilities() {
+    if (!binding && supportsSavedProviders() && namespacePermissions?.agents?.create !== false) {
+      void loadProviders();
+    }
     // A mode the form chose but the Installation refuses becomes the usable one, if any.
     if (
       openclawExecutionModes !== undefined &&
       modeDefaulted &&
       harness.value === "openclaw" &&
       !embeddedRequired() &&
+      !providers.named() &&
       !savedConfiguration &&
       !openclawModeUsable(mode.value) &&
       openclawModeUsable(defaultOpenClawMode())
@@ -4056,7 +4521,7 @@ function renderAgentForm(
     }
     if (permissionsUnknown) {
       showAccess("warning", PERMISSIONS_UNREAD);
-    } else if (!savedCredentialSource && !savedConfiguration && !savedAgent) {
+    } else if (!savedConfiguration && !savedAgent) {
       context.permissions = namespacePermissions;
       renderCreateAgent(context);
     } else {
@@ -4157,6 +4622,7 @@ function renderAgentForm(
     outcomeUnknown = false;
     updateControls();
     feedback.textContent = "";
+    savedStatus.classList.add("progress-label");
     let mutationStarted = false;
     let refusedInConfiguration = false;
     try {
@@ -4243,7 +4709,7 @@ function renderAgentForm(
       // A job that ended keeps its final status (none once it failed: the error line says so);
       // any other progress line spoke for the request that just ended (finding 1490).
       if (!terminal) {
-        if (savedCredentialSource || savedConfiguration || savedAgent) {
+        if (savedConfiguration || savedAgent) {
           showSavedStatus();
         } else {
           savedStatus.textContent = "";
@@ -4313,6 +4779,7 @@ function renderAgentForm(
         keepDraftAfterRefusal();
       }
     } finally {
+      savedStatus.classList.remove("progress-label");
       if (context.isCurrent()) {
         pending = false;
         updateControls();
@@ -4321,27 +4788,6 @@ function renderAgentForm(
         }
       }
     }
-  }
-  // A method-only hint lets the API qualify placement before custody; an existing Source
-  // is always checked by its exact public binding instead.
-  function plannedHarnessAuth():
-    HarnessAuthBinding | { method: "api_key" | "codex_pat" } | undefined {
-    if (binding) {
-      return binding;
-    }
-    if (savedCredentialSource) {
-      return { method: "credential_source", sourceId: savedCredentialSource.id };
-    }
-    if (modelCredentialSource?.kind === "credential_source") {
-      return { method: "credential_source", sourceId: modelCredentialSource.id };
-    }
-    if (
-      usesNewStaticSource() &&
-      (authMethod.value === "api_key" || authMethod.value === "codex_pat")
-    ) {
-      return { method: authMethod.value };
-    }
-    return undefined;
   }
   form.addEventListener("keydown", (event) => {
     const { target } = event;
@@ -4364,6 +4810,7 @@ function renderAgentForm(
     for (const [filename, input] of workspaceInputs) {
       input.setCustomValidity(workspaceFileProblem(filename, input.value));
     }
+    plugins.setCustomValidity(shouldProvision() ? (pluginFields.toolSelectionProblem() ?? "") : "");
     // A Preset chosen and not used is not in this draft: the reader uses it or goes back first.
     if (presets.refuseUnused()) {
       return;
@@ -4405,6 +4852,15 @@ function renderAgentForm(
       directCredentialSources.validate();
       return;
     }
+    if (providers.blocked && !savedAgent) {
+      revealField(providers.notice);
+      modelSourcePicker.control.focus();
+      return;
+    }
+    // Use the current credential's results at submit, not the first lookup in an editable draft.
+    if (harness.value === "openclaw" && providers.selected()?.discovery && !savedConfiguration) {
+      applyDiscoveredContextWindows(values);
+    }
     if (!model.value.trim()) {
       feedback.textContent =
         "Choose an available model or enter a model ID before creating the Agent.";
@@ -4413,11 +4869,11 @@ function renderAgentForm(
     const selected = configuredModelSelection(values);
     const primaryModel = modelPrimary(selected);
     const fallbackPrefixes =
-      harness.value === "codex" ? ["openai/", "codex/"] : [`${nativeProvider.value}/`];
+      harness.value === "codex" ? ["openai/", "codex/"] : [`${providerFamily()}/`];
     // Bound Codex Presets may use either supported provider prefix; OpenClaw keeps its provider.
     const primaryPrefixes = hasBoundModelCredential
       ? fallbackPrefixes
-      : [harness.value === "codex" ? "codex/" : `${nativeProvider.value}/`];
+      : [`${modelProviderKey(values)}/`];
     if (
       (!binding || hasBoundModelCredential) &&
       !primaryPrefixes.some((prefix) => primaryModel === `${prefix}${model.value.trim()}`)
@@ -4485,6 +4941,7 @@ function renderAgentForm(
     }
     const repositoryBindings = repositories.bindings();
     const body = {
+      ...providerReference(),
       name: name.value.trim(),
       executionMode: mode.value,
       ...(networkProxy === undefined ? {} : { networkProxy }),
@@ -4497,17 +4954,16 @@ function renderAgentForm(
       ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
       ...(agent.backendId ? { backendId: agent.backendId } : {}),
     };
-    const usesOAuth = !binding && authMethod.value === "device_login";
-    if (
-      !binding &&
-      !savedCredentialSource &&
-      (usesOAuth || usesExistingModelSource()) &&
-      modelCredentialSource?.kind !== "credential_source"
-    ) {
+    const harnessAuth: HarnessAuthBinding | undefined =
+      binding ??
+      (modelCredentialSource?.kind === "credential_source"
+        ? { method: "credential_source", sourceId: modelCredentialSource.id }
+        : undefined);
+    if (!harnessAuth) {
       feedback.textContent =
-        usesOAuth && modelSourcePicker.creating
+        authMethod.value === "device_login" && modelSourcePicker.creating
           ? "Complete ChatGPT sign-in before creating the Agent."
-          : "Choose an existing Credential Source before creating the Agent.";
+          : "Choose a Credential Source before creating the Agent.";
       return;
     }
     pending = true;
@@ -4518,24 +4974,20 @@ function renderAgentForm(
     // selections or initial workspace files with this Configuration. A refusal then leaves the
     // whole form editable, the Configuration included, instead of a saved Configuration this
     // form can no longer change (finding 1863). Provisioning admits its plan in one request
-    // before it saves a Configuration, with its own rules, so it needs no preflight, except
-    // before this form saves credential material. The preflight checks the planned login method
-    // so an Installation that cannot place a Dedicated Agent refuses it before custody.
-    const plannedAuth = plannedHarnessAuth();
-    const savesFirst = !usesOAuth && !savedCredentialSource && usesNewStaticSource();
-    if (!savedConfiguration && !savedAgent && (!shouldProvision() || savesFirst)) {
+    // before it saves a Configuration, with its own rules, so it needs no preflight.
+    if (!savedConfiguration && !savedAgent && !shouldProvision()) {
       try {
         await validateAgentPlan({
           name: body.name,
+          ...providerReference(),
           // Validate the same Configuration credential bindings before saving anything.
           configuration: { kind: "agent", values, secretBindings: bindings },
           executionMode: body.executionMode,
-          ...(shouldProvision() ? { development: development.input.checked } : {}),
           ...(body.networkProxy === undefined ? {} : { networkProxy: body.networkProxy }),
           initialWorkspaceFiles: body.initialWorkspaceFiles,
           ...(body.plugins ? { plugins: body.plugins } : {}),
           ...(body.pluginApprovers ? { pluginApprovers: body.pluginApprovers } : {}),
-          ...(plannedAuth ? { harnessAuth: plannedAuth } : {}),
+          harnessAuth,
         });
       } catch (error) {
         endCreate();
@@ -4585,41 +5037,8 @@ function renderAgentForm(
     }
     context.setDraftCapture(null);
     let mutationStarted = false;
-    let creatingSource = false;
     let refusedInConfiguration = false;
     try {
-      let harnessAuth: HarnessAuthBinding;
-      if (savedCredentialSource) {
-        harnessAuth = { method: "credential_source", sourceId: savedCredentialSource.id };
-      } else if (usesNewStaticSource()) {
-        const enrollment = modelSourceEnrollment();
-        if (!enrollment) {
-          focusFeedbackLine(feedback);
-          keepDraftAfterRefusal();
-          return;
-        }
-        mutationStarted = true;
-        creatingSource = true;
-        const source = await enrollModelSource(body.name, enrollment.preset);
-        creatingSource = false;
-        if (!context.isCurrent()) {
-          return;
-        }
-        showSavedStatus();
-        harnessAuth = { method: "credential_source", sourceId: source.id };
-      } else if (usesExistingModelSource() && modelCredentialSource?.kind === "credential_source") {
-        harnessAuth = { method: "credential_source", sourceId: modelCredentialSource.id };
-      } else {
-        if (binding) {
-          harnessAuth = binding;
-        } else if (modelCredentialSource?.kind === "credential_source") {
-          harnessAuth = { method: "credential_source", sourceId: modelCredentialSource.id };
-        } else {
-          throw new Error(
-            "Choose a model Credential Source for the selected authentication method.",
-          );
-        }
-      }
       if (!savedAgent && shouldProvision()) {
         const plan = {
           requestId: provisioningRequestId,
@@ -4745,6 +5164,7 @@ function renderAgentForm(
         if (
           created.namespaceId !== namespaceId ||
           created.name !== body.name ||
+          created.modelProviderId !== body.modelProviderId ||
           created.configurationId !== savedConfiguration.id ||
           typeof id !== "string" ||
           !id.trim() ||
@@ -4815,9 +5235,6 @@ function renderAgentForm(
       const error = requestFailure(cause);
       const knownRejection = [400, 403, 404, 409, 429].includes(error.status ?? 0);
       outcomeUnknown = mutationStarted && !knownRejection && error.status !== 401;
-      if (creatingSource && (outcomeUnknown || !context.isCurrent() || error.status === 401)) {
-        apiKey.value = "";
-      }
       if (!context.isCurrent()) {
         return;
       }
@@ -4827,25 +5244,22 @@ function renderAgentForm(
       }
       // A refused grant on a saved Agent shows this text only to an Installation administrator (a
       // member sees MEMBER_GRANT_REFUSED below), so its denial names nobody to ask (finding 2113).
-      const detail =
-        creatingSource && outcomeUnknown
-          ? "Credential Source creation has an unknown outcome. Check Credential Sources before taking another action."
-          : savedAgent
-            ? `The Agent was created, but credential access is not confirmed. ${administratorMessage(cause)} Retry credential access, or open the saved Agent and check access to its model and channel credentials.`
-            : error.status === 409 && savedConfiguration && error.code !== "NAMESPACE_NOT_READY"
-              ? error.serverMessage === AGENT_NAME_CONFLICT
-                ? AGENT_NAME_CONFLICT
-                : // A typed conflict names the setting or state that refused the create.
-                  describeFailure(cause, {
-                    mutation: mutationStarted,
-                    conflict: "Agent creation conflicts with the saved state.",
-                    next: "Check the Agent name and selections, then try again.",
-                  })
-              : followableRefusal(
-                  (hasConfigurationSource(bindings) && error.status === 409
-                    ? namedRefusal(cause)
-                    : undefined) ?? createRefusal(cause, mutationStarted),
-                );
+      const detail = savedAgent
+        ? `The Agent was created, but credential access is not confirmed. ${administratorMessage(cause)} Retry credential access, or open the saved Agent and check access to its model and channel credentials.`
+        : error.status === 409 && savedConfiguration && error.code !== "NAMESPACE_NOT_READY"
+          ? error.serverMessage === AGENT_NAME_CONFLICT
+            ? AGENT_NAME_CONFLICT
+            : // A typed conflict names the setting or state that refused the create.
+              describeFailure(cause, {
+                mutation: mutationStarted,
+                conflict: "Agent creation conflicts with the saved state.",
+                next: "Check the Agent name and selections, then try again.",
+              })
+          : followableRefusal(
+              (hasConfigurationSource(bindings) && error.status === 409
+                ? namedRefusal(cause)
+                : undefined) ?? createRefusal(cause, mutationStarted),
+            );
       if (!savedAgent && savedConfiguration && knownRejection) {
         setRepositoryRetry(repositoryBindings.length ? "reload-required" : undefined);
       } else if (outcomeUnknown || savedAgent) {

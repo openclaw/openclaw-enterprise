@@ -49,6 +49,66 @@ const upgradeScript = fileURLToPath(
   new URL("../../scripts/upgrade-production-images", import.meta.url),
 );
 
+test("quickstart reports the failed revision's model probe without printing provider text", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-quickstart-probe-");
+  const snippet = join(repository, "docs/snippets/openshell-quickstart/operator-session.sh");
+  for (const [kind, detail, expected] of [
+    ["PROBE_STATUS", "model_not_found-attempt2", "model_not_found"],
+    ["PROBE_STATUS", "rate_limit", "rate_limit"],
+    ["PROBE_STATUS", "format", "request protocol"],
+    ["PROBE_STATUS", "error-event-attempt2", "error-event"],
+    ["PROBE_STATUS", undefined, "no specific cause"],
+    ["PROBE_STATUS", "private-response", "no specific cause"],
+    ["PROCESS_EXIT", "private-response", "PROCESS_EXIT"],
+    ["private-response", "rate_limit", "no specific cause"],
+    [undefined, undefined, "no specific cause"],
+  ] as const) {
+    const response = JSON.stringify({
+      data: {
+        status: "failed",
+        error: {
+          code: "RUNTIME_MODEL_PROBE_FAILED",
+          message: "private-response",
+          data: kind ? { runtimeFailure: { cause: { kind, detail } } } : undefined,
+        },
+      },
+    });
+    // Exercise the operator's command. Only the cluster and HTTP boundaries are local fixtures.
+    const failure = await execute("bash", [
+      "-euc",
+      `
+        source "$1"
+        RUN_DIR=$2 base=/namespaces/example agent=example
+        deployment_preflight() { :; }
+        deployment_network() { :; }
+        request() {
+          case "$1 $2" in
+            "POST $base/agents/$agent/deploy") echo '{"data":{"id":"rev_test"}}' ;;
+            "GET $base/agents/$agent/deployments/rev_test") printf '%s' "$response" ;;
+            *) exit 2 ;;
+          esac
+        }
+        response=$3
+        deploy_and_wait
+      `,
+      "quickstart",
+      snippet,
+      directory,
+      response,
+    ]).then(() => assert.fail("failed deployment reported success"), processFailure);
+    assert.equal(failure.code, 1);
+    assert.equal(failure.stdout, "");
+    assert.ok(failure.stderr.includes("Deployment rev_test: failed"));
+    assert.ok(failure.stderr.includes("RUNTIME_MODEL_PROBE_FAILED"));
+    assert.ok(failure.stderr.includes(expected), failure.stderr);
+    assert.doesNotMatch(failure.stderr, /private-response/);
+    assert.equal(
+      await readFile(join(directory, "failed-deployment.json"), "utf8"),
+      response + "\n",
+    );
+  }
+});
+
 test("quickstart Installation updates preserve the bound Secret and stop on unsafe outcomes", async (t) => {
   const toolPath = process.env.PATH ?? "";
   let kubectl: string;
@@ -331,8 +391,10 @@ test("production image upgrades preserve controller/runtime ownership and wait f
 
   const bin = join(directory, "bin");
   await mkdir(bin);
-  // Use real JSON operations for the comparison files, dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "$*" == '-r .retainHarness' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
+  // Evaluate the candidate's Sandbox settings before the generic fixture replies for .id.
+  const dispatchJson = `if [[ "$*" == '-cn --slurpfile before '* ||
+    "$*" == '-e .drivers.sandbox '* || "$*" == '-e .sandboxNetworkPolicyDefaults '* ||
+    "$*" == '-e .profiled == true' || "$*" == '-r .retainHarness' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -414,13 +476,16 @@ esac
   await writeCommand(
     bin,
     "python3",
-    `# Run the actual receipt writer with its PATCH response and directory descriptors.
+    `# Bash 3 gives command -p its own PATH. Keep the fixture tools visible to Python subprocesses.
+real_python=$(PATH="$ORIGINAL_TOOL_PATH" command -v python3)
+# Run the actual receipt writer with its PATCH response and directory descriptors.
 if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
     "$3" == "\${2%/*}/current-worker-deployment.json" && "$4" =~ ^[0-9a-f]{64}$ ]]; then
-  command -p python3 "$@"
+  "$real_python" "$@"
   exit $?
 fi
-if [[ "$1" == scripts/upgrade-deployment-identity.py ||
+if [[ ( "$1" == scripts/upgrade-evidence.py && "$2" == agent-chat-policy ) ||
+      "$1" == scripts/upgrade-deployment-identity.py ||
       "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
       "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
       ( "$1" == -I && "$2" == -S && "$3" == - && "$4" =~ ^[0-9]+$ ) ||
@@ -428,11 +493,11 @@ if [[ "$1" == scripts/upgrade-deployment-identity.py ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||
       ( "$#" == 6 && "$1" == - && "$3" == "$UPGRADE_TEST_KUBECONFIG" ) ]]; then
-  command -p python3 "$@"
+  "$real_python" "$@"
 elif (($# == 3)); then
   printf '%s\\n' '${"e".repeat(64)}'
 elif [[ "$1" == "-c" && "$2" != *b64decode* ]]; then
-  command -p python3 "$@"
+  "$real_python" "$@"
 else
   cat >/dev/null
   cat "$LIVE_INSTALLATION_FILE"
@@ -838,7 +903,7 @@ elif [[ "$1" == upgrade && "$*" != *--dry-run=* ]]; then
   printf '%s\\n' "$((revision + 1))" >"$revision_file"
   printf 'native Helm output\\n'
 elif [[ "$1" == template ]]; then
-  printf -- '---\\n%s\\n' '{"kind":"Deployment","metadata":{"name":"openclaw-enterprise-api"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"api","args":["apps/controller/src/server.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}' '{"kind":"Deployment","metadata":{"name":"openclaw-enterprise-worker"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"worker","args":["apps/controller/src/worker.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}'
+  printf -- '---\\n%s\\n' '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"openclaw-enterprise-api"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"api","args":["apps/controller/src/server.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}' '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"openclaw-enterprise-worker"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"worker","args":["apps/controller/src/worker.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}'
   printf -- '---\\n%s\\n' '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"oce-initialization","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"initialization"}},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"initialization"}},"spec":{"serviceAccountName":"openclaw-enterprise-initialization","initContainers":[{"name":"migration","args":["scripts/migrate-production.ts"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'"}]}}}}'
 fi
 `,
@@ -851,7 +916,7 @@ fi
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 case "\${!#}" in
-  */before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
+  */current-helm-status.json|*/before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
     PATH="$ORIGINAL_TOOL_PATH" exec jq "$@" ;;
 esac
 if [[ "$*" == '-S '* || "$*" == '-eS '* ]]; then
@@ -991,19 +1056,19 @@ case "$*" in
       *) exit 91 ;;
     esac
     if [[ "$1" == get ]]; then
-      [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
+      [[ "$3" == --output && "$4" == json && ( $# == 4 || ( $# == 5 && "$5" == --show-managed-fields ) ) ]] || exit 91
       show_writer "$component"
       exit
     fi
-    [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91
+    [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* && "$7" == --field-manager=* ]] || exit 91
     preview=0
-    if [[ "$7" == --dry-run=server ]]; then
-      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.spec.replicas}' ]] || exit 91
+    if [[ "$8" == --dry-run=server ]]; then
+      [[ $# == 10 && "$9" == --output && "\${10}" == 'jsonpath={.spec.replicas}' ]] || exit 91
       preview=1
     elif [[ "$component" == worker ]]; then
-      [[ $# == 8 && "$7" == --output && "$8" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
+      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
     else
-      [[ $# == 6 ]] || exit 91
+      [[ $# == 7 ]] || exit 91
     fi
     read_writer "$component"
     PATH="$ORIGINAL_TOOL_PATH" jq -es --arg uid "fixture-$component" --arg version "$generation" \\
@@ -1430,7 +1495,7 @@ esac
               images: { agent: baselineRuntimeImage, gateway: baselineRuntimeImage },
             },
           },
-          plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+          plugin: [{ id: "codex-plugin", configuration: { catalogSource: "hosted" } }],
         },
       }),
       { mode: 0o600 },
@@ -1771,8 +1836,11 @@ fi
 `,
     { interpreter: "bash" },
   );
+  // The fixture strips inherited shell options. Exercise allexport and nocasematch explicitly.
+  const bashOptions = ["--noprofile", "--norc", "-a", "-O", "nocasematch"];
   for (const [left, right, status, partial] of [
     ['{"value":"synthetic-private","n":1}', '{"n":1,"value":"synthetic-private"}', 0],
+    ['{"value":"synthetic-private-A"}', '{"value":"synthetic-private-a"}', 1],
     ['{"n":1}', '{"n":2}', 1],
     ["{}", "{}", 0],
     ['{"n":true}', '{"n":"true"}', 1],
@@ -1786,10 +1854,9 @@ fi
   ] satisfies [string, string, number, string?][]) {
     await writeFile(protectedFile, left);
     await writeFile(observedFile, right);
-    // Exercise deliberate allexport without importing ambient shell startup options.
     const result = await execute(
       "bash",
-      ["--noprofile", "--norc", "-a", compareScript, protectedFile, observedFile],
+      [...bashOptions, compareScript, protectedFile, observedFile],
       {
         cwd: repository,
         env: {
@@ -1802,6 +1869,9 @@ fi
     ).then((result) => ({ ...result, code: 0 }), processFailure);
     assert.equal(result.code, status);
     assert.equal(result.stdout, status === 0 ? "Configurations match.\n" : "");
+    if (status === 1) {
+      assert.match(result.stderr, /^Configurations differ:/u);
+    }
     assert.doesNotMatch(result.stderr, /synthetic-private/);
   }
 });

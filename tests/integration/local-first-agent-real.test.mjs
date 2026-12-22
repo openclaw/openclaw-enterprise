@@ -815,6 +815,12 @@ test(
           AbortSignal.any([nativeContext.signal, signal ?? AbortSignal.timeout(20_000)]),
         );
       const configuration = createHarnessConfiguration("openclaw", expectedModel);
+      const initialWorkspaceFiles = { ...WORKSPACE_DEFAULTS };
+      if (auditAdministratorPassword !== undefined) {
+        // A stock profile leaves BOOTSTRAP.md pending. Give the audit Agent a
+        // name so setup finishes before the worker must return only the nonce.
+        initialWorkspaceFiles["IDENTITY.md"] = "# Identity\n- **Name:** Audit Agent\n";
+      }
       const installation = await request("GET", "/installation");
       assert.equal(installation.capabilities?.nativeWorkers?.support, "pinned-runtime");
       assert.ok(installation.capabilities?.modelCredentialSourcePresets?.includes("openai"));
@@ -845,7 +851,7 @@ test(
             configurationId: nativeConfiguration.id,
             harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
             credentialSources: [{ sourceId: nativeSource.id }],
-            initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+            initialWorkspaceFiles,
             workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
           });
           const agentPath = `${base}/agents/${agent.id}`;
@@ -902,8 +908,8 @@ test(
       // the workspace rather than silently restoring the initial templates.
       const retainedMarker = `NATIVE_RETAINED_WORKSPACE_${randomUUID()}`;
       const retainedFiles = {
-        ...WORKSPACE_DEFAULTS,
-        "USER.md": `${WORKSPACE_DEFAULTS["USER.md"]}\n<!-- ${retainedMarker} -->\n`,
+        ...initialWorkspaceFiles,
+        "USER.md": `${initialWorkspaceFiles["USER.md"]}\n<!-- ${retainedMarker} -->\n`,
       };
       const workspaceRoot = revision.configuration.agents.defaults.workspace;
       assert.ok(workspaceRoot?.startsWith("/"));
@@ -1221,7 +1227,7 @@ test(
       async function checkInitialFilesAndExec() {
         // Reading through the real Console workspace route proves private setup
         // bytes are usable by the enrolled worker, not merely accepted at admission.
-        for (const [filename, content] of Object.entries(WORKSPACE_DEFAULTS)) {
+        for (const [filename, content] of Object.entries(initialWorkspaceFiles)) {
           const file = await request("GET", `${nativePath}/workspace/files/${filename}`);
           assert.equal(file.name, filename);
           assert.equal(file.content, content);
@@ -1476,9 +1482,49 @@ test(
       first.model,
       `${selectedHarness === "codex" ? "codex" : "openai"}/${expectedModel}`,
     );
+    const traceBackend = process.env.OCC_TEST_FIRST_AGENT_TEMPO_URL;
+    if (traceBackend !== undefined) {
+      assert.equal(recorded.deploymentMode, "k3d");
+      const search = new URL("/api/search", traceBackend);
+      assert.equal(search.protocol, "http:");
+      assert.equal(search.hostname, "127.0.0.1", "Tempo proof requires a loopback port forward");
+      assert.ok(!search.username && !search.password);
+      const observationUnit = selectedHarness === "openclaw" ? "request" : "turn";
+      search.searchParams.set(
+        "q",
+        `{ resource.openclaw.namespace.id = ${JSON.stringify(first.namespaceId)} && resource.openclaw.agent.id = ${JSON.stringify(first.identity.agentId)} && resource.openclaw.revision.id = ${JSON.stringify(first.identity.revisionId)} && span:name = "openclaw.harness.run" && span.openclaw.outcome = "completed" } && { span:name = "openclaw.model.call" && span.openclaw.model_call.observation_unit = "${observationUnit}" }`,
+      );
+      // Match a model call within the completed turn so a standalone readiness probe
+      // cannot satisfy the proof. Embedded OpenClaw observes requests and Codex observes turns.
+      await waitUntil(
+        `the first Agent's ${selectedHarness} turn trace`,
+        async () => {
+          const response = await fetch(search, { signal: AbortSignal.timeout(5_000) });
+          assert.equal(response.status, 200);
+          const result = await response.json();
+          return result.traces?.some(
+            (trace) => /^[a-f0-9]{32}$/.test(trace.traceID) && trace.durationMs > 0,
+          );
+        },
+        { timeoutMs: 60_000, intervalMs: 1_000 },
+      );
+    }
     const base = `/namespaces/${first.namespaceId}`;
     const agentPath = `${base}/agents/${first.identity.agentId}`;
     if (selectedSandboxDriver === "openshell") {
+      // The successful model turn uses the approved Source. It must not enable
+      // editing or leave a broad transport grant on this fresh Agent.
+      const network = await requestLocalApi(
+        first.origin,
+        serviceKey,
+        "GET",
+        `${agentPath}/sandbox-policy/networking`,
+      );
+      assert.equal(network.editingEnabled, false);
+      assert.deepEqual(network.policy.additions, []);
+      if (stack.ownsInstallation) {
+        assert.deepEqual(network.ceiling, []);
+      }
       const kube = { stateDirectory, cluster: recorded.cluster, env };
       const deployments = await readKubernetesJson(
         kube,
@@ -1584,10 +1630,16 @@ test(
               rule.endpoints.map(({ host, ports }) => ({ host, ports })),
               [{ host: "example.com", ports: [443] }],
             );
-            assert.ok(sandbox.spec.policy.network_policies["source-control"]);
-            assert.ok(sandbox.spec.policy.network_policies["workspace-node-enrollment"]);
+            const policies = sandbox.spec.policy.network_policies;
+            if (stack.ownsInstallation) {
+              assert.ok(policies["oce-public-git-reads"]);
+              assert.equal(Object.hasOwn(policies, "source-control"), false);
+            }
+            assert.ok(policies["workspace-node-enrollment"]);
           },
         });
+      } else if (stack.ownsInstallation) {
+        assert.fail("Fresh OpenShell setup did not record the python-web startup rule.");
       } else {
         context.diagnostic(
           "Existing stack has no python-web startup rule; override delivery was not exercised.",

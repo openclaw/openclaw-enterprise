@@ -218,8 +218,8 @@ Reissuance at sign-in still requires password state. A new browser gets no exemp
 
 ## External sign-in for existing accounts
 
-An Installation can let enrolled existing accounts sign in with Google or one
-generic OIDC issuer.
+An Installation can let enrolled accounts sign in with Google, one or more
+generic OIDC providers, or both.
 [External sign-in and account controls](authentication/external-sign-in.md)
 defines the single-controller profile, provider flow, session binding, the
 recovery user, the administrator account API, and sign-in limits.
@@ -252,7 +252,7 @@ if they cause duplicate-cookie refusals. External-provider attempt cookies
 remain host-only.
 
 Native-host requests authenticate the shared OCE session or host-only handle, resolve the exact
-Agent represented by the requested host, authorize exact Agent `operate` or `administer`, and
+Agent represented by the requested host, authorize Agent `administer` or `interact`, and
 validate the selected version and supported native configuration before
 proxying. OCC strips browser cookies, `Authorization`, API and session keys,
 forwarded identity, and native scope headers before forwarding upstream, so the native

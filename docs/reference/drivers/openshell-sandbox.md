@@ -66,20 +66,22 @@ drivers:
         process:
           runAsUser: "1000"
           runAsGroup: "1000"
-        networkPolicies:
-          - name: source-control
-            binaries:
-              - path: /usr/bin/git
-            endpoints:
-              - host: github.com
-                ports: [443]
-                protocol: tcp
-                tls: skip
+        networkPolicies: []
 ```
 
-Set `policy.filesystem.readWrite` to include `/sandbox`. Explicit filesystem
-policies replace defaults. Include `/opt/devtools` in `policy.filesystem.readOnly`
-for packaged native tools. Deploy a new revision to change launch policy.
+The default OpenShell filesystem policy lets both Codex and OpenClaw read
+and execute files throughout `/opt`. The runtime image keeps Yarn root-owned
+at `/opt/yarn-v<version>` and optional tools under `/opt/devtools`.
+
+**Keep secrets outside `/opt` in custom images and mounts.** The read grant
+adds no write permissions. Managed OpenShell keeps its existing write grant
+for `/opt/oce/managed`, including the Harness home at `/opt/oce/managed/private/home`.
+Workers share the Harness user's access to that directory.
+
+An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
+`readWrite` and the required tool directories in `readOnly`. A symlink on
+`PATH` does not grant access to its target. A retained managed Sandbox has
+a fixed filesystem policy. Changing it requires a new Sandbox.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
 `spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request
@@ -93,7 +95,50 @@ Sandbox processes as the workload identity, normally `10001:10001`.
 The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
 
-Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
+Use unique [network rule](../sandbox-policies.md#network-rules) names.
+`workspace-node-enrollment` is reserved. To restrict a rule to particular
+executables, set `binaries` to a nonempty list of paths or patterns.
+OpenShell matches an executable and its ancestors. Omitting `binaries`
+grants access to every process in the Sandbox.
+
+Use DNS names, supported patterns or canonical IPv4 addresses for ordinary access.
+OpenShell rejects gateway aliases, noncanonical numeric addresses and
+wildcards that can match IP literals or gateway aliases. Inspected port 443
+alone does not guarantee HTTPS. OpenShell can [inject a credential on a matching plaintext request](credential-proxy.md#limits).
+
+Supply the [cluster exclusions](kubernetes-compute/configuration.md#network).
+OpenShell checks resolved addresses against the ranges OCC generates for
+each endpoint. It rejects overlapping rules that require different address
+ranges for the same hostname and port, even for different executables.
+Use separate ports or remove the overlap. See [wildcard delegation](../settings/installation-network-policy-ceiling.md).
+
+OpenShell excludes the [IETF-reserved IPv6 blocks](https://www.iana.org/assignments/ipv6-address-space)
+`::/8` and `100::/8`, including IPv4-mapped aliases and translation addresses.
+The generated address ranges count toward the
+[262,144-byte limit on a serialized OpenShell policy](https://github.com/ai-openshell/openshell/blob/v0.1.11/crates/openshell-policy/src/lib.rs#L2628-L2663).
+Deployment checks the combined network rules, including managed and anonymous
+requests, before queuing the revision. If admission rejects an oversized
+policy, reduce the destinations, port ranges or repository grants. Keep
+the cluster exclusions intact.
+
+- Omit `tls` for automatic TLS inspection. `tls: terminate` compiles identically.
+  `tls: skip` bypasses inspection. The gateway rejects explicit `terminate`
+  and `passthrough` values on the wire.
+- Omit `protocol` or use `tcp`, `rest`, `websocket`, `graphql` or `sql`.
+  OpenShell uses lowercase names. `tcp` rejects `access` and `enforcement`.
+  The other named protocols require `access` (`read_only`, `read_write` or
+  `full`). Use `enforcement: enforce` or `audit`. SQL supports only `audit`.
+
+`gatewayConfigured` is the only ServiceAccount mode. It does not satisfy the
+per-Agent production requirement below.
+
+### Public Git reads
+
+New revisions allow [public GitHub reads](../repository-credentials/public-git-reads.md)
+even with `networkPolicies: []`. Remove overlaps before saving or deploying,
+or disable optional rules with [`sandboxNetworkPolicyDefaults: []`](../repository-credentials/public-git-reads.md#select-the-default).
+Before downgrading, retire affected revisions, restore nonempty `networkPolicies`
+and remove `sandboxNetworkPolicyDefaults`.
 
 ### Codex Plugin artifact rules
 

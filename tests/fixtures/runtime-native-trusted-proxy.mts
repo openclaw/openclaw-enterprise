@@ -330,7 +330,8 @@ async function runRequest(address: string, request: ProxyRequest) {
   if (!request.paired) {
     return ws(address, request);
   }
-  // Pair through the admin route, then reuse the privileged device on chat.
+  // The approved static admin receives a personal device token. Reuse only the
+  // device key so the next connection tests the chat route's scope ceiling.
   const device = generateKeyPairSync("ed25519");
   const paired = await ws(address, {
     ...request,
@@ -341,7 +342,7 @@ async function runRequest(address: string, request: ProxyRequest) {
   });
   if (
     paired.status !== "hello" ||
-    paired.hasDeviceToken ||
+    !paired.hasDeviceToken ||
     !paired.scopes.includes("operator.admin")
   ) {
     return { status: "pairing-failed", body: JSON.stringify(paired) };

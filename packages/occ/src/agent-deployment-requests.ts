@@ -1,10 +1,5 @@
-import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import { createHash } from "node:crypto";
-import type {
-  AuditEvent,
-  ComputeDriver,
-  FirstDeploymentReceipt,
-} from "@openclaw-enterprise/contracts";
+import type { ComputeDriver, FirstDeploymentReceipt } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
@@ -19,7 +14,9 @@ import {
 import type { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import {
   authorizeFirstDeploymentReceipt,
+  requireExpectedPlatformDrivers,
   type AuthorizedAgentDeployment,
+  type DeploymentAudit,
   type DeployAgentInput,
   type FirstDeploymentIntent,
 } from "./deployment-authorization.ts";
@@ -87,7 +84,11 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
       development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     };
+    const expectedPlatformDrivers = intent?.expectedPlatformDrivers;
     const capturedIntent = intent && {
+      ...(expectedPlatformDrivers !== undefined && {
+        expectedPlatformDrivers: immutableCopy(expectedPlatformDrivers),
+      }),
       key: intent.key,
       expectedConfigurationId: intent.expectedConfigurationId,
       expectedGeneration: intent.expectedGeneration,
@@ -120,6 +121,9 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
           canonicalProvisioningJson(target.harnessOverrides),
+          ...(capturedIntent.expectedPlatformDrivers === undefined
+            ? []
+            : [canonicalProvisioningJson(capturedIntent.expectedPlatformDrivers)]),
           ...(target.development ? [true] : []),
         ]),
       )
@@ -170,7 +174,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     input: DeployAgentInput,
     intent: FirstDeploymentIntent,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<FirstDeploymentReceipt>> {
     if (dependencies.transactions.hasContext()) {
       throw new ResourceConflictError(
@@ -208,6 +212,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           "The Agent already has revision history. Recover the original first-deployment receipt after an uncertain result; use ordinary deploy only for an intentional later revision.",
         );
       }
+      requireExpectedPlatformDrivers(capturedIntent, agent.platformDrivers);
       if (agent.desiredRuntimeState !== "stopped") {
         throw new ResourceStateConflictError(
           "The Agent is not stopped. Recover the original first-deployment receipt after an uncertain result and inspect deployment status before proceeding.",
@@ -222,13 +227,6 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           "The expected Configuration generation is unavailable. Recover the original first-deployment receipt after an uncertain result, then review the current Configuration before deploying.",
         );
       }
-      await deploymentSandboxPolicy(
-        state,
-        dependencies.authority,
-        principalId,
-        target.namespaceId,
-        agent.id,
-      );
       return { agent, metadata };
     });
     if (initial.receipt !== undefined) {
@@ -277,7 +275,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     principalId: string,
     input: DeployAgentInput,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     const captured = immutableCopy({
       ...input,
@@ -300,8 +298,12 @@ export function createAgentDeploymentOperations(
   installationId: string,
   dependencies: AgentDeploymentDependencies,
 ) {
-  const { admitAgentDeployment, validateProvisioningModel } =
-    createAgentDeploymentAdmission(dependencies);
+  const {
+    admitAgentDeployment,
+    validateProvisioningModel,
+    reviewCredentialNetwork,
+    checkLiveCredentialNetwork,
+  } = createAgentDeploymentAdmission(dependencies);
   const { authority, channels, configuration, selectedCompute, transactions } = dependencies;
   return {
     ...createDeploymentRequests({
@@ -314,5 +316,7 @@ export function createAgentDeploymentOperations(
       admitDeployment: admitAgentDeployment,
     }),
     validateProvisioningModel,
+    reviewCredentialNetwork,
+    checkLiveCredentialNetwork,
   };
 }

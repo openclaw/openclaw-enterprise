@@ -1,33 +1,129 @@
+import type { CeilingScenario } from "../ceiling-fixture.mts";
 import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { ScimFixtureScenario } from "../scim-fixture.mts";
 
 type SettingsRule = Parameters<typeof createFixtureFetch>[0][number];
 
-type SettingsScenario = ScimFixtureScenario & {
-  actions?: StoryAction[];
-  group: "Pages/Settings";
-  name: string;
-  path: "/console/settings";
-  description: string;
-  debugEnabled?: boolean;
-  storageUnavailable?: boolean;
-  steps?: readonly string[];
-  installationModelProvider?: true;
-  installationNestedValues?: true;
-  installationValuesUnavailable?: true;
-  readOnlyPermissionSummary?: true;
-  sessionUser?: { id: string; name: string; email: string };
-  rules?: readonly SettingsRule[];
-};
+export type SettingsScenario = ScimFixtureScenario &
+  CeilingScenario & {
+    actions?: StoryAction[];
+    group: "Pages/Settings";
+    name: string;
+    theme?: string;
+    path: "/console/settings";
+    description: string;
+    serviceKeys?: "populated" | "empty" | "paginated";
+    servicePrincipalChoices?: "multiple" | "unavailable";
+    debugEnabled?: boolean;
+    storageUnavailable?: boolean;
+    steps?: readonly string[];
+    installationModelProvider?: true;
+    installationNestedValues?: true;
+    installationValuesUnavailable?: true;
+    readOnlyPermissionSummary?: true;
+    sessionUser?: { id: string; name: string; email: string };
+    rules?: readonly SettingsRule[];
+  };
+
+const serviceKeyBase = {
+  group: "Pages/Settings",
+  path: "/console/settings",
+  serviceKeys: "populated",
+} as const;
+
+const chooseServiceKeyNamespace = {
+  selector: "#service-key-scope",
+  value: "ns_00000000-0000-4000-8000-000000000001",
+} satisfies StoryAction;
+const keyLookup = [chooseServiceKeyNamespace, { click: "Load keys" }] satisfies StoryAction[];
 
 export const settingsScenarios = {
+  serviceKeys: {
+    ...serviceKeyBase,
+    name: "Service API keys",
+    description:
+      "Issue a simulated service key, download its CLI file, and revoke it from the ServicePrincipal’s key list.",
+    actions: keyLookup,
+    steps: [
+      "Confirm the list shows the saved key’s name, ID, and expiration.",
+      "Choose Issue service API key. Enter CI reader and a lifetime of 1 day, then issue the key.",
+      "Download the key file, then close the dialog. The key appears in the list and its credential is available only in the download.",
+      "Choose Revoke next to CI reader and confirm. The key disappears from the list.",
+    ],
+  },
+  serviceKeysSearch: {
+    ...serviceKeyBase,
+    name: "Search ServicePrincipals by role",
+    servicePrincipalChoices: "multiple",
+    description:
+      "Choose Engineering, search the direct IAM role names, and select the matching ServicePrincipal.",
+    actions: [chooseServiceKeyNamespace],
+    steps: ["Search for Reporting, select the remaining match, and load its keys."],
+  },
+  serviceKeysPaginated: {
+    ...serviceKeyBase,
+    name: "Load more service API keys",
+    serviceKeys: "paginated",
+    description: "Continue a simulated list of 51 keys for one ServicePrincipal.",
+    actions: keyLookup,
+    steps: ["Select Load more keys. Confirm that Automation key 51 appears below key 50."],
+  },
+  serviceKeysManual: {
+    ...serviceKeyBase,
+    name: "Enter a ServicePrincipal ID manually",
+    servicePrincipalChoices: "unavailable",
+    description:
+      "The Namespace IAM list is unavailable. Key management can still validate an existing ID.",
+    actions: [chooseServiceKeyNamespace],
+    steps: ["Paste sp_00000000-0000-4000-8000-000000000002, then choose Load keys."],
+  },
+  serviceKeysEmpty: {
+    ...serviceKeyBase,
+    name: "Service API keys empty",
+    serviceKeys: "empty",
+    description:
+      "An authorized ServicePrincipal has no stored keys. The issuance action is available.",
+    actions: keyLookup,
+  },
+  serviceKeysLoading: {
+    ...serviceKeyBase,
+    name: "Service API keys loading",
+    description: "Results and actions wait for the scoped key list.",
+    actions: keyLookup,
+    rules: [{ path: "/api/auth/service-keys", queryParam: "servicePrincipalId", hold: true }],
+  },
+  serviceKeysUnavailable: {
+    ...serviceKeyBase,
+    name: "Service API keys unavailable",
+    description: "The first key read fails. Load keys retries the read with the same inputs.",
+    actions: keyLookup,
+    rules: [
+      { path: "/api/auth/service-keys", queryParam: "servicePrincipalId", status: 503, once: true },
+    ],
+  },
+  serviceKeysGrantDenied: {
+    ...serviceKeyBase,
+    name: "Service API keys permission denied",
+    description:
+      "An Installation administrator lacks a grant on the ServicePrincipal. The list and actions stay hidden.",
+    actions: keyLookup,
+    rules: [
+      {
+        path: "/api/auth/service-keys",
+        queryParam: "servicePrincipalId",
+        status: 403,
+        code: "FORBIDDEN",
+        message: "The caller does not hold every grant of the target ServicePrincipal.",
+      },
+    ],
+  },
   settings: {
     group: "Pages/Settings",
     name: "Account",
     path: "/console/settings",
     description:
-      "An account card with initials, name and email, and a Session card with Sign out. Administrators can manage simulated SCIM enablement and token issuance, and inspect accepted startup fields or the same values as JSON. Browser preferences includes Debug mode, which saves locally.",
+      "An account card with initials, name and email, and a Session card with Sign out. Administrators can manage simulated SCIM enablement and token issuance, and inspect accepted startup fields or the same values as JSON. Browser preferences includes Appearance and Debug mode, which save locally.",
     steps: [
       "Check that the page has no Namespace selector and that the account card shows initials, name and email.",
       "Turn Debug mode on and off. The sidebar diagnostics follow the switch without adding a URL parameter.",
@@ -36,6 +132,29 @@ export const settingsScenarios = {
       "Check that Sandbox and Credential Proxy appear in separate rows with different Driver IDs. Expand both rows. Sandbox shows its accepted fields and hides sensitive values. The Proxy has no startup fields. Switch to JSON and confirm both rows stay open.",
       "Choose Sign out in the Session card: “Signing out…” appears, then the sign-in page.",
       "Scroll the long page from top to bottom. The account control must stay at the viewport bottom; open it and select Settings without scrolling back. Repeat with Debug mode enabled. At phone width, values fit and the navigation drawer still opens.",
+    ],
+  },
+  settingsAppearance: {
+    group: "Pages/Settings",
+    name: "Appearance",
+    path: "/console/settings",
+    theme: "custom",
+    description: "Switch between System, Light, and Dark with a custom light and dark palette.",
+    steps: [
+      "Open Browser preferences and choose Light. Inspect the browser controls, text, and keyboard focus.",
+      "Choose Dark and inspect the same controls. Open a dialog and check its backdrop and focus.",
+      "Use Reset story and check that Dark is selected. Choose System to follow the device again.",
+    ],
+  },
+  settingsAppearanceStorageUnavailable: {
+    group: "Pages/Settings",
+    name: "Appearance when storage is blocked",
+    path: "/console/settings",
+    storageUnavailable: true,
+    description: "Apply an appearance when browser storage is unavailable.",
+    steps: [
+      "Choose Dark or Light. The page changes and explains why the browser could not save it.",
+      "Use Reset story. The selector returns to System when there is no stored override.",
     ],
   },
   scimEnabled: {
@@ -60,7 +179,8 @@ export const settingsScenarios = {
     scimState: "groups",
     description: "The directory provisions users and groups. API responses are simulated.",
     steps: [
-      "Disable group provisioning. Check that members keep access and the token stays active.",
+      "Check that the group provisioning notice explains which access a SCIM group deletion removes.",
+      "Disable group provisioning. Check that the notice explains that access continues and the token stays active.",
       "Enable group provisioning. Check the full sync reminder.",
       "Select Disable SCIM. Automatic account creation and group assignment at sign-in stay off in this example. Cancel to keep provisioning.",
     ],
@@ -329,5 +449,113 @@ export const settingsScenarios = {
     steps: [
       "Choose Retry: it repeats the sign-out and keeps private content hidden until it succeeds.",
     ],
+  },
+  ceilingEmpty: {
+    group: "Pages/Settings",
+    name: "Ceiling empty",
+    path: "/console/settings",
+    ceilingState: "empty",
+    description:
+      "No additional access is delegated. Add a rule with the shared form, review it, then save. Running access stays unchanged.",
+  },
+  ceilingLoading: {
+    group: "Pages/Settings",
+    name: "Ceiling loading",
+    path: "/console/settings",
+    rules: [{ path: "/installation/sandbox-network-policy-ceiling", hold: true }],
+    description:
+      "The ceiling read is pending. No editing controls are offered before the saved value is known.",
+  },
+  ceilingForbidden: {
+    group: "Pages/Settings",
+    name: "Ceiling forbidden",
+    path: "/console/settings",
+    rules: [
+      { path: "/installation/sandbox-network-policy-ceiling", status: 403, code: "FORBIDDEN" },
+    ],
+    description:
+      "The ceiling read is refused. Mutation controls remain hidden; account and session controls remain usable.",
+  },
+  ceilingUnavailable: {
+    group: "Pages/Settings",
+    name: "Ceiling unavailable",
+    path: "/console/settings",
+    rules: [
+      { path: "/installation/sandbox-network-policy-ceiling", networkError: true, once: true },
+    ],
+    description:
+      "The first ceiling read fails. Retry ceiling read loads the saved value without sending a write.",
+  },
+  ceilingReview: {
+    group: "Pages/Settings",
+    name: "Ceiling reduction review",
+    path: "/console/settings",
+    actions: [{ click: "Remove rule" }, { click: "Review changes" }],
+    description:
+      "Clearing the ceiling requires review and warns about future admission and pending applications. Save ceiling is an explicit action.",
+  },
+  ceilingSaved: {
+    group: "Pages/Settings",
+    name: "Ceiling saved",
+    path: "/console/settings",
+    actions: [{ click: "Remove rule" }, { click: "Review changes" }, { click: "Save ceiling" }],
+    description: "A confirmed save advances the version and leaves running access unchanged.",
+  },
+  ceilingInvalid: {
+    group: "Pages/Settings",
+    name: "Ceiling invalid draft",
+    path: "/console/settings",
+    ceilingState: "invalid",
+    actions: [
+      { click: "Edit rule" },
+      {
+        selector: '.network-policy-ceiling [aria-label="Destination hostname"]',
+        value: "bad..example.org",
+      },
+      { click: "Review changes" },
+    ],
+    description:
+      "Review reports the server's field error and keeps the invalid draft. Edit the rule to correct it. This fixture fixes the refusal for inspection.",
+  },
+  ceilingConflict: {
+    group: "Pages/Settings",
+    name: "Ceiling stale save",
+    path: "/console/settings",
+    ceilingState: "conflict",
+    actions: [{ click: "Remove rule" }, { click: "Review changes" }, { click: "Save ceiling" }],
+    description:
+      "Another administrator saves first. Load current ceiling retains the draft, sets the newer review baseline, and requires another review before saving.",
+  },
+  ceilingUncertain: {
+    group: "Pages/Settings",
+    name: "Ceiling uncertain save",
+    path: "/console/settings",
+    rules: [
+      {
+        path: "/installation/sandbox-network-policy-ceiling",
+        method: "PUT",
+        lostAnswer: true,
+        once: true,
+      },
+    ],
+    actions: [{ click: "Remove rule" }, { click: "Review changes" }, { click: "Save ceiling" }],
+    description:
+      "The simulated save commits and its response is lost. Inspect saved ceiling confirms the matching saved version through a read. No PUT is retried automatically.",
+  },
+  ceilingPermissionLost: {
+    group: "Pages/Settings",
+    name: "Ceiling permission lost",
+    path: "/console/settings",
+    rules: [
+      {
+        path: "/installation/sandbox-network-policy-ceiling",
+        method: "PUT",
+        status: 403,
+        code: "FORBIDDEN",
+      },
+    ],
+    actions: [{ click: "Remove rule" }, { click: "Review changes" }, { click: "Save ceiling" }],
+    description:
+      "A refused save retains the draft and removes mutation controls. The operator must restore access before a Settings refresh.",
   },
 } satisfies Record<string, SettingsScenario>;

@@ -8,7 +8,25 @@ import (
 	"strings"
 )
 
+var errCheckoutNotFound = errors.New("source checkout not found")
+
 func checkoutRepository(operation, marker string) (string, error) {
+	repository, err := findCheckoutRepository(operation, marker)
+	if errors.Is(err, errCheckoutNotFound) {
+		return "", fmt.Errorf("run %s from an OpenClaw Enterprise source checkout", operation)
+	}
+	return repository, err
+}
+
+func optionalCheckoutRepository(operation, marker string) (string, error) {
+	repository, err := findCheckoutRepository(operation, marker)
+	if errors.Is(err, errCheckoutNotFound) {
+		return "", nil
+	}
+	return repository, err
+}
+
+func findCheckoutRepository(operation, marker string) (string, error) {
 	directory, err := os.Getwd()
 	if err != nil {
 		return "", err
@@ -17,6 +35,11 @@ func checkoutRepository(operation, marker string) (string, error) {
 	for {
 		modulePath := filepath.Join(directory, "go.mod")
 		module, err := os.ReadFile(modulePath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			if info, statErr := os.Stat(modulePath); statErr != nil || !info.IsDir() {
+				return "", fmt.Errorf("read %q: %w", modulePath, err)
+			}
+		}
 		content := string(module)
 		line, _, hasNewline := strings.Cut(content, "\n")
 		if err == nil && hasNewline && strings.TrimSuffix(line, "\r") == declaration {
@@ -47,5 +70,5 @@ func checkoutRepository(operation, marker string) (string, error) {
 		}
 		directory = parent
 	}
-	return "", fmt.Errorf("run %s from an OpenClaw Enterprise source checkout", operation)
+	return "", errCheckoutNotFound
 }

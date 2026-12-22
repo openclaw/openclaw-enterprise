@@ -12,8 +12,8 @@ Enable Linear on the Codex Agent you created during setup (`fred` in this exampl
 
 Use a Dedicated Codex Agent with a ready model Source from ChatGPT device
 login (OAuth) or a Codex personal access token (PAT). Enable hosted Apps and
-authorize Linear for that ChatGPT account. The quickstart uses the recorded
-`openai-curated` catalog to find Linear. The Agent uses the [same ChatGPT account](../../reference/drivers/codex-plugin.md#hosted-plugin-requests)
+authorize Linear for that ChatGPT account. Check [hosted discovery connectivity](../deploy/installation-profiles.md#hosted-discovery-connectivity).
+The Agent uses the [same ChatGPT account](../../reference/drivers/codex-plugin.md#hosted-plugin-requests)
 to install Linear and call its tools.
 
 Complete [Deploy your first Agent](../deploy/deploy-first-agent.md), including browser onboarding and reopening the same conversation. Continue in its Bash shell or source the private `session.sh` printed at the end of the guide. Use the same Agent and ready TokenService account Source. Selecting a plugin does not authorize a new connection.
@@ -30,9 +30,10 @@ Save the plugin selections, then continue below to stop and redeploy the Agent.
 </Accordion>
 <Accordion title="CLI">
 
-### Find Linear in the recorded catalog
+### Find Linear in the hosted catalog
 
-Search the quickstart catalog without a discovery credential. For an Installation that selects the `hosted` catalog, see [Codex Plugin Driver configuration](../../reference/drivers/codex-plugin.md#configuration).
+Search with the Agent's bound Source. Both you and the Agent need
+[`operate` on that Source](../../reference/drivers/plugin.md#iam).
 
 ```bash
 request POST "$base/agents/$agent/plugins" --data '{"q":"linear"}' > "$RUN_DIR/plugins"

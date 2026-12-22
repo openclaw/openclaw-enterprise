@@ -20,6 +20,7 @@
       return;
     }
     reload.addEventListener("click", () => location.reload());
+    status.classList.remove("progress-label");
     status.textContent = "OpenClaw Enterprise could not load. Reload the page to try again.";
     help.hidden = true;
     reload.hidden = false;

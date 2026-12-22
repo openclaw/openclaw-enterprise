@@ -30,6 +30,7 @@ import {
   assertTenantApiRouteAccess,
   kubectl,
   resource,
+  resources,
   waitFor,
   waitForReadyGatewayPod,
 } from "../helpers/harness-topology-k3d-real.mjs";
@@ -719,6 +720,54 @@ async function nativeRpc(page, method, params = {}) {
   );
 }
 
+async function nativePreferences(page, keys) {
+  const { response } = await nativeRpc(page, "users.prefs.get", { keys });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.equal(response.payload.status, "ok");
+  return response.payload.entries;
+}
+
+async function prepareExistingCreditPreference(page, enabled) {
+  const keys = ["git.coauthor.organization", "git.coauthor.enabled"];
+  assert.equal((await nativePreferences(page, keys))["git.coauthor.organization"], undefined);
+  const { response } = await nativeRpc(page, "users.prefs.set", {
+    entries: { "git.coauthor.enabled": enabled },
+    expectedEntries: { "git.coauthor.organization": null },
+  });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.equal(response.payload.status, "ok");
+  assert.equal((await nativePreferences(page, keys))["git.coauthor.enabled"], enabled);
+}
+
+async function assertOrganizationCredit(page, name, email, enabled = false) {
+  const entries = await nativePreferences(page, [
+    "git.coauthor.organization",
+    "git.coauthor.enabled",
+  ]);
+  assert.equal(entries["git.coauthor.organization"]?.name, name);
+  assert.equal(entries["git.coauthor.organization"]?.email, email);
+  assert.equal(entries["git.coauthor.enabled"], enabled, "Git credit follows disclosure consent");
+}
+
+async function openNativeProfileSettings(page, { name, email, creditEnabled }) {
+  await page.goto(new URL("/settings/profile", page.url()).href, { waitUntil: "domcontentloaded" });
+  await waitForStockUi(page);
+  const displayName = page.getByRole("textbox", { name: "Display name", exact: true });
+  await waitFor("the verified display name in Profile", async () => {
+    return (await displayName.isVisible()) && (await displayName.inputValue()) === name;
+  });
+  const ssoEmail = page.locator(".settings-row").filter({
+    has: page.getByText("SSO email", { exact: true }),
+  });
+  await ssoEmail.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 60_000 });
+  const credit = page.getByRole("switch", { name: "Git co-author credit", exact: true });
+  await waitFor(
+    "Git co-author credit preference in Profile",
+    async () => (await credit.isEnabled()) && (await credit.isChecked()) === creditEnabled,
+  );
+  return credit;
+}
+
 async function nativeProfile(page, scope) {
   const { auth, response } = await nativeRpc(page, "users.self");
   assert.equal(response.ok, true, JSON.stringify(response.error));
@@ -778,10 +827,10 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
       ],
     ],
     [
-      "Agent operator",
+      "Agent chat",
       [
         { action: "read", resourceKind: "agent" },
-        { action: "operate", resourceKind: "agent" },
+        { action: "interact", resourceKind: "agent" },
       ],
     ],
     ["Agent reader", [{ action: "read", resourceKind: "agent" }]],
@@ -1066,7 +1115,7 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
   await assertDeviceNotEnrolled(topology, withdrawn.deviceId);
   await assertNativeDenied(withdrawn.page);
 
-  // Restoring only operate access must reuse the person while applying the
+  // Restoring only chat access must reuse the person while applying the
   // current lower scope; neither deployment nor the old admin connection grants it.
   const regranted = await topology.adminRequest("POST", `${policyPath}/access-bindings`, {
     subjectKind: "identity",
@@ -1888,14 +1937,69 @@ async function assertChatAdministrationDenied(
   }, spoofedSubject);
   assert.equal(denied.http, 403);
   assert.match(denied.body, /missing scope/);
-  const { auth, response } = await nativeRpc(nativePage, "config.get");
-  assert.deepEqual(auth.scopes, ["operator.sessions.write"]);
-  assert.equal(response.ok, false);
-  assert.match(response.error.message, /missing scope/);
+  // Even a direct write must fail at the scope check. A stale hash protects the
+  // disposable Agent's settings if the Gateway ever lets the request through.
+  for (const [method, params] of [
+    ["config.get", {}],
+    ["config.set", { raw: "{}", baseHash: "0".repeat(64) }],
+  ]) {
+    const { auth, response } = await nativeRpc(nativePage, method, params);
+    assert.deepEqual(auth.scopes, ["operator.sessions.write"]);
+    assert.equal(response.ok, false);
+    assert.match(response.error.message, /missing scope/);
+  }
+}
+
+// Agent ownership does not grant Installation administration. Use the real
+// administrator's Console to share with a person enrolled through OIDC.
+async function shareOidcChat(browser, topology, detailUrl, policyPath, agentId, principalId) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(detailUrl);
+    await login(page, topology.credentials);
+    await page.getByRole("tab", { name: "Access", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+    await panel.getByLabel("Existing person’s Principal ID").fill(principalId);
+    assert.equal(await panel.getByLabel("Access level").inputValue(), "interact");
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `${policyPath}/access-bindings` &&
+        response.request().postDataJSON().resourceId === agentId,
+    );
+    await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+    const result = await saved;
+    assert.equal(result.status(), 201);
+    const { data } = await result.json();
+    assert.equal(data.subjectId, principalId);
+    await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
+    return data;
+  } finally {
+    await page.close();
+  }
 }
 
 /** The QA matrix reuses the native browser harness with a real, prepared OIDC provider. */
-export async function runOidcAgentChatScenario(context) {
+export async function runOidcAgentChatScenario(context, { reportOutcomes = false } = {}) {
+  async function outcome(name, verify) {
+    // The matrix alias must redact any failure in its existing report stage
+    // before Node sees it. Keep its verification in that stage.
+    if (!reportOutcomes) {
+      return verify();
+    }
+    let work;
+    await context.test(name, () => {
+      work = verify();
+      return work;
+    });
+    // A failed Node subtest can finish reporting without rejecting its parent.
+    // Drain the actual work and stop dependent actions on the original failure.
+    assert.ok(work, `Missing OIDC outcome: ${name}`);
+    const result = await work;
+    context.signal.throwIfAborted();
+    return result;
+  }
+
   const issuer = process.env.OCC_TEST_KEYCLOAK_ISSUER;
   const secrets = JSON.parse(await readFile(process.env.OCC_TEST_KEYCLOAK_SECRETS_FILE, "utf8"));
   const caCert = await readFile(process.env.OCC_TEST_KEYCLOAK_CA_CERT, "utf8");
@@ -2067,18 +2171,25 @@ export async function runOidcAgentChatScenario(context) {
     assert.equal(response.data.userId, userId);
     return response.data;
   };
-  const ownerPage = await signIn("alice");
-  const ownerRequest = requestFor(ownerPage);
-  const aliceSession = (await ownerRequest("GET", "/api/auth/session")).data;
-  const alice = await readAccount(aliceSession.user.id);
-  const firstOperatorPage = await signIn("carol");
-  const carolSession = (await requestFor(firstOperatorPage)("GET", "/api/auth/session")).data;
-  const carol = await readAccount(carolSession.user.id);
-  const returningOwnerPage = await signIn("alice");
-  assert.equal(
-    (await requestFor(returningOwnerPage)("GET", "/api/auth/session")).data.user.id,
-    alice.userId,
+  const { ownerPage, ownerRequest, alice, carol } = await outcome(
+    "OIDC enrolls and recognizes returning Console users",
+    async () => {
+      const ownerPage = await signIn("alice");
+      const ownerRequest = requestFor(ownerPage);
+      const aliceSession = (await ownerRequest("GET", "/api/auth/session")).data;
+      const alice = await readAccount(aliceSession.user.id);
+      const firstOperatorPage = await signIn("carol");
+      const carolSession = (await requestFor(firstOperatorPage)("GET", "/api/auth/session")).data;
+      const carol = await readAccount(carolSession.user.id);
+      const returningOwnerPage = await signIn("alice");
+      assert.equal(
+        (await requestFor(returningOwnerPage)("GET", "/api/auth/session")).data.user.id,
+        alice.userId,
+      );
+      return { ownerPage, ownerRequest, alice, carol };
+    },
   );
+
   const modelRef = topology.secretApi.model.ref;
   const modelRole = await role("Use selected model", [
     { action: "operate", resourceKind: modelRef.kind },
@@ -2113,6 +2224,8 @@ export async function runOidcAgentChatScenario(context) {
   const agentPath = `${namespacePath}/agents/${created.data.id}`;
   const deployed = await ownerRequest("POST", agentPath + "/deploy", { development: true });
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+  assert.equal(deployed.data.gatewayManagedMode, true);
+  let activeRevision = deployed.data;
   await waitFor("the OIDC owner's first Agent revision", async () => {
     const observed = await ownerRequest("GET", agentPath);
     assert.equal(observed.status, 200);
@@ -2138,6 +2251,8 @@ export async function runOidcAgentChatScenario(context) {
   await ownerPage.goto(detailUrl);
   const ownerNativePage = await openNativeAdminConsole(ownerPage, ownerStatus.data.origin);
   const ownerProfile = await nativeProfile(ownerNativePage, "operator.admin");
+  // A previously saved credit preference must not consent to the new organization address.
+  await prepareExistingCreditPreference(ownerNativePage, true);
   const ownerMarker = `oidc-owner-${randomUUID()}`;
   const ownerReply = await recordNativeChatTurn(
     ownerNativePage,
@@ -2149,84 +2264,108 @@ export async function runOidcAgentChatScenario(context) {
   await assertNativeAttribution(ownerNativePage, ownerReply, ownerProfile.id, ownerMarker);
   await ownerNativePage.screenshot({ path: join(media, "oidc-owner-chat.png"), fullPage: true });
 
-  // Keep Alice and Carol's real first-login enrollment above. A separate owned
-  // account proves explicit password/OIDC linking without pre-seeding either person.
-  const linkedUsername = `native-linked-${randomUUID()}`;
-  const linkedPassword = randomUUID() + randomUUID();
-  const linkedEmail = `${linkedUsername}@example.test`;
-  await keycloakRealmAdmin(issuer, secrets.admin, "POST", "/users", {
-    username: linkedUsername,
-    email: linkedEmail,
-    emailVerified: true,
-    enabled: true,
-    firstName: "Linked",
-    lastName: "Person",
-    credentials: [{ type: "password", value: linkedPassword, temporary: false }],
-  });
-  const [linkedUser] = keycloakRealmRows(
+  async function linkNativeProfile() {
+    // Keep Alice and Carol's real first-login enrollment above. A separate owned
+    // account proves explicit password/OIDC linking without pre-seeding either person.
+    const linkedUsername = `native-linked-${randomUUID()}`;
+    const linkedPassword = randomUUID() + randomUUID();
+    const linkedEmail = `${linkedUsername}@example.test`;
+    await keycloakRealmAdmin(issuer, secrets.admin, "POST", "/users", {
+      username: linkedUsername,
+      email: linkedEmail,
+      emailVerified: true,
+      enabled: true,
+      firstName: "Linked",
+      lastName: "Person",
+      credentials: [{ type: "password", value: linkedPassword, temporary: false }],
+    });
+    const [linkedUser] = keycloakRealmRows(
+      await keycloakRealmAdmin(
+        issuer,
+        secrets.admin,
+        "GET",
+        `/users?exact=true&username=${linkedUsername}`,
+      ),
+    );
+    assert.ok(linkedUser);
+    context.after(() =>
+      keycloakRealmAdmin(issuer, secrets.admin, "DELETE", `/users/${linkedUser.id}`),
+    );
     await keycloakRealmAdmin(
       issuer,
       secrets.admin,
-      "GET",
-      `/users?exact=true&username=${linkedUsername}`,
-    ),
+      "PUT",
+      `/users/${linkedUser.id}/groups/${group.id}`,
+    );
+    const linkedAccount = await topology.adminRequest("POST", "/api/auth/accounts", {
+      email: linkedEmail,
+      password: linkedPassword,
+    });
+    assert.equal(linkedAccount.status, 201, JSON.stringify(linkedAccount.error));
+    const linkedState = await readAccount(linkedAccount.data.id);
+    const linked = await topology.adminRequest(
+      "POST",
+      `/api/auth/accounts/${linkedState.userId}/providers/oidc`,
+      { subject: linkedUser.id, expectedVersion: linkedState.version },
+    );
+    assert.equal(linked.status, 200, JSON.stringify(linked.error));
+    const linkedRole = await role("Linked native administrator", [
+      { action: "read", resourceKind: "agent" },
+      { action: "administer", resourceKind: "agent" },
+    ]);
+    const adminBinding = await bind(linkedState, linkedRole, "agent", created.data.id);
+    const passwordContext = await browser.newContext();
+    context.after(() => passwordContext.close());
+    const passwordPage = await passwordContext.newPage();
+    await passwordPage.goto(detailUrl);
+    await login(passwordPage, { email: linkedEmail, password: linkedPassword });
+    await passwordPage.getByRole("heading", { name: created.data.name, exact: true }).waitFor();
+    const passwordNativePage = await openNativeAdminConsole(passwordPage, ownerStatus.data.origin);
+    const passwordProfile = await nativeProfile(passwordNativePage, "operator.admin");
+    const linkedPage = await signIn(linkedUsername, linkedPassword);
+    assert.equal(
+      (await requestFor(linkedPage)("GET", "/api/auth/session")).data.user.id,
+      linkedState.userId,
+    );
+    await linkedPage.goto(detailUrl);
+    const linkedNativePage = await openNativeAdminConsole(linkedPage, ownerStatus.data.origin);
+    assert.equal(
+      (await nativeProfile(linkedNativePage, "operator.admin")).id,
+      passwordProfile.id,
+      "password and OIDC methods attached to the same OCE account share one native person",
+    );
+    assert.notEqual(passwordProfile.id, ownerProfile.id);
+    await passwordNativePage.close();
+    await linkedNativePage.close();
+    return { linkedPage, linkedState, adminBinding };
+  }
+  const { linkedPage, linkedState, adminBinding } = await outcome(
+    "Linked password and OIDC sign-ins share one native profile",
+    linkNativeProfile,
   );
-  assert.ok(linkedUser);
-  context.after(() =>
-    keycloakRealmAdmin(issuer, secrets.admin, "DELETE", `/users/${linkedUser.id}`),
-  );
-  await keycloakRealmAdmin(
-    issuer,
-    secrets.admin,
-    "PUT",
-    `/users/${linkedUser.id}/groups/${group.id}`,
-  );
-  const linkedAccount = await topology.adminRequest("POST", "/api/auth/accounts", {
-    email: linkedEmail,
-    password: linkedPassword,
-  });
-  assert.equal(linkedAccount.status, 201, JSON.stringify(linkedAccount.error));
-  const linkedState = await readAccount(linkedAccount.data.id);
-  const linked = await topology.adminRequest(
-    "POST",
-    `/api/auth/accounts/${linkedState.userId}/providers/oidc`,
-    { subject: linkedUser.id, expectedVersion: linkedState.version },
-  );
-  assert.equal(linked.status, 200, JSON.stringify(linked.error));
-  const linkedRole = await role("Linked native administrator", [
-    { action: "read", resourceKind: "agent" },
-    { action: "administer", resourceKind: "agent" },
-  ]);
-  await bind(linkedState, linkedRole, "agent", created.data.id);
-  const passwordContext = await browser.newContext();
-  context.after(() => passwordContext.close());
-  const passwordPage = await passwordContext.newPage();
-  await passwordPage.goto(detailUrl);
-  await login(passwordPage, { email: linkedEmail, password: linkedPassword });
-  await passwordPage.getByRole("heading", { name: created.data.name, exact: true }).waitFor();
-  const passwordNativePage = await openNativeAdminConsole(passwordPage, ownerStatus.data.origin);
-  const passwordProfile = await nativeProfile(passwordNativePage, "operator.admin");
-  const linkedPage = await signIn(linkedUsername, linkedPassword);
-  assert.equal(
-    (await requestFor(linkedPage)("GET", "/api/auth/session")).data.user.id,
-    linkedState.userId,
-  );
-  await linkedPage.goto(detailUrl);
-  const linkedNativePage = await openNativeAdminConsole(linkedPage, ownerStatus.data.origin);
-  assert.equal(
-    (await nativeProfile(linkedNativePage, "operator.admin")).id,
-    passwordProfile.id,
-    "password and OIDC methods attached to the same OCE account share one native person",
-  );
-  assert.notEqual(passwordProfile.id, ownerProfile.id);
-  await passwordNativePage.close();
-  await linkedNativePage.close();
 
-  const operatorRole = await role("OIDC chat operator", [
+  // Reuse the linked person's OIDC session after removing native administration.
+  // Read makes the Agent visible, so a missing chat grant must produce 403, not 404.
+  const removed = await topology.adminRequest(
+    "DELETE",
+    `${policyPath}/access-bindings/${adminBinding.id}`,
+  );
+  assert.equal(removed.status, 204);
+  const operationsRole = await role("OIDC Agent operator", [
     { action: "read", resourceKind: "agent" },
     { action: "operate", resourceKind: "agent" },
   ]);
-  const operatorBinding = await bind(carol, operatorRole, "agent", created.data.id);
+  await bind(linkedState, operationsRole, "agent", created.data.id);
+  const operateOnly = requestFor(linkedPage);
+
+  const operatorBinding = await shareOidcChat(
+    browser,
+    topology,
+    detailUrl,
+    policyPath,
+    created.data.id,
+    carol.principalId,
+  );
   const operatorPage = await signIn("carol");
   const operatorRequest = requestFor(operatorPage);
   assert.equal((await operatorRequest("GET", "/api/auth/session")).data.user.id, carol.userId);
@@ -2242,6 +2381,27 @@ export async function runOidcAgentChatScenario(context) {
   const status = await operatorRequest("GET", agentPath + "/native-admin");
   assert.equal(status.status, 200);
   assert.equal(status.data.mode, "chat");
+  // Check the control plane directly. Hiding an operation in the Console would
+  // not prevent a recipient from sending the same request.
+  for (const [method, path, body] of [
+    ["PATCH", agentPath, { configurationId: configuration.data.id }],
+    ["PATCH", `${namespacePath}/configurations/${configuration.data.id}`, { values: {} }],
+    ["POST", `${agentPath}/stop`],
+    ["PUT", `${agentPath}/workspace/files/AGENTS.md`, { content: "Forbidden write" }],
+    [
+      "POST",
+      `${agentPath}/automations`,
+      {
+        name: "Forbidden automation",
+        enabled: false,
+        schedule: { kind: "every", everyMs: 60_000 },
+        prompt: "Check for updates.",
+      },
+    ],
+  ]) {
+    const refused = await operatorRequest(method, path, body);
+    assert.equal(refused.status, 403, `${method} ${path} must be denied for a chat recipient`);
+  }
   const frames = [];
   const sentFrames = [];
   operatorPage.context().on("page", (page) =>
@@ -2252,43 +2412,121 @@ export async function runOidcAgentChatScenario(context) {
       }
     }),
   );
-  await operatorPage.goto(
-    new URL(agentDetailPath({ agent: created.data, revision: deployed.data }), ingress.origin).href,
-  );
+  await outcome("A shared OIDC operator creates and removes a paused automation", async () => {
+    // This outcome needs its own temporary operate grant. Remove it before any chat proof.
+    const automationBinding = await bind(carol, operationsRole, "agent", created.data.id);
+    await operatorPage.goto(detailUrl);
+    assert.equal(
+      (await operatorRequest("GET", `${namespacePath}/agents/${topology.agent.id}/automations`))
+        .status,
+      403,
+    );
+    const automationName = `Shift handoff ${randomUUID()}`;
+    await operatorPage.getByRole("tab", { name: "Automations", exact: true }).click();
+    await operatorPage.getByRole("button", { name: "New automation" }).click();
+    const form = operatorPage.getByRole("dialog", { name: "New automation" });
+    await form.getByLabel("Name", { exact: true }).fill(automationName);
+    await form
+      .getByLabel("Prompt", { exact: true })
+      .fill("Summarize open work for the next shift.");
+    await form.getByLabel("Enabled", { exact: true }).uncheck();
+    const savedResponse = operatorPage.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `${agentPath}/automations`,
+    );
+    await form.getByRole("button", { name: "Create automation" }).click();
+    const saved = await savedResponse;
+    assert.equal(saved.status(), 201);
+    const { data: job } = await saved.json();
+    assert.equal(job.enabled, false);
+    await operatorPage.getByRole("button", { name: `Edit ${automationName}` }).waitFor();
+    const nativeAutomations = await ownerNativePage.context().newPage();
+    try {
+      await nativeAutomations.goto(new URL("/cron", ownerStatus.data.origin).href);
+      // The stock UI mounts paused jobs only when their group is expanded.
+      const paused = nativeAutomations.getByRole("group", { name: "Paused", exact: true });
+      const toggle = paused.getByRole("button", { name: "Paused", exact: true });
+      if ((await toggle.getAttribute("aria-expanded")) === "false") {
+        await toggle.click();
+      }
+      await paused
+        .locator(`a[href$="?job=${encodeURIComponent(job.id)}"]`)
+        .getByText(automationName, { exact: true })
+        .waitFor();
+      const { response: nativeJob } = await nativeRpc(nativeAutomations, "cron.get", {
+        id: job.id,
+      });
+      assert.equal(nativeJob.ok, true, JSON.stringify(nativeJob.error));
+      assert.equal(nativeJob.payload.name, automationName);
+      assert.equal(nativeJob.payload.enabled, false);
+    } finally {
+      await nativeAutomations.close();
+    }
+    await operatorPage.getByRole("button", { name: `Delete ${automationName}` }).click();
+    const removedResponse = operatorPage.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" &&
+        new URL(response.url()).pathname === `${agentPath}/automations/${job.id}`,
+    );
+    await operatorPage
+      .getByRole("dialog", { name: "Delete automation" })
+      .getByRole("button", { name: "Delete", exact: true })
+      .click();
+    assert.equal((await removedResponse).status(), 204);
+    await operatorPage.getByText("Automation deleted.", { exact: true }).waitFor();
+    const revoked = await topology.adminRequest(
+      "DELETE",
+      `${policyPath}/access-bindings/${automationBinding.id}`,
+    );
+    assert.equal(revoked.status, 204);
+    assert.equal((await operatorRequest("GET", `${agentPath}/automations`)).status, 403);
+    context.diagnostic("An OCC Console automation was visible in the native Control UI.");
+  });
+
+  await operatorPage.goto(detailUrl);
   const nativePage = await openNativeAdminConsole(operatorPage, status.data.origin, "chat");
   const operatorProfile = await nativeProfile(nativePage, "operator.sessions.write");
   assert.notEqual(operatorProfile.id, ownerProfile.id, "OIDC users have separate native people");
-  const initialMarker = `oidc-chat-${randomUUID()}`;
-  let initialReply;
-  try {
-    initialReply = await recordNativeChatTurn(
-      nativePage,
-      initialMarker,
-      frames,
-      media,
-      "oidc-operator-chat",
-    );
-  } catch (error) {
-    await nativePage.screenshot({ path: join(media, "oidc-chat-failure.png"), fullPage: true });
-    throw error;
-  }
-  await assertNativeAttribution(nativePage, initialReply, operatorProfile.id, initialMarker);
-  const lifecycle = await assertChatStreamStopAndResume({
-    page: nativePage,
-    initialReply,
-    initialMarker,
-    receivedFrames: frames,
-    sentFrames,
-    waitFor,
-  });
-  context.diagnostic(
-    `OIDC chat: ${lifecycle.deltaCount} incremental model frames, exact-run Stop acknowledged and aborted, same persisted session reconnected and completed another real reply.`,
+  await prepareExistingCreditPreference(nativePage, false);
+  const { initialMarker, initialReply } = await outcome(
+    "A shared OIDC operator stops and resumes native chat",
+    async () => {
+      const initialMarker = `oidc-chat-${randomUUID()}`;
+      let initialReply;
+      try {
+        initialReply = await recordNativeChatTurn(
+          nativePage,
+          initialMarker,
+          frames,
+          media,
+          "oidc-operator-chat",
+        );
+      } catch (error) {
+        await nativePage.screenshot({ path: join(media, "oidc-chat-failure.png"), fullPage: true });
+        throw error;
+      }
+      await assertNativeAttribution(nativePage, initialReply, operatorProfile.id, initialMarker);
+      const lifecycle = await assertChatStreamStopAndResume({
+        page: nativePage,
+        initialReply,
+        initialMarker,
+        receivedFrames: frames,
+        sentFrames,
+        waitFor,
+      });
+      context.diagnostic(
+        `OIDC chat: ${lifecycle.deltaCount} incremental model frames, exact-run Stop acknowledged and aborted, same persisted session reconnected and completed another real reply.`,
+      );
+      assert.equal(
+        (await nativeProfile(nativePage, "operator.sessions.write")).id,
+        operatorProfile.id,
+        "persisted-session reconnect keeps the OIDC operator's native profile",
+      );
+      return { initialMarker, initialReply };
+    },
   );
-  assert.equal(
-    (await nativeProfile(nativePage, "operator.sessions.write")).id,
-    operatorProfile.id,
-    "persisted-session reconnect keeps the OIDC operator's native profile",
-  );
+
   const ownerSubject =
     "oce:v1:" +
     createHash("sha256")
@@ -2300,33 +2538,118 @@ export async function runOidcAgentChatScenario(context) {
   assert.equal((await probe.goto(siblingTarget.origin + "/healthz")).status(), 403);
   await probe.close();
 
-  // Replace only the Agent created by this OIDC owner. Its retained native state
-  // must keep both identities and their attribution, independently of browser cookies.
-  const ownedTopology = { ...topology, agent: created.data };
-  const previousPod = await waitForReadyGatewayPod(ownedTopology, deployed.data.id);
-  await kubectl(
-    "delete",
-    "pod",
-    previousPod.metadata.name,
-    "--namespace",
-    topology.gatewayPlacement,
-    "--wait=true",
-    "--timeout=120s",
+  await outcome(
+    "Gateway replacement preserves both OIDC profiles and message attribution",
+    async () => {
+      // Enable import on an existing Agent with two profiles, persisted chat, and
+      // both prior consent values. A normal deployment must retain that storage.
+      const configurationPath = `${namespacePath}/configurations/${configuration.data.id}`;
+      const current = await ownerRequest("GET", configurationPath);
+      assert.equal(current.status, 200, JSON.stringify(current.error));
+      const values = current.data.values;
+      values.gateway.auth.trustedProxy.gitCoauthor = {
+        nameHeader: "x-occ-git-coauthor-name",
+        emailHeader: "x-occ-git-coauthor-email",
+        emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+      };
+      const saved = await ownerRequest("PATCH", configurationPath, {
+        values,
+        expectedGeneration: current.data.generation,
+      });
+      assert.equal(saved.status, 200, JSON.stringify(saved.error));
+      const replacement = await ownerRequest("POST", agentPath + "/deploy", { development: true });
+      assert.equal(replacement.status, 202, JSON.stringify(replacement.error));
+      assert.equal(replacement.data.gatewayManagedMode, true);
+      activeRevision = replacement.data;
+      const ownedTopology = { ...topology, agent: created.data };
+      const pod = await waitForReadyGatewayPod(ownedTopology, activeRevision.id);
+      await waitFor("the managed replacement's browser route", async () => {
+        const status = await ownerRequest("GET", agentPath + "/native-admin");
+        return (
+          status.data?.activeRevisionId === activeRevision.id && status.data?.status === "available"
+        );
+      });
+      for (const [page, profile, scope, reply, marker, name, email] of [
+        [
+          ownerNativePage,
+          ownerProfile,
+          "operator.admin",
+          ownerReply,
+          ownerMarker,
+          "Alice Test",
+          "alice@example.test",
+        ],
+        [
+          nativePage,
+          operatorProfile,
+          "operator.sessions.write",
+          initialReply,
+          initialMarker,
+          "Carol Test",
+          "carol@example.test",
+        ],
+      ]) {
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await waitForStockUi(page);
+        const currentProfile = await nativeProfile(page, scope);
+        assert.equal(currentProfile.id, profile.id, "the revision preserves each OIDC profile");
+        assert.equal(currentProfile.displayName, name);
+        assert.equal(currentProfile.ssoEmail, email);
+        assert.deepEqual(currentProfile.emails, []);
+        await assertNativeAttribution(page, reply, profile.id, marker);
+        await assertOrganizationCredit(page, name, email);
+        const previousUrl = page.url();
+        await openNativeProfileSettings(page, { name, email, creditEnabled: false });
+        await page.goto(previousUrl, { waitUntil: "domcontentloaded" });
+        await waitForStockUi(page);
+      }
+
+      // A native administrator still cannot change the live mapping of a managed Gateway.
+      const { response: snapshot } = await nativeRpc(ownerNativePage, "config.get");
+      assert.equal(snapshot.ok, true, JSON.stringify(snapshot.error));
+      const { response: change } = await nativeRpc(ownerNativePage, "config.patch", {
+        baseHash: snapshot.payload.hash,
+        raw: JSON.stringify({ gateway: { auth: { trustedProxy: { gitCoauthor: null } } } }),
+      });
+      assert.equal(change.ok, false);
+      assert.match(change.error?.message ?? "", /Config is externally managed/);
+      await assertOrganizationCredit(ownerNativePage, "Alice Test", "alice@example.test");
+
+      const ownerChatUrl = ownerNativePage.url();
+      const ownerDetails = { name: "Alice Test", email: "alice@example.test" };
+      const ownerCredit = await openNativeProfileSettings(ownerNativePage, {
+        ...ownerDetails,
+        creditEnabled: false,
+      });
+      await ownerCredit.click();
+      await waitFor("the owner's renewed Git credit consent", async () => {
+        const entries = await nativePreferences(ownerNativePage, ["git.coauthor.enabled"]);
+        return entries["git.coauthor.enabled"] === true;
+      });
+
+      // The managed Pod replacement retains the existing profile and renewed consent.
+      await kubectl(
+        "delete",
+        "pod",
+        pod.metadata.name,
+        "--namespace",
+        topology.gatewayPlacement,
+        "--wait=true",
+        "--timeout=120s",
+      );
+      await waitForReadyGatewayPod(ownedTopology, activeRevision.id, pod.metadata.uid);
+      await ownerNativePage.reload({ waitUntil: "domcontentloaded" });
+      await waitForStockUi(ownerNativePage);
+      assert.equal((await nativeProfile(ownerNativePage, "operator.admin")).id, ownerProfile.id);
+      await assertOrganizationCredit(ownerNativePage, ownerDetails.name, ownerDetails.email, true);
+      await openNativeProfileSettings(ownerNativePage, { ...ownerDetails, creditEnabled: true });
+      await ownerNativePage.goto(ownerChatUrl, { waitUntil: "domcontentloaded" });
+      await waitForStockUi(ownerNativePage);
+      await nativePage.reload({ waitUntil: "domcontentloaded" });
+      await waitForStockUi(nativePage);
+    },
   );
-  await waitForReadyGatewayPod(ownedTopology, deployed.data.id, previousPod.metadata.uid);
-  for (const [page, profile, scope, reply, marker] of [
-    [ownerNativePage, ownerProfile, "operator.admin", ownerReply, ownerMarker],
-    [nativePage, operatorProfile, "operator.sessions.write", initialReply, initialMarker],
-  ]) {
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await waitForStockUi(page);
-    assert.equal(
-      (await nativeProfile(page, scope)).id,
-      profile.id,
-      "retained native storage preserves each OIDC person's profile after Pod replacement",
-    );
-    await assertNativeAttribution(page, reply, profile.id, marker);
-  }
+
   // After Pod replacement, withdrawing one OIDC grant must leave the owner's stream intact.
   const stillOwner = await recordNativeChatTurn(
     ownerNativePage,
@@ -2377,7 +2700,7 @@ export async function runOidcAgentChatScenario(context) {
     ownerProfile.id,
     unaffectedMarker,
   );
-  await bind(carol, operatorRole, "agent", created.data.id);
+  await bind(carol, operatorBinding.roleId, "agent", created.data.id);
   await nativePage.reload({ waitUntil: "domcontentloaded" });
   await waitForStockUi(nativePage);
   assert.equal((await nativeProfile(nativePage, "operator.sessions.write")).id, operatorProfile.id);
@@ -2395,16 +2718,65 @@ export async function runOidcAgentChatScenario(context) {
     {
       ...topology,
       agent: created.data,
-      revision: deployed.data,
+      revision: activeRevision,
       gatewayPod: await waitForReadyGatewayPod(
         { ...topology, agent: created.data },
-        deployed.data.id,
+        activeRevision.id,
       ),
     },
     ownerNativePage,
     ownerProfile.id,
   );
   await nativePage.screenshot({ path: join(media, "oidc-operator-chat.png"), fullPage: true });
+
+  // Both sessions target the same live revision. Exercise the HTTP endpoint
+  // independently of the native chat above, before allowing the operator to stop it.
+  for (const [request, interact, operate] of [
+    [operatorRequest, true, false],
+    [operateOnly, false, true],
+  ]) {
+    const access = await request("GET", agentPath + "/permissions");
+    assert.equal(access.status, 200);
+    assert.equal(access.data.interact, interact);
+    assert.equal(access.data.operate, operate);
+    assert.equal(access.data.administer, false);
+  }
+  const chatPath = `/agents/${created.data.id}/chat`;
+  const marker = `oidc-http-${randomUUID()}`;
+  const prompt = `Reply with exactly this token and no other text: ${marker}`;
+  const turn = { messages: [{ role: "user", content: prompt }] };
+  const completion = await operatorRequest("POST", chatPath, turn);
+  assert.equal(completion.status, 200);
+  assert.equal(completion.object, "chat.completion");
+  const reply = completion.choices[0].message;
+  assert.equal(reply.role, "assistant");
+  assert.ok(reply.content.includes(marker) && !reply.content.includes(prompt), "HTTP model reply");
+  assert.equal((await operateOnly("POST", chatPath, turn)).status, 403);
+  assert.equal((await operateOnly("GET", agentPath + "/native-admin")).status, 403);
+  const copiedLink = await linkedPage.context().newPage();
+  assert.equal((await copiedLink.goto(status.data.origin)).status(), 403);
+  await assert.rejects(
+    nativeRpc(copiedLink, "users.self"),
+    /Gateway users\.self connection failed/,
+  );
+  await copiedLink.close();
+
+  // A successful Stop must actually remove this Agent's Gateway, even with open chats.
+  const stopped = await operateOnly("POST", agentPath + "/stop");
+  assert.equal(stopped.status, 202);
+  assert.equal(stopped.data.desiredRuntimeState, "stopped");
+  await waitFor("the operator's Stop to remove the OIDC Agent's Gateway Pod", async () => {
+    const pods = await resources(
+      "pods",
+      topology.gatewayPlacement,
+      "-l",
+      `openclaw.dev/agent=${created.data.id},openclaw.dev/workload-role=gateway`,
+    );
+    return pods.length === 0 ? true : undefined;
+  });
+  context.diagnostic(
+    "The Chat recipient could not stop the Agent (403) and received native and HTTP model replies. The operations-only user could not open native or HTTP chat (403), including a copied link and a fresh WebSocket, then stopped the same Agent (202) and its Gateway Pod exited.",
+  );
   context.diagnostic(
     "Real Keycloak sign-in enabled owner create/deploy and owner/operator model turns with distinct native creator/sender profiles. Password/OIDC methods on one account reused its profile; reconnect and retained-storage Pod replacement preserved identities and attribution. Spoofed owner identity and browser key did not grant native HTTP/WS administration; sibling access was denied.",
   );

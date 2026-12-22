@@ -215,7 +215,7 @@ export function registerCredentialCases() {
   );
 
   test(
-    "provisioning requires Installation administer on top of every Namespace grant",
+    "disabling gatewayManagedMode during provisioning requires Installation administer",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const fixture = await createFixture(context);
@@ -223,7 +223,7 @@ export function registerCredentialCases() {
       const sourceId = await createModelSource(fixture, namespace.id);
       const provision = () =>
         fixture.request("POST", `/namespaces/${namespace.id}/agents/provision`, {
-          body: provisioningBody(sourceId),
+          body: { ...provisioningBody(sourceId), gatewayManagedMode: false },
         });
 
       // The caller keeps every action on every Namespace resource kind, inside this Namespace

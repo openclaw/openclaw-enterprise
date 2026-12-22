@@ -22,6 +22,7 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import {
   controlDeviceIssuer,
+  DEVICE_ACCOUNT_ID,
   DEVICE_OAUTH_ACCESS_TOKEN,
   DEVICE_OAUTH_REFRESH_TOKEN,
 } from "../helpers/device-token-service.ts";
@@ -82,7 +83,7 @@ test(
         runtime: { nativeWorkerSupport: "custom-image" },
       };
       Object.assign(installation.drivers, {
-        plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+        plugin: [{ id: "codex-plugin", configuration: {} }],
       });
       const sandboxPolicy = installation.drivers.sandbox.configuration.policy;
       const artifactRule = {
@@ -217,19 +218,87 @@ test(
       return revision;
     }
 
-    const linear = "codex-plugin:linear@openai-curated-remote";
+    // Only the hosted service knows these IDs. Admission must use the bound account to
+    // discover them before it can issue the exact detail and install permissions.
+    const remoteId = `plugin_${randomUUID()}`;
+    const disabledId = `plugin_${randomUUID()}`;
+    function entry(name: string, id = `plugin_${randomUUID()}`) {
+      return {
+        name,
+        id,
+        scope: "GLOBAL",
+        status: "ENABLED",
+        installation_policy: "AVAILABLE",
+        release: { interface: {}, app_ids: [`app_${name}`], skills: [] },
+      };
+    }
+    // Two unrelated entries share a public selection ID but have different remote IDs.
+    const unrelated = [entry("other"), entry("other")];
+    let duplicate: "same" | "later" | undefined;
+    const discovery = new Set<string>();
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const headers = new Headers(init?.headers);
+        const usingPat = headers.get("authorization") === `Bearer ${pat}`;
+        discovery.add(usingPat ? "PAT" : "OAuth");
+        if (url.href === "https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami") {
+          assert.ok(usingPat);
+          return Response.json({
+            chatgpt_account_id: "pat-account",
+            chatgpt_account_is_fedramp: false,
+          });
+        }
+        assert.equal(
+          headers.get("authorization"),
+          `Bearer ${usingPat ? pat : DEVICE_OAUTH_ACCESS_TOKEN}`,
+        );
+        assert.equal(
+          headers.get("ChatGPT-Account-ID"),
+          usingPat ? "pat-account" : DEVICE_ACCOUNT_ID,
+        );
+        assert.equal(url.origin, "https://chatgpt.com");
+        assert.equal(url.searchParams.get("scope"), "GLOBAL");
+        const name = url.searchParams.get("q");
+        assert.ok(name === "reports" || name === "slack" || name === null);
+        assert.equal(
+          url.pathname,
+          name ? "/backend-api/ps/plugins/search" : "/backend-api/ps/plugins/list",
+        );
+        if (url.searchParams.get("pageToken") === "next") {
+          return Response.json({
+            plugins: [entry("reports")],
+            pagination: { next_page_token: null },
+          });
+        }
+        const plugins =
+          name === "slack" ? [entry(name, disabledId)] : [entry("reports", remoteId), ...unrelated];
+        if (name === "reports" && duplicate === "same") {
+          plugins.push(entry("reports"));
+        }
+        return Response.json({
+          plugins,
+          pagination: {
+            next_page_token: name === "reports" && duplicate === "later" ? "next" : null,
+          },
+        });
+      },
+    );
+
+    const reports = "codex-plugin:reports@openai-curated-remote";
     const selections = {
-      [linear]: { enabled: true },
+      [reports]: { enabled: true },
       "codex-plugin:slack@openai-curated-remote": { enabled: false },
     };
-    const remoteId = "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c";
     const hostedRequests = [
       "GET chatgpt.com/backend-api/ps/plugins/search",
       "GET chatgpt.com/backend-api/ps/plugins/installed",
       `GET chatgpt.com/backend-api/ps/plugins/${remoteId}`,
       `POST chatgpt.com/backend-api/ps/plugins/${remoteId}/install`,
-      // Codex reads disabled Slack to detect conflicting app ownership. Only Linear can install.
-      "GET chatgpt.com/backend-api/ps/plugins/plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d",
+      // Codex reads disabled Slack to detect conflicting app ownership. Only Reports can install.
+      `GET chatgpt.com/backend-api/ps/plugins/${disabledId}`,
       "POST chatgpt.com/backend-api/ps/apps/batch",
       "POST chatgpt.com/backend-api/ps/mcp",
     ];
@@ -265,10 +334,7 @@ test(
         return `${requestPolicy.method} ${host}${requestPolicy.path}`;
       });
       assert.deepEqual(routes.toSorted(), expected.toSorted());
-      assert.equal(policy.injectionPolicies.length, 1);
-      const [injection] = policy.injectionPolicies;
-      assert.ok(injection);
-      assert.equal(injection.bindingRef, binding.bindingRef);
+      const injection = binding.injectionPolicy;
       assert.deepEqual(
         new Set(injection.allowedRequests),
         new Set(
@@ -291,12 +357,17 @@ test(
       assert.ok(revision.sandboxPolicy);
       assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactName), false);
 
+      assert.equal(discovery.size, 0);
       const linked = await deployAgent(`${login} hosted plugin`, id, selections);
+      assert.deepEqual([...discovery], [login]);
+      discovery.clear();
       assertModelRequests(linked, id, [...expectedBase, ...hostedRequests]);
-      assert.deepEqual(
-        linked.credentialDeployment?.bindings,
-        revision.credentialDeployment?.bindings,
-      );
+      // Hosted tools extend the approved requests, not the model identity or its projection.
+      const { injectionPolicy: _base, ...originalBinding } =
+        revision.credentialDeployment!.bindings[0]!;
+      const { injectionPolicy: _hosted, ...linkedBinding } =
+        linked.credentialDeployment!.bindings[0]!;
+      assert.deepEqual(linkedBinding, originalBinding);
       assert.deepEqual(linked.sandboxPolicy?.defaults[artifactName], {
         name: artifactName,
         binaries,
@@ -311,11 +382,38 @@ test(
         ],
       });
 
+      // A user must never choose from an ambiguous page, even when the saved selection is unique.
+      const path = `${base}/agents/${linked.agentId}`;
+      for (const query of [{}, { q: "reports" }]) {
+        const catalog = await request("POST", `${path}/plugins`, query);
+        assert.equal(catalog.statusCode, 503, catalog.body);
+        assert.equal(catalog.json().error.code, "PLUGIN_DISCOVERY_INVALID_RESPONSE");
+        assert.equal(catalog.json().data, undefined);
+        assert.equal(catalog.body.includes(remoteId), false);
+      }
+
+      // A second match for the saved selection must never grant either remote ID.
+      for (const page of ["same", "later"] as const) {
+        duplicate = page;
+        const rejected = await request("POST", `${path}/deploy`);
+        assert.equal(rejected.statusCode, 400, rejected.body);
+        assert.equal(rejected.json().error.code, "INVALID_REQUEST");
+      }
+      duplicate = undefined;
+      const revisions = await state.read((view) =>
+        view.revisions.listRevisions(namespaceId, linked.agentId),
+      );
+      assert.deepEqual(
+        revisions.map(({ id }) => id),
+        [linked.id],
+      );
+      discovery.clear();
+
       // No Worker has activated this revision. Disable the last plugin on the same Agent
       // and check that the next admission drops both hosted access and package downloads.
       const changed = await request("PATCH", `${base}/agents/${linked.agentId}`, {
         configurationId,
-        plugins: { [linear]: { enabled: false } },
+        plugins: { [reports]: { enabled: false } },
       });
       assert.equal(changed.statusCode, 200, changed.body);
       const disabled = await admitRevision(linked.agentId);
@@ -337,6 +435,7 @@ test(
     assert.equal(Object.hasOwn(modelOnly.sandboxPolicy.defaults, artifactName), false);
     const apiKeyWithPlugins = await deployAgent("API key with plugins", apiKeyId, selections);
     assert.deepEqual(apiKeyWithPlugins.credentialDeployment, modelOnly.credentialDeployment);
+    assert.equal(discovery.size, 0);
 
     // Keeping the default rules without qualifying them would silently allow writable downloads.
     const writableNative = await loadController("read_write");
@@ -351,7 +450,7 @@ test(
           configurationId,
           harnessAuth: { method: "credential_source", sourceId: id },
           credentialSources: [{ sourceId: id }],
-          plugins: { [linear]: { enabled: true } },
+          plugins: { [reports]: { enabled: true } },
         },
         writableApp,
       );
@@ -373,8 +472,9 @@ test(
         undefined,
         writableApp,
       );
-      assert.equal(refusedDeploy.statusCode, 500, refusedDeploy.body);
-      assert.equal(refusedDeploy.json().error.code, "INTERNAL_ERROR");
+      assert.equal(refusedDeploy.statusCode, 400, refusedDeploy.body);
+      assert.equal(refusedDeploy.json().error.code, "INVALID_REQUEST");
+      assert.equal(refusedDeploy.json().error.details[0]?.path, "/policy/codexArtifactRuleNames");
       assert.deepEqual(
         await state.read((view) => view.revisions.listRevisions(namespaceId, writableAgentId)),
         [],

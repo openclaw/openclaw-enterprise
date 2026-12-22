@@ -1,6 +1,5 @@
 import type {
   AccessBinding,
-  IAMPolicyRepository,
   Permission,
   Restriction,
   Role,
@@ -9,7 +8,7 @@ import type {
 import {
   CONFIGURED_IAM_ID_PREFIXES,
   isConfiguredRoleId,
-  PERMISSION_ACTIONS as PLATFORM_PERMISSION_ACTIONS,
+  isKnownPermissionAction,
   RESOURCE_KINDS as PLATFORM_RESOURCE_KINDS,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -20,6 +19,7 @@ import {
   ResourceConflictError,
   ScopeViolationError,
 } from "../errors.ts";
+import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { NamespaceRepository } from "../ports/namespaces.ts";
 import {
   assertBindingSubjectNotEmail,
@@ -28,7 +28,6 @@ import {
 import { decodeQueryRows, optionalText, text, type PostgresRow } from "./postgres-row-helpers.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
-export const PERMISSION_ACTIONS = new Set<string>(PLATFORM_PERMISSION_ACTIONS);
 export const RESOURCE_KINDS = new Set<string>(PLATFORM_RESOURCE_KINDS);
 
 /** The advisory lock that serializes writes of durable authority with the `iam` configuration. */
@@ -45,7 +44,7 @@ export function restrictionFromRow(row: PostgresRow): Readonly<Restriction> {
   const resourceKind = text(row, "resource_kind");
   const resourceId = optionalText(row, "resource_id");
   if (
-    !PERMISSION_ACTIONS.has(action) ||
+    !isKnownPermissionAction(action, resourceKind) ||
     !RESOURCE_KINDS.has(resourceKind) ||
     text(row, "effect") !== "deny"
   ) {
@@ -54,7 +53,7 @@ export function restrictionFromRow(row: PostgresRow): Readonly<Restriction> {
   return immutableCopy({
     id: text(row, "id"),
     ...(namespaceId === undefined ? {} : { namespaceId }),
-    action: action as Restriction["action"],
+    action,
     resourceKind: resourceKind as Restriction["resourceKind"],
     ...(resourceId === undefined ? {} : { resourceId }),
     effect: "deny" as const,
@@ -72,7 +71,7 @@ export function permissions(value: unknown): readonly Permission[] {
         permission === null ||
         typeof permission !== "object" ||
         typeof permission.action !== "string" ||
-        !PERMISSION_ACTIONS.has(permission.action) ||
+        !isKnownPermissionAction(permission.action, permission.resourceKind) ||
         typeof permission.resourceKind !== "string" ||
         !RESOURCE_KINDS.has(permission.resourceKind)
       ) {
@@ -133,7 +132,7 @@ export interface PostgresIAMPolicyDeps {
 export function postgresIAMPolicy(
   client: PostgresQueryClient,
   deps: PostgresIAMPolicyDeps,
-): IAMPolicyRepository {
+): PlatformUnitOfWork["iamPolicy"] {
   const { requireInitialized, lockNamespace } = deps;
 
   const lockTarget = async (
@@ -169,13 +168,14 @@ export function postgresIAMPolicy(
     return found.rowCount === 1;
   };
 
-  const iamPolicy: IAMPolicyRepository = {
-    listRoles: async (namespaceId) =>
+  const iamPolicy: PlatformUnitOfWork["iamPolicy"] = {
+    listRoles: async (namespaceId, ids) =>
       Object.freeze(
         decodeQueryRows(
           await client.query(
-            "SELECT id, namespace_id, name, permissions FROM occ.iam_roles WHERE namespace_id = $1 ORDER BY id",
-            [namespaceId],
+            `SELECT id, namespace_id, name, permissions FROM occ.iam_roles
+              WHERE namespace_id = $1${ids ? " AND id = ANY($2::text[])" : ""} ORDER BY id`,
+            ids ? [namespaceId, [...ids]] : [namespaceId],
           ),
         ).map(roleFromRow),
       ),
@@ -228,15 +228,16 @@ export function postgresIAMPolicy(
       );
       return deleted.rowCount === 1;
     },
-    listAccessBindings: async (namespaceId) =>
+    listAccessBindings: async (namespaceId, target) =>
       Object.freeze(
         decodeQueryRows(
           await client.query(
             `SELECT id, namespace_id, identity_subject_id, group_subject_id, role_id,
                       resource_kind, resource_id
                FROM occ.iam_access_bindings
-               WHERE namespace_id = $1 ORDER BY id`,
-            [namespaceId],
+               WHERE namespace_id = $1${target ? " AND resource_kind = $2 AND resource_id = $3" : ""}
+               ORDER BY id`,
+            target ? [namespaceId, target.resourceKind, target.resourceId] : [namespaceId],
           ),
         ).map(accessBindingFromRow),
       ),

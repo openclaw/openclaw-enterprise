@@ -14,9 +14,10 @@ selects OCC TokenService and native Credential Proxy delivery for dedicated Code
 - [Prepare your Linux host](local-kubernetes-tools.md). Check that your operator account can use Docker, pnpm and the Kubernetes tools.
 - Use an operator account with permission to create Credential Sources, Configurations, Agents, roles and bindings, and to update and operate the Agent. For a Channel, also request `operate` on each bound Credential Source.
 
-Local Kubernetes startup leaves [managed channel egress](channel-egress.md) off by
-default; set `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` to prepare matching network exclusions
-before you [connect a dedicated Codex Agent to Slack](../integrations/channels.md).
+Local Setup discovers the [protected cluster ranges](local-sandbox-network-policy.md)
+during OpenShell startup. [Managed channel egress](channel-egress.md) defaults
+to off. Set `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` before starting the cluster
+if you plan to [connect a dedicated Codex Agent to Slack](../integrations/channels.md).
 
 ## 1. Prepare the quickstart files and select a matching release
 
@@ -72,6 +73,11 @@ If you build from source and your network inspects HTTPS, [configure the proxy C
 
 The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, lists the package hosts and pinned Codex binaries. When the Agent enables a hosted plugin, both listed Codex binaries can download packages from those hosts without sending the model credential.
 
+By default, Agents can clone public GitHub repositories over HTTPS without
+an App. To [turn off public Git reads](local-sandbox-network-policy.md#turn-off-public-git-reads),
+add `sandboxNetworkPolicyDefaults: []` at the top level of
+`$RUN_DIR/artifacts.yaml` before startup. Keep its package rules.
+
 ```bash
 # Select an isolated state directory and the Kubernetes-only OpenShell profile.
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUN_DIR/k3d-state"
@@ -94,19 +100,15 @@ The launcher enables TLS, mutual TLS and authentication for the OpenShell Gatewa
 
 ## 3. Prepare model credential delivery
 
-The launcher selects OCC TokenService and the OpenShell Sandbox's paired
-Credential Proxy. Run the [configuration script](../../snippets/openshell-quickstart/configure-installation.mts)
-from the matching checkout. It configures the Console-managed GitHub Backend
-and Repo Driver, selects the curated Codex plugin catalog, and removes
-the generated rule that lets Git reach `github.com:443` without inspection.
-As before, Git needs an allowed route even to clone a public repository.
-The script stops before writing if it finds existing repository settings.
-
-The configuration contains no GitHub App key or repository grants. To give an
-Agent access, [register the App and assign repositories](../repository-credentials.md#register-the-app),
+The launcher selects OCC TokenService, the OpenShell Credential Proxy and
+Console-managed GitHub access. For private access or writes, finish step 4,
+[register the App and assign repositories](../repository-credentials.md#register-the-app),
 then save and deploy the Agent's repository selections. See
 [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
 before changing the generated configuration.
+
+Run the [configuration script](../../snippets/openshell-quickstart/configure-installation.mts)
+from the matching checkout to scope package downloads to Agents that need them.
 
 ```bash
 node "$RUN_DIR/configure-installation.mts"

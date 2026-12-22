@@ -66,7 +66,7 @@ async function persistedModel(pool: Pool, sourceId: string) {
     tokenServiceInstanceId: owner.token_service_instance_id,
     sourceType: "static",
   };
-  return { harness_auth: { method: "credential_source", ...source }, credential_sources: [source] };
+  return { harness_auth: { method: "credential_source", sourceId }, credential_sources: [source] };
 }
 
 type Revision = AgentRevisionResponse["data"];
@@ -96,6 +96,7 @@ const revisionSummary = (
   id: revision.id,
   namespaceId: revision.namespaceId,
   agentId: revision.agentId,
+  platformDrivers: revision.platformDrivers ?? [],
   development: revision.development,
   revision: revision.revision,
   backendId: revision.backendId,
@@ -536,11 +537,11 @@ stateCase(
       configuration_id: revision.configurationId,
       configuration_kind: revision.configurationKind,
       configuration_generation: revision.configurationGeneration,
+      system_prompt: { addition: "" },
       draft_spec: admitted(servedAs(firstValues, first.data.name)),
       ...(await persistedModel(pool, first.data.harnessAuth.sourceId)),
       harness: revision.harness,
       compute: persistedCompute(revisionRow.admitted_spec, revision.compute),
-      execution_admission: { version: 2, mode: "unprotected" },
     });
     assert.equal(revisionRow.active_revision_id, revision.id);
     assert.equal(activeAgent.activeRevisionId, revision.id);
@@ -932,6 +933,7 @@ stateCase(
       "harnessAuth",
       "id",
       "namespaceId",
+      "platformDrivers",
       "revision",
     ]);
     assert.equal(firstRevision.development, true);
@@ -1167,21 +1169,21 @@ stateCase(
       configuration_id: firstRevision.configurationId,
       configuration_kind: firstRevision.configurationKind,
       configuration_generation: firstRevision.configurationGeneration,
+      system_prompt: { addition: "" },
       draft_spec: admitted(servedAs(persistedConfigValues, primary.name)),
       ...model,
       harness: firstRevision.harness,
       compute: persistedCompute(firstPersistedRevision.admitted_spec, firstRevision.compute),
-      execution_admission: { version: 2, mode: "unprotected" },
     });
     assert.deepEqual(secondPersistedRevision.admitted_spec, {
       configuration_id: secondRevision.configurationId,
       configuration_kind: secondRevision.configurationKind,
       configuration_generation: secondRevision.configurationGeneration,
+      system_prompt: { addition: "" },
       draft_spec: admitted(servedAs(replacementConfigValues, primary.name)),
       ...model,
       harness: secondRevision.harness,
       compute: persistedCompute(secondPersistedRevision.admitted_spec, secondRevision.compute),
-      execution_admission: { version: 2, mode: "unprotected" },
     });
     assert.equal(
       firstPersistedRevision.admitted_spec.compute.admission,

@@ -1,14 +1,20 @@
-import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
-  bindingUsesHeader,
+  SandboxNetworkPoliciesSchema,
+  sandboxNetworkPolicyBinaries,
+  type SandboxNetworkEndpoint,
+  type SandboxNetworkPolicyRule,
+  assertExecutionAdmission,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
+import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
+import { openShellEndpointAddresses } from "./endpoint-addresses.ts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import {
   reduceStagedCredentialPolicy,
   stagedCredentialPolicies,
+  withLoadedAgentRules,
 } from "./staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
@@ -19,6 +25,7 @@ import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellBindingProviderName,
+  type OpenShellCredentialRoute,
 } from "./credential-policy.ts";
 
 import { randomUUID } from "node:crypto";
@@ -28,12 +35,14 @@ import {
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
+  publicWorkerGitTrust,
 } from "./staged-harness.ts";
 import {
   ConfigurationValidationError,
   SandboxNetworkPolicyConfiguration,
   requireConfiguration,
   type ErrorDetail,
+  type DeploymentPolicy,
 } from "@openclaw-enterprise/contracts";
 import {
   assertNoManagedMcpRouteOverlap,
@@ -42,12 +51,21 @@ import {
   verifyManagedMcpPolicy,
 } from "./managed-mcp-policy.ts";
 import {
-  managedCliCredentialBindings,
-  managedMcpCredentialBinding,
+  deploymentForRevision,
   managedMcpInstalls,
-  managedInstallsForReleases,
+  credentialConsumers,
 } from "../../plugin/managed-catalog.ts";
-import { qualifyOpenShellCodexArtifactRules } from "./codex-artifacts.ts";
+import {
+  OPEN_SHELL_CODEX_BINARIES,
+  qualifyOpenShellCodexArtifactRules,
+} from "./codex-artifacts.ts";
+import {
+  assertPublicGitReads,
+  hasPublicGitReads,
+  PUBLIC_GIT_DESTINATION,
+  PUBLIC_GIT_READ_RULE_NAME,
+  publicGitReadRule,
+} from "./git-network-policy.ts";
 import { openShellLogDecisions } from "./log-decisions.ts";
 import {
   inspectedWorkspaceNodeRoute,
@@ -56,13 +74,24 @@ import {
   workspaceNodePathFor,
 } from "./workspace-node-policy.ts";
 import {
+  openShellEffectivePolicyMatches,
+  openShellPushedPolicyMatches,
+} from "../../credential-proxy/openshell/pushed-provider.ts";
+import {
   AGENT_POLICY_PREFIX,
+  hasAdmittedFailClosedSandboxConfig,
   openShellAgentNetworkRules,
+  openShellNetworkRouteMayOverlap,
+  validOpenShellNetworkHost,
+  requireOpenShellDefaults,
+  requireDistinctOpenShellDestinations,
+  openShellNetworkHost,
   openShellPolicyCandidate,
   sameOpenShellPolicy,
 } from "./policy.ts";
 import type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
   SandboxNetworkPolicyScope,
   RepositoryNetworkPolicy,
   SandboxPolicySnapshot,
@@ -99,6 +128,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentRevision,
+  CredentialDeploymentContext,
   CredentialDeploymentTarget,
   CredentialProjection,
   Backend,
@@ -130,9 +160,11 @@ import {
 } from "../../../backends/openshell/backend.ts";
 import {
   confirmSandboxAbsent,
+  openShellWithdrawalRequest,
   gatewayIdentityRefusal,
   openShellSandboxLogReader,
   openShellSandboxObserver,
+  requireOpenShellPolicyCapacity,
   type OpenShellGatewayClient,
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
@@ -150,6 +182,7 @@ import {
   compareResourceQuantities,
   isNonNegativeResourceQuantity,
 } from "../../compute/kubernetes/resource-quantities.ts";
+import { stagedCodexLogin } from "../../compute/staged-codex-login.ts";
 import { nodeProgramArguments, prependNodeProgramArguments } from "../../compute/node-program.ts";
 import {
   requireWorkspaceSetupConfiguration,
@@ -161,28 +194,23 @@ import {
 
 type ConfigurationRecord = Readonly<Record<string, unknown>>;
 
+// Only plugin requests admitted for every executable can share the direct reader.
+function directCredentialBindings(policy?: DeploymentPolicy) {
+  if (!policy) {
+    return [];
+  }
+  return policy.bindings.filter(({ consumer, injectionPolicy }) => {
+    if (consumer.kind !== "plugin") {
+      return consumer.kind === "credential_source";
+    }
+    const requests = injectionPolicy.allowedRequests;
+    return requests?.length && requests.every(({ binary }) => binary === ANY_EXECUTABLE);
+  });
+}
+
 export interface OpenShellKubernetesNetworkPeer {
   readonly namespaceName: string;
   readonly podLabels: Readonly<Record<string, string>>;
-}
-
-export interface OpenShellNetworkEndpoint {
-  readonly host: string;
-  readonly ports: readonly number[];
-  readonly protocol?: string;
-  readonly tls?: "skip" | "terminate";
-  readonly enforcement?: "enforce" | "audit";
-  readonly access?: "read_only" | "read_write" | "full";
-}
-
-export interface OpenShellNetworkPolicyRule {
-  readonly name: string;
-  readonly endpoints: readonly OpenShellNetworkEndpoint[];
-  readonly binaries: readonly OpenShellNetworkBinary[];
-}
-
-export interface OpenShellNetworkBinary {
-  readonly path: string;
 }
 
 export interface OpenShellSandboxDriverOptions {
@@ -208,7 +236,7 @@ export interface OpenShellSandboxDriverOptions {
       readonly runAsUser: string;
       readonly runAsGroup: string;
     };
-    readonly networkPolicies: readonly OpenShellNetworkPolicyRule[];
+    readonly networkPolicies: readonly SandboxNetworkPolicyRule[];
     readonly codexArtifactRuleNames?: readonly string[];
     readonly deploymentNetworkGrants?: boolean;
   };
@@ -217,6 +245,8 @@ export interface OpenShellSandboxDriverOptions {
 }
 
 export interface OpenShellSandboxDriverSelection {
+  readonly excludedCidrs?: readonly string[];
+  readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   readonly id?: string;
   readonly implementation?: string;
   readonly backend: Backend<OpenShellGateway>;
@@ -235,7 +265,7 @@ export function namespaceRefusal(error: unknown): unknown {
 }
 
 const NETWORK_TLS_MODES: Readonly<
-  Record<NonNullable<OpenShellNetworkEndpoint["tls"]>, string | undefined>
+  Record<NonNullable<SandboxNetworkEndpoint["tls"]>, string | undefined>
 > = Object.freeze({
   skip: "NETWORK_TLS_MODE_SKIP",
   // OpenShell rejects deprecated NETWORK_TLS_MODE_TERMINATE; omitting tls selects
@@ -307,7 +337,7 @@ const OPENSHELL_DEFAULT_READ_ONLY_PATHS = Object.freeze([
   "/etc",
   "/var/log",
   "/app",
-  "/opt/devtools",
+  "/opt",
 ]);
 const OPENSHELL_DEFAULT_READ_WRITE_PATHS = Object.freeze(["/tmp", "/dev/null"]);
 const APP_SERVER_PORT_ENVIRONMENT = "APP_SERVER_PORT";
@@ -801,8 +831,7 @@ export async function harnessRuntimeCredentials(
         (context.revision.harness.id !== "codex" &&
           !(
             context.revision.harness.id === "openclaw" &&
-            context.revision.executionAdmission.version === 8 &&
-            context.revision.executionAdmission.mode === "standalone"
+            context.revision.credentialDeployment !== undefined
           )) ||
         context.revision.harness.mode !== "dedicated"
       : routes.length !== 0
@@ -1192,16 +1221,24 @@ function validatePolicySettings(options: OpenShellSandboxDriverOptions): void {
     });
   }
   validateAgentResources(agentResourceMaps(options), "/kubernetes/agentResources", details);
-  const policies: readonly OpenShellNetworkPolicyRule[] = Array.isArray(
+  const policies: readonly SandboxNetworkPolicyRule[] = Array.isArray(
     options.policy.networkPolicies,
   )
     ? options.policy.networkPolicies
     : [];
   policies.forEach((policy, index) => {
-    const endpoints: readonly OpenShellNetworkEndpoint[] = Array.isArray(policy?.endpoints)
+    const endpoints: readonly SandboxNetworkEndpoint[] = Array.isArray(policy?.endpoints)
       ? policy.endpoints
       : [];
     endpoints.forEach((endpoint, at) => {
+      if (typeof endpoint?.host === "string" && !validOpenShellNetworkHost(endpoint.host)) {
+        details.push({
+          path: `/policy/networkPolicies/${index}/endpoints/${at}/host`,
+          code: "INVALID_VALUE",
+          message:
+            "Use an exact destination or a DNS label pattern that cannot reach protected addresses.",
+        });
+      }
       const message = endpointProtocolProblem(endpoint);
       if (message !== undefined) {
         details.push({
@@ -1224,7 +1261,7 @@ function validatePolicySettings(options: OpenShellSandboxDriverOptions): void {
 // case, but some of its checks compare lowercase names, so OCE sends them lowercase.
 const ACCESS_PRESET_PROTOCOLS = new Set(["rest", "websocket", "graphql", "sql"]);
 
-function endpointProtocolProblem(endpoint: OpenShellNetworkEndpoint): string | undefined {
+function endpointProtocolProblem(endpoint: SandboxNetworkEndpoint): string | undefined {
   const protocol = endpoint.protocol;
   if (protocol === undefined || protocol === "") {
     return undefined;
@@ -1305,7 +1342,7 @@ function networkPolicies(options: OpenShellSandboxDriverOptions) {
       nonempty(policy.name, "OpenShell network policy name"),
       {
         name: policy.name,
-        binaries: networkPolicyBinaries(policy),
+        binaries: sandboxNetworkPolicyBinaries(policy).map(({ path }) => ({ path })),
         endpoints: policy.endpoints.map((endpoint) => {
           const description = `OpenShell network policy ${policy.name}`;
           const tls = optionalEnumValue(endpoint.tls, NETWORK_TLS_MODES, `${description} TLS mode`);
@@ -1320,7 +1357,7 @@ function networkPolicies(options: OpenShellSandboxDriverOptions) {
             `${description} access preset`,
           );
           return {
-            host: nonempty(endpoint.host, `${description} host`),
+            host: openShellNetworkHost(nonempty(endpoint.host, `${description} host`)),
             ports: endpoint.ports.map((value) => port(value, `${description} port`)),
             ...(endpoint.protocol === undefined
               ? {}
@@ -1335,15 +1372,43 @@ function networkPolicies(options: OpenShellSandboxDriverOptions) {
   );
 }
 
-function networkPolicyBinaries(policy: OpenShellNetworkPolicyRule) {
-  if (!Array.isArray(policy.binaries) || policy.binaries.length === 0) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `OpenShell network policy ${policy.name} requires at least one binary path.`,
-    );
+// Only new revisions get the generated rule. Live edits retain their frozen defaults.
+function deploymentNetworkPolicies(
+  options: OpenShellSandboxDriverOptions,
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+) {
+  const configured = networkPolicies(options);
+  if (defaults !== undefined && !defaults.includes("github-public-git")) {
+    return configured;
   }
-  return policy.binaries.map((binary) => ({
-    path: nonempty(binary.path, `OpenShell network policy ${policy.name} binary path`),
-  }));
+  if (
+    Object.hasOwn(configured, PUBLIC_GIT_READ_RULE_NAME) ||
+    openShellNetworkRouteMayOverlap(configured, PUBLIC_GIT_DESTINATION)
+  ) {
+    // Preserve existing operator routes, including the old local Git rule.
+    if (defaults !== undefined) {
+      throw new ConfigurationValidationError([
+        {
+          path: `/sandboxNetworkPolicyDefaults/${defaults.indexOf("github-public-git")}`,
+          code: "INVALID_VALUE",
+          message:
+            "github-public-git conflicts with policy.networkPolicies. Remove the conflicting name or github.com:443 route, or omit this default.",
+        },
+      ]);
+    }
+    return configured;
+  }
+  configured[PUBLIC_GIT_READ_RULE_NAME] = publicGitReadRule();
+  return configured;
+}
+
+export function validateOpenShellSandboxNetworkPolicyDefaults(
+  options: Readonly<OpenShellSandboxDriverOptions>,
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+): void {
+  if (defaults?.length) {
+    deploymentNetworkPolicies(options, defaults);
+  }
 }
 
 function assertNoRepositoryEnrollment(context: SandboxHarnessContext): void {
@@ -1368,6 +1433,21 @@ interface OpenShellHarnessLayout {
   readonly command: readonly string[];
 }
 
+function sandboxPolicySettings(
+  options: OpenShellSandboxDriverOptions,
+  filesystem: OpenShellHarnessLayout["filesystem"],
+) {
+  return {
+    version: 1,
+    filesystem,
+    landlock: { compatibility: "hard_requirement" },
+    process: {
+      run_as_user: options.policy.process.runAsUser,
+      run_as_group: options.policy.process.runAsGroup,
+    },
+  };
+}
+
 function sandboxLaunchSpec(
   options: OpenShellSandboxDriverOptions,
   revision: Readonly<AgentRevision>,
@@ -1378,8 +1458,12 @@ function sandboxLaunchSpec(
   workspaceNodeBinding?: WorkspaceNodeBinding,
   mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
 ) {
-  const defaults = revision.sandboxPolicy?.defaults ?? networkPolicies(options);
-  const additions = openShellAgentNetworkRules(revision.sandboxPolicy?.additions ?? []);
+  const snapshot = revision.sandboxPolicy;
+  if (!snapshot) {
+    throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
+  }
+  const defaults = snapshot.defaults;
+  const additions = openShellAgentNetworkRules(snapshot.additions, snapshot.publicOnlyAdditions);
   for (const { install } of mcpPolicies) {
     assertNoManagedMcpRouteOverlap(defaults, install);
     assertNoManagedMcpRouteOverlap(additions, install);
@@ -1405,13 +1489,7 @@ function sandboxLaunchSpec(
         : { user_namespaces: options.kubernetes.userNamespaces }),
     },
     policy: {
-      version: 1,
-      filesystem: layout.filesystem,
-      landlock: { compatibility: "hard_requirement" },
-      process: {
-        run_as_user: options.policy.process.runAsUser,
-        run_as_group: options.policy.process.runAsGroup,
-      },
+      ...sandboxPolicySettings(options, layout.filesystem),
       network_policies: {
         ...defaults,
         ...additions,
@@ -1446,7 +1524,9 @@ function stagedAttachedBindings(
   const attached = new Set(providers);
   const activeBindingRefs = new Set(
     bindings
-      .filter((binding) => attached.has(openShellBindingProviderName(binding, nativeSourceOwner)))
+      .filter((binding) =>
+        attached.has(openShellBindingProviderName(binding, nativeSourceOwner, revision)),
+      )
       .map(({ bindingRef }) => bindingRef),
   );
   return {
@@ -1497,13 +1577,8 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
     );
   }
   validatePolicySettings(options);
-  if (
-    !Array.isArray(options.policy.networkPolicies) ||
-    options.policy.networkPolicies.length === 0
-  ) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell requires at least one sandbox network policy.",
-    );
+  if (!Array.isArray(options.policy.networkPolicies)) {
+    throw new OpenShellSandboxConfigurationFailure("OpenShell requires a network policy list.");
   }
   const networkPolicyNames = new Set<string>();
   for (const [index, policy] of options.policy.networkPolicies.entries()) {
@@ -1528,7 +1603,7 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
     }
     networkPolicyNames.add(name);
   }
-  networkPolicies(options);
+  requireDistinctOpenShellDestinations(networkPolicies(options), "/policy/networkPolicies");
   if (
     options.providers !== undefined &&
     (!Array.isArray(options.providers) ||
@@ -1608,45 +1683,7 @@ export const configurationSchema = Object.freeze({
           additionalProperties: false,
           properties: { runAsUser: { type: "string" }, runAsGroup: { type: "string" } },
         },
-        networkPolicies: {
-          type: "array",
-          minItems: 1,
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: ["name", "binaries", "endpoints"],
-            properties: {
-              name: { type: "string" },
-              binaries: {
-                type: "array",
-                minItems: 1,
-                items: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["path"],
-                  properties: { path: { type: "string" } },
-                },
-              },
-              endpoints: {
-                type: "array",
-                items: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["host", "ports"],
-                  properties: {
-                    host: { type: "string", writeOnly: true },
-                    // The Gateway refuses an endpoint without ports at CreateSandbox.
-                    ports: { type: "array", minItems: 1, items: { type: "integer" } },
-                    protocol: { type: "string" },
-                    tls: { type: "string", enum: Object.keys(NETWORK_TLS_MODES) },
-                    enforcement: { type: "string", enum: Object.keys(NETWORK_ENFORCEMENT_MODES) },
-                    access: { type: "string", enum: Object.keys(NETWORK_ACCESS_PRESETS) },
-                  },
-                },
-              },
-            },
-          },
-        },
+        networkPolicies: SandboxNetworkPoliciesSchema,
       },
     },
     logLevel: { type: "string" },
@@ -1929,9 +1966,19 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   // environment() sets HOME to this for every Sandbox it creates.
   readonly harnessHome: string = OPENSHELL_HOME;
   static readonly configurationContributions = configurationContributions;
-  readonly networkPolicy = Object.freeze({ wildcards: true, portRanges: true, live: true });
+  readonly supportsInlinePluginFiles = true as const;
+  readonly managedMcpBinaries = Object.freeze({ codex: OPEN_SHELL_CODEX_BINARIES });
+  readonly networkPolicy = Object.freeze({
+    wildcards: true,
+    portRanges: true,
+    live: true,
+    distinguishesExecutable: true,
+  });
   protected readonly options: OpenShellSandboxDriverOptions;
+  private readonly allowsHost: (host: string) => boolean;
+  private readonly addresses: NonNullable<OpenShellGateway["sandboxAddresses"]>;
   private readonly backend: Backend<OpenShellGateway>;
+  private readonly sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
 
   protected get nativeSourceOwner(): boolean {
     return this.backend.drivers.token_service !== undefined;
@@ -1949,6 +1996,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
 
   constructor(options: OpenShellSandboxDriverOptions, selection: OpenShellSandboxDriverSelection) {
     requireConfiguration(OpenShellSandboxDriver, options);
+    this.sandboxNetworkPolicyDefaults = selection.sandboxNetworkPolicyDefaults?.slice();
+    validateOpenShellSandboxNetworkPolicyDefaults(options, this.sandboxNetworkPolicyDefaults);
     this.id = nonempty(selection.id ?? "sandbox-openshell-local", "OpenShell Sandbox Driver ID");
     this.implementation = nonempty(
       selection.implementation ?? "openshell",
@@ -1965,6 +2014,19 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     this.options = options;
+    this.allowsHost = destinationLimits(selection.excludedCidrs ?? []).allowsHost;
+    this.addresses =
+      selection.backend.client.sandboxAddresses ??
+      openShellEndpointAddresses(selection.excludedCidrs ?? []);
+    if (
+      options.policy.networkPolicies.some((rule) =>
+        rule.endpoints.some((endpoint) => !this.allowsHost(openShellNetworkHost(endpoint.host))),
+      )
+    ) {
+      throw new OpenShellSandboxConfigurationFailure(
+        "An OpenShell default targets protected cluster infrastructure.",
+      );
+    }
     this.supportsHarnessExecutionMode = Object.freeze({
       openclaw: Object.freeze({
         embedded: Object.freeze({ supported: false }),
@@ -2114,21 +2176,16 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       new Set(projections.map(({ bindingRef }) => bindingRef)).size !== projections.length ||
       projections.some((projection) => {
         const binding = bindings.find(({ bindingRef }) => bindingRef === projection.bindingRef);
-        const auth = context.revision.harnessAuth;
         const accountRequired =
           binding?.consumer.kind === "model" &&
-          auth.method === "credential_source" &&
-          auth.tokenServiceInstanceId !== undefined &&
-          auth.sourceType === "oauth2-refresh-token" &&
-          binding.sourceRef.id === auth.sourceId;
+          stagedCodexLogin(context.revision) === "chatgptAuthTokens";
         const account = projection.account;
         return (
           binding === undefined ||
           binding.projection.environment !== projection.environment ||
           !/^[A-Z][A-Z0-9_]*$/.test(projection.environment) ||
           (accountRequired
-            ? projection.environment !== "CODEX_ACCESS_TOKEN" ||
-              account === undefined ||
+            ? account === undefined ||
               !isNonEmptyString(account.accountId) ||
               !isNonEmptyString(account.planType) ||
               typeof account.isFedramp !== "boolean"
@@ -2141,6 +2198,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness projections are invalid.");
     }
     const projectionEnvironments = new Set(projections.map(({ environment }) => environment));
+    const directBindings = directCredentialBindings(context.revision.credentialDeployment);
     const preparedProjections = projections.map(
       ({ bindingRef, environment, placeholder, account }) => {
         const binding = bindings.find((candidate) => candidate.bindingRef === bindingRef)!;
@@ -2155,9 +2213,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
             "The staged Harness projection conflicts with native custody.",
           );
         }
-        // The supervisor records the admitted Plugin key even when the Provider uses
-        // the Plugin's own environment name. The worker checks this map before forwarding.
-        const plugin = binding.consumer.kind === "plugin";
+        const direct = directBindings.includes(binding);
+        const plugin = binding.consumer.kind === "plugin" && !direct;
         const runtimeEnvironment = nativeEnvironment ?? (plugin ? environment : undefined);
         return {
           bindingRef,
@@ -2166,7 +2223,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
           ...(account === undefined ? {} : { account }),
           ...(runtimeEnvironment === undefined ? {} : { runtimeEnvironment }),
           ...(plugin && { plugin: true }),
-          ...(binding.consumer.kind === "credential_source" ? { direct: true } : {}),
+          ...(direct && { direct: true }),
         };
       },
     );
@@ -2194,7 +2251,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">,
   ): Promise<void> {
     this.requireStagedRevision(context);
     const ref = this.sandboxRef(context);
@@ -2210,6 +2268,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         timeoutSeconds: 30,
       },
       context.signal,
+      context.dispatchStagedWrite,
     );
     if (exit !== 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness activation failed.");
@@ -2222,7 +2281,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (
       context.namespace.id !== context.revision.namespaceId ||
       context.revision.sandboxDriverId !== this.id ||
-      context.revision.executionAdmission.mode !== "standalone" ||
       context.revision.credentialDeployment === undefined ||
       context.revision.sandboxPolicy === undefined ||
       context.revision.harness.mode !== "dedicated"
@@ -2230,7 +2288,12 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness revision is invalid.");
     }
     if (this.nativeSourceOwner) {
-      compileOpenShellCredentialPolicy(context.revision.credentialDeployment, undefined, true);
+      compileOpenShellCredentialPolicy(
+        context.revision.credentialDeployment,
+        undefined,
+        true,
+        context.revision,
+      );
     }
   }
 
@@ -2238,15 +2301,15 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     staged: boolean,
   ): Promise<SandboxResourceRef> {
-    if (
-      context.revision.executionAdmission.mode === "protected" ||
-      context.revision.egressPlan !== undefined
-    ) {
-      throw new SandboxRevisionUnsupportedError(
-        "SANDBOX_HARNESS_UNSUPPORTED",
-        "OpenShell no longer supports legacy protected execution. Deploy a new revision.",
-      );
+    try {
+      assertExecutionAdmission(context.revision);
+    } catch {
+      credentialPolicyFailure();
     }
+    if (!context.revision.sandboxPolicy) {
+      throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
+    }
+    requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
     assertNoRepositoryEnrollment(context);
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
     const stagedRepository =
@@ -2303,12 +2366,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (staged && context.requirements.credentialAttachments.length > 0) {
       credentialPolicyFailure();
     }
-    if (!staged && managedCliCredentialBindings(context.revision.plugins?.plugins).length) {
-      throw new SandboxRevisionUnsupportedError(
-        "SANDBOX_HARNESS_UNSUPPORTED",
-        "A managed CLI account requires staged Credential Proxy delivery.",
-      );
-    }
     const mcpPolicies = staged
       ? []
       : openShellManagedMcpPolicies(
@@ -2349,18 +2406,20 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       ...this.gitScopeAnnotations(context.revision),
     };
     const selector = { name: sandbox.resourceName, workspace };
-    const directBindings =
-      context.revision.credentialDeployment?.bindings.filter(
-        ({ consumer }) => consumer.kind === "credential_source",
-      ) ?? [];
+    const directBindings = directCredentialBindings(context.revision.credentialDeployment);
     const providerEnvironment = new Set([
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,
       CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
       managedCredentialAliasesEnvironment,
+      ...(context.revision.credentialDeployment?.bindings.flatMap(({ consumer, projection }) =>
+        consumer.kind === "plugin" ? [projection.environment] : [],
+      ) ?? []),
       ...(!codex
-        ? managedInstallsForReleases(context.revision.plugins?.importedReleases).flatMap(
-            ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),
+        ? credentialConsumers(
+            Object.values(context.revision.plugins?.importedReleases ?? {}),
+          ).flatMap(({ credentials }) =>
+            Object.values(credentials).map((slot) => slot.delivery.env),
           )
         : []),
       ...directBindings.flatMap((binding) => [
@@ -2380,6 +2439,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       mcpPolicies,
     );
     let spec = launchSpec;
+    const publicWorkerGit = !codex && hasPublicGitReads(context.revision.sandboxPolicy?.defaults);
     if (staged) {
       const { workspaceSetup: _workspaceSetup, ...requirements } = context.requirements;
       const supervisorSpec = this.harnessSpec(
@@ -2398,6 +2458,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
                     : undefined,
                   // Adoption compares the immutable command, even after a Provider detaches.
                   directBindings.length > 0 && (codex ? "codex" : true),
+                  publicWorkerGit,
                 ),
               ),
             ],
@@ -2419,6 +2480,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         ).idle as typeof supervisorSpec.policy,
         restart_policy: "SANDBOX_RESTART_POLICY_NEVER",
       };
+    } else if (publicWorkerGit) {
+      spec.environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(publicWorkerGitTrust);
     }
     const create = {
       ...selector,
@@ -2506,6 +2569,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   ) {
     return filesystemPolicy(this.options, { mount_path: workspacePath, read_only: false }, mounts);
   }
+
+  protected abstract workspaceFilesystemPolicy(): OpenShellHarnessLayout["filesystem"];
 
   protected abstract gitScopeAnnotations(revision: Readonly<AgentRevision>): Record<string, string>;
 
@@ -2738,27 +2803,12 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       // code and serves the failure itself on the status path.
       const auth = context.revision.harnessAuth;
       if (context.revision.harness.id === "codex") {
-        const stagedPat =
-          context.revision.executionAdmission.version === 8 &&
-          context.revision.executionAdmission.mode === "standalone" &&
-          context.revision.harness.mode === "dedicated" &&
-          auth.method === "credential_source" &&
-          auth.tokenServiceInstanceId !== undefined &&
-          auth.sourceType === "static" &&
-          context.revision.credentialDeployment?.bindings.some(
-            ({ bindingRef, consumer, sourceRef, projection }) =>
-              consumer.kind === "model" &&
-              consumer.providerId === "codex" &&
-              sourceRef.kind === "credential_source" &&
-              sourceRef.namespaceId === context.revision.namespaceId &&
-              sourceRef.id === auth.sourceId &&
-              projection.environment === "CODEX_ACCESS_TOKEN" &&
-              bindingUsesHeader(context.revision.credentialDeployment, bindingRef, "authorization"),
-          ) === true;
+        const stagedPat = stagedCodexLogin(context.revision) === "codex_pat";
         const status = await client.serviceCodexReadinessStatus(
           service.url,
           context.transportToken,
-          stagedPat || (auth?.method === "credential_source" && auth.loginMode === "codex_pat"),
+          stagedPat ||
+            (auth?.method === "credential_source" && auth.startup?.loginMode === "codex_pat"),
           context.signal,
         );
         context.signal.throwIfAborted();
@@ -2891,7 +2941,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   private deploymentNetworkDefaults(version: number, consumer: string | null | undefined) {
-    const defaults = networkPolicies(this.options);
+    const defaults = deploymentNetworkPolicies(this.options, this.sandboxNetworkPolicyDefaults);
     const names = this.options.policy.codexArtifactRuleNames;
     if (consumer === undefined || !names?.length) {
       return defaults;
@@ -2940,17 +2990,22 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   ): SandboxPolicySnapshot {
     const deploymentGrants = scope?.deploymentGrants ?? [];
     validateSandboxDeploymentNetworkGrants(deploymentGrants);
-    if (deploymentGrants.some((grant) => grant.subject !== undefined)) {
-      throw new Error("OpenShell deployment grants require an executable subject.");
-    }
-    if (deploymentGrants.some((grant) => !isLabelGlob(grant.host))) {
+    if (deploymentGrants.some((grant) => !validOpenShellNetworkHost(grant.host, this.allowsHost))) {
       throw new Error("OpenShell deployment grants require supported DNS-label globs.");
     }
     const rules =
-      defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer);
+      defaults === undefined
+        ? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer)
+        : defaults;
+    requireOpenShellDefaults(rules, this.allowsHost);
     requireConfiguration(SandboxNetworkPolicyConfiguration, { additions });
+    let agentRules;
     try {
-      openShellAgentNetworkRules(additions);
+      agentRules = openShellAgentNetworkRules(
+        additions,
+        scope?.publicOnlyAdditions,
+        this.allowsHost,
+      );
     } catch {
       throw new ConfigurationValidationError([
         {
@@ -2960,6 +3015,44 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         },
       ]);
     }
+    if (hasPublicGitReads(rules)) {
+      const index = additions.findIndex((grant) =>
+        openShellNetworkRouteMayOverlap(
+          openShellAgentNetworkRules([grant]),
+          PUBLIC_GIT_DESTINATION,
+        ),
+      );
+      if (index >= 0) {
+        throw new ConfigurationValidationError([
+          {
+            path: `/additions/${index}`,
+            code: "INVALID_VALUE",
+            message: `Grant ${additions[index]!.id} may reach github.com:443, which the github-public-git default reserves for public Git reads. Remove or narrow the grant, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.`,
+          },
+        ]);
+      }
+    }
+    const combined = { ...rules, ...agentRules };
+    assertPublicGitReads(rules, combined);
+    try {
+      requireOpenShellPolicyCapacity(
+        {
+          ...sandboxPolicySettings(this.options, this.workspaceFilesystemPolicy()),
+          network_policies: combined,
+        },
+        this.addresses,
+      );
+    } catch {
+      throw new ConfigurationValidationError([
+        {
+          path: "/additions",
+          code: "INVALID_VALUE",
+          message:
+            "OpenShell cannot encode this network policy within 262144 bytes. Reduce its destinations or port ranges.",
+        },
+      ]);
+    }
+    requireDistinctOpenShellDestinations(combined, "/additions");
     if (Object.keys(rules).some((name) => name.startsWith(AGENT_POLICY_PREFIX))) {
       throw new Error("Default policy uses a reserved Agent policy name.");
     }
@@ -2969,8 +3062,59 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       version,
       defaults: rules as OpenClawConfigurationDocument,
       additions,
+      ...(scope?.publicOnlyAdditions?.length && { publicOnlyAdditions: scope.publicOnlyAdditions }),
       ...(deploymentGrants.length && { deploymentGrants }),
     });
+  }
+
+  // Each credential and anonymous route adds its own address filters to
+  // the serialized policy. Check the final form before OCC queues the work.
+  credentialPolicyRefusal(
+    revision: Readonly<AgentRevision>,
+    routes: readonly OpenShellCredentialRoute[],
+    gatewayEndpoint: string | undefined,
+  ): string | undefined {
+    const snapshot = revision.sandboxPolicy;
+    if (!snapshot) {
+      credentialPolicyFailure();
+    }
+    const inspected = snapshot.repositoryNetworkPolicy !== undefined;
+    if (inspected && !gatewayEndpoint) {
+      return "An inspected Workspace requires a Gateway route.";
+    }
+    const gateway = gatewayEndpoint && new URL(gatewayEndpoint);
+    const workspace = gateway
+      ? workspaceNodeNetworkPolicy({
+          host: gateway.hostname,
+          port: Number(gateway.port || 443),
+          path: workspaceNodePathFor(revision.namespaceId, revision.agentId),
+          tls: gateway.protocol === "wss:",
+          ...(inspected && { inspected: true }),
+          ...(revision.harness.id === "openclaw" && { nativeWorker: true }),
+        })
+      : {};
+    const baseline = {
+      ...sandboxPolicySettings(this.options, this.workspaceFilesystemPolicy()),
+      network_policies: { ...snapshot.defaults, ...workspace },
+    };
+    const policy = routes.some(({ binding }) => binding.consumer.kind === "repository")
+      ? openShellRepositoryDeploymentPolicy(
+          revision,
+          baseline,
+          narrowOpenShellRepositoryRoutes(revision, routes),
+          this.nativeSourceOwner,
+        ).combined
+      : stagedCredentialPolicies(baseline, revision, snapshot, undefined, this.nativeSourceOwner)
+          .admitted;
+    try {
+      requireOpenShellPolicyCapacity(policy, this.addresses);
+      return undefined;
+    } catch (error) {
+      if (error instanceof OpenShellSandboxConfigurationFailure) {
+        return "The OpenShell credential policy includes a protected destination.";
+      }
+      return "OpenShell cannot encode the combined network policy within 262144 bytes. Reduce destinations or repository grants.";
+    }
   }
 
   private async policyTarget(context: SandboxLogContext) {
@@ -3016,8 +3160,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       !snapshot ||
       snapshot.driverId !== this.id ||
       snapshot.implementation !== this.implementation ||
-      context.revision.executionAdmission.version !== 8 ||
-      context.revision.executionAdmission.mode !== "standalone" ||
       !deployment ||
       !binding
     ) {
@@ -3029,8 +3171,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       deployment,
       undefined,
       this.nativeSourceOwner,
+      context.revision,
     ).credentialRoutes;
-    const { client, request, sandbox } = await this.policyTarget(context);
+    const { client, sandbox } = await this.policyTarget(context);
     if (sandbox.id !== sandboxId) {
       throw new OpenShellSandboxConfigurationFailure(
         "The staged credential route belongs to a different Sandbox.",
@@ -3039,6 +3182,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The staged Sandbox policy cannot be reduced.");
     }
+    const request = openShellWithdrawalRequest(sandbox);
     const baseline = await this.networkPolicyBaseline(
       client,
       request,
@@ -3047,7 +3191,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       context.signal,
       "withdraw",
     );
-    const { admitted, deploymentRuleBindings } = stagedCredentialPolicies(
+    const compiled = stagedCredentialPolicies(
       baseline,
       context.revision,
       snapshot,
@@ -3059,11 +3203,11 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new DependencyUnavailableError("The current staged Sandbox policy is not loaded.");
     }
     const { reduced, overlapsSelected } = reduceStagedCredentialPolicy(
-      admitted,
+      withLoadedAgentRules(compiled, current.policy),
       current.policy,
       routes,
       bindingRef,
-      deploymentRuleBindings,
+      compiled.deploymentRuleBindings,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!sandbox.resourceVersion) {
@@ -3091,6 +3235,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       request.workspace,
       request.sandbox,
       context.signal,
+      request,
     );
     const effectiveNetworks = asRecord(asRecord(effective.policy)?.network_policies);
     if (
@@ -3117,10 +3262,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         "This Sandbox uses the retired Plugin request guard. Deploy a new revision.",
       );
     }
-    if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (managedCliCredentialBindings(revision.plugins?.plugins).length) {
+    if (!revision.credentialDeployment) {
+      if (deploymentForRevision(revision.plugins).some((p) => p.skillAccounts.length)) {
         throw new SandboxNetworkPolicyConflictError(
-          "A managed CLI account requires staged Credential Proxy delivery.",
+          "A managed skill account requires staged Credential Proxy delivery.",
         );
       }
       return undefined;
@@ -3143,6 +3288,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (snapshot.driverId !== this.id || snapshot.implementation !== this.implementation) {
       throw new Error("Unsupported policy snapshot.");
     }
+    requireOpenShellDefaults(snapshot.defaults, this.allowsHost);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.getPolicyStatus === undefined) {
       throw new Error("Policy status is unavailable.");
@@ -3157,20 +3303,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     const attached = this.stagedPolicyForAttachments(context.revision, sandbox, baseline, snapshot);
     let candidate: Readonly<Record<string, unknown>> =
       attached?.admitted ?? openShellPolicyCandidate(baseline, snapshot);
-    if (
-      attached &&
-      context.revision.credentialDeployment!.bindings.some(
-        ({ consumer, bindingRef }) =>
-          consumer.kind === "repository" && attached.activeBindingRefs.has(bindingRef),
-      )
-    ) {
-      const routes = compileOpenShellCredentialPolicy(
-        context.revision.credentialDeployment!,
-        snapshot.defaults,
-        this.nativeSourceOwner,
-      ).credentialRoutes.filter(({ binding }) =>
-        attached.activeBindingRefs.has(binding.bindingRef),
-      );
+    if (attached?.activeRoutes.some(({ binding }) => binding.consumer.kind === "repository")) {
+      const routes = attached.activeRoutes;
       candidate = openShellRepositoryDeploymentPolicy(
         context.revision,
         baseline,
@@ -3188,6 +3322,42 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         : status.state === "POLICY_STATUS_FAILED" || status.state === "POLICY_STATUS_SUPERSEDED"
           ? "failed"
           : "pending";
+    // Compute passes the revision snapshot itself and checks Proxy readiness
+    // separately. The Worker's application snapshot needs its own effective
+    // readback, even when reapplying the original version and address scope.
+    if (attached && snapshot !== context.revision.sandboxPolicy && matches && state === "applied") {
+      const effective = await client.getSandboxConfig?.(
+        request.workspace,
+        request.sandbox,
+        context.signal,
+      );
+      if (
+        !hasAdmittedFailClosedSandboxConfig(effective, request.workspace) ||
+        effective.version !== status.version
+      ) {
+        throw new DependencyUnavailableError("The effective Sandbox policy is unconfirmed.");
+      }
+      const routes = attached.activeRoutes;
+      const approved = [
+        ...(this.options.providers ?? []),
+        this.gitRuntimeProviderName(context.revision),
+        ...routes.map(({ provider }) => provider),
+      ];
+      const providers = sandbox.spec?.providers;
+      if (
+        !Array.isArray(providers) ||
+        !openShellEffectivePolicyMatches(
+          candidate,
+          effective.policy,
+          approved.filter((name) => providers.includes(name)),
+        ) ||
+        (routes.length > 0 && !openShellPushedPolicyMatches(candidate, effective.policy, routes))
+      ) {
+        throw new SandboxNetworkPolicyConflictError(
+          "The effective Sandbox policy differs from the requested credential routes.",
+        );
+      }
+    }
     return {
       resourceVersion: sandbox.resourceVersion!,
       policyVersion: String(status.version),
@@ -3212,13 +3382,19 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     }
     if (
       context.revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
-      input.snapshot.repositoryNetworkPolicy !== undefined
+      input.snapshot.repositoryNetworkPolicy !== undefined ||
+      context.revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "repository",
+      )
     ) {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
-    if (context.revision.executionAdmission.mode === "protected") {
-      throw new Error("Live policy application is unavailable for protected execution.");
+    assertExecutionAdmission(context.revision);
+    if (!context.revision.sandboxPolicy) {
+      throw new OpenShellSandboxConfigurationFailure("OpenShell requires a frozen Sandbox policy.");
     }
+    requireOpenShellDefaults(context.revision.sandboxPolicy.defaults, this.allowsHost);
+    requireOpenShellDefaults(input.snapshot.defaults, this.allowsHost);
     const { client, request, sandbox } = await this.policyTarget(context);
     if (client.updatePolicy === undefined) {
       throw new Error("Live policy application is unsupported.");
@@ -3240,20 +3416,34 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("A required staged model Provider is absent.");
     }
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
-    const baselineRules = asRecord(baseline.network_policies);
-    for (const install of managedMcpInstalls) {
-      const binding = managedMcpCredentialBinding(context.revision.plugins?.plugins, install);
-      const expected = managedMcpNetwork(install, binding?.toolNames ?? []);
-      if (sameOpenShellPolicy(baselineRules?.[expected.name], expected)) {
-        assertNoManagedMcpRouteOverlap(candidate.network_policies, install, [expected.name]);
-      } else if (
-        binding &&
-        Array.isArray(sandbox.spec?.providers) &&
-        sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
-      ) {
-        throw new SandboxNetworkPolicyConflictError(
-          "The managed MCP route differs from the admitted revision.",
-        );
+    // An edit cannot reinstall a withdrawn route even if its Provider is still
+    // attached. Only the deployment workflow may install credential rules.
+    if (
+      attached &&
+      input.operationId !== context.revision.id &&
+      !sameOpenShellPolicy(baseline, withLoadedAgentRules(attached, baseline))
+    ) {
+      throw new SandboxNetworkPolicyConflictError("The running credential routes have changed.");
+    }
+    // Staged launches use the proxy routes above. Only non-staged launches install worker MCP rules.
+    if (!attached) {
+      const baselineRules = asRecord(baseline.network_policies);
+      const { plugins } = context.revision;
+      const servers = deploymentForRevision(plugins).flatMap((p) => p.servers);
+      for (const install of managedMcpInstalls) {
+        const binding = servers.find((entry) => entry.install === install);
+        const expected = managedMcpNetwork(install, binding?.toolNames ?? []);
+        if (sameOpenShellPolicy(baselineRules?.[expected.name], expected)) {
+          assertNoManagedMcpRouteOverlap(candidate.network_policies, install, [expected.name]);
+        } else if (
+          binding?.sourceId &&
+          Array.isArray(sandbox.spec?.providers) &&
+          sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The managed MCP route differs from the admitted revision.",
+          );
+        }
       }
     }
     await client.updatePolicy(

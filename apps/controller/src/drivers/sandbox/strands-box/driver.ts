@@ -1,3 +1,4 @@
+import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
 import type { X509Certificate } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -7,7 +8,11 @@ import {
   type KubernetesObject,
 } from "@kubernetes/client-node";
 import {
-  isLabelGlob,
+  ConfigurationValidationError,
+  ANY_EXECUTABLE,
+  validateSandboxNetworkGrants,
+  validatePublicOnlyAdditions,
+  SandboxNetworkPolicyConfiguration,
   requireConfiguration,
   validateSandboxDeploymentNetworkGrants,
   type AgentRevision,
@@ -27,6 +32,7 @@ import {
   type SandboxHarnessStatusContext,
   type SandboxLogContext,
   type SandboxNamespaceContext,
+  type SandboxNetworkPolicyDefault,
   type SandboxPolicyObservation,
   type SandboxPolicySnapshot,
   type SandboxResourceRef,
@@ -34,6 +40,7 @@ import {
 import {
   type DedicatedModelDelivery,
   DependencyUnavailableError,
+  SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
   SandboxWorkspaceSetupRefusedError,
   TransientDependencyError,
@@ -42,7 +49,16 @@ import { asRecord, immutableCopy, sha256Hex } from "@openclaw-enterprise/utils";
 import type {
   KubernetesGatewayRoutingOptions,
   KubernetesWorkloadPeer,
+  StockKubernetesNamespace,
 } from "../../compute/kubernetes/index.ts";
+import { validateClusterExclusions } from "../../compute/kubernetes/channel-egress-policy.ts";
+import {
+  ordinaryDefaults,
+  strandsBoxDefaults,
+  executionGrants,
+  overlaps,
+  PUBLIC_GIT,
+} from "./network.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
 import {
   currentComputeAbortSignal,
@@ -68,16 +84,13 @@ import {
 } from "./listener.ts";
 import {
   compileStockPolicy,
-  effectiveStrandsBoxNetworkEgressMode,
-  type StrandsBoxNetworkEgressMode,
+  hasStrandsBoxPublicGitReads,
+  STOCK_RESPONSES_MATCH,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
+  strandsBoxPublicGitReadRule,
   validateStockRevision,
 } from "./model.ts";
-import {
-  configurationSchema,
-  legacyStockHashOptions,
-  type StrandsBoxOptions,
-  validateConfiguration,
-} from "./options.ts";
+import { configurationSchema, type StrandsBoxOptions, validateConfiguration } from "./options.ts";
 import {
   api,
   type ExecutionContext,
@@ -93,7 +106,6 @@ import {
 } from "./ownership.ts";
 import {
   cleanupHarnessResources,
-  endpointAddresses,
   gatewayRoute,
   harnessServiceAddress,
   provisionHarnessResources,
@@ -111,7 +123,64 @@ type MaterialObserver = (
   target: Awaited<ReturnType<StrandsBoxSandboxDriver["stagedTarget"]>>,
 ) => Promise<{ current: boolean; requireOwner: () => undefined } | undefined>;
 
+function deploymentDefaults(
+  options: Readonly<StrandsBoxOptions>,
+  managed: boolean,
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+  excludedCidrs: readonly string[],
+): OpenClawConfigurationDocument {
+  const configured = strandsBoxDefaults(options.policy.networkPolicies);
+  let routes;
+  try {
+    routes = ordinaryDefaults(configured, excludedCidrs);
+  } catch {
+    throw new ConfigurationValidationError([
+      {
+        path: "/policy/networkPolicies",
+        code: "INVALID_VALUE",
+        message: "Remove protected cluster addresses from Strands Box network policies.",
+      },
+    ]);
+  }
+  if (
+    options.kubernetes.stockLauncher &&
+    routes.some((route) => overlaps(route, STOCK_RESPONSES_MATCH))
+  ) {
+    throw new ConfigurationValidationError([
+      {
+        path: "/policy/networkPolicies",
+        code: "INVALID_VALUE",
+        message: "Remove the ordinary rule overlapping the stock model's protected port.",
+      },
+    ]);
+  }
+  if (defaults !== undefined && !defaults.includes("github-public-git")) {
+    return configured;
+  }
+  if (
+    !managed ||
+    Object.hasOwn(configured, STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME) ||
+    routes.some((route) => overlaps(route, PUBLIC_GIT))
+  ) {
+    if (defaults !== undefined) {
+      throw new ConfigurationValidationError([
+        {
+          path: `/sandboxNetworkPolicyDefaults/${defaults.indexOf("github-public-git")}`,
+          code: "INVALID_VALUE",
+          message:
+            "github-public-git requires managed stock Strands Box with its Credential Proxy and no conflicting rule name or github.com:443 destination.",
+        },
+      ]);
+    }
+    return configured;
+  }
+  return { ...configured, [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule() };
+}
+
+export const configurationContributions = Object.freeze([SandboxNetworkPolicyConfiguration]);
+
 export class StrandsBoxSandboxDriver implements SandboxDriver {
+  static readonly configurationContributions = configurationContributions;
   private observeMaterial?: MaterialObserver;
 
   bindMaterialObserver(observe: MaterialObserver) {
@@ -140,12 +209,18 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   readonly harnessHome = "/home/node";
   readonly id: string;
   private readonly options: StrandsBoxOptions;
+  private readonly defaults: OpenClawConfigurationDocument;
+  private readonly excludedCidrs: readonly string[];
   private readonly routing: KubernetesGatewayRoutingOptions;
   private readonly dns: KubernetesWorkloadPeer;
   private readonly authentication: KubernetesAuthentication;
   private observer: Promise<KubernetesObjectApi> | undefined;
-  readonly networkPolicy?: NonNullable<SandboxDriver["networkPolicy"]>;
-  readonly admitNetworkPolicy?: NonNullable<SandboxDriver["admitNetworkPolicy"]>;
+  readonly networkPolicy = Object.freeze({
+    distinguishesExecutable: false,
+    wildcards: true,
+    portRanges: true,
+    live: false,
+  });
   readonly admitRepositoryNetworkPolicy?: NonNullable<
     SandboxDriver["admitRepositoryNetworkPolicy"]
   >;
@@ -158,42 +233,42 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     return this.managedNamespace ? "proxy" : "interceptor";
   }
 
-  get networkEgressMode(): StrandsBoxNetworkEgressMode {
-    return effectiveStrandsBoxNetworkEgressMode(this.options);
-  }
-
   readonly managedNamespace: string | undefined;
+  private readonly stockNamespace: StockKubernetesNamespace | undefined;
 
   get deploymentNetworkGrantsEnabled(): boolean {
-    return (
-      this.networkEgressMode === "public-https-443" &&
-      this.options.policy.deploymentNetworkGrants !== false
-    );
+    return this.options.policy.deploymentNetworkGrants !== false;
+  }
+
+  get publicGitReadsEnabled(): boolean {
+    return hasStrandsBoxPublicGitReads(this.defaults);
   }
 
   get stockPolicyCapabilities() {
     return {
-      endpoints: this.configuredNetworkEndpoints,
-      egressMode: this.networkEgressMode,
+      defaults: ordinaryDefaults(this.defaults, this.excludedCidrs),
+      excludedCidrs: this.excludedCidrs,
     };
-  }
-
-  get configuredNetworkEndpoints() {
-    return this.options.policy.network.endpoints;
   }
 
   constructor(
     options: StrandsBoxOptions,
     selection: {
       readonly managed?: boolean;
+      readonly excludedCidrs: readonly string[];
       readonly id: string;
       readonly authentication: KubernetesAuthentication;
       readonly dns: KubernetesWorkloadPeer;
       readonly routing: KubernetesGatewayRoutingOptions;
+      readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
+      readonly stockNamespace?: StockKubernetesNamespace | undefined;
     },
   ) {
     requireConfiguration(StrandsBoxSandboxDriver, options);
     this.options = immutableCopy(options);
+    this.stockNamespace = selection.stockNamespace;
+    validateClusterExclusions(selection.excludedCidrs);
+    this.excludedCidrs = immutableCopy([...selection.excludedCidrs].sort());
     this.routing = immutableCopy(selection.routing);
     this.dns = immutableCopy(selection.dns);
     this.id = selection.id;
@@ -202,46 +277,16 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (selection.managed && !launcher) {
       throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
     }
-    if (launcher && !selection.managed && options.policy.network.endpoints.length !== 1) {
-      throw new Error("The dedicated-key stock launcher permits only api.openai.com:443.");
-    }
+    this.defaults = immutableCopy(
+      deploymentDefaults(
+        options,
+        Boolean(selection.managed),
+        selection.sandboxNetworkPolicyDefaults,
+        this.excludedCidrs,
+      ),
+    );
     this.managedNamespace = selection.managed ? launcher!.namespace : undefined;
     if (this.managedNamespace) {
-      this.networkPolicy = Object.freeze({ wildcards: true, portRanges: false, live: false });
-      this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
-        const deploymentGrants = scope?.deploymentGrants ?? [];
-        validateSandboxDeploymentNetworkGrants(deploymentGrants);
-        if (
-          deploymentGrants.length &&
-          (this.networkEgressMode !== "public-https-443" ||
-            deploymentGrants.some(
-              (grant) =>
-                grant.subject !== "agent" ||
-                !isLabelGlob(grant.host) ||
-                grant.ports.some(({ from, to }) => from !== 443 || to !== 443),
-            ))
-        ) {
-          throw new Error(
-            "Strands Box deployment grants require whole-Agent HTTPS access in public-https-443 mode.",
-          );
-        }
-        if (
-          additions.length ||
-          Object.keys(defaults).length ||
-          !Number.isSafeInteger(version) ||
-          version < 1
-        ) {
-          throw new Error("Staged Box admits only its configured whole-Agent profile.");
-        }
-        return immutableCopy({
-          driverId: this.id,
-          implementation: this.implementation,
-          version,
-          defaults,
-          additions,
-          ...(deploymentGrants.length && { deploymentGrants }),
-        });
-      };
       this.admitRepositoryNetworkPolicy = (
         policy: RepositoryNetworkPolicy,
         network: SandboxPolicySnapshot,
@@ -251,11 +296,11 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           !Array.isArray(policy.grants) ||
           !isDeepStrictEqual(
             network,
-            this.admitNetworkPolicy!(network.additions, network.version, undefined, scope),
+            this.admitNetworkPolicy(network.additions, network.version, undefined, scope),
           )
         ) {
           throw new Error(
-            "Staged Box requires its admitted empty network baseline for repository grants.",
+            "Staged Box requires its admitted network baseline for repository grants.",
           );
         }
         return network.defaults;
@@ -264,6 +309,79 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         this.stagedNetworkPolicy(context, snapshot);
     }
   }
+
+  readonly admitNetworkPolicy: NonNullable<SandboxDriver["admitNetworkPolicy"]> = (
+    additions,
+    version,
+    defaults,
+    scope,
+  ) => {
+    const deploymentGrants = scope?.deploymentGrants ?? [];
+    validateSandboxDeploymentNetworkGrants(deploymentGrants);
+    validateSandboxNetworkGrants(additions);
+    const publicOnly = scope?.publicOnlyAdditions
+      ? { publicOnlyAdditions: scope.publicOnlyAdditions }
+      : {};
+    validatePublicOnlyAdditions({ additions, ...publicOnly });
+    const { allowsHost } = destinationLimits(this.excludedCidrs);
+    const resolvedDefaults = defaults === undefined ? this.defaults : defaults;
+    const ordinary = ordinaryDefaults(resolvedDefaults, this.excludedCidrs);
+    const hasPublicGit = hasStrandsBoxPublicGitReads(resolvedDefaults);
+    if (!this.managedNamespace) {
+      if (hasPublicGit || deploymentGrants.length || scope?.repositoryCredentials) {
+        throw new SandboxNetworkPolicyConflictError("Repository grants require managed stock Box.");
+      }
+      if (
+        this.options.kubernetes.stockLauncher &&
+        [...ordinary, ...additions].some((route) => overlaps(route, STOCK_RESPONSES_MATCH))
+      ) {
+        throw new SandboxNetworkPolicyConflictError(
+          "An ordinary rule cannot cover the dedicated-key stock model port.",
+          "/additions",
+        );
+      }
+    }
+    const conflict = additions.findIndex(
+      (grant) =>
+        ((hasPublicGit || scope?.repositoryCredentials) && overlaps(grant, PUBLIC_GIT)) ||
+        (scope?.repositoryCredentials &&
+          overlaps(grant, { ...PUBLIC_GIT, host: "api.github.com" })),
+    );
+    if (conflict >= 0) {
+      throw new SandboxNetworkPolicyConflictError(
+        `Grant ${additions[conflict]!.id} conflicts with protected GitHub access on port 443. Remove or narrow the grant.`,
+        `/additions/${conflict}`,
+      );
+    }
+    if (
+      !Number.isSafeInteger(version) ||
+      version < 1 ||
+      deploymentGrants.some(
+        (grant) =>
+          grant.binary !== ANY_EXECUTABLE ||
+          !allowsHost(grant.host) ||
+          grant.ports.some(({ from, to }) => from !== 443 || to !== 443) ||
+          (hasPublicGit && overlaps(grant, PUBLIC_GIT)),
+      ) ||
+      additions.some((grant) => grant.binary !== ANY_EXECUTABLE || !allowsHost(grant.host)) ||
+      [...ordinary, ...additions].some(
+        (grant) =>
+          (hasPublicGit && overlaps(grant, PUBLIC_GIT)) ||
+          deploymentGrants.some((route) => overlaps(grant, route)),
+      )
+    ) {
+      throw new Error("Strands Box needs whole-Agent rules that do not overlap protected routes.");
+    }
+    return immutableCopy({
+      driverId: this.id,
+      implementation: this.implementation,
+      version,
+      defaults: resolvedDefaults,
+      additions,
+      ...publicOnly,
+      ...(deploymentGrants.length && { deploymentGrants }),
+    });
+  };
 
   configureAgent(
     configuration: Readonly<OpenClawConfigurationDocument>,
@@ -344,15 +462,42 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     return harnessResourceRef(this.id, context);
   }
 
-  async stagedScope(namespaceId: string) {
+  private async verifyStagedNamespace(
+    namespaceId: string,
+    client: KubernetesObjectApi,
+    signal: AbortSignal,
+  ) {
+    const stock = this.stockNamespace;
+    if (!stock) {
+      return;
+    }
+    const observed = await withComputeAbortSignal(signal, () =>
+      client.read({
+        apiVersion: "v1",
+        kind: "Namespace",
+        metadata: { name: stock.namespaceName },
+      }),
+    );
+    stock.verify(namespaceId, observed);
+  }
+
+  async stagedScope(namespaceId: string, signal: AbortSignal) {
     if (!namespaceId?.trim()) {
       throw new Error("Missing staged Box Namespace ID.");
     }
     const namespace = managedNamespaceName(namespaceId);
+    const client = await this.observerClient();
+    const isStockNamespace = this.stockNamespace?.matches(namespaceId, namespace) ?? false;
+    if (isStockNamespace) {
+      await this.verifyStagedNamespace(namespaceId, client, signal);
+    }
     return {
       namespace,
       labels: { [MANAGED]: sha256Hex(this.id, 20), [OWNER]: namespaceId },
-      client: await this.observerClient(),
+      client,
+      isStockNamespace,
+      verifyNamespace: (sig: AbortSignal) =>
+        isStockNamespace ? this.verifyStagedNamespace(namespaceId, client, sig) : Promise.resolve(),
     };
   }
 
@@ -430,6 +575,19 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (context.revision.credentialDeployment || this.managedNamespace) {
       throw new Error("Staged Box requires a held deployment.");
     }
+    const saved = context.revision.sandboxPolicy;
+    if (
+      !saved ||
+      !isDeepStrictEqual(
+        saved,
+        this.admitNetworkPolicy(saved.additions, saved.version, saved.defaults, saved),
+      )
+    ) {
+      throw new SandboxRevisionUnsupportedError(
+        "SANDBOX_HARNESS_UNSUPPORTED",
+        "Strands Box requires the frozen network policy for this revision.",
+      );
+    }
     return this.provision(context);
   }
 
@@ -437,6 +595,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
   ): Promise<CredentialDeploymentTarget> {
     this.requireStaged(context);
+    await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
     await this.provision(context);
     return (await this.stagedConfiguration(context)).targetRef;
   }
@@ -447,7 +606,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (this.managedNamespace !== namespace.name) {
       throw new Error("Strands Box requires its configured managed Namespace.");
     }
-    validateStockRevision(revision, this.options);
+    validateStockRevision(revision, this.stockPolicyCapabilities);
   }
 
   private async stagedConfiguration(
@@ -495,6 +654,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: ExecutionContext,
     expected?: CredentialDeploymentConfiguration,
   ) {
+    await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
     const current = await this.stagedConfiguration(context);
     if (
       expected &&
@@ -519,6 +679,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       context.revision.credentialDeployment!,
       undefined,
       context.revision.credentialSources,
+      hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults),
+      executionGrants(context.revision, this.excludedCidrs),
+      this.excludedCidrs,
     );
     if (
       !config ||
@@ -551,6 +714,18 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const status = launcherStatus(report, expectedSources, policy, data["box.toml"]);
     return {
       client: api(context),
+      verifyNamespace: () =>
+        this.verifyStagedNamespace(context.namespace.id, api(context), context.signal),
+      verifyTarget: async () => {
+        if (!this.stockNamespace) {
+          return;
+        }
+        await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+        const live = await livePod(this.id, context, current.targetRef.sandboxId);
+        if (live.metadata.uid !== pod.metadata.uid || live.metadata.name !== pod.metadata.name) {
+          throw new Error("A replacement Pod cannot inherit Box credentials.");
+        }
+      },
       configuration: current,
       serving: report.state === "serving" && podReady(pod),
       hash: config.metadata?.annotations?.[HASH],
@@ -650,14 +825,19 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       {
         driverId: this.id,
         options: this.options,
-        networkEgressMode: this.networkEgressMode,
-        resolveEndpointAddresses: (signal) => this.endpointAddresses(signal),
+        excludedCidrs: this.excludedCidrs,
+        verifyBeforeWrite: this.stockNamespace
+          ? (writeContext) =>
+              this.verifyStagedNamespace(
+                writeContext.namespace.id,
+                api(writeContext),
+                writeContext.signal,
+              )
+          : undefined,
       },
       context,
       ref,
       target.hash,
-      [target.hash],
-      legacyStockHashOptions(this.options) !== undefined ? target.hash : undefined,
       networkPolicy,
     );
     return true;
@@ -686,13 +866,16 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         throw new DependencyUnavailableError("The Box release requires current Worker authority.");
       }
       const create = requireGuardedCreate(api(context));
-      await create(resource, (send) =>
-        dispatch(() => {
+      // Finish the Kubernetes reads before the Worker takes its handoff locks.
+      // Its callback must start the write synchronously while authority is current.
+      await create(resource, async (send) => {
+        await target.verifyTarget();
+        return dispatch(() => {
           context.signal.throwIfAborted();
           requireOwner();
           return send();
-        }),
-      );
+        });
+      });
       // Only after the authorized CREATE succeeded: a refused or failed one throws above.
       await this.nudgeLauncher(target, "release", context.signal);
     }
@@ -700,7 +883,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
 
   /** Best effort after a write the held launcher waits for: the resync still delivers it. */
   async nudgeLauncher(
-    target: { client: KubernetesObjectApi; namespace: string; podName: string },
+    target: {
+      client: KubernetesObjectApi;
+      namespace: string;
+      podName: string;
+      verifyNamespace?: () => Promise<void>;
+    },
     projection: "material" | "release",
     signal?: AbortSignal,
   ): Promise<void> {
@@ -713,6 +901,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           : AbortSignal.any([ownerSignal, signal]);
     callerSignal?.throwIfAborted();
     try {
+      if (this.stockNamespace) {
+        if (!target.verifyNamespace) {
+          throw new Error("Strands Box launcher nudge requires Namespace verification.");
+        }
+        await target.verifyNamespace();
+      }
       // Under the shared Kubernetes request deadline and the owner's cancellation, so a
       // reply that never comes cannot hold the pass after the write it follows succeeded.
       const run = () =>
@@ -756,18 +950,21 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       {
         driverId: this.id,
         options: this.options,
-        networkEgressMode: this.networkEgressMode,
+        excludedCidrs: this.excludedCidrs,
         dns: this.dns,
         routing: this.routing,
-        resolveEndpointAddresses: (signal) => this.endpointAddresses(signal),
         resolveGatewayRoute: (ctx) => this.gatewayRoute(ctx),
+        verifyBeforeWrite: this.stockNamespace
+          ? (writeContext) =>
+              this.verifyStagedNamespace(
+                writeContext.namespace.id,
+                api(writeContext),
+                writeContext.signal,
+              )
+          : undefined,
       },
       context,
     );
-  }
-
-  private endpointAddresses(signal: AbortSignal): Promise<{ cidr: string; port: number }[]> {
-    return endpointAddresses(this.options, signal);
   }
 
   private gatewayRoute(context: SandboxHarnessContext): Promise<StrandsBoxGateway | undefined> {
@@ -786,7 +983,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: ExecutionContext,
     readOnly = false,
   ): Promise<X509Certificate> {
-    return listenerCertificate(this.id, context, readOnly);
+    return listenerCertificate(
+      this.id,
+      context,
+      readOnly,
+      this.stockNamespace
+        ? () => this.verifyStagedNamespace(context.namespace.id, api(context), context.signal)
+        : undefined,
+    );
   }
 
   async harnessEndpoint(context: SandboxHarnessContext): Promise<SandboxHarnessEndpoint> {

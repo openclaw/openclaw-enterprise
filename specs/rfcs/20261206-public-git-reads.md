@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: freeqaz-openai
 ---
 
@@ -165,8 +165,10 @@ controlled HTTPS origin. A failed Git command alone cannot prove enforcement.
 
 ## Delivery and verification
 
-Review the [OpenShell Driver](https://github.com/openclaw/openclaw-enterprise/pull/8259)
-and [local launcher](https://github.com/openclaw/openclaw-enterprise/pull/8260)
-in order. Verify both Harnesses on stock OpenShell. Qualify stock Box separately
-before advertising support. Installed verification remains pending. Record live
-GitHub results separately from controlled tests.
+The [OpenShell Driver](https://github.com/openclaw/openclaw-enterprise/pull/8259)
+adds [public reads](../../docs/reference/repository-credentials/access-levels.md#public-git-reads)
+alongside managed Git. The
+[local launcher](https://github.com/openclaw/openclaw-enterprise/pull/8260)
+and Box support remain separate. Installed verification for both Harnesses,
+including autonomous Gateway renewal, is pending. Record live GitHub results
+separately from controlled tests.

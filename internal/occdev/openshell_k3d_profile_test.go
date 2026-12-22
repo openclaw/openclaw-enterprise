@@ -3,6 +3,8 @@ package occdev
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,7 +247,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 }
 
 func TestKubernetesOnlyOpenShellGatewayAdmitsOnlyItsClients(t *testing.T) {
-	policies := developmentOpenShellNetworkPolicies("oce-system", map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"})
+	policies := developmentOpenShellNetworkPolicies(&developmentState{}, "oce-system", map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"})
 	items := jsonValue(t, policies).(map[string]any)["items"].([]any)
 	var ingress map[string]any
 	for _, item := range items {
@@ -1077,18 +1079,21 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		sandboxDriver string
+		signIn        string
 		browserPort   int
 		routing       bool
 		origin        string
 	}{
-		{"HTTPS with OpenShell", "openshell", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
-		{"HTTPS without Sandbox", "none", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
-		{"HTTPS without native routing", "none", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS with OpenShell", "openshell", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS without Sandbox", "none", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS without Sandbox and Keycloak", "none", "keycloak", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS without native routing", "none", "", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "")
 			state := kubernetesOnlyOpenShellState(t)
 			state.SandboxDriver = test.sandboxDriver
+			state.SignIn = test.signIn
 			state.APIPort = 3100
 			state.BrowserPort = test.browserPort
 			if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\ndrivers:\n  compute:\n    id: compute-kubernetes\n    configuration:\n      runtime: {}\n"), 0o600); err != nil {
@@ -1124,11 +1129,19 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				t.Fatal("default OpenShell must project its administrative client identity")
 			}
 			if test.routing {
-				private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+				private := map[string]any{
+					"apiKeySecretName": "occ-private-gateway-key",
+					"tlsMode":          "existingSecret",
+					"tlsSecretName":    "occ-private-gateway-tls",
+					"caSecretName":     "occ-private-gateway-ca",
+					"caSecretKey":      "ca.crt",
+				}
 				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
+				wantHost := developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc"
 				if test.sandboxDriver == "openshell" {
 					// OpenShell resolves policy hosts without search domains.
-					private["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
+					wantHost = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
+					private["hostname"] = wantHost
 				}
 				if !reflect.DeepEqual(values["gatewayRouting"], gatewayRouting) {
 					t.Fatalf("private Agent routing must remain enabled: %#v", values["gatewayRouting"])
@@ -1138,6 +1151,37 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				if gatewayKey["metadata"].(map[string]any)["name"] != "occ-private-gateway-key" ||
 					!keyPresent || key == "" {
 					t.Fatal("private Agent routing must retain its key")
+				}
+				gatewayTLS := readJSONFile(t, filepath.Join(state.directory, "gateway-tls.json"))
+				if gatewayTLS["type"] != "kubernetes.io/tls" || gatewayTLS["metadata"].(map[string]any)["name"] != "occ-private-gateway-tls" {
+					t.Fatalf("unexpected gateway TLS Secret: %#v", gatewayTLS["metadata"])
+				}
+				gatewayCA := readJSONFile(t, filepath.Join(state.directory, "gateway-ca.json"))
+				caPEM, _ := gatewayCA["stringData"].(map[string]any)["ca.crt"].(string)
+				if gatewayCA["type"] != "Opaque" || gatewayCA["metadata"].(map[string]any)["name"] != "occ-private-gateway-ca" ||
+					strings.Contains(caPEM, "PRIVATE KEY") {
+					t.Fatalf("gateway CA Secret must contain only public CA certificate data")
+				}
+				roots := x509.NewCertPool()
+				if !roots.AppendCertsFromPEM([]byte(caPEM)) {
+					t.Fatal("gateway CA Secret has invalid PEM")
+				}
+				gatewayLeafPEM, err := os.ReadFile(filepath.Join(state.directory, "gateway-tls.crt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := parseDevelopmentCertificate(t, gatewayLeafPEM).Verify(x509.VerifyOptions{Roots: roots, DNSName: wantHost}); err != nil {
+					t.Fatalf("gateway leaf did not verify for %q: %v", wantHost, err)
+				}
+				if test.signIn == "keycloak" {
+					kcLeafPEM, err := os.ReadFile(filepath.Join(state.directory, "keycloak-tls.crt"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					kcHost := developmentKeycloakHost(state.Cluster)
+					if _, err := parseDevelopmentCertificate(t, kcLeafPEM).Verify(x509.VerifyOptions{Roots: roots, DNSName: kcHost}); err != nil {
+						t.Fatalf("keycloak leaf did not verify under shared gateway CA for %q: %v", kcHost, err)
+					}
 				}
 			} else if !reflect.DeepEqual(values["gatewayRouting"], map[string]any{"enabled": false}) {
 				t.Fatalf("unexpected gateway routing: %#v", values["gatewayRouting"])
@@ -1151,6 +1195,13 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 			if browserTLS["metadata"].(map[string]any)["name"] != "occ-development-browser-tls" {
 				t.Fatal("HTTPS Console must retain its TLS Secret")
 			}
+			// A TCP probe must stop before the proxy opens a connection to an API Pod
+			// that may be shutting down during a Helm upgrade.
+			proxy := readJSONFile(t, filepath.Join(state.directory, "api-proxy.json"))
+			container := field(t, proxy, "spec", "template", "spec", "containers", 0)
+			if port := field(t, container, "readinessProbe", "tcpSocket", "port"); port != "https" {
+				t.Fatalf("bare TCP probes must reach the TLS listener, got %v", port)
+			}
 			if helmErr != nil {
 				t.Log("helm is not installed; skipping chart rendering of the generated values")
 				return
@@ -1161,6 +1212,9 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 			output, err := render.CombinedOutput()
 			if err != nil {
 				t.Fatalf("the chart rejected the generated values: %v\n%s", err, output)
+			}
+			if bytes.Contains(output, []byte("cert-manager.io/v1")) {
+				t.Fatalf("local development values must not render cert-manager.io/v1 resources:\n%s", output)
 			}
 			decoder := yaml.NewDecoder(bytes.NewReader(output))
 			for {
@@ -1461,5 +1515,84 @@ func TestDevelopmentChannelEgressOptInAndValidation(t *testing.T) {
 	instEgress, ok := runtimeCfg["channelEgress"].(map[string]any)
 	if !ok || instEgress["gatewayName"] != "openclaw-channel-egress" || !reflect.DeepEqual(instEgress["excludedCidrs"], wantCIDRs) {
 		t.Fatalf("expected installation.yaml runtime.channelEgress with gatewayName and excludedCidrs=%#v, got %#v", wantCIDRs, runtimeCfg["channelEgress"])
+	}
+}
+
+func TestManagedOpenShellTenantSavesTheNamespaceWriteLimitInTheRelease(t *testing.T) {
+	const namespaceID = "ns_fixture"
+	tenant := fmt.Sprintf("oce-%x", sha256.Sum256([]byte(namespaceID)))[:19]
+	limited := `{"rules":[{"apiGroups":[""],"resources":["namespaces"],"verbs":["get","list"]},` +
+		`{"apiGroups":[""],"resources":["namespaces"],"resourceNames":["` + tenant + `"],"verbs":["patch","delete"]},` +
+		`{"nonResourceURLs":["/version"],"verbs":["get"]}]}`
+	for _, scenario := range []string{"saved", "another Namespace", "Helm refused", "chart ignores the value", "chart limits another Namespace"} {
+		t.Run(scenario, func(t *testing.T) {
+			state := kubernetesOnlyOpenShellState(t)
+			valuesPath := filepath.Join(state.directory, "helm-values.json")
+			if err := os.WriteFile(valuesPath, []byte(`{"installation":{"secretName":"occ-installation-startup"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			helm := `"upgrade openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`
+			if scenario == "Helm refused" {
+				helm = `"upgrade openclaw-enterprise deploy/helm/openclaw-enterprise "*) exit 1 ;;`
+			}
+			role := limited
+			switch scenario {
+			case "chart ignores the value":
+				// A chart from before the value renders its default cluster-wide rule.
+				role = `{"rules":[{"apiGroups":[""],"resources":["namespaces"],"verbs":["get","list","create","patch","delete"]}]}`
+			case "chart limits another Namespace":
+				role = strings.Replace(limited, tenant, "oce-0123456789abcde", 1)
+			}
+			commands := fakeProfileCommands(t, map[string]string{
+				"kubectl": `"get clusterrole/openclaw-enterprise-openclaw-namespace-worker -o json") printf '%s' ` + shellQuote(role) + ` ;;
+"apply -f "*) ;;`,
+				"helm": helm,
+			})
+			r := newRunner(Options{Repository: state.Repository})
+			selected := tenant
+			if scenario == "another Namespace" {
+				selected = "oce-0123456789abcde"
+			}
+
+			err := r.configureManagedOpenShellTenant(context.Background(), state, selected, namespaceID, 31*time.Second)
+
+			calls := commands()
+			values := readJSONFile(t, valuesPath)
+			if scenario == "another Namespace" {
+				// The launcher grants nothing for a Namespace it cannot tie to the bootstrap ID.
+				if err == nil || len(calls) != 0 || values["namespaceWorker"] != nil {
+					t.Fatalf("an unverified Namespace must change nothing: %v %v", err, calls)
+				}
+				return
+			}
+			// Later launcher and operator upgrades read this file or the live release
+			// values, so the limit must be in both before the tenant bindings exist.
+			if !reflect.DeepEqual(values, jsonValue(t, map[string]any{
+				"installation":    map[string]string{"secretName": "occ-installation-startup"},
+				"namespaceWorker": map[string]string{"tenantNamespace": tenant},
+			})) {
+				t.Fatalf("unexpected saved values: %#v", values)
+			}
+			if len(calls) == 0 || !strings.HasPrefix(calls[0], "helm upgrade openclaw-enterprise ") ||
+				!strings.Contains(calls[0], " -f "+valuesPath+" --wait --timeout 31s") {
+				t.Fatalf("Helm must apply the saved values first: %v", calls)
+			}
+			if scenario == "Helm refused" {
+				if err == nil || len(calls) != 1 {
+					t.Fatalf("a refused upgrade must not bind tenant access: %v %v", err, calls)
+				}
+				return
+			}
+			if scenario != "saved" {
+				// Tenant access must wait until the installed role holds the limit.
+				if err == nil || len(calls) != 2 || !strings.HasPrefix(calls[1], "kubectl get clusterrole/") {
+					t.Fatalf("a role without the limit must not bind tenant access: %v %v", err, calls)
+				}
+				return
+			}
+			if err != nil || len(calls) != 3 || !strings.HasPrefix(calls[2], "kubectl apply -f "+filepath.Join(state.directory, "managed-openshell-tenant-access.json")) {
+				t.Fatalf("bind tenant access after the release holds the limit: %v %v", err, calls)
+			}
+		})
 	}
 }

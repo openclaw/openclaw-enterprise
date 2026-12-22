@@ -30,11 +30,14 @@ import {
   type ErrorResponse,
   type HarnessExecutionMode,
   type IAMAccessBindingListResponse,
+  type InstallationAgentSystemPromptResponse,
+  type InstallationAgentSystemPromptUpdateBody,
   type NamespaceResponse,
   type UpdateAgentBody,
   type UpdateConfigurationBody,
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
+import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
 import { topologyModelBindings } from "../helpers/topology-launch-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -118,6 +121,7 @@ type RequestOptions = {
 };
 type RequestPayload =
   | CreateNamespaceBody
+  | Static<typeof InstallationAgentSystemPromptUpdateBody>
   | CreateAgentBody
   | CreateConfigurationBody
   | RegisterTokenServiceSourceBody
@@ -377,6 +381,17 @@ test(
       authBaseURL,
       nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
     };
+    // TokenService startup initializes its marker in the installation-private Secret store.
+    await kubectl("create", "namespace", installationSecretNamespace);
+    // Complete the actual API startup owner path before testing worker preflight. A worker
+    // requires the saved ceiling and never seeds it, including in this real-cluster fixture.
+    const initializedApi = await composePostgresDevelopment(developmentConfig, await loadDrivers());
+    try {
+      await initializedApi.ready();
+    } finally {
+      await initializedApi.close();
+    }
+
     // Both supported startup callers must reject old storage before admitting
     // API writes or claiming work, even when running the development profile.
     // Until it is gone, this Namespace fails every single-cluster Compute preflight in
@@ -424,15 +439,13 @@ test(
     } finally {
       await kubectl("delete", "namespace", legacyName, "--wait=true");
     }
-    // The OCC TokenService uses the selected Secret Driver's installation-private store.
-    await kubectl("create", "namespace", installationSecretNamespace);
     const apiDrivers = await loadDrivers();
     const app = await composePostgresDevelopment(developmentConfig, apiDrivers);
     lifecycle.app = app;
     const session = await signInToControllerApp(app, adminCredentials);
 
     async function request<T extends { data: unknown } = never>(
-      method: "GET" | "POST" | "PATCH" | "DELETE",
+      method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
       url: string,
       payload?: RequestPayload,
       options: RequestOptions = {},
@@ -862,6 +875,7 @@ test(
         implementation: apiDrivers.computeDriver.implementation,
       });
       assert.equal(Object.hasOwn(result.data, "servicePrincipalId"), false);
+      assert.equal(Object.hasOwn(result.data, "systemPrompt"), false);
       return result.data;
     }
 
@@ -911,33 +925,13 @@ test(
       pod: Pod,
       variable: string,
     ): Promise<string> {
-      const script = String.raw`
-        const fs = require("node:fs");
-        const crypto = require("node:crypto");
-        const pids = process.argv[2] === "native" ? fs.readdirSync("/proc").filter((pid) => {
-          if (!/^\d+$/.test(pid)) { return false; }
-          try {
-            return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway");
-          } catch {
-            return false;
-          }
-        }) : ["1"];
-        if (pids.length !== 1) { throw new Error("Expected one running Gateway process"); }
-        const prefix = process.argv[1] + "=";
-        const entry = fs.readFileSync("/proc/" + pids[0] + "/environ", "utf8").split("\0").find((item) => item.startsWith(prefix));
-        process.stdout.write(entry ? crypto.createHash("sha256").update(entry.slice(prefix.length)).digest("hex") : "missing");
-      `;
       return kubectlRead(
         "exec",
         pod.metadata.name,
         "--namespace",
         placementOf(namespaceId),
         "--",
-        "node",
-        "-e",
-        script,
-        variable,
-        runtimeImage === undefined ? "fixture" : "native",
+        ...gatewayStartupDigestCommand(variable, runtimeImage === undefined ? "fixture" : "native"),
       );
     }
     function digest(value: string): string {
@@ -994,14 +988,57 @@ test(
     for (const name of embeddedCredentialSecrets) {
       await resource("secret", name, placementOf(secondaryNamespaceId));
     }
-    const admitted = await Promise.all([
+    type PromptResponse = Static<typeof InstallationAgentSystemPromptResponse>;
+    const promptPath = "/installation/agent-system-prompt";
+    async function savePrompt(template: string | null) {
+      const saved = await request<PromptResponse>("PUT", promptPath, { template });
+      assert.equal(saved.status, 200, JSON.stringify(saved.error));
+      return { addition: template ?? "" };
+    }
+    async function assertGatewayPrompt(
+      namespaceId: string,
+      agentId: string,
+      revision: Revision,
+      pod: Pod,
+      expected: { addition: string },
+    ) {
+      const stored = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, revision.id),
+      );
+      assert.deepEqual(stored?.systemPrompt, expected);
+      const mounted = await kubectlRead(
+        "exec",
+        pod.metadata.name,
+        "--namespace",
+        placementOf(namespaceId),
+        "-c",
+        "gateway",
+        "--",
+        "node",
+        "-e",
+        "process.stdout.write(require('node:fs').readFileSync('/etc/openclaw/system-prompt.txt', 'utf8'))",
+      );
+      assert.equal(mounted, expected.addition);
+    }
+
+    // The fixture image has no managed Gateway plugin. Only the native runtime
+    // exercises nonempty prompts. The first four Agents keep the built-in default.
+    const builtIn = await savePrompt(null);
+    const baselineRevisions = await Promise.all([
       deploy(primaryNamespaceId, first.id),
       deploy(primaryNamespaceId, second.id),
       deploy(secondaryNamespaceId, separateTenant.id),
       deploy(secondaryNamespaceId, embeddedDelete.id),
-      deploy(adoptedNamespaceId, adoptedTenant.id),
-      deploy(primaryNamespaceId, sourceBoundAgent.id),
     ] as const);
+    const originalPrompt =
+      runtimeImage === undefined ? builtIn : await savePrompt("Summarize the current release.");
+    const admitted = [
+      ...baselineRevisions,
+      ...(await Promise.all([
+        deploy(adoptedNamespaceId, adoptedTenant.id),
+        deploy(primaryNamespaceId, sourceBoundAgent.id),
+      ] as const)),
+    ] as const;
     for (const [namespaceId, agent] of [
       [primaryNamespaceId, first],
       [primaryNamespaceId, second],
@@ -1039,7 +1076,14 @@ test(
       ).map(async ([namespaceId, agent, candidate, executionMode = "dedicated"]) => {
         await waitForActive(namespaceId, agent.id, candidate.id);
         const placement = placementOf(namespaceId);
-        await assertReadyGateway(placement, agent.id, namespaceId, candidate);
+        const expectedPrompt =
+          agent.id === adoptedTenant.id || agent.id === sourceBoundAgent.id
+            ? originalPrompt
+            : builtIn;
+        await assertReadyGateway(placement, agent.id, namespaceId, {
+          ...candidate,
+          promptAddition: expectedPrompt.addition,
+        });
         const imagePath = `/namespaces/${namespaceId}/agents/${agent.id}/runtime-images`;
         const byContainer = (
           a: { workload: string; container: string },
@@ -1210,6 +1254,7 @@ test(
           view.revisions.findRevision(namespaceId, agent.id, candidate.id),
         );
         assert.ok(storedAgent && storedRevision);
+        assert.deepEqual(storedRevision.systemPrompt, expectedPrompt);
         assert.equal(storedAgent.servicePrincipalId, `service-agent-${agent.id}`);
         assert.equal(storedRevision.servicePrincipalId, storedAgent.servicePrincipalId);
         const account = await resource("serviceaccount", agentName(agent.id), placement);
@@ -1268,7 +1313,12 @@ test(
       await startupEnvironmentDigest(primaryNamespaceId, originalPod, "GATEWAY_SENTINEL"),
       digest(sourceBoundAgent.gatewaySourceValue!),
     );
-    // A bare Pod replacement reuses the Source stage for this running revision.
+    // A bare Pod replacement keeps both the Source stage and the prompt
+    // admitted for this revision, even after the administrator edits the template.
+    const nextPrompt =
+      runtimeImage === undefined
+        ? builtIn
+        : await savePrompt("Check the release notes before publishing.");
     await kubectl(
       "delete",
       "pod",
@@ -1293,6 +1343,15 @@ test(
       await startupEnvironmentDigest(primaryNamespaceId, replacementPod, "GATEWAY_SENTINEL"),
       digest(sourceBoundAgent.gatewaySourceValue!),
     );
+    if (runtimeImage !== undefined) {
+      await assertGatewayPrompt(
+        primaryNamespaceId,
+        sourceBoundAgent.id,
+        original,
+        replacementPod,
+        originalPrompt,
+      );
+    }
     await worker.stop();
     delete lifecycle.worker;
     delete lifecycle.workerPool;
@@ -1344,6 +1403,12 @@ test(
     delete lifecycle.worker;
     delete lifecycle.workerPool;
     const redeployed = await deploy(primaryNamespaceId, sourceBoundAgent.id);
+    // Edit again while the Worker is down. Its queued deployment must start with
+    // the admitted addition. Only a subsequent admission may pick up this change.
+    const resumedPrompt =
+      runtimeImage === undefined
+        ? builtIn
+        : await savePrompt("Review the existing workspace before continuing.");
     const candidateStageName = `gateway-secrets-${hash(sourceBoundAgent.id)}-${hash(redeployed.id)}`;
     const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
       { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
@@ -1420,6 +1485,15 @@ test(
       await startupEnvironmentDigest(primaryNamespaceId, newPod, "GATEWAY_SENTINEL"),
       digest(replacementValue),
     );
+    if (runtimeImage !== undefined) {
+      await assertGatewayPrompt(
+        primaryNamespaceId,
+        sourceBoundAgent.id,
+        redeployed,
+        newPod,
+        nextPrompt,
+      );
+    }
     await waitFor("old Gateway credential copy cleanup", () =>
       missing("secret", originalSourceRef.name!, placementOf(primaryNamespaceId)),
     );
@@ -1861,8 +1935,19 @@ test(
     const restarted = await deploy(adoptedNamespaceId, adoptedTenant.id);
     assert.notEqual(restarted.id, admitted[4].id);
     await waitForActive(adoptedNamespaceId, adoptedTenant.id, restarted.id);
-    await assertReadyGateway(existingName, adoptedTenant.id, adoptedNamespaceId, restarted);
+    await assertReadyGateway(existingName, adoptedTenant.id, adoptedNamespaceId, {
+      ...restarted,
+      promptAddition: resumedPrompt.addition,
+    });
     if (runtimeImage !== undefined) {
+      await assertGatewayPrompt(
+        adoptedNamespaceId,
+        adoptedTenant.id,
+        restarted,
+        await readyWorkloadPod(adoptedNamespaceId, adoptedTenant.id, restarted.id, "gateway"),
+        resumedPrompt,
+      );
+      await savePrompt(null);
       await assertInitialWorkspace(
         adoptedNamespaceId,
         adoptedTenant.id,

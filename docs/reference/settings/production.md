@@ -9,18 +9,16 @@ later verification. Pending migrations block rollout.
 
 ## Required production controller environment
 
-The production API is internal-only by default. Operators must provision an
-internal Kubernetes `ClusterIP` Service and a default-deny ingress
-`NetworkPolicy` that allows only explicitly approved namespace and Pod
-selectors. Production Helm validates peer label maps. The cluster must enforce
-NetworkPolicies. Do not expose the listener through a `NodePort`,
-`LoadBalancer`, `hostNetwork`, or public endpoint.
+Keep the production API internal. Use a Kubernetes `ClusterIP` Service and
+a default-deny ingress `NetworkPolicy` with approved namespace and Pod selectors.
+Helm validates peer labels. The cluster must enforce NetworkPolicies.
+Never expose the API via `NodePort`,
+`LoadBalancer`, `hostNetwork`, or a public endpoint.
 
-The production chart gives the API and worker Pods unrestricted egress. Their
-inbound access remains restricted by the release's default-deny and approved
-ingress policies. Initialization, Agent, Sandbox, collector, and proxy workloads
-do not inherit the control-plane egress grant. The chart gives initialization
-only its configured DNS, database, and Kubernetes API access.
+API and worker Pods have unrestricted egress and allow only approved ingress.
+Initialization, Agent, Sandbox, collector, and proxy workloads do not inherit
+this egress grant. Initialization can reach only configured DNS, database, and
+Kubernetes API endpoints.
 
 Chart-managed isolated workloads, including initialization, collector, and proxy
 Pods, use the configured `dns.namespace` and `dns.podLabels` peers on UDP and TCP
@@ -40,6 +38,7 @@ private. Only approved ingress peers can reach the optional
 | `OCC_PORT`                     | Decimal integer from `1` through `65535`.                                                                          | Selects the internal listener port exposed by the operator's Service.                                                        |
 | `OCC_DATABASE_URL`             | Explicit PostgreSQL application-role URL.                                                                          | Must connect to the already migrated controller database. With TLS verification, an IP host must match an IP subjectAltName. |
 | `OCC_CONFIG_PATH`              | Absolute path to trusted Installation startup YAML.                                                                | Selects Configuration, IAM, Compute, and optional account Drivers.                                                           |
+| `OCC_INSTALLATION_CHECKSUM`    | Optional [startup file](../configuration.md#installation-startup-configuration) SHA-256 digest.                    | Rejects mismatched bytes before YAML parsing.                                                                                |
 | `OCC_AUTH_SECRET`              | Mounted high-entropy Better Auth secret, 32 characters minimum.                                                    | Signs sessions and derives the [device-login encryption key](../drivers/kubernetes-compute/codex-oauth-storage.md).          |
 | `OCC_AUTH_BASE_URL`            | HTTPS DNS origin without path, query, fragment or user info; must share a non-public suffix with the Agent domain. | Defines the Better Auth base URL and cookie origin.                                                                          |
 | `OCC_GATEWAY_API_KEY_PATH`     | Optional absolute path to the private gateway service-key file.                                                    | The API reads the key for each operation. The worker uses it for node enrollment.                                            |
@@ -62,11 +61,12 @@ shared cookie domain from it and the HTTPS `OCC_AUTH_BASE_URL`. The removed
 
 Native browser access uses these settings:
 
-| Variable                              | Required value or format                                                                      | Behavior                                                                                                                                  |
-| ------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `OCC_AGENT_NATIVE_ADMIN_ENABLED`      | `true`.                                                                                       | Enables Agent chat and administration through native browser access.                                                                      |
-| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`       | Agent host suffix, such as `agents.oce.example.com`, without scheme, wildcard, port, or path. | Required for shared cookie scope; also derives stable per-Agent browser hosts.                                                            |
-| `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` | `shared-cookie` (default) or `host-only-exchange`.                                            | Host-only exchange requires guarded OIDC and same-site HTTPS; see [native sessions](../agent-native-admin.md#host-only-session-exchange). |
+| Variable                                      | Required value or format                                                                      | Behavior                                                                        |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `OCC_AGENT_NATIVE_ADMIN_ENABLED`              | `true`.                                                                                       | Enables native Agent browser access.                                            |
+| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`               | Agent host suffix, such as `agents.oce.example.com`, without scheme, wildcard, port, or path. | Required for shared cookies; derives per-Agent browser hosts.                   |
+| `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE`         | `shared-cookie` (default) or `host-only-exchange`.                                            | Selects [native sessions](../agent-native-admin.md#host-only-session-exchange). |
+| `OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED` | `true` or `false`; Helm `agentNativeAdmin.gitCoauthor`, default `false`.                      | Adds verified OCE details to new browser Agents.                                |
 
 For changes to startup `logging.level`, follow the
 [log-level procedure](../../guides/observability.md#1-choose-the-log-level).
@@ -143,7 +143,12 @@ Plan [mandatory receipt upgrades](../../guides/deploy/one-off-upgrades.md#requir
 and pause reads until every replica enforces them.
 
 With Helm routing and audit enabled, Helm sets `OCC_CHART_RUNTIME_AUDIT`
-with the private listener's service identity and ports (not an operator input).
+with listener identity and ports (not an operator input).
+`controlPlaneAudit.tlsMode` defaults to `cert-manager` (auto-managed
+Issuers/Certificates); `existingSecret` reuses pre-created
+`openclaw-enterprise-runtime-audit-tls` (`tls.crt`, `tls.key`) and
+`openclaw-enterprise-runtime-audit-root` (`tls.crt`), delegating provisioning,
+trust, and rotation to the operator or launcher.
 `controlPlaneAudit.enabled` changes apply on Agent deploy or redeploy. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
 Gateway runtime audit uses the Agent state volume for its delivery queue. See
@@ -156,6 +161,10 @@ For protected content, configure a dedicated
 Secret via `controlPlaneAudit.contentEncryptionSecretName`
 (`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
 omitting it falls back to `OCC_AUTH_SECRET` for demos.
+
+The stock Helm chart does not configure audit export yet; it requires a custom
+worker deployment and manual database approvals. See
+[Export Agent audit metadata](../../guides/topics/audit-export.md).
 
 ### External sign-in and trusted proxies
 
@@ -182,9 +191,10 @@ return `403` on API calls (sign-in still works), and the API logs
 peer is outside `api.trustedProxy.cidrs`. Without a proxy, a
 scanner sending `X-Forwarded-For` can trigger `TRUSTED_PROXY_NOT_CONFIGURED`;
 ignore it and leave `api.trustedProxy` unset. Failed password sign-ins have per-email limits only: browsers behind
-a proxy share its address. With Google or OIDC, start, callback, and result
-key on browser cookies; start has only an active cap and the 1,000-pending-attempt
-cap. Startup logs `authentication.sign-in-limit-warning`; Helm notes and profile
+a proxy share its address. Without a trusted proxy, Google and OIDC callbacks
+and results use browser cookies for [request limits](../authentication/external-sign-in.md#session-and-recovery-controls).
+Starts have only the active request and pending attempt caps.
+Startup logs `authentication.sign-in-limit-warning`. Helm notes and profile
 rendering also warn without failing. Set `api.trustedProxy` unless the API sees
 each client's address. Presets:
 
@@ -259,19 +269,17 @@ before another attempt.
 
 Repeated bootstrap preserves the existing Installation only when the exact
 administrator account and IAM identity still match; a mismatch fails closed.
-Existing Namespaces and their configuration remain unchanged; no initial
-Namespace is backfilled or recreated.
-For a read-only check of a populated candidate database, set the usual production
-database, authentication and administrator settings, then run
-`node scripts/bootstrap-installation.mjs --verify-existing "$incumbent_installation_id"`.
-Obtain the ID independently from the authenticated incumbent Installation before
-selecting the candidate database. The command checks the singleton ID and the
-ordinary bootstrap administrator account, Principal and direct role binding in
-one read-only PostgreSQL snapshot. On success it prints
-`installation.bootstrap-verified` and the matched ID. An empty database, a different
-ID or a failed administrator check returns a nonzero exit. This mode requires no
-bootstrap credential inputs and creates no credentials. Check migration history
-with the [selected-image migration command](../../guides/deploy/separate-database-upgrade.md#run-a-selected-image-migration)
+Existing Namespaces stay unchanged; none are backfilled or recreated.
+For a read-only candidate-database check, set production database, auth, and
+administrator settings and run
+`node scripts/bootstrap-installation.mjs --verify-existing "$incumbent_installation_id"`
+(obtained independently from the authenticated incumbent Installation). In one
+read-only PostgreSQL snapshot, it verifies the singleton ID, bootstrap
+administrator account, Principal, and direct role binding, printing
+`installation.bootstrap-verified` and the matched ID on success or exiting
+nonzero on mismatch or empty database; it requires and creates no bootstrap
+credentials. Verify migrations with the
+[selected-image migration command](../../guides/deploy/separate-database-upgrade.md#run-a-selected-image-migration)
 and `--require-current`.
 
 For fresh Helm installation, precreate `bootstrap.credentials.secretName` in the
@@ -281,6 +289,11 @@ projects the inputs, read-only at `/run/openclaw-bootstrap`. Upgrade Jobs do not
 project or require them. No bootstrap PVC is required. Direct initialization uses
 protected local files with the same [input contract](../authentication.md#installation-and-account-ownership).
 Reruns do not read inputs or rotate credentials; see [recovery](../../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
+
+## Agent tracing
+
+Set Helm `tracing.caConfigMap` for a private receiver CA. Match the
+[Installation tracing setting](../../guides/observability/agent-tracing.md#enable-tracing).
 
 ## Production operational logging collection
 

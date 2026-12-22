@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSecureContext } from "node:tls";
 import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
+import { caAndLeaf } from "../../../tests/helpers/certificates.ts";
 import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.ts";
 import {
   minute,
@@ -460,6 +462,90 @@ export async function signInConsole(
   return api;
 }
 
+async function ensureLocalRuntimeAuditSecrets(
+  stack: Pick<LocalSetup, "context" | "kubeconfig" | "state">,
+  options?: RunOptions,
+) {
+  const namespace = stack.state.platformNamespace;
+  const service = "openclaw-enterprise-runtime-audit";
+  const rootSecret = `${service}-root`;
+  const tlsSecret = `${service}-tls`;
+  const existing = await kubectl(
+    stack,
+    [
+      "-n",
+      namespace,
+      "get",
+      "secret",
+      rootSecret,
+      tlsSecret,
+      "--ignore-not-found",
+      "-o",
+      "jsonpath={.items[*].metadata.name}",
+    ],
+    options,
+  );
+  const names = new Set(existing.stdout.trim().split(/\s+/).filter(Boolean));
+  if (names.has(rootSecret) && names.has(tlsSecret)) {
+    return;
+  }
+  const hostname = `${service}.${namespace}.svc`;
+  const directory = await mkdtemp(join(tmpdir(), "occ-runtime-audit-tls-"));
+  const opensslOptions: RunOptions = {
+    timeout: minute,
+    ...(options?.env ? { env: options.env } : {}),
+    ...(options?.signal ? { signal: options.signal } : {}),
+  };
+  try {
+    const generated = await caAndLeaf(directory, {
+      caName: rootSecret,
+      commonName: hostname,
+      subjectAltName: `DNS:${hostname}`,
+      run: (command, args) => run(command, args, opensslOptions),
+    });
+    const [caCert, leafCert, leafKey] = await Promise.all([
+      readFile(generated.caPath, "utf8"),
+      readFile(generated.certPath, "utf8"),
+      readFile(generated.keyPath, "utf8"),
+    ]);
+    assert.ok(!caCert.includes("PRIVATE KEY"), "runtime audit root Secret must contain public CA");
+    const manifest = {
+      apiVersion: "v1",
+      kind: "List",
+      items: [
+        {
+          apiVersion: "v1",
+          kind: "Secret",
+          type: "Opaque",
+          metadata: {
+            name: rootSecret,
+            namespace,
+            labels: { "app.kubernetes.io/managed-by": "openclaw-development" },
+          },
+          stringData: { "tls.crt": caCert },
+        },
+        {
+          apiVersion: "v1",
+          kind: "Secret",
+          type: "kubernetes.io/tls",
+          metadata: {
+            name: tlsSecret,
+            namespace,
+            labels: { "app.kubernetes.io/managed-by": "openclaw-development" },
+          },
+          stringData: { "tls.crt": leafCert, "tls.key": leafKey },
+        },
+      ],
+    };
+    await kubectl(stack, ["apply", "-f", "-"], {
+      ...options,
+      input: JSON.stringify(manifest),
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 export async function setLocalSetupAudit(
   stack: Pick<LocalSetup, "directory" | "context" | "kubeconfig" | "state">,
   enabled: boolean,
@@ -470,11 +556,21 @@ export async function setLocalSetupAudit(
   // channel setup reset the audit switch and restart serving Gateways.
   const valuesPath = join(stack.directory, "helm-values.json");
   const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
-    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
+    controlPlaneAudit?: {
+      enabled: boolean;
+      tlsMode?: string;
+      openShellExporterSecret?: string;
+    };
+    gatewayRouting?: { private?: { tlsMode?: string } };
   };
+  const useExistingSecret = values.gatewayRouting?.private?.tlsMode === "existingSecret";
+  if (enabled && useExistingSecret) {
+    await ensureLocalRuntimeAuditSecrets(stack, options);
+  }
   values.controlPlaneAudit = {
     ...values.controlPlaneAudit,
     enabled,
+    ...(useExistingSecret ? { tlsMode: "existingSecret" } : {}),
     ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
   };
   await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
@@ -724,13 +820,13 @@ export async function routeModelProvider(
     journey = "PROBE_PUBLIC_READ_JOURNEY",
     cleanup = [],
     credentialLabels,
-    slackStandIn = false,
+    channelStandIn = false,
     modelCustody,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
     credentialLabels?: { salt: string; hashes: Record<string, string> };
-    slackStandIn?: boolean;
+    channelStandIn?: boolean;
     modelCustody?: ModelResourceCustody;
   } = {},
 ) {
@@ -780,7 +876,7 @@ export async function routeModelProvider(
     `PROBE_ENDPOINT_ECHO_PATTERN=${noncePattern}`,
     "--env",
     `${journey}=1`,
-    ...(slackStandIn ? ["--env", "PROBE_SLACK_STANDIN=1"] : []),
+    ...(channelStandIn ? ["--env", "PROBE_CHANNEL_STANDIN=1"] : []),
     // The stand-in can identify each caller without receiving its credential.
     ...(credentialLabels === undefined
       ? []
@@ -819,7 +915,9 @@ export async function routeModelProvider(
     modelAddress,
     platformNamespace: stack.state.platformNamespace,
     serverFile: "oce-first-agent-smoke.server",
-    additionalHosts: slackStandIn ? ["slack.com", "wss-primary.slack.com"] : [],
+    additionalHosts: channelStandIn
+      ? ["slack.com", "wss-primary.slack.com", "login.microsoftonline.com"]
+      : [],
   });
 }
 

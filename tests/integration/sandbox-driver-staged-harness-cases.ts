@@ -4,7 +4,7 @@ import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { getCACertificates } from "node:tls";
@@ -29,9 +29,9 @@ import {
   openShellRepositoryDeploymentPolicy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
-  importedMcpInstall,
+  mcpInstall,
+  bundledImages,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -44,18 +44,26 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { encodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { githubRepositoryMetadataRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
+  ANY_EXECUTABLE,
   admitRepositoryNetworkPolicy,
   intersectCredentialRequests,
   type AgentRevision,
   type DeploymentCredentialBinding,
+  type DeploymentPolicy,
+  type SandboxNetworkPolicyDefault,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
+import { stagedWorkspaceRelease } from "../conformance/kubernetes-managed-release-cases.ts";
+import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.ts";
+import { run } from "../fixtures/repository-credentials/process.ts";
+import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/qa-wait.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
-import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
+import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
@@ -71,6 +79,13 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
 
+// The parent parses the marker as soon as it appears. Publish only the complete write.
+const LAUNCH_MARKER_HELPER = `function publishLaunchMarker(marker, data) {
+  const fs = require("node:fs");
+  fs.writeFileSync(marker + ".tmp", data);
+  fs.renameSync(marker + ".tmp", marker);
+}`;
+
 // Captured from the pre-direct launcher. Pin the serialized command, including its
 // wrapper and packed arguments, because the Gateway persists those bytes on creation.
 function assertRetainedCommand(command: unknown, expected: string): void {
@@ -78,56 +93,67 @@ function assertRetainedCommand(command: unknown, expected: string): void {
   assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
 }
 
-const collection = "/gmail/v1/users/me/messages";
+const inbox = "/v1.0/me/mailFolders/inbox/messages";
 
-async function withGoogleRead(model: AgentRevision, path: string) {
-  const google = managedGoogleInstall;
+async function withMailRead(model: AgentRevision, target: "gmail" | { graphPath: string }) {
+  const install =
+    target === "gmail"
+      ? managedMcpInstalls.find(
+          ({ id, slotId }) => id === "occ-plugin:google@2.0.0" && slotId === "gmail",
+        )
+      : bundledImages.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+  assert.ok(install);
   const deployment = model.credentialDeployment!;
-  const googleSource = { ...deployment.bindings[0]!.sourceRef, id: "cs_google" };
+  const source = {
+    ...deployment.bindings[0]!.sourceRef,
+    id: target === "gmail" ? "cs_google" : "cs_graph",
+  };
+  const slot = target === "gmail" ? "gmail" : "account";
   const selection = {
     enabled: true,
+    releaseSha256: install.digest,
     driverPolicy: {
-      releaseSha256: google.releaseSha256,
-      credentials: { account: googleSource.id },
+      ...(target === "gmail"
+        ? { servers: { gmail: { sourceId: source.id, tools: { get_message: {} } } } }
+        : { credentials: { account: source.id } }),
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
-    plugin: { catalog: "driver", pluginId: google.id },
+    plugin: { catalog: "driver", pluginId: install.id },
     selection,
-    connections: { account: { default: googleSource } },
+    connections: { [slot]: { default: source } },
   });
-  const account = description.credentials.account?.default;
+  const account = description.credentials[slot]?.default;
   assert.ok(account);
-  const reviewed = description.networkRequirements.find(
-    ({ id, match }) =>
-      account.requests.some((rule) => rule.networkRequirementId === id) &&
-      match.host === "gmail.googleapis.com" &&
-      match.requestPolicy?.type === "http" &&
-      match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === collection + "/**",
-  )?.match;
-  assert.ok(reviewed?.binary === google.binaryPath);
-  const gmail = {
-    host: reviewed.host,
-    port: 443,
-    path,
-    methods: ["GET"] as const,
-  };
-  const [googleRequest] = intersectCredentialRequests([reviewed], [gmail]);
-  assert.ok(googleRequest?.binary === google.binaryPath);
-  const discovery = description.networkRequirements
-    .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
+  const reviewed = description.networkRequirements
+    .filter(({ id }) => account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
+  const approved =
+    target === "gmail"
+      ? reviewed
+      : intersectCredentialRequests(reviewed, [
+          { host: "graph.microsoft.com", port: 443, path: target.graphPath, methods: ["GET"] },
+        ]);
+  const [request] = approved;
+  assert.ok(
+    request && request.binary === (target === "gmail" ? "/usr/local/bin/node" : ANY_EXECUTABLE),
+  );
   const pluginBinding: DeploymentCredentialBinding = {
-    bindingRef: JSON.stringify(["plugin", google.id, "account", "default"]),
+    bindingRef: JSON.stringify(["plugin", install.id, slot, "default"]),
     sourceRef: account.sourceRef,
     consumer: {
       kind: "plugin",
-      pluginId: google.id,
-      requirement: "account",
+      pluginId: install.id,
+      requirement: slot,
       connection: "default",
     },
     projection: account.projection,
+    injectionPolicy: {
+      allowedRequests: approved.map((match) => ({
+        ...match,
+        presentation: { header: "authorization" },
+      })),
+    },
   };
   const tokenServiceInstanceId = model.credentialSources?.[0]?.tokenServiceInstanceId;
   assert.ok(tokenServiceInstanceId);
@@ -140,38 +166,33 @@ async function withGoogleRead(model: AgentRevision, path: string) {
     ...model,
     plugins: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      plugins: { [google.id]: selection },
+      plugins: { [install.id]: selection },
     },
     credentialSources: [...model.credentialSources!, pluginSource],
     credentialDeployment: {
       ...deployment,
       networkAccessPolicy: {
-        allowed: [...deployment.networkAccessPolicy.allowed, googleRequest, ...discovery],
+        allowed: [...deployment.networkAccessPolicy.allowed, ...approved],
       },
       bindings: [...deployment.bindings, pluginBinding],
-      injectionPolicies: [
-        ...deployment.injectionPolicies,
-        {
-          bindingRef: pluginBinding.bindingRef,
-          allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
-        },
-      ],
     },
   };
-  return { revision, gmail, googleRequest, pluginBinding, pluginSource };
+  return { revision, request, pluginBinding, pluginSource };
 }
 
 async function stagedModelFixture({
   nativeSourceOwner,
   harnessId,
   agentGrant,
-  googleList = false,
+  graphPath,
+  sandboxNetworkPolicyDefaults,
   configuration = openShellWorkspaceHarnessConfiguration(),
 }: {
   nativeSourceOwner: boolean;
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
-  googleList?: boolean;
+  graphPath?: string;
+  sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
   const gateway = workspaceGatewayClient();
@@ -181,6 +202,7 @@ async function stagedModelFixture({
     backend: nativeSourceOwner
       ? { ...backend, drivers: { ...backend.drivers, token_service: "openshell-token-service" } }
       : backend,
+    ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
   };
   const driver = new ManagedOpenShellSandbox(configuration, selection);
   const fixture = runtimeSandboxFixture(driver, { harnessId });
@@ -212,8 +234,6 @@ async function stagedModelFixture({
     ...completeSandboxRevision(fixture.revision, {
       method: "credential_source",
       sourceId: binding.sourceRef.id,
-      sourceType: "static",
-      tokenServiceInstanceId: "tokens-fixture",
     }),
     credentialSources: [
       {
@@ -222,7 +242,6 @@ async function stagedModelFixture({
         tokenServiceInstanceId: "tokens-fixture",
       },
     ],
-    executionAdmission: { version: 8, mode: "standalone" },
     sandboxPolicy: driver.admitNetworkPolicy(agentGrant ? [grant] : [], 1),
     credentialDeployment: {
       driver: {
@@ -231,21 +250,26 @@ async function stagedModelFixture({
         configurationId: "a".repeat(64),
       },
       proxyDriverId: driver.id,
-      networkAccessPolicy: {
-        allowed: agentGrant
-          ? [{ binary: grant.binary, host: grant.host, ports: grant.ports }]
-          : [request],
-      },
-      bindings: [binding],
-      injectionPolicies: [
+      networkAccessPolicy: { allowed: [request] },
+      bindings: [
         {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          ...binding,
+          injectionPolicy: {
+            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },
   };
-  const revision = googleList ? (await withGoogleRead(model, collection)).revision : model;
+  const revision = graphPath ? (await withMailRead(model, { graphPath })).revision : model;
+  if (graphPath) {
+    fixture.requirements.command = harnessRuntimeCommand(`(() => {
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+return;
+${NATIVE_WORKER_ENTRYPOINT}
+})();`);
+  }
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   const live = { policy: {} as Record<string, unknown>, version: 1 };
   gateway.createSandbox = async (request) => {
@@ -288,67 +312,86 @@ async function stagedModelFixture({
   };
 }
 
-export async function verifyManagedGoogleWithdrawal(): Promise<void> {
-  const { gateway, driver, revision, context, live, modelTarget, sandbox } =
-    await stagedModelFixture({
-      nativeSourceOwner: true,
-      harnessId: "openclaw",
-      agentGrant: false,
-      googleList: true,
+export async function verifyManagedGraphWithdrawal(): Promise<void> {
+  // Only a literal HTTP grant can be withdrawn from an older policy that lacks HEAD denial.
+  for (const graphPath of [inbox, inbox + "/**"]) {
+    const { gateway, driver, revision, context, live, modelTarget, sandbox } =
+      await stagedModelFixture({
+        nativeSourceOwner: true,
+        harnessId: "openclaw",
+        agentGrant: false,
+        graphPath,
+      });
+    const bindings = revision.credentialDeployment!.bindings;
+    const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
+    gateway.sandboxes.set(sandbox.name, {
+      ...sandbox,
+      spec: {
+        ...sandbox.spec!,
+        providers: [...(sandbox.spec!.providers as string[]), ...providers],
+      },
     });
-  const bindings = revision.credentialDeployment!.bindings;
-  const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
-  gateway.sandboxes.set(sandbox.name, {
-    ...sandbox,
-    spec: { ...sandbox.spec!, providers: [...(sandbox.spec!.providers as string[]), ...providers] },
-  });
-  const snapshot = revision.sandboxPolicy!;
-  await driver.applyNetworkPolicy(context, {
-    snapshot,
-    expectedProviderVersion: sandbox.resourceVersion!,
-    operationId: revision.id,
-  });
-  const rules = live.policy.network_policies as Record<
-    string,
-    { endpoints: { path?: string; deny_rules?: unknown }[] }
-  >;
-  const list = Object.values(rules)
-    .flatMap(({ endpoints }) => endpoints)
-    .find(({ path }) => path === collection);
-  assert.ok(list?.deny_rules);
-  gateway.getSandboxConfig = async (workspace) => ({
-    workspace,
-    policy: live.policy,
-    version: live.version,
-    configuration_admitted: true,
-  });
-  const withdraw = () =>
-    driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, bindings[1]!.bindingRef);
-  // Only the earlier list policy can omit the denial. A changed path still blocks withdrawal.
-  list.path = "/gmail/v1/users/me/threads";
-  await assert.rejects(withdraw(), /differs from the admitted credential routes/);
-  list.path = collection;
-  delete list.deny_rules;
-  await assert.rejects(
-    driver.observeNetworkPolicy(context, snapshot),
-    /differs from its admitted baseline/,
-  );
-  await withdraw();
-  const next = live.policy.network_policies as typeof rules;
-  const paths = Object.values(next).flatMap(({ endpoints }) => endpoints.map(({ path }) => path));
-  assert.ok(!paths.includes(collection));
-  assert.ok(paths.includes("/v1/responses"));
+    const snapshot = revision.sandboxPolicy!;
+    await driver.applyNetworkPolicy(context, {
+      snapshot,
+      expectedProviderVersion: sandbox.resourceVersion!,
+      operationId: revision.id,
+    });
+    const rules = live.policy.network_policies as Record<
+      string,
+      { endpoints: { path?: string; rules?: unknown; deny_rules?: unknown }[] }
+    >;
+    const list = Object.values(rules)
+      .flatMap(({ endpoints }) => endpoints)
+      .find(({ path }) => path === graphPath);
+    assert.ok(list);
+    const protectedPaths = graphPath === inbox ? [inbox] : [inbox, graphPath];
+    assert.deepEqual(
+      list.rules,
+      protectedPaths.map((path) => ({ allow: { method: "GET", path } })),
+    );
+    assert.deepEqual(
+      list.deny_rules,
+      protectedPaths.map((path) => ({ method: "HEAD", path })),
+    );
+    gateway.getSandboxConfig = async (workspace) => ({
+      workspace,
+      policy: live.policy,
+      version: live.version,
+      configuration_admitted: true,
+    });
+    const withdraw = () =>
+      driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, bindings[1]!.bindingRef);
+    list.path = "/v1.0/me/events";
+    await assert.rejects(withdraw(), /differs from the admitted credential routes/);
+    list.path = graphPath;
+    const denials = list.deny_rules;
+    delete list.deny_rules;
+    await assert.rejects(
+      driver.observeNetworkPolicy(context, snapshot),
+      /differs from its admitted baseline/,
+    );
+    if (graphPath !== inbox) {
+      await assert.rejects(withdraw(), /differs from the admitted credential routes/);
+      list.deny_rules = denials;
+    }
+    await withdraw();
+    const next = live.policy.network_policies as typeof rules;
+    const paths = Object.values(next).flatMap(({ endpoints }) => endpoints.map(({ path }) => path));
+    assert.ok(!paths.includes(graphPath));
+    assert.ok(paths.includes("/v1/responses"));
+  }
 }
 
 export async function verifyManagedCodexModelPolicy(): Promise<void> {
-  const configuration = openShellWorkspaceHarnessConfiguration();
+  const configuration = { ...openShellWorkspaceHarnessConfiguration(), providers: ["files-only"] };
   // A fixed Installation rule can share the generated model rules' prefix.
   configuration.policy.networkPolicies.push({
     name: "oce-staged-http-fixed",
     endpoints: [{ host: "example.org", ports: [443] }],
     binaries: [{ path: "/app/bin/model-client" }],
   });
-  const { gateway, driver, binding, revision, context, live, modelTarget, sandbox } =
+  const { gateway, driver, binding, revision, context, live, modelTarget, sandbox, grant } =
     await stagedModelFixture({
       nativeSourceOwner: true,
       harnessId: "codex",
@@ -386,7 +429,13 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   const changed = structuredClone(admitted);
   const rules = changed.network_policies as Record<
     string,
-    { endpoints: { rules: { allow: { path: string } }[] }[] }
+    {
+      endpoints: {
+        ports: number[];
+        provider_credentialed?: boolean;
+        rules: { allow: { path: string } }[];
+      }[];
+    }
   >;
   const model = Object.entries(rules).find(([, rule]) =>
     rule.endpoints.some((endpoint) => "credential_binding" in endpoint),
@@ -403,16 +452,76 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   assert.equal(live.version, version, "a conflicting policy must never be overwritten");
 
   live.policy = admitted;
-  gateway.getSandboxConfig = async (workspace) => ({
-    workspace,
-    policy: live.policy,
-    version: live.version,
-    configuration_admitted: true,
-  });
+  // A live edit must leave port 443 bound to the model, not the ordinary grant.
+  const ports = [...grant.ports, { from: 8443, to: 8443 }];
+  const edit = {
+    snapshot: {
+      ...snapshot,
+      version: snapshot.version + 1,
+      additions: [{ ...grant, ports }],
+      publicOnlyAdditions: [{ id: grant.id, ports }],
+    },
+    expectedProviderVersion: active.resourceVersion,
+    operationId: crypto.randomUUID(),
+  };
+  await driver.applyNetworkPolicy(context, edit);
+  const networks = live.policy.network_policies as typeof rules;
+  assert.deepEqual(networks[model[0]], (admitted.network_policies as typeof rules)[model[0]]);
+  const ordinary = Object.entries(networks).find(([name]) => name.startsWith("oce-staged-extra-"));
+  assert.ok(ordinary);
+  assert.ok(ordinary[0].endsWith(".public"));
+  assert.deepEqual(
+    ordinary[1].endpoints.map(({ ports }) => ports),
+    [[8443]],
+  );
+  const runtime = driver.gitRuntimeProviderName(revision);
+  assert.ok(idleProviders.includes(runtime));
+  assert.ok(idleProviders.includes("files-only"));
+  const inert = Object.fromEntries(
+    idleProviders.map((provider) => {
+      const name = "_provider_" + provider.replaceAll("-", "_");
+      return [name, { name }];
+    }),
+  );
+  let marked = false;
+  gateway.getSandboxConfig = async (workspace) => {
+    const effective = structuredClone(live.policy.network_policies as typeof rules);
+    if (marked && effective[model[0]]) {
+      effective[model[0]]!.endpoints[0]!.provider_credentialed = true;
+    }
+    return {
+      workspace,
+      policy: { ...live.policy, network_policies: { ...effective, ...inert } },
+      version: live.version,
+      policy_source: 1,
+      policy_validation_failure_mode: "fail_closed",
+      configuration_admitted: true,
+    };
+  };
+  await assert.rejects(
+    driver.observeNetworkPolicy(context, edit.snapshot),
+    /effective Sandbox policy differs/,
+  );
+  marked = true;
+  assert.equal((await driver.observeNetworkPolicy(context, edit.snapshot)).matches, true);
+
+  // Simulate loss of the confirmation before OCC commits it. Withdraw using the
+  // original revision and never reinstall the route while the Provider detaches.
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
-  assert.deepEqual(live.policy, idle);
+  const reduced = {
+    ...idle,
+    network_policies: {
+      ...(idle.network_policies as Record<string, unknown>),
+      [ordinary[0]]: ordinary[1],
+    },
+  };
+  assert.deepEqual(live.policy, reduced);
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, edit),
+    /running credential routes have changed/,
+  );
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
-  assert.deepEqual(live.policy, idle);
+  assert.deepEqual(live.policy, reduced);
 }
 
 export async function verifyStagedModelPolicyObservation(
@@ -436,12 +545,16 @@ export async function verifyStagedModelPolicyObservation(
     nativeSourceOwner,
     harnessId: "openclaw",
     agentGrant: modelPolicy === "agent-grant",
+    // The captured pre-direct command belongs to a revision without public reads.
+    ...(!nativeSourceOwner && { sandboxNetworkPolicyDefaults: [] }),
   });
   {
-    assertRetainedCommand(
-      sandbox.spec!.command,
-      "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
-    );
+    if (!nativeSourceOwner) {
+      assertRetainedCommand(
+        sandbox.spec!.command,
+        "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
+      );
+    }
     assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
     assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
   }
@@ -563,6 +676,10 @@ export async function verifyStagedModelPolicyObservation(
   const gatewayImage = `docker.io/example/gateway@${gatewayDigest}`;
   const agentImage = `docker.io/example/agent@${agentDigest}`;
   const workspaceUrl = `wss://gateway.example.test${workspaceNodePathFor(revision.namespaceId, revision.agentId)}`;
+  const chatRequest = {
+    ...request,
+    requestPolicy: { type: "http" as const, method: "POST", path: "/v1/chat/completions" },
+  };
   const repositoryRevision: AgentRevision = {
     ...revision,
     id: "rev_00000000-0000-4000-8000-000000000002",
@@ -603,33 +720,39 @@ export async function verifyStagedModelPolicyObservation(
     },
     credentialDeployment: {
       ...revision.credentialDeployment!,
-      bindings: [binding, repositoryBinding],
+      bindings: [
+        {
+          ...binding,
+          injectionPolicy: {
+            allowedRequests: [
+              { ...request, presentation: { header: "authorization" } },
+              {
+                presentation: { header: "authorization" },
+                ...request,
+                requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
+              },
+            ],
+          },
+        },
+        {
+          ...repositoryBinding,
+          injectionPolicy: {
+            allowedRequests: repositoryRequests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        },
+      ],
       networkAccessPolicy: {
         allowed: [
           ...revision.credentialDeployment!.networkAccessPolicy.allowed,
+          chatRequest,
           ...repositoryRequests,
+          // The repository grant includes a credential-free metadata GET even while idle.
+          githubRepositoryMetadataRequest(repositoryGrants[0].repository),
         ],
       },
-      injectionPolicies: [
-        {
-          ...revision.credentialDeployment!.injectionPolicies[0]!,
-          allowedRequests: [
-            { ...request, presentation: { header: "authorization" } },
-            {
-              presentation: { header: "authorization" },
-              ...request,
-              requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
-            },
-          ],
-        },
-        {
-          bindingRef: repositoryBinding.bindingRef,
-          allowedRequests: repositoryRequests.map((request) => ({
-            ...request,
-            presentation: { header: "authorization" },
-          })),
-        },
-      ],
     },
   };
   const repositoryContext = {
@@ -640,7 +763,8 @@ export async function verifyStagedModelPolicyObservation(
       image: gatewayImage,
       ...{
         command: harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
 return;
 ${NATIVE_WORKER_ENTRYPOINT}
 })();`),
@@ -678,7 +802,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
   }
   const repositoryProvider = nativeSourceOwner
     ? openShellProviderName(repositoryBinding.sourceRef.id)
-    : openShellCredentialProviderName(repositoryBinding);
+    : openShellCredentialProviderName(
+        repositoryContext.revision.credentialDeployment!.bindings[1]!,
+      );
   const idleProviders = repositorySandbox.spec!.providers;
   assert.ok(Array.isArray(idleProviders));
   assert.equal(idleProviders.includes(repositoryProvider), false);
@@ -727,10 +853,11 @@ ${NATIVE_WORKER_ENTRYPOINT}
   }
   const repositoryIdle = repositorySandbox.spec!.policy as Record<string, unknown>;
   {
-    // Both image-owned worker Git files live here. Landlock must allow reading
-    // the configuration and executing the helper without granting write access.
+    // Landlock must allow reading both image-owned Git configurations
+    // and executing the helper without granting write access.
     const filesystem = repositoryIdle.filesystem as { read_only: string[]; read_write: string[] };
     for (const file of [
+      "/usr/local/lib/oce/openshell-public-git.gitconfig",
       "/usr/local/lib/oce/openshell-worker.gitconfig",
       "/usr/local/lib/oce/openshell-git-credential.cjs",
     ]) {
@@ -846,9 +973,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
     false,
   );
 
-  // The creation annotation still binds fixed Sandbox policy independently of dynamic rules.
+  // A disjoint rule passes the Git overlap check. Only the revision's fixed
+  // policy digest can reject it on a managed Sandbox.
   const changedBaseline = structuredClone(combined);
-  changedBaseline.network_policies["unadmitted-fixed"] = structuredClone(discoveryEntry[1]);
+  changedBaseline.network_policies["unadmitted-fixed"] = {
+    name: "unadmitted-fixed",
+    binaries: [{ path: "/usr/bin/curl" }],
+    endpoints: [{ host: "unapproved.example.org", ports: [443] }],
+  };
   live.policy = changedBaseline;
   await assertBaselineMismatch(repositoryContext, repositoryRevision.sandboxPolicy!);
 
@@ -893,7 +1025,8 @@ async function verifyCodexAccountLaunch(
   const handle = `s${"a".repeat(64)}_${key}`;
   // Run the actual Codex JWT prelude. An observer stands in for the final Harness process.
   const launch = sandboxCommand(
-    harnessRuntimeCommand(`require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+    harnessRuntimeCommand(`${LAUNCH_MARKER_HELPER}
+    publishLaunchMarker(process.env.MARKER, JSON.stringify({
       token: process.env.CODEX_ACCESS_TOKEN,
       account: JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT),
       workerExecutionPresent: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION")
@@ -981,12 +1114,13 @@ export async function verifyStagedNativeSourceProjection(t: TestContext): Promis
     process.execPath,
     "-e",
     `${MANAGED_PLUGIN_CREDENTIAL_HELPER}
-require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(${JSON.stringify(marker)}, JSON.stringify({
   model: process.env.OPENAI_API_KEY,
-  plugin: process.env.GOOGLE_TOKEN,
+  plugin: process.env.GMAIL_MCP_TOKEN,
   inheritedWorkerExecution: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION"),
-  pluginAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.GOOGLE_TOKEN, "cli"),
-  wrongSourceAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.OPENAI_API_KEY, "cli"),
+  pluginAccepted: isManagedPluginPlaceholder("GMAIL_MCP_TOKEN", process.env.GMAIL_MCP_TOKEN),
+  wrongSourceAccepted: isManagedPluginPlaceholder("GMAIL_MCP_TOKEN", process.env.OPENAI_API_KEY),
   modelAliasPresent: Object.hasOwn(process.env, ${JSON.stringify(modelAlias)}),
   pluginAliasPresent: Object.hasOwn(process.env, ${JSON.stringify(pluginAlias)}),
   aliasMapPresent: Object.hasOwn(process.env, ${JSON.stringify(managedCredentialAliasesEnvironment)})
@@ -999,7 +1133,7 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
       [modelAlias]: "inherited-model-value",
       [pluginAlias]: "inherited-plugin-value",
       OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ pathPrepend: ["/unadmitted"] }),
-      [managedCredentialAliasesEnvironment]: JSON.stringify({ GOOGLE_TOKEN: modelAlias }),
+      [managedCredentialAliasesEnvironment]: JSON.stringify({ GMAIL_MCP_TOKEN: modelAlias }),
     },
     stdio: "ignore",
   });
@@ -1018,7 +1152,7 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
     },
     {
       bindingRef: "plugin",
-      environment: "GOOGLE_TOKEN",
+      environment: "GMAIL_MCP_TOKEN",
       placeholder: { kind: "runtime" },
       runtimeEnvironment: pluginAlias,
       plugin: true,
@@ -1070,16 +1204,86 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   });
 }
 
-async function verifyWorkerGitActivation(
+async function verifyPublicWorkerClone(t: TestContext, gitConfigFile: string): Promise<void> {
+  const directory = await temporaryDirectory(t, "public-worker-git-");
+  const { cert, key, certPath, keyPath } = await selfSigned(directory);
+  const origin = await startGitSmartHttpFixture(t, {
+    authorize: (header) => header === undefined,
+    tls: {
+      cert: Buffer.from(cert),
+      key: Buffer.from(key),
+      ca: Buffer.from(cert),
+      keyFile: keyPath,
+      certFile: certPath,
+    },
+  });
+  const url = `${origin.origin}/${origin.repository}.git`;
+  const config = join(directory, "worker.gitconfig");
+  const bundle = join(directory, "ca-bundle.crt");
+  // A second permitted origin relies on the system helper and redirects discovery.
+  const other = await startGitSmartHttpFixture(t, {
+    redirectFrom: "fixture/old",
+    basicChallenge: true,
+    authorize: (header) => header === `Basic ${Buffer.from("fixture:example").toString("base64")}`,
+  });
+  const system = join(directory, "system.gitconfig");
+  writeFileSync(
+    system,
+    `[http]\nsslCAInfo = ${other.tls.certFile}\n[credential]\nhelper = store\n`,
+  );
+  await run("git", ["credential", "approve"], {
+    cwd: directory,
+    env: { HOME: directory, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: system },
+    input: `url=${other.origin}\nusername=fixture\npassword=example\n\n`,
+  });
+  // The dedicated worker drops GIT_SSL_CAINFO and supplies GIT_CONFIG_SYSTEM.
+  // Map the image's GitHub origin and Supervisor bundle to this private TLS fixture.
+  const imageConfig = new URL(`../../deploy/runtime/${basename(gitConfigFile)}`, import.meta.url);
+  writeFileSync(
+    config,
+    readFileSync(imageConfig, "utf8")
+      .replace("/etc/gitconfig", system)
+      .replaceAll("https://github.com", origin.origin)
+      .replace("/run/openshell-supervisor-ca/material/ca-bundle.crt", bundle),
+  );
+  const env = {
+    HOME: directory,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: config,
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  // Change only the CA. Disabling verification would now fail the negative control.
+  writeFileSync(bundle, getCACertificates("bundled")[0]!);
+  const untrusted = await run("git", ["ls-remote", url], {
+    cwd: directory,
+    env,
+    allowFailure: true,
+  });
+  assert.notEqual(untrusted.code, 0);
+  assert.ok(origin.traffic().connections > 0);
+  assert.equal(origin.traffic().requests, 0);
+  writeFileSync(bundle, cert);
+  await run("git", ["clone", url, "public"], { cwd: directory, env });
+  const head = await run("git", ["rev-parse", "HEAD"], { cwd: join(directory, "public") });
+  assert.equal(head.stdout.trim(), await origin.ref("refs/heads/main"));
+  const redirected = await run(
+    "git",
+    ["ls-remote", `${other.origin}/fixture/old.git`, "refs/heads/main"],
+    {
+      cwd: directory,
+      env,
+    },
+  );
+  assert.equal(redirected.stdout.trim(), `${await other.ref("refs/heads/main")}\trefs/heads/main`);
+}
+
+async function prepareLocalWorker(
   t: TestContext,
   command: unknown,
-  repository: string,
-  gitPlaceholder: string,
-  modelEnvironment: string,
   prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
-): Promise<void> {
+) {
   assert.ok(Array.isArray(command));
-  const home = await temporaryDirectory(t, "staged-worker-git-");
+  const home = await temporaryDirectory(t, "staged-worker-");
   const receipt = join(home, "launch.json");
   const planPath = join(home, ".oce-staged-harness.json");
   const caPath = join(home, "ca.pem");
@@ -1120,6 +1324,105 @@ async function verifyWorkerGitActivation(
     assert.ok(status !== null);
     return status;
   });
+  return { home, receipt, environment };
+}
+
+// Keep the network and injection grants consistent so only the release can reject the change.
+function credentialRoutes(policy: DeploymentPolicy, host: string) {
+  const routes = [
+    ...policy.networkAccessPolicy.allowed,
+    ...policy.bindings.flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests),
+  ].filter((request) => request.host === host);
+  assert.ok(routes.length);
+  return routes;
+}
+
+export async function verifyPluginDirectReader(t: TestContext) {
+  const { gateway, driver, revision, context, sandbox } = await stagedModelFixture({
+    nativeSourceOwner: true,
+    harnessId: "openclaw",
+    agentGrant: false,
+    graphPath: inbox,
+  });
+  const deployment = revision.credentialDeployment!;
+  const { bindings } = deployment;
+  // The Template narrows the release to one inbox GET. No calendar route is admitted.
+  const { credentialRoutes: admitted } = compileOpenShellCredentialPolicy(deployment);
+  const graphRoutes = admitted.filter(({ host }) => host === "graph.microsoft.com");
+  assert.equal(graphRoutes.length, 1);
+  assert.deepEqual(graphRoutes[0]?.rules, [{ allow: { method: "GET", path: inbox } }]);
+  const wrongHost = structuredClone(deployment);
+  for (const request of credentialRoutes(wrongHost, "graph.microsoft.com")) {
+    Object.assign(request, { host: "untrusted.example" });
+  }
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongHost), /unsupported/);
+  const wrongMethod = structuredClone(deployment);
+  for (const request of credentialRoutes(wrongMethod, "graph.microsoft.com")) {
+    Object.assign(request.requestPolicy!, { method: "OPTIONS" });
+  }
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongMethod), /unsupported/);
+
+  // Replacing the declared wildcard would also change how the worker gets the placeholder.
+  const substituted = structuredClone(deployment);
+  for (const request of credentialRoutes(substituted, "graph.microsoft.com")) {
+    Object.assign(request, { binary: "/usr/bin/curl" });
+  }
+  assert.throws(() => compileOpenShellCredentialPolicy(substituted), /unsupported/);
+  const wrongSlot = structuredClone(deployment);
+  Object.assign(wrongSlot.bindings[1]!.consumer, { requirement: "other" });
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongSlot), /unsupported/);
+  const wrongEnv = structuredClone(deployment);
+  Object.assign(wrongEnv.bindings[1]!.projection, { environment: "OTHER_TOKEN" });
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongEnv), /unsupported/);
+
+  const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
+  gateway.sandboxes.set(sandbox.name, {
+    ...sandbox,
+    spec: { ...sandbox.spec!, providers: [...(sandbox.spec!.providers as string[]), ...providers] },
+  });
+  const { receipt, environment } = await prepareLocalWorker(
+    t,
+    sandbox.spec!.command,
+    async (run) => {
+      gateway.execSandbox = async ({ command, stdin }) => run(command, stdin);
+      await driver.prepareStagedHarness(
+        context,
+        bindings.map(({ bindingRef, projection }) => ({
+          bindingRef,
+          environment: projection.environment,
+          placeholder: { kind: "runtime" },
+        })),
+      );
+    },
+  );
+  // An explicitly shared account can use the reader without a separate direct Source.
+  const modelKey = openShellSourceCredentialEnvironment("cs_fixture");
+  const graphKey = openShellSourceCredentialEnvironment("cs_graph");
+  const graphPlaceholder = "openshell:resolve:env:s" + "b".repeat(64) + "_" + graphKey;
+  const activation = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+    env: {
+      ...environment,
+      [modelKey]: "openshell:resolve:env:s" + "a".repeat(64) + "_" + modelKey,
+      [graphKey]: graphPlaceholder,
+    },
+  });
+  assert.equal(activation.status, 0);
+  await waitFor("Microsoft Graph worker launch", () => existsSync(receipt), 5000);
+  const { toolData } = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.deepEqual(JSON.parse(toolData.directCredentialPlaceholders), {
+    MICROSOFT_GRAPH_TOKEN: graphPlaceholder,
+  });
+}
+
+async function verifyWorkerGitActivation(
+  t: TestContext,
+  command: unknown,
+  repository: string,
+  gitPlaceholder: string,
+  modelEnvironment: string,
+  prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
+): Promise<void> {
+  const { home, receipt, environment } = await prepareLocalWorker(t, command, prepare);
   const activateEnvironment = {
     ...environment,
     [modelEnvironment]: `openshell:resolve:env:s${"b".repeat(64)}_${modelEnvironment}`,
@@ -1175,6 +1478,62 @@ async function verifyWorkerGitActivation(
   }
 }
 
+function conflictingMcpHeaders(deployment: DeploymentPolicy): DeploymentPolicy {
+  return {
+    ...deployment,
+    bindings: deployment.bindings.map((binding, index) =>
+      index === 0
+        ? binding
+        : {
+            ...binding,
+            injectionPolicy: {
+              allowedRequests: binding.injectionPolicy.allowedRequests.map((rule) => ({
+                ...rule,
+                presentation: { header: "x-api-key" },
+              })),
+            },
+          },
+    ),
+  };
+}
+
+export async function verifyWorkspaceMcpRoutes(): Promise<void> {
+  // Compile the selected tools independently of the installed transport's qualification.
+  const gateway = workspaceGatewayClient();
+  const driver = openShellDriver(gateway, openShellWorkspaceHarnessConfiguration());
+  const { staged } = await stagedWorkspaceRelease(driver);
+  const duplicateSource = staged.revision.credentialDeployment!;
+  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
+  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
+  assert.equal(googleRoutes.length, 3);
+  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
+  assert.deepEqual(
+    Object.fromEntries(
+      googleRoutes.map(({ host, rules }) => [
+        host,
+        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
+      ]),
+    ),
+    {
+      "gmailmcp.googleapis.com": ["get_message", "send_message"],
+      "drivemcp.googleapis.com": ["search_files"],
+      "calendarmcp.googleapis.com": ["list_events"],
+    },
+  );
+  // A native Provider has just one placeholder and cannot isolate the three bindings.
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(duplicateSource, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
+  assert.throws(() => compileOpenShellCredentialPolicy(conflictingHeaders), /unsupported/);
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(conflictingHeaders, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  assert.equal(gateway.sandboxes.size, 0);
+}
+
 export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
@@ -1208,25 +1567,30 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     },
     consumer: { kind: "model", providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+    },
   };
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
-  const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
+  const release = {
+    id: "occ-plugin:Inventory@unversioned",
+    name: "Inventory",
+    skills: [],
+    digest: "a".repeat(64),
+    mcpServers: [server],
+  };
   const install = imported
-    ? importedMcpInstall(release, server)
-    : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+    ? mcpInstall(release, server)
+    : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install);
-  const pluginId = imported ? `occ-import:${release.digest}` : install.id;
+  const pluginId = install.id;
   const slot = install.slotId;
   const pluginSource = { ...model.sourceRef, id: "cs_plugin" };
   const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
-    driverPolicy: {
-      releaseSha256: install.releaseSha256,
-      ...(imported
-        ? { servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } } }
-        : { credentials: { [slot]: pluginSource.id }, toolNames: [tool] }),
-    },
+    releaseSha256: install.digest,
+    driverPolicy: { servers: { [slot]: { sourceId: pluginSource.id, tools: { [tool]: {} } } } },
   };
   const description = await new OCCPluginDriver().describeDeployment({
     plugin: { catalog: "driver", pluginId },
@@ -1250,6 +1614,12 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       connection: "default",
     },
     projection: account.projection,
+    injectionPolicy: {
+      allowedRequests: requests.map((match) => ({
+        ...match,
+        presentation: { header: "authorization" },
+      })),
+    },
   };
   const credentialDeployment: NonNullable<AgentRevision["credentialDeployment"]> = {
     driver: {
@@ -1258,28 +1628,13 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       configurationId: "a".repeat(64),
     },
     proxyDriverId: driver.id,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...requests] },
+    networkAccessPolicy: { allowed: [modelRequest, ...requests] },
     bindings: [model, pluginBinding],
-    injectionPolicies: [
-      {
-        bindingRef: model.bindingRef,
-        allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
-      },
-      {
-        bindingRef: pluginBinding.bindingRef,
-        allowedRequests: requests.map((request) => ({
-          ...request,
-          presentation: { header: "authorization" },
-        })),
-      },
-    ],
   };
   const revision: AgentRevision = {
     ...completeSandboxRevision(fixture.revision, {
       method: "credential_source",
       sourceId: model.sourceRef.id,
-      sourceType: "static",
-      tokenServiceInstanceId: "tokens",
     }),
     credentialSources: [model, pluginBinding].map(({ sourceRef }) => ({
       sourceId: sourceRef.id,
@@ -1292,7 +1647,6 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       ...(imported && { importedReleases: { [pluginId]: release } }),
     },
     sandboxPolicy: driver.admitNetworkPolicy([modelGrant], 1),
-    executionAdmission: { version: 8, mode: "standalone" },
     credentialDeployment,
   };
   const proxy = new OpenShellCredentialProxyDriver({
@@ -1302,13 +1656,18 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     backend: occBackend,
     sandbox: driver,
   });
+  let refusal: string | undefined;
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: driver,
       proxy,
       policy: credentialDeployment,
+      explain: (reason) => {
+        refusal = reason;
+      },
     }),
     true,
+    refusal,
   );
   const nativeBackend = {
     ...occBackend,
@@ -1334,36 +1693,10 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     }),
     true,
   );
-  // Structural Driver-contract backstop: a Plugin Driver can describe two static credential
-  // consumers whose Template permits both routes. The bundled catalog cannot currently
-  // produce this pairing, so this does not claim a reachable bundled Plugin scenario.
-  const sharedPluginSource = { ...pluginBinding.sourceRef, id: "cs_shared_plugin" };
-  const pluginRequests = ["one", "two"].map((name) => ({
-    binary: "/usr/local/bin/node",
-    host: `${name}.example.test`,
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "GET", path: "/api" },
-  }));
-  const pluginBindings = ["one", "two"].map((name): DeploymentCredentialBinding => ({
-    bindingRef: JSON.stringify(["plugin", `fixture-plugin:${name}`, "token", "default"]),
-    sourceRef: sharedPluginSource,
-    consumer: {
-      kind: "plugin",
-      pluginId: `fixture-plugin:${name}`,
-      requirement: "token",
-      connection: "default",
-    },
-    projection: { environment: `PLUGIN_${name.toUpperCase()}_TOKEN` },
-  }));
-  const duplicateSource = {
-    ...credentialDeployment,
-    networkAccessPolicy: { allowed: pluginRequests },
-    bindings: pluginBindings,
-    injectionPolicies: pluginBindings.map(({ bindingRef }, index) => ({
-      bindingRef,
-      allowedRequests: [{ ...pluginRequests[index]!, presentation: { header: "authorization" } }],
-    })),
-  };
+  // OCC can project one Google account to each selected server. The native TokenService
+  // has a single placeholder per Source and cannot safely share it across bindings.
+  const { staged } = await stagedWorkspaceRelease(driver);
+  const duplicateSource = staged.revision.credentialDeployment!;
   assert.equal(gateway.sandboxes.size, 0);
   assert.equal(
     supportsOpenShellCredentialDeployment({
@@ -1381,20 +1714,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     }),
     true,
   );
-  const conflictingHeaders = {
-    ...duplicateSource,
-    injectionPolicies: duplicateSource.injectionPolicies.map((policy, index) =>
-      index === 0
-        ? policy
-        : {
-            ...policy,
-            allowedRequests: policy.allowedRequests.map((rule) => ({
-              ...rule,
-              presentation: { header: "x-api-key" },
-            })),
-          },
-    ),
-  };
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
@@ -1413,15 +1733,17 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const movedRequests = requests.map((request) => ({ ...request, host: "mcp.example.test" }));
   const movedPolicy = {
     ...credentialDeployment,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...movedRequests] },
-    injectionPolicies: [
-      credentialDeployment.injectionPolicies[0]!,
+    networkAccessPolicy: { allowed: [modelRequest, ...movedRequests] },
+    bindings: [
+      credentialDeployment.bindings[0]!,
       {
-        bindingRef: pluginBinding.bindingRef,
-        allowedRequests: movedRequests.map((request) => ({
-          ...request,
-          presentation: { header: "authorization" },
-        })),
+        ...credentialDeployment.bindings[1]!,
+        injectionPolicy: {
+          allowedRequests: movedRequests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
       },
     ],
   };
@@ -1451,22 +1773,25 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   // The controlled Gateway represents attachments made by the Proxy before policy apply.
   const modelProvider = openShellCredentialProviderName(model);
   const pluginProvider = openShellCredentialProviderName(pluginBinding);
-  gateway.sandboxes.set(sandbox.name, {
-    ...sandbox,
-    spec: { ...sandbox.spec!, providers: [modelProvider, pluginProvider] },
-    resourceVersion: "2",
-  });
+  const attach = (providers: string[]) =>
+    gateway.sandboxes.set(sandbox.name, {
+      ...sandbox,
+      spec: { ...sandbox.spec!, providers },
+      resourceVersion: "2",
+    });
   gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
     const current = gateway.sandboxes.get(sandbox.name)!;
     assert.equal(expectedResourceVersion, current.resourceVersion);
     gateway.sandboxes.set(sandbox.name, { ...current, spec: { ...current.spec!, policy } });
   };
   const snapshot = revision.sandboxPolicy!;
-  await driver.applyNetworkPolicy(context, {
-    snapshot,
-    expectedProviderVersion: "2",
-    operationId: revision.id,
-  });
+  const application = { snapshot, expectedProviderVersion: "2", operationId: revision.id };
+  // Native custody attaches Sources directly to the idle Sandbox before staging routes.
+  attach([model, pluginBinding].map(({ sourceRef }) => openShellProviderName(sourceRef.id)));
+  await nativeDriver.applyNetworkPolicy(context, application);
+  assert.equal((await nativeDriver.observeNetworkPolicy(context, snapshot)).matches, true);
+  attach([modelProvider, pluginProvider]);
+  await driver.applyNetworkPolicy(context, application);
   assert.equal((await driver.observeNetworkPolicy(context, snapshot)).matches, true);
   const loaded = gateway.sandboxes.get(sandbox.name)!.spec!.policy as {
     network_policies: Record<string, { endpoints: Record<string, unknown>[] }>;
@@ -1556,9 +1881,12 @@ export async function verifyStagedHarnessActivation(
   // Keep the real native worker program in the rendered launch command. The controlled
   // entrypoint records activation first, instead of requiring a complete OpenClaw runtime.
   fixture.requirements.command = harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+${LAUNCH_MARKER_HELPER}
+publishLaunchMarker(process.env.MARKER, JSON.stringify({
   credential: process.env.OPENAI_API_KEY,
-  pluginCredential: process.env.GOG_ACCESS_TOKEN,
+  pluginCredential: process.env.GMAIL_MCP_TOKEN,
+  workerExecution: JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "null"),
+  hasGitToken: Object.hasOwn(process.env, "GITHUB_TOKEN"),
   aliases: JSON.parse(process.env[${JSON.stringify(managedCredentialAliasesEnvironment)}]),
 }));
 setInterval(() => {}, 1000);
@@ -1569,8 +1897,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const base = completeSandboxRevision(fixture.revision, {
     method: "credential_source",
     sourceId: modelSourceId,
-    sourceType: "static",
-    tokenServiceInstanceId: "tokens",
   });
   const grant = {
     id: "model",
@@ -1597,13 +1923,35 @@ ${NATIVE_WORKER_ENTRYPOINT}
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
   };
-  const { revision, gmail, googleRequest, pluginBinding, pluginSource } = await withGoogleRead(
+  const {
+    revision,
+    request: googleRequest,
+    pluginBinding,
+    pluginSource,
+  } = await withMailRead(
     {
       ...base,
+      // The connected model account uses the same placeholder as a static key,
+      // without the ChatGPT account metadata required for Codex device login.
+      harness: {
+        ...base.harness,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000001",
+        configuration: {
+          modelProvider: {
+            protocol: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            supportsStandaloneWebSearch: false,
+          },
+        },
+      },
       credentialSources: [
-        { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
+        {
+          sourceId: modelSourceId,
+          sourceType: nativeSourceOwner ? "static" : "oauth2-refresh-token",
+          tokenServiceInstanceId: "tokens",
+          connectionTemplate: { id: "ctp_00000000-0000-4000-8000-000000000002", version: 1 },
+        },
       ],
-      executionAdmission: { version: 8, mode: "standalone" },
       sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
       credentialDeployment: {
         driver: {
@@ -1613,18 +1961,22 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
         proxyDriverId: driver.id,
         networkAccessPolicy: {
-          allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
+          allowed: [
+            { binary: grant.binary, host: grant.host, ports: [{ from: 8443, to: 8443 }] },
+            request,
+          ],
         },
-        bindings: [binding],
-        injectionPolicies: [
+        bindings: [
           {
-            bindingRef: binding.bindingRef,
-            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+            ...binding,
+            injectionPolicy: {
+              allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+            },
           },
         ],
       },
     },
-    collection + "/**",
+    "gmail",
   );
   // ExecSandbox supplies the installed Provider keys. Only the admitted aliases may reach launch.
   const modelKey = nativeSourceOwner
@@ -1632,7 +1984,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     : "OPENAI_API_KEY";
   const pluginKey = nativeSourceOwner
     ? openShellSourceCredentialEnvironment(pluginSource.sourceId)
-    : "GOG_ACCESS_TOKEN";
+    : "GMAIL_MCP_TOKEN";
   const fresh = "openshell:resolve:env:s" + "a".repeat(64) + "_" + modelKey;
   const freshPlugin = "openshell:resolve:env:s" + "b".repeat(64) + "_" + pluginKey;
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
@@ -1709,7 +2061,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
     const local = localNodeCommand(command);
     supervisor = spawn(local[0]!, local.slice(1), {
       env: {
-        ...process.env,
         ...environment,
         HOME: home,
         OPENCLAW_WORKSPACE_DIR: join(retained, "oce/workspace"),
@@ -1753,7 +2104,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
     }
     const result = spawnSync(process.execPath, request.command.slice(1), {
       env: {
-        ...process.env,
         ...request.environment,
         HOME: home,
         [modelKey]: fresh,
@@ -1802,57 +2152,56 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const installedDefaultPluginRequest = { ...googleRequest, host: "docs.example.test" };
   const duplicateModelGrant = { ...grant, id: "model-duplicate" };
-  const agentRequest = {
-    subject: "agent" as const,
-    host: request.host,
-    ports: request.ports,
-    requestPolicy: request.requestPolicy,
-  };
+  // Simulate an old stored policy. Neither a retired selector nor a missing one
+  // may be interpreted as permission for every process during recovery.
+  const retiredSelector = structuredClone(revision);
+  for (const route of credentialRoutes(retiredSelector.credentialDeployment!, request.host)) {
+    Reflect.deleteProperty(route, "binary");
+    Object.assign(route, { subject: "agent" });
+  }
+  const missingSelector = structuredClone(revision);
+  Reflect.deleteProperty(
+    missingSelector.credentialDeployment!.networkAccessPolicy.allowed[0]!,
+    "binary",
+  );
   const mixedSubject = structuredClone(revision);
-  Object.assign(mixedSubject.credentialDeployment!.injectionPolicies[0]!.allowedRequests[0]!, {
-    subject: "agent",
-  });
+  Object.assign(
+    mixedSubject.credentialDeployment!.bindings[0]!.injectionPolicy.allowedRequests[0]!,
+    {
+      subject: "agent",
+    },
+  );
+  const widenedPlugin = structuredClone(revision);
+  for (const route of credentialRoutes(widenedPlugin.credentialDeployment!, googleRequest.host)) {
+    Object.assign(route, { binary: ANY_EXECUTABLE });
+  }
+  // Even matching network and injection grants cannot bypass tool checks by
+  // converting this managed MCP connection to ordinary HTTP on the same host.
+  const downgraded = structuredClone(revision);
+  for (const route of credentialRoutes(downgraded.credentialDeployment!, googleRequest.host)) {
+    Object.assign(route, { requestPolicy: { type: "http", method: "POST", path: "/mcp/v1" } });
+  }
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
       {
-        reason:
-          "OpenShell refuses a model policy with matching Agent-wide network and injection grants",
-        revision: {
-          ...base,
-          credentialSources: [revision.credentialSources![0]!],
-          executionAdmission: revision.executionAdmission,
-          sandboxPolicy: driver.admitNetworkPolicy([], 1),
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            bindings: [binding],
-            networkAccessPolicy: { allowed: [agentRequest] },
-            injectionPolicies: [
-              {
-                bindingRef: binding.bindingRef,
-                allowedRequests: [{ ...agentRequest, presentation: { header: "authorization" } }],
-              },
-            ],
-          },
-        },
+        reason: "OpenShell refuses a retired selector in network and injection grants",
+        revision: retiredSelector,
+      },
+      {
+        reason: "An executable-restricted Google account cannot be shared with every process",
+        revision: widenedPlugin,
+      },
+      {
+        reason: "A managed Google MCP account cannot authorize an unrestricted HTTP request",
+        revision: downgraded,
       },
       {
         reason: "a persisted injection cannot combine Agent and executable subjects",
         revision: mixedSubject,
       },
       {
-        reason: "OpenShell cannot enforce an Agent-wide grant even without a request selector",
-        revision: {
-          ...revision,
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            networkAccessPolicy: {
-              allowed: [
-                ...revision.credentialDeployment!.networkAccessPolicy.allowed,
-                { subject: "agent", host: "other.example.test", ports: grant.ports },
-              ],
-            },
-          },
-        },
+        reason: "a missing stored binary cannot authorize whole-Agent access",
+        revision: missingSelector,
       },
       {
         reason: "two consumers cannot share one credential environment",
@@ -1860,7 +2209,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
           ...revision,
           credentialDeployment: {
             ...revision.credentialDeployment!,
-            bindings: [binding, { ...pluginBinding, projection: binding.projection }],
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
+              { ...pluginBinding, projection: binding.projection },
+            ],
           },
         },
       },
@@ -1871,13 +2223,15 @@ ${NATIVE_WORKER_ENTRYPOINT}
           credentialDeployment: {
             ...revision.credentialDeployment!,
             networkAccessPolicy: { allowed: [request, conflictingRequest] },
-            injectionPolicies: [
-              revision.credentialDeployment!.injectionPolicies[0]!,
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
               {
-                bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [
-                  { ...conflictingRequest, presentation: { header: "authorization" } },
-                ],
+                ...revision.credentialDeployment!.bindings[1]!,
+                injectionPolicy: {
+                  allowedRequests: [
+                    { ...conflictingRequest, presentation: { header: "authorization" } },
+                  ],
+                },
               },
             ],
           },
@@ -1895,13 +2249,15 @@ ${NATIVE_WORKER_ENTRYPOINT}
                 installedDefaultPluginRequest,
               ],
             },
-            injectionPolicies: [
-              revision.credentialDeployment!.injectionPolicies[0]!,
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
               {
-                bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [
-                  { ...installedDefaultPluginRequest, presentation: { header: "authorization" } },
-                ],
+                ...revision.credentialDeployment!.bindings[1]!,
+                injectionPolicy: {
+                  allowedRequests: [
+                    { ...installedDefaultPluginRequest, presentation: { header: "authorization" } },
+                  ],
+                },
               },
             ],
           },
@@ -1937,21 +2293,22 @@ ${NATIVE_WORKER_ENTRYPOINT}
                 sameTuplePluginRequest,
               ],
             },
-            injectionPolicies: [
-              revision.credentialDeployment!.injectionPolicies[0]!,
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
               {
-                bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [
-                  { ...sameTuplePluginRequest, presentation: { header: "authorization" } },
-                ],
+                ...revision.credentialDeployment!.bindings[1]!,
+                injectionPolicy: {
+                  allowedRequests: [
+                    { ...sameTuplePluginRequest, presentation: { header: "authorization" } },
+                  ],
+                },
               },
             ],
           },
         },
       },
       {
-        reason:
-          "only the canonical broad model grant may cover the model executable and destination",
+        reason: "no unrestricted grant may cover the model executable and protected port",
         revision: {
           ...revision,
           sandboxPolicy: driver.admitNetworkPolicy([grant, duplicateModelGrant], 1),
@@ -2083,11 +2440,22 @@ ${NATIVE_WORKER_ENTRYPOINT}
     activeVersion: policyVersion,
     state: "POLICY_STATUS_LOADED",
   });
+  let modelReady = true;
   gateway.getSandboxConfig = async (workspace) => {
     const effective = structuredClone(policyRevision);
     // OpenShell marks the retained model endpoint when composing effective withdrawal evidence.
-    effective.network_policies["oce-agent-model"]!.endpoints[0]!.provider_credentialed = true;
-    return { workspace, policy: effective, version: policyVersion, configuration_admitted: true };
+    const model = effective.network_policies["oce-agent-model"];
+    if (model && modelReady) {
+      model.endpoints[0]!.provider_credentialed = true;
+    }
+    return {
+      workspace,
+      policy: effective,
+      version: policyVersion,
+      configuration_admitted: true,
+      policy_source: 1,
+      policy_validation_failure_mode: "fail_closed",
+    };
   };
   assert.equal(
     (await driver.observeNetworkPolicy(context, revision.sandboxPolicy!)).matches,
@@ -2173,35 +2541,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
   });
   const gmailEndpoints = Object.values(policyRevision.network_policies)
     .flatMap(({ endpoints }) => endpoints)
-    .filter(({ host }) => host === googleRequest.host);
-  assert.equal(gmailEndpoints.length, 2, "only the messages grant and public discovery");
-  const gmailEndpoint = gmailEndpoints.find((endpoint) => endpoint.path === gmail.path);
-  assert.ok(gmailEndpoint);
-  const reads = [collection, gmail.path].map((path) => ({
-    method: "GET",
-    path,
-  }));
-  assert.deepEqual(gmailEndpoint, {
-    host: googleRequest.host,
-    ports: [443],
-    path: gmail.path,
-    protocol: "rest",
-    enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-    rules: reads.map((allow) => ({ allow })),
-    deny_rules: reads.map(({ path }) => ({ method: "HEAD", path })),
-    credential_binding: { provider: pluginProvider },
-  });
+    .filter(({ host }) => host === "gmailmcp.googleapis.com");
+  assert.equal(gmailEndpoints.length, 1);
+  const gmailEndpoint = gmailEndpoints[0]!;
+  assert.equal(gmailEndpoint.path, "/mcp/v1");
+  assert.equal(gmailEndpoint.protocol, "mcp");
+  assert.deepEqual(gmailEndpoint.credential_binding, { provider: pluginProvider });
+  const rules = gmailEndpoint.rules;
+  assert.ok(Array.isArray(rules));
   assert.deepEqual(
-    gmailEndpoints.find((endpoint) => endpoint.path === "/$discovery/rest"),
-    {
-      host: googleRequest.host,
-      ports: [443],
-      path: "/$discovery/rest",
-      protocol: "rest",
-      enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-      rules: [{ allow: { method: "GET", path: "/$discovery/rest" } }],
-    },
-    "public discovery must not receive a Source binding",
+    rules.filter(({ allow }) => allow.method === "tools/call"),
+    [{ allow: { method: "tools/call", params: { name: { glob: "get_message" } } } }],
   );
   assert.deepEqual(events, ["create-idle", "attach-provider", "update-policy"]);
   assert.deepEqual(await driver.observeNetworkPolicy(context, revision.sandboxPolicy!), {
@@ -2237,41 +2587,49 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.equal(existsSync(marker), false, "preparation must not run the Harness");
   await driver.activateStagedHarness(context);
   await waitFor("Harness marker", () => existsSync(marker), 5000, { interval: 10 });
-  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), {
+  const launch = JSON.parse(readFileSync(marker, "utf8"));
+  if (nativeSourceOwner) {
+    await verifyPublicWorkerClone(t, launch.workerExecution.gitConfigFile);
+  }
+  assert.deepEqual(launch, {
     credential: fresh,
     pluginCredential: freshPlugin,
-    aliases: { GOG_ACCESS_TOKEN: pluginKey },
+    workerExecution: { gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig" },
+    hasGitToken: false,
+    aliases: { GMAIL_MCP_TOKEN: pluginKey },
   });
   delete fixture.requirements.workspaceSetup;
   await driver.prepareStagedHarness(context, projections);
   await driver.activateStagedHarness(context);
 
-  // Revocation leaves the model and credential-free discovery routes active. Replay
+  // Revocation leaves the model and unrelated network grants active. Replay
   // must avoid another UpdateConfig.
   const activePolicy = structuredClone(policyRevision);
   const retainedNetworks = Object.fromEntries(
     Object.entries(activePolicy.network_policies).filter(([, { endpoints }]) =>
-      endpoints.every(({ path }) => path !== gmail.path),
+      endpoints.every(({ host }) => host !== "gmailmcp.googleapis.com"),
     ),
   );
   const activeVersion = policyVersion;
-  // A subtree without the HEAD denial has drifted. Refuse to overwrite it.
-  const originalDenials = gmailEndpoint.deny_rules;
-  Reflect.deleteProperty(gmailEndpoint, "deny_rules");
+  // A different tool on the same server is still a change to the admitted policy.
+  gmailEndpoint.rules = [
+    ...rules,
+    { allow: { method: "tools/call", params: { name: { glob: "send_message" } } } },
+  ];
   await assert.rejects(
     driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef),
     /differs from the admitted credential routes/,
   );
   assert.equal(policyVersion, activeVersion);
-  gmailEndpoint.deny_rules = originalDenials;
+  gmailEndpoint.rules = rules;
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef);
   assert.deepEqual(policyRevision, { ...activePolicy, network_policies: retainedNetworks });
   assert.equal(policyVersion, activeVersion + 1);
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef);
   assert.equal(policyVersion, activeVersion + 1, "a retry must observe the already reduced policy");
 
-  // The selected Proxy removes the withdrawn Provider. Recovery must keep the model and
-  // independent public discovery without recreating the Plugin's injection or exclusive route.
+  // After the Proxy removes the Provider, recovery must keep the model available
+  // without recreating the Gmail route.
   gateway.sandboxes.set(sandbox.name, {
     ...gateway.sandboxes.get(sandbox.name)!,
     spec: {
@@ -2288,6 +2646,61 @@ ${NATIVE_WORKER_ENTRYPOINT}
   });
   assert.deepEqual(policyRevision.network_policies, retainedNetworks);
   await driver.prepareStagedHarness(context, [projections[0]!]);
+
+  const deployed = revision.sandboxPolicy!;
+  async function applyEdit(snapshot: typeof deployed) {
+    await driver.applyNetworkPolicy(context, {
+      snapshot,
+      expectedProviderVersion: "3",
+      operationId: crypto.randomUUID(),
+    });
+    assert.equal((await driver.observeNetworkPolicy(context, snapshot)).matches, true);
+    assert.deepEqual(
+      policyRevision.network_policies["oce-agent-model"],
+      retainedNetworks["oce-agent-model"],
+    );
+  }
+
+  // A changed ceiling can narrow a saved grant on reapply without a version bump.
+  await applyEdit({ ...deployed, publicOnlyAdditions: [{ id: grant.id, ports: grant.ports }] });
+  assert.ok(
+    Object.keys(policyRevision.network_policies).some(
+      (name) => name.startsWith("oce-staged-extra-") && name.endsWith(".public"),
+    ),
+  );
+
+  // Restoring exact ceiling coverage returns to the original version and scope.
+  // The Worker must still wait for the effective policy's credential marker.
+  await applyEdit({ ...deployed });
+  modelReady = false;
+  await assert.rejects(
+    driver.observeNetworkPolicy(context, { ...deployed }),
+    /effective Sandbox policy differs/,
+  );
+  modelReady = true;
+
+  // Removing the grant must drop its residual port without changing the model.
+  await applyEdit({ ...deployed, version: deployed.version + 1, additions: [] });
+  assert.equal(
+    Object.values(policyRevision.network_policies).some(({ endpoints }) =>
+      endpoints.some(({ ports }) => Array.isArray(ports) && ports.includes(8443)),
+    ),
+    false,
+  );
+
+  // Reusing the ID must not overwrite the model or strand it on withdrawal.
+  await applyEdit({
+    ...deployed,
+    version: deployed.version + 2,
+    additions: [{ ...grant, ports: [{ from: 8444, to: 8444 }] }],
+  });
+  await driver.withdrawStagedCredentialRoute(context, target.sandboxId, binding.bindingRef);
+  assert.equal(policyRevision.network_policies["oce-agent-model"], undefined);
+  assert.ok(
+    Object.values(policyRevision.network_policies).some(({ endpoints }) =>
+      endpoints.some(({ ports }) => Array.isArray(ports) && ports.includes(8444)),
+    ),
+  );
 
   // An absent required model blocks policy application even when optional Plugins were removed.
   gateway.sandboxes.set(sandbox.name, {

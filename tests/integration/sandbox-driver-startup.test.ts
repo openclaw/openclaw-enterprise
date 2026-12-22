@@ -1,8 +1,10 @@
 import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-startup-cases.ts";
 import {
   stagedManagedMcpPolicy,
+  verifyWorkspaceMcpRoutes,
   verifyStagedHarnessActivation,
-  verifyManagedGoogleWithdrawal,
+  verifyPluginDirectReader,
+  verifyManagedGraphWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
@@ -38,7 +40,7 @@ import { harnessService, runtimeSandboxFixture } from "./sandbox-driver-startup-
 registerSandboxDriverStartupWiringCases();
 
 test(
-  "Managed Codex applies and withdraws its OpenAI route without Git or a separate Agent network grant",
+  "Managed Codex applies and withdraws its OpenAI route without a Git binding or a separate Agent network grant",
   verifyManagedCodexModelPolicy,
 );
 
@@ -52,6 +54,11 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
   );
 });
 
+test(
+  "OpenShell compiles separate Google Workspace MCP routes for one shared Source",
+  verifyWorkspaceMcpRoutes,
+);
+
 test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {
   await t.test("bundled release", async () => {
     await stagedManagedMcpPolicy();
@@ -61,8 +68,16 @@ test("OpenShell qualifies and stages the managed MCP session and selected tool p
   });
 });
 
+test(
+  "OpenShell passes the plugin account to the worker credential reader for all-executable routes",
+  verifyPluginDirectReader,
+);
+
 test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
-  await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
+  await t.test(
+    "managed Graph withdrawal of literal and subtree grants",
+    verifyManagedGraphWithdrawal,
+  );
   await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
   await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
 });

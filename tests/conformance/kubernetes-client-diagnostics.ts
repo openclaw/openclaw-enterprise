@@ -162,7 +162,6 @@ export async function runtimeDiagnosticsApi(
       },
       harnessAuth: { method: "runtime" },
       compute: { id: driver.id, implementation: driver.implementation },
-      executionAdmission: { version: 2, mode: "unprotected" },
       servicePrincipalId: "principal-1",
       createdAt: CHECKED_AT,
     },

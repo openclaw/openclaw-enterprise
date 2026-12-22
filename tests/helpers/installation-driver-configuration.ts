@@ -3,10 +3,22 @@ import type { KubernetesConfigurationDriverOptions } from "../../apps/controller
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
 import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { KubernetesSecretDriverOptions } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { selection as strandsBoxOptions } from "../fixtures/strands-box.ts";
+import type { StrandsBoxOptions } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 
 const image = `registry.example/agent@sha256:${"a".repeat(64)}`;
+
+export function strandsBoxOptions(namespace?: string, arch = "arm64"): StrandsBoxOptions {
+  return {
+    kubernetes: {
+      ...(namespace !== undefined && { stockLauncher: { namespace } }),
+      seccompProfile: "oce-strands-box-v0.3.1.json",
+      nodeSelector: { "kubernetes.io/arch": arch },
+      controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
+    },
+    policy: { networkPolicies: [] },
+  };
+}
 
 function containerResources() {
   return {
@@ -124,6 +136,16 @@ export function createCredentialProxyInstallationConfiguration() {
     backend,
     drivers: {
       ...configuration.drivers,
+      compute: {
+        ...configuration.drivers.compute,
+        configuration: {
+          ...configuration.drivers.compute.configuration,
+          network: {
+            ...configuration.drivers.compute.configuration.network,
+            excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
+          },
+        },
+      },
       sandbox,
       credential_proxy: { id: sandbox.id, implementation: "openshell" },
       token_service: { id: "occ", configuration: {} },
@@ -147,7 +169,11 @@ export function createStrandsCredentialProxyInstallationConfiguration() {
         ...compute,
         configuration: {
           ...compute.configuration,
-          network: { ...network, providerHarness: { mode: "namespace", port: 18790 } },
+          network: {
+            ...network,
+            excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
+            providerHarness: { mode: "namespace", port: 18790 },
+          },
           gatewayRouting: {
             hostname: "agents.example.test",
             gatewayName: "gateways",

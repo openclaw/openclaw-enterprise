@@ -371,7 +371,6 @@ test(
       });
       const unavailable = await f.startOwner({ repositoryGitCustody: { kind: "unavailable" } });
       assert.equal(unavailable.revisionMaterial, undefined);
-      assert.equal(unavailable.protectedGit, undefined);
       await assert.rejects(unavailable.use({ ...nativeRequest, exchangeId: randomUUID() }), {
         message: "Prepared GitHub custody transaction did not complete (guard).",
       });

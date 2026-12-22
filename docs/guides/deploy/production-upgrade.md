@@ -7,7 +7,8 @@ and the [OCC CLI](../cli.md#connect-to-your-installation).
 lack the required chart-owned initializer.
 
 1. [Prepare the release](#prepare-the-release) and live baseline. Take [required backups](upgrade-checklist.md).
-2. [Preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
+2. [Check OIDC literals](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade),
+   [run preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
 3. Plan traffic handoff and freeze writers. Apply the [control plane](#upgrade-the-control-plane)
    or [runtime](#upgrade-agent-runtimes) upgrade once with fresh evidence.
 4. [Verify](#verify-the-release) with a real workload.
@@ -41,8 +42,13 @@ Stop preserves Agents and workspaces. Confirm Stop succeeded, `activeRevisionId`
 cleared, and Pods and managed credential copies disappeared, even after failed
 starts. Resolve pending deletions separately.
 
-For retained conversations, send a unique nonsecret marker as authorized.
-Privately record its Agent and location.
+New deployments include [managed repository names and permissions](../../reference/settings.md#agent-system-prompt)
+by default. Model providers and chat users may see them. Check custom Gateway
+plugin paths and verify compatible API, worker and runtime images before
+reopening deployments.
+
+For retained conversations, send a unique nonsecret marker through the approved
+interface. Privately record its Agent and location.
 
 - [Published](../../release/containers.md#prepare-and-publish) or built images pinned by
   lowercase `@sha256:` digest from the reviewed commit with passing checks.
@@ -141,16 +147,18 @@ chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.y
 
 [Convert flat routing](gateway-routing-upgrade.md).
 Candidates support [separate migrations](separate-database-upgrade.md) and [immutable Installation Secrets](immutable-installation-upgrade.md).
-Candidates support the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+If `codex-plugin` uses `catalogSource: openai-curated`, check
+[hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
+Set `catalogSource: hosted` in the file you pass to `--candidate-installation`.
+For OpenShell, add [cluster exclusions](one-off-upgrades.md#openshell-cluster-exclusions) there.
 See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
 and preserve `auth.baseUrl` and `agentNativeAdmin.domain` for cookie scope.
-The helper preserves the baseline during preparation. Other configuration
-changes are unsupported.
-Review image, draft and credential compatibility before maintenance; startup
-preflight does not prove external access.
-Candidate files cannot change IAM, authentication, Installation identity, database credentials,
+For migration 0163, [convert Agent chat grants](one-off-upgrades.md#agent-chat-permissions)
+and supply the required controller report. Review images, drafts and credentials
+before maintenance. Check external access separately.
+Candidates cannot change other IAM settings, authentication, Installation identity, database credentials,
 bootstrap, native administration, Compute identity or cluster trust, or repository
 settings, including the GitHub Backend, registry path, Repo Driver and Compute credential-service peer.
 Select images with their flags; do not edit image fields or the managed
@@ -179,6 +187,7 @@ unchanged for recovery.
 Unsupported candidate settings stop the helper with `candidate
 Installation changes a protected setting`. Apply other changes, such as newly
 recommended resource values, [separately](production-installation-changes.md).
+The installed controller refuses [new cluster exclusions](one-off-upgrades.md#openshell-cluster-exclusions).
 
 ## Bind the Installation once
 
@@ -232,13 +241,13 @@ Either blocker returns 1 after cleanup.
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
 
-After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin maintenance.
-Freeze other Helm changes and automated OCC Deployment restarts and scaling.
-The helper stops only this release's API and worker. Stop other Installation
-database writers, including independent APIs, workers and maintenance processes.
-Check node connectivity. Never force-delete OCC Pods. Verify partitioned processes
-stopped despite Pod removal. Freeze Agent deployments. Settle queued and running
-work. Freeze drafts for runtime upgrades. Maintain restrictions through recovery.
+After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources),
+freeze other Helm changes, automated OCC restarts and scaling, and Agent deployments.
+Freeze drafts for runtime upgrades. Settle queued and running work.
+The helper stops this release's API and worker. Stop all other writers,
+including independent APIs, workers and maintenance processes. Check node connectivity. Never force-delete
+OCC Pods. Verify partitioned processes stopped despite Pod removal.
+Maintain restrictions through recovery.
 
 Omit `--preflight-only` and use unused `"$UPGRADE_EVIDENCE"`. Checks repeat.
 
@@ -389,13 +398,12 @@ After traffic selection, [verify the served Console](production-upgrade-console.
 
 ## Recover from a partial failure
 
-Keep the original evidence directory, the runtime upgrade's sibling
-`.dispatch-state` journal, and maintenance restrictions. If the
-terminal disconnected, inspect the `completed` marker and the recorded Helm,
-rollout and Agent results. A missing marker leaves the outcome uncertain.
+Maintain the freeze. Use a recovery controller that reads saved revisions.
+Keep the evidence directory and sibling runtime `.dispatch-state` journal.
+After disconnect, check Helm, rollout and Agent results. Without `completed`,
+the outcome remains uncertain.
 
-If initialization is unclear, inspect the current Helm initialization Job with
-the matching CLI and a trusted kubeconfig that can read it:
+Check initialization with the matching CLI and a trusted kubeconfig:
 
 ```bash
 job_target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
@@ -403,10 +411,10 @@ job_target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
 /secure/occ/bin/occ installation plan "${job_target[@]}"
 ```
 
-Use `doctor` instead of `plan` for the Job status alone. Both are read-only.
-Without a recorded Job UID, the result describes the current Job. See [how to interpret the result](production-handoff.md#resume-an-installation-in-progress).
-The Job alone cannot establish the database state or whether the upgrade finished. Follow the [upgrade recovery procedure](production-upgrade-recovery.md)
-to reconcile migrations and Agent deployments before deciding whether to resume.
+Both `plan` and `doctor` (Job status only) are read-only. Without a recorded
+UID, [results](production-handoff.md#resume-an-installation-in-progress) describe the current Job.
+To confirm database state and completion, [reconcile migrations and Agent deployments](production-upgrade-recovery.md)
+before resuming.
 
 ### Roll back across human sign-in
 

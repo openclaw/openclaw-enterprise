@@ -1,3 +1,4 @@
+import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
@@ -67,6 +68,10 @@ export function buildSandboxInstallation() {
         ...base.drivers.compute,
         configuration: {
           ...base.drivers.compute.configuration,
+          network: {
+            ...base.drivers.compute.configuration.network,
+            excludedCidrs: [...channelEgressOptions.excludedCidrs],
+          },
           servicePrincipalCredentials: { mode: "disabled" },
         },
       },
@@ -80,8 +85,7 @@ export function buildSandboxInstallation() {
 
 // Use the installed Sandbox and Proxy pair for model admission. These HTTP cases
 // stop at admission and leave Namespace provisioning to their existing fixtures.
-export async function modelAdmission(t: TestContext) {
-  const installation = buildSandboxInstallation();
+export async function modelAdmission(t: TestContext, installation = buildSandboxInstallation()) {
   Object.assign(installation.drivers, {
     token_service: { id: "occ", configuration: {} },
     credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },

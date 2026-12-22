@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-12-04
-last_updated_session: authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9
+updated: 2026-12-14
+last_updated_session: authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d
 ---
 
 # Compose development flow
@@ -229,23 +229,21 @@ builds serial and runtime before smaller assets.
 With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
 It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
 `oce-system`, and exposes only the admitted API proxy on loopback. The default
-pairs OCC TokenService with native OpenShell delivery. The
-[protected Git sender](../reference/repository-credentials/protected-openshell-git.md)
-requires separate setup and qualification.
+pairs OCC TokenService with native OpenShell delivery for
+[Source-backed Git](agent-repository-credentials.md#tokenservice-git).
 
-With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, the Kubernetes lifecycle starts PostgreSQL, migration, bootstrap,
-the API, and the worker in Compose. It installs the central Gateway in
-`openshell-system` and exposes its fixed NodePort only to the owned container
-network. Before starting the API and worker, the launcher installs pinned
-cert-manager and Envoy Gateway controllers, renders only the Helm-owned private
-routing resources, and copies the generated public CA and a dedicated service
-key into the private state directory. The Installation uses the k3d node name
-and Envoy HTTPS NodePort. After Compose starts, the launcher reapplies Envoy
-ingress with the controller, Kubernetes worker, and k3d node `/32` addresses.
-In both modes, the worker reconciles the bootstrap Namespace through Compute
-and ensures its Workspace through the OpenShell API. OpenShell creates a
-separate Harness namespace when it first places a Sandbox. Startup waits for
-OCE Namespace readiness. See the
+With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, Compose runs PostgreSQL,
+migration, bootstrap, API, and worker while the central Gateway runs in
+`openshell-system` on a fixed NodePort bound to the owned container network.
+Before starting API and worker, the launcher installs pinned Envoy Gateway,
+mints gateway TLS in Go (applying TLS/CA Secrets, writing the public CA and
+service key), and renders Helm routing with `tlsMode: existingSecret`. The
+Installation targets the k3d node name and Envoy HTTPS NodePort; post-start,
+the launcher reapplies Envoy ingress with controller, worker, and node `/32`
+addresses. In both modes, the worker reconciles the bootstrap Namespace via
+Compute and ensures its Workspace via the OpenShell API; OpenShell creates a
+separate Harness namespace on first Sandbox placement. Startup awaits OCE
+Namespace readiness. See the
 [OpenShell flow](openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 <a id="6-start-protected-openshell-transport"></a>
@@ -263,13 +261,12 @@ TLS, mTLS and authentication for every Kubernetes-only OpenShell installation.
 The default profile registers no static-inference middleware and waits for the
 Gateway before installing OCE. It needs no corrective Gateway upgrade or Pod deletion.
 
-New protected static-inference launches are retired.
-`CheckDevelopmentProfile` rejects `OCC_DEVELOPMENT_PROTECTED_EGRESS=1` before
-Compute dispatch, including the former Kubernetes/OpenShell selection. Direct
-Kubernetes startup also checks `protectedEgressSelection` before provisioning.
-Any presence of `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP`, including an empty
-value, is rejected. Unset, empty and `0` protected-egress selections retain ordinary
-startup; malformed values still fail validation. Refusal does not select a fallback.
+New protected static-inference launches are retired: `CheckDevelopmentProfile`
+and direct Kubernetes startup (`protectedEgressSelection`) reject
+`OCC_DEVELOPMENT_PROTECTED_EGRESS=1` and any
+`OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` (even empty) before provisioning
+without fallback. Unset, empty, or `0` protected-egress selections keep ordinary
+startup; malformed values fail validation.
 
 For an existing installation, keep the recorded state and ownership evidence
 for cleanup. Legacy protected fields remain readable in cleanup receipts but
@@ -348,6 +345,8 @@ describes accepted selectors.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 12:22: Use native Git for OpenShell development. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 
 - 2026-12-03 21:52: Check the recorded checkout when only the state path selects cleanup. (authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9 - 79d08140e11ca72b7593159d024ee2bef31c3533)
 - 2026-12-03 11:02: Retain the OpenShell 0.1.11 pin with the managed Workspace profile. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)

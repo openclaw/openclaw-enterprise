@@ -78,8 +78,8 @@ export class FakeNamespaceCoreV1Api {
   }: ListNamespaceRequest): ReturnType<NamespaceCoreApi["listNamespace"]> {
     const [label = "", id] = labelSelector.split("=");
     return {
-      items: [...this.namespaces.values()].filter(
-        ({ metadata }) => metadata.labels?.[label] === id,
+      items: [...this.namespaces.values()].filter(({ metadata }) =>
+        id === undefined ? metadata.labels?.[label] !== undefined : metadata.labels?.[label] === id,
       ),
     };
   }

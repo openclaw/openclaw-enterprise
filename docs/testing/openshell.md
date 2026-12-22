@@ -41,10 +41,48 @@ Compute Driver (Kubernetes here).
 
 ## Model and Git on the same Agent
 
-Use the [prepared TokenService Git Agent lane](manual-tests.md) to deploy a
-Dedicated Codex Agent with both its model Source and a scoped GitHub grant.
-The case checks the active revision, native policy readback, a model turn, and
-stock Git access to one approved repository while refusing the other.
+The [Git Agent lane](manual-tests.md) checks a Dedicated Codex Agent's
+revision, native policy, model turn and scoped GitHub access with stock Git.
+
+1. Use a disposable Installation with OpenShell, OCC TokenService, native
+   Credential Proxy, a managed Workspace route and the selected runtime and
+   Gateway images. Prepare a ready Codex OAuth Source and a GitHub App Client.
+2. Approve two private repositories. The test grants access to only one.
+   Seed that disposable repository with a commit and authorize the test to
+   create and remove a unique branch. Both the registry and installation must
+   allow Contents write. Set the prefixed `DISPOSABLE_WRITE_REPOSITORY` to its
+   exact `owner/name`.
+3. For the TCP control, choose a free port on a private runner IPv4 address
+   reachable from the Sandbox. Point a DNS name there. In the Installation
+   ceiling allow `/usr/bin/curl` to that exact name and port. Supply the three
+   prefixed `TCP_CONTROL_*` inputs. The test compares an admitted request
+   and a direct workload socket against the same credential-free listener.
+4. Supply loopback OCC and OpenShell management URLs, management mTLS files
+   and a service key that can create, configure, deploy and delete the test
+   Agents and resources. Use credentials only with their intended issuers
+   and repositories. See the [manifest](../../scripts/ci/test-suites/openshell-token-service-git-agent.json)
+   for exact input names.
+
+The Contributor and Reader use separate Write and Read tokens. After the
+Contributor pushes, the Reader attempts a fast-forward push. The test checks
+the OpenShell denial and remote ref. It withdraws managed Git from the Reader
+and checks a fresh model turn on that revision. Run the [manual test](manual-tests.md).
+
+By default, a model-only Agent clones `octocat/Hello-World` and deepens
+its history with and without `.git`. The test deletes it before assigning Git
+access. Both Agents repeat the public reads alongside private Git. OpenShell
+must deny the Contributor's dry-run push to the dependency. After withdrawal,
+the Reader must lose private access and still fetch public commits. Use a
+controlled origin to verify headers.
+
+To choose another public repository, set
+`OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY` to a small
+`owner/name` outside the grants with at least two commits on its default
+branch. To test strict access, remove any overlapping GitHub passthrough
+and set `sandboxNetworkPolicyDefaults: []` at the Installation root
+before deployment. Set the test variable to `off`. The test requires fresh
+OpenShell denials for public discovery on the first Agent and for the
+omitted private repository on the Reader.
 
 ## Codex plugin installation
 
@@ -166,7 +204,9 @@ JSON for seven days, including successes, without cookies, OAuth exchanges,
 model text, or media. [Console visual review](../contributing/console-storybook.md#appearance-review)
 separately requires screenshots and video.
 
-## OpenShell Sandbox
+## OpenShell
+
+See [external OpenShell gateways](../guides/deploy/external-openshell-gateway.md).
 
 Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
 Gateway tool policy, model Source withdrawal, upstream outages, or Namespace
@@ -256,8 +296,8 @@ OCC_K3D_CONTAINER_ENGINE=podman ./scripts/k3d test --harness openclaw \
   --base-url https://models.example.com/v1 --model-id vendor/model
 ```
 
-Set `OPENAI_API_KEY` privately to the endpoint's authorized key. Use HTTPS port 443,
-a URL ending in `/v1`, and the provider's exact namespaced model ID. Without flags,
+Set `OPENAI_API_KEY` privately to the endpoint's authorized key. Use the HTTPS
+base URL on port 443 and the provider's exact namespaced model ID. Without flags,
 `OCC_TEST_OPENSHELL_MODEL_BASE_URL` and `OCC_TEST_OPENAI_MODEL` select the endpoint
 and model. Explicit flags override inherited and prepared settings. Native helper
 bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_TOKEN`.
@@ -266,7 +306,7 @@ The local helper retains its destination through resource preparation and reset.
 The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
 built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The upstream
 outage test also supports an approved custom HTTPS endpoint through a
-Namespace-scoped Static Template. Use a DNS host and a base path ending in `/v1`.
+Namespace-scoped Static Template. Use a DNS hostname for the outage test.
 Whole-lane CI preparation rejects endpoint overrides before setup.
 
 Both commands disable ServiceAccount token projection for the OpenShell Harness.
@@ -315,20 +355,22 @@ OpenClaw Node executable to reach `api.openai.com:443`. If the test uses an
 existing Installation, configure that ceiling before running it. Both operations
 drain before shared denial checks and teardown.
 
-The case edits `USER.md` through the workspace API, verifies its marker through
-real model execution and `exec`. That turn writes a unique session-worktree file. It
-waits for the enrolled node's actual setup expiry, stops the first revision,
-and then uses normal staged deployment,
-adding up to ten minutes. The successor must retain the owned setup Secret,
-credential, expiry and device identity while recording its own enrolled revision.
+To check tools before and after Pod replacement, include
+[`/opt/devtools/bin/bun`](../../deploy/runtime/README.md#select-optional-native-tools)
+and set `OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN=1`. The worker runs an offline
+Yarn script and Bun. Both executables must be root-owned and reject writes.
+
+The test edits `USER.md` through the workspace API. A model turn uses `exec`
+to verify the edit and write a session file. After setup expires (up to ten
+minutes), the test stops and redeploys the Agent. The successor must record
+its enrolled revision and retain the setup Secret, credential, expiry and device identity.
 Completion receipts must match while present. Empty status is allowed only after
 the Gateway's 20-minute retention window. Durable Secret and execution assertions still
 apply; emitted events are not counted. Checks also cover replacement Sandbox and
-Pod UIDs, retained workspace PVC/subpath, and every owner file's bytes. Resuming
-the same session ID and key must produce another model turn and `exec` reading
-the original file and hash. Run placement must identify the replacement Harness
-and required worker profile. A fresh session would miss lost worktrees despite
-surviving session metadata.
+Pod UIDs, retained workspace PVC/subpath, and every owner file's bytes. The next
+turn resumes the same session ID and key. The worker verifies the session
+file’s original hash through `exec`. Run placement must identify the replacement
+Harness and required worker profile.
 
 Previously captured guided live proof covers native OpenClaw only and predates
 the current Sandbox-owned initialization. It does not establish fresh proof

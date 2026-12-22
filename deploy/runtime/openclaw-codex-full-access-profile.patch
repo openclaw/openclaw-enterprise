@@ -1,7 +1,8 @@
 diff --git a/extensions/codex/src/app-server/client.ts b/extensions/codex/src/app-server/client.ts
+index 5bbc373..646c170 100644
 --- a/extensions/codex/src/app-server/client.ts
 +++ b/extensions/codex/src/app-server/client.ts
-@@ -352,7 +352,103 @@
+@@ -338,7 +338,103 @@ export class CodexAppServerClient {
          ),
        );
      }
@@ -104,24 +105,26 @@ diff --git a/extensions/codex/src/app-server/client.ts b/extensions/codex/src/ap
 +    };
 +    return this.requestWithOverloadRetry<T>(method, params, options).then(verifyPermissionProfile);
    }
-
+ 
    private async requestWithOverloadRetry<T>(
 diff --git a/extensions/codex/src/app-server/config-contracts.ts b/extensions/codex/src/app-server/config-contracts.ts
+index e255258..30c5831 100644
 --- a/extensions/codex/src/app-server/config-contracts.ts
 +++ b/extensions/codex/src/app-server/config-contracts.ts
-@@ -95,6 +95,8 @@
+@@ -90,6 +90,8 @@ export type CodexAppServerRuntimeOptions = {
    approvalPolicy: CodexAppServerEffectiveApprovalPolicy;
    sandbox: CodexSandboxMode;
    approvalsReviewer: CodexApprovalsReviewer;
 +  /** Selected only by a provider that supplies the outer sandbox boundary. */
 +  providerPermissionProfile?: ":danger-full-access";
-   /** Prepared boundary for an explicit session permission mode. */
    sessionRoot?: string;
    serviceTier?: CodexServiceTier | null;
+   enableUltrafast?: boolean;
 diff --git a/extensions/codex/src/app-server/config-options.ts b/extensions/codex/src/app-server/config-options.ts
+index a2a54b9..ed4aefb 100644
 --- a/extensions/codex/src/app-server/config-options.ts
 +++ b/extensions/codex/src/app-server/config-options.ts
-@@ -314,6 +314,9 @@
+@@ -310,6 +310,9 @@ export function createCodexAppServerConfig({
        requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(pluginConfig),
        approvalPolicy: forcedPolicy?.approvalPolicy ?? approvalPolicy,
        sandbox: resolvedSandbox,
@@ -131,12 +134,49 @@ diff --git a/extensions/codex/src/app-server/config-options.ts b/extensions/code
        approvalsReviewer:
          forcedPolicy?.approvalsReviewer ??
          explicitApprovalsReviewer ??
+diff --git a/extensions/codex/src/app-server/side-question.ts b/extensions/codex/src/app-server/side-question.ts
+index 2916809..0b0e5c0 100644
+--- a/extensions/codex/src/app-server/side-question.ts
++++ b/extensions/codex/src/app-server/side-question.ts
+@@ -136,6 +136,7 @@ import {
+   CodexThreadPolicyHandoffError,
+   refreshCodexThreadPolicy,
+ } from "./thread-policy.js";
++import { codexThreadSandboxOrPermissions } from "./thread-requests.js";
+ import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
+ import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
+ import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
+@@ -783,6 +784,9 @@ export async function runCodexAppServerSideQuestion(
+                         approvalPolicy,
+                         approvalsReviewer: appServer.approvalsReviewer,
+                         ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
++                        ...(!sandboxEnvironment && appServer.networkProxy
++                          ? codexThreadSandboxOrPermissions(appServer)
++                          : {}),
+                         ...(serviceTier ? { serviceTier } : {}),
+                         config: await buildCodexSideForkThreadConfig({
+                           webSearchThreadConfig: webSearchPlan.threadConfig,
+@@ -909,7 +913,12 @@ export async function runCodexAppServerSideQuestion(
+                           nativeToolSurfaceEnabled,
+                         ),
+                       }
+-                    : { cwd }),
++                    : {
++                        cwd,
++                        ...(appServer.networkProxy
++                          ? codexThreadSandboxOrPermissions(appServer)
++                          : {}),
++                      }),
+                   model: modelSelection.model,
+                   ...(usesSupervisionConnection
+                     ? {}
 diff --git a/extensions/codex/src/app-server/thread-requests.ts b/extensions/codex/src/app-server/thread-requests.ts
+index 2e34b45..d69f2e6 100644
 --- a/extensions/codex/src/app-server/thread-requests.ts
 +++ b/extensions/codex/src/app-server/thread-requests.ts
-@@ -724,10 +724,21 @@
+@@ -775,10 +775,21 @@ export function resolveCodexThreadApprovalsReviewer(
  }
-
+ 
  export function codexThreadSandboxOrPermissions(
 -  appServer: Pick<CodexAppServerRuntimeOptions, "networkProxy" | "sandbox">,
 -): Pick<CodexThreadStartParams, "sandbox"> {
@@ -160,10 +200,11 @@ diff --git a/extensions/codex/src/app-server/thread-requests.ts b/extensions/cod
    return { sandbox: appServer.sandbox };
  }
 diff --git a/extensions/codex/src/app-server/turn-params.ts b/extensions/codex/src/app-server/turn-params.ts
+index 116e433..1886662 100644
 --- a/extensions/codex/src/app-server/turn-params.ts
 +++ b/extensions/codex/src/app-server/turn-params.ts
-@@ -114,7 +114,15 @@
-     // Catalog collaboration stays native; parent-local context exists only at inference egress.
+@@ -115,7 +115,15 @@ export async function buildTurnStartParams(
+   if (collaborationMode && options.parentLocalEgress) {
      collaborationMode.settings.developer_instructions = null;
    }
 -  const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
@@ -177,9 +218,9 @@ diff --git a/extensions/codex/src/app-server/turn-params.ts b/extensions/codex/s
 +      ? options.appServer.providerPermissionProfile
 +      : undefined;
    const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
-   // Codex emits only changed values and cannot retract omitted fragments from model history.
-   // Always send configured-or-host context so warm threads see rollover and removed overrides.
-@@ -188,17 +196,19 @@
+   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
+     ...buildCodexTemporalAdditionalContext(params, {
+@@ -181,17 +189,19 @@ export async function buildTurnStartParams(
        : {}),
      approvalPolicy: options.appServer.approvalPolicy,
      approvalsReviewer: options.appServer.approvalsReviewer,
@@ -210,42 +251,3 @@ diff --git a/extensions/codex/src/app-server/turn-params.ts b/extensions/codex/s
      ...(modelSelection
        ? { model: modelSelection.model, personality: CODEX_NATIVE_PERSONALITY_NONE }
        : {}),
-diff --git a/extensions/codex/src/app-server/side-question.ts b/extensions/codex/src/app-server/side-question.ts
---- a/extensions/codex/src/app-server/side-question.ts
-+++ b/extensions/codex/src/app-server/side-question.ts
-@@ -130,7 +130,10 @@
-   CodexThreadPolicyHandoffError,
-   refreshCodexThreadPolicy,
- } from "./thread-policy.js";
--import { buildCodexRuntimeThreadConfig } from "./thread-requests.js";
-+import {
-+  buildCodexRuntimeThreadConfig,
-+  codexThreadSandboxOrPermissions,
-+} from "./thread-requests.js";
- import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
- import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
- import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
-@@ -780,6 +783,9 @@
-                         approvalPolicy,
-                         approvalsReviewer: appServer.approvalsReviewer,
-                         ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
-+                        ...(!sandboxEnvironment && appServer.networkProxy
-+                          ? codexThreadSandboxOrPermissions(appServer)
-+                          : {}),
-                         ...(serviceTier ? { serviceTier } : {}),
-                         config: threadConfig,
-                         developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
-@@ -890,7 +896,12 @@
-                           nativeToolSurfaceEnabled,
-                         ),
-                       }
--                    : { cwd }),
-+                    : {
-+                        cwd,
-+                        ...(appServer.networkProxy
-+                          ? codexThreadSandboxOrPermissions(appServer)
-+                          : {}),
-+                      }),
-                   model: modelSelection.model,
-                   ...(usesSupervisionConnection
-                     ? {}

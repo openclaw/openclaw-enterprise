@@ -3,6 +3,18 @@
 Use this procedure for Installation changes that an
 [image upgrade](production-upgrade.md) does not apply.
 
+**Guarded Strands Box on EKS.** The stock Box installer creates immutable
+startup Secrets when binding or unbinding the tenant. The retirement checks
+below still apply. **Do not run the in-place Secret patch or Helm commands on
+this page.** Keep both admission guards and the writer fence in place. Use
+[tenant recovery](strands-box-installation.md#6-retire-or-recover) to match the
+Secret and release to the live tenant.
+
+- To resume a bound release, verify the Secret UID, contents and recorded
+  Driver selections. Follow the [staged upgrade](strands-box-installation.md#5-create-the-successor-and-upgrade-twice)
+  to verify the API before starting the Worker.
+- To abandon an API-only bind, keep the Worker stopped.
+
 Keep the Credential Proxy ID and implementation while any affected Agent
 revision exists, including stopped history. To remove or replace the selector,
 use the original selection to stop and delete the affected Agents. Confirm
