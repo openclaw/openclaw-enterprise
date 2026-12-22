@@ -5,7 +5,7 @@ rfc: ../rfcs/20261221-agent-system-prompts.md
 # Give Agents their approved repository context at deployment
 
 - **ID** RFC-20261221-agent-system-prompts
-- **Delivery status** Planned
+- **Delivery status** In progress
 - **Owner** OpenClaw Enterprise maintainers
 - **Authority** [Installation-managed Agent system prompts](../rfcs/20261221-agent-system-prompts.md)
 - **Source baseline** [91a0d43f59](https://github.com/openclaw/openclaw-enterprise/commit/91a0d43f5996d6fd1354369dfdde82ac0211a6a7)
@@ -124,14 +124,12 @@ and when to start a new chat. Document the [delivery limits](../rfcs/20261221-ag
 ## Verification
 
 Run these three scenarios against the [RFC acceptance criteria](../rfcs/20261221-agent-system-prompts.md#acceptance-criteria).
-Register new integration cases in the QA matrix. Use synthetic names in an
-isolated environment. Observe the hook result and model input in the
-integration harness only. Retain pass conditions and counts. All checks
-are planned.
+Use synthetic names in an isolated environment. Observe the hook result and
+model input in the integration harness only. Retain pass conditions and counts.
 
 ### 1. Admin configuration and rendering (AC-1, AC-6)
 
-Follow the [Installation policy integration](../../tests/integration/installation-network-policy-ceiling.test.ts)
+Run the [Installation prompt integration](../../tests/integration/installation-agent-system-prompt.test.ts)
 with migrated PostgreSQL. Verify admin save, restart, stale writes, two
 competing edits, reset, metadata-only audit and denial for an Agent owner.
 Race a save with deployment and check that text and version come from one
@@ -177,12 +175,34 @@ denied push. Check the empty list and preserved defaults on embedded OpenClaw.
 
 ## Delivery record
 
-The Gateway plugin and the three integration scenarios remain planned.
+Commit [3867cc4992](https://github.com/openclaw/openclaw-enterprise/commit/3867cc49920c2dfe3d08a459c2add1fdd371327d)
+adds the [Installation operations](../../packages/occ/src/agent-system-prompt-operations.ts),
+[migration](../../migrations/0164_agent_system_prompt.sql),
+[renderer](../../packages/occ/src/agent-system-prompt.ts) and
+[Gateway plugin](../../deploy/runtime/managed-system-prompt/index.mjs).
+
+- **PostgreSQL 18.6.** The admin scenario passed, including concurrent
+  writes, access denial, validation and the deployment race. All 15 GitHub
+  admission cases and 19 Strands credential cases passed. They cover the
+  permission labels, output limit and recovery of the original deployment
+  after an edit. Fresh and populated migration checks passed.
+- **Embedded OpenClaw.** All seven managed-file cases passed on a local
+  ARM64 image with the plugin added to the pinned runtime. An isolated
+  model endpoint observed the supplied instructions, their replacement
+  and removal on a resumed chat, and the owner's workspace instructions.
+  The Gateway refused missing, untrusted and disabled plugins and denied
+  hook permissions.
+- **Before rollout.** Verify the complete image recipe on both architectures.
+  Run the Kubernetes restart, resume and upgrade cases. Verify discovery,
+  denied Git operations, grant withdrawal, restored settings and channel
+  turns with real providers on both dedicated Harnesses. Confirm fresh
+  and resumed chats after removal of the last grant.
 
 ## Manual Notes
 
 ## Changelog
 
+- 2026-12-22 00:59 UTC — Recorded implementation and local verification at `3867cc4992`.
 - 2026-12-22 00:37 UTC — Selected the OCE-owned Gateway plugin on `91a0d43f59` and moved delivery verification to integration runs.
 - 2026-12-22 00:26 UTC — Revised session handling, admission, rollout and verification against `91a0d43f59`.
 - 2026-12-21 23:40 UTC — Planned delivery and verification against `cc07c31a76`.

@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: kevinlin-openai
 ---
 
@@ -28,10 +28,10 @@ when it has access to two repositories. It may ask the user for a project
 name that OCC already knows. Local Git remotes describe the workspace. They cannot
 tell the Agent which repositories it can use or whether it can push.
 
-Today OCE seeds [editable workspace files](../../packages/contracts/src/workspace-defaults.ts)
+OCE seeds [editable workspace files](../../packages/contracts/src/workspace-defaults.ts)
 and [selects a GitHub skill](../../apps/controller/src/drivers/compute/kubernetes/repository-native-configuration.ts)
-for some operations. The Harness builds the default prompt. OCE has no common
-admin template. Editing each workspace would leave stale grants after redeployment.
+for some operations. The Harness builds the default prompt. Editing each
+workspace would leave stale grants after redeployment.
 
 ## Proposal
 
@@ -351,4 +351,5 @@ The [implementation plan](../plans/20261221-agent-system-prompts.md)
 groups AC-1 through AC-6 into three scenarios. Verify model input in
 isolated integration runs on each supported Harness before rollout.
 Keep writers paused until compatible readers, workers and runtime images
-are in place. All six criteria remain unverified.
+are in place. The [delivery record](../plans/20261221-agent-system-prompts.md#delivery-record)
+separates local verification from the remaining live checks.
