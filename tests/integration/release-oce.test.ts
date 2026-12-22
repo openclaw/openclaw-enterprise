@@ -308,10 +308,6 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   });
   for (const [id, job] of Object.entries(release.jobs)) {
     const permissions = record(job.permissions ?? {});
-    if (id === "closeout") {
-      assert.deepEqual(permissions, { contents: "read", "pull-requests": "write" });
-      continue;
-    }
     assert.notEqual(permissions["pull-requests"], "write", id);
     if (id !== "publish" && id !== "publish-images" && id !== "branch") {
       assert.ok(!Object.values(permissions).includes("write"), id);
@@ -560,8 +556,20 @@ test("the version PR follows successful publication of the selected patch in eit
     new Set([closeout.needs].flat()),
     new Set(["source", "publish", "publish-images"]),
   );
+  assert.deepEqual(closeout.permissions, { contents: "read" });
+  const token = present(closeout.steps?.find((step) => step.id === "barnacle"));
+  assert.match(text(token.uses), /^actions\/create-github-app-token@[a-f0-9]{40}$/u);
+  assert.deepEqual(token.with, {
+    "client-id": "Iv23liqHwxPRQvijJgQH",
+    "private-key": "${{ secrets.GH_APP_PRIVATE_KEY }}",
+    owner: "openclaw",
+    repositories: "openclaw-enterprise",
+    "permission-pull-requests": "write",
+  });
+  // Preserve the manual PR link even when the App cannot issue a token.
+  assert.equal(token["continue-on-error"], true);
   const openPr = present(closeout.steps?.find((step) => step.id === "version-pr"));
-  assert.equal(record(openPr.env).GH_TOKEN, "${{ github.token }}");
+  assert.equal(record(openPr.env).GH_TOKEN, "${{ steps.barnacle.outputs.token }}");
   const source = { result: "success", outputs: patch };
   for (const imagesOnly of [false, true]) {
     const publisher = imagesOnly ? "publish-images" : "publish";
@@ -819,11 +827,12 @@ test("closeout requests the published version branch once and leaves a manual ro
     await preparePatchCheckout(t);
   const requests = join(root, "requests");
   const summary = join(root, "closeout.md");
-  const run = (status: number) =>
+  const run = (status: number, token = "fixture") =>
     command(
       checkout,
       "closeout",
       {
+        GH_TOKEN: token,
         PR_REQUEST_FILE: requests,
         PR_STATUS: String(status),
         GITHUB_STEP_SUMMARY: summary,
@@ -848,11 +857,16 @@ test("closeout requests the published version branch once and leaves a manual ro
   assert.equal(request.draft, false);
   assert.ok(text(request.body).includes(source));
   assert.match(await readFile(summary, "utf8"), /pull\/1234/);
-  await writeFile(summary, "");
-  assert.notEqual(run(403).status, 0);
-  const fallback = await readFile(summary, "utf8");
-  assert.ok(fallback.includes("compare/main..." + branch));
-  assert.match(fallback, /Do not republish/);
+  for (const [status, token] of [
+    [403, "fixture"],
+    [201, ""],
+  ] as const) {
+    await writeFile(summary, "");
+    assert.notEqual(run(status, token).status, 0);
+    const fallback = await readFile(summary, "utf8");
+    assert.ok(fallback.includes("compare/main..." + branch));
+    assert.match(fallback, /Do not republish/);
+  }
   // No PR may be opened against a ref that moved after the publisher finished.
   git(origin, "update-ref", ref, base);
   assert.notEqual(run(201).status, 0);

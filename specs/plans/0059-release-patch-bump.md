@@ -39,10 +39,10 @@ versions unchanged.
 - Approval covers the base, exact version change, mode and alias. Keep the
   protected workflow at the approved base A. Use R, the one version commit
   directly on A, for all tests, builds, tags and published bytes.
-- Enable [PR creation by GitHub Actions](../../docs/release/configuration.md#overview)
-  and keep the default token permissions read-only. The branch job needs
-  `contents: write`. Only the post-publication job grants `pull-requests: write`
-  to `GITHUB_TOKEN`. The workflow does not approve or merge PRs.
+- The branch job needs `contents: write`. After publication, use a short-lived
+  [OpenClaw Barnacle token](../../docs/release/configuration.md#overview) with
+  `pull-requests: write` for this repository only. Keep `GITHUB_TOKEN` read-only
+  in that job. The workflow does not approve or merge PRs.
 
 ## Implementation
 
@@ -85,9 +85,9 @@ versions unchanged.
 
 5. **Record the release on main.** Only after the selected publisher succeeds,
    recheck R and open a ready PR from the release branch against `main`.
-   A maintainer with write access approves the PR workflows so required
-   checks can run. Preserve the branch through merge. If GitHub refuses the request, warn the
-   maintainer and show the compare link. Do not publish again. After merge,
+   Barnacle opens the PR so checks start automatically. Preserve the branch
+   through merge. If the token or PR request fails, warn the maintainer
+   and show the compare link. Do not publish again. After merge,
    promotion of a full release can verify R from the retained version tag.
 6. **Document retry behavior.** Update the release guide, flow and receipts.
    If qualification fails, include the original run ID in the
@@ -115,7 +115,8 @@ In an authorized trial of each mode, confirm one approval and a successful
 publication before PR creation. Verify native digests, SHA tags and aliases
 against the receipts. For a full release, also check the suite marker, chart,
 CLI and GitHub Release against R. Check that the PR contains only the three
-version edits and that merging it does not publish again.
+version edits, that CI starts without manual workflow approval and that
+merging it does not publish again.
 
 ## Manual Notes
 
@@ -123,6 +124,8 @@ version edits and that merging it does not publish again.
 
 ## Changelog
 
+- 2026-12-22 01:10 UTC — Open the version PR with OpenClaw Barnacle so CI starts automatically
+  (`01a299dc-cd26-79c2-8971-4e873a38258c`, `d4865a7077d45867f9adc4c4e6cb6f81ea00b6d6`).
 - 2026-12-22 00:48 UTC — Verify the version change with Git and recover the release inputs from the protected run
   (`01a299dc-cd26-79c2-8971-4e873a38258c`, `7d117ac3f7c2bf2ee6b1ea83d3008fcbfdc8be07`).
 - 2026-12-22 00:44 UTC — Use the built-in Actions token for the version PR after publication

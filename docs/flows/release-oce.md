@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 16:46"
-last_updated_session: "authoring-run/39594197-9867-4caa-a8ff-0a2c1f5b44c5"
+updated: "2026-12-21 17:09"
+last_updated_session: "authoring-run/20a1b5b0-0523-437d-8ee3-c095843fdbe9"
 ---
 
 # OpenClaw Enterprise release flow
@@ -130,16 +130,15 @@ version tags, chart, CLI binaries, and GitHub Release belong to the qualified pa
 ### 5. Open the version PR
 
 After successful patch publication, `.github/workflows/release-oce.yml:jobs.closeout`
-uses `GITHUB_TOKEN` to open a ready-for-review PR from the same release branch
-to `main`. Only this job requests `pull-requests: write` in Release OCE. The
-[repository setting](../release/configuration.md#overview) allows PR creation.
-The workflow never approves the PR.
+requests a short-lived [OpenClaw Barnacle installation token](../release/configuration.md#overview).
+It uses that token to open a ready-for-review PR from the release branch to
+`main`. The PR checks start automatically. Normal review and merge rules
+apply. Keep the branch unchanged until merge.
 
-A user with write access selects **Approve workflows to run** on the
-[version PR](../release/README.md#bump-the-patch-version) to start its checks.
-Normal review and merge rules apply. Keep the branch unchanged until merge.
-If PR creation fails, check for an existing PR. If missing, open it from the
-summary's compare link. Do not publish again.
+If the token request or PR creation fails, the job reports a warning.
+It cannot use its read-only `GITHUB_TOKEN` to open the PR. Check for an
+existing PR. If none exists, open it from the summary's compare link.
+Do not publish again.
 
 ### 6. Retry or recover a release
 
@@ -193,6 +192,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 17:09: Open the version PR with OpenClaw Barnacle so checks start automatically. (authoring-run/20a1b5b0-0523-437d-8ee3-c095843fdbe9 - d4865a7077d45867f9adc4c4e6cb6f81ea00b6d6)
 
 - 2026-12-21 16:46: Trace the pinned patch commit and producer through the source selection job. (authoring-run/39594197-9867-4caa-a8ff-0a2c1f5b44c5 - 7d117ac3f7c2bf2ee6b1ea83d3008fcbfdc8be07)
 

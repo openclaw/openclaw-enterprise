@@ -29,15 +29,15 @@ release.
 3. The workflow creates `release/patch-<version>`, checks its commit and
    publishes from that SHA. Use the [release SHA](receipts.md#patch-release-source)
    to verify the [full release](#publish-and-verify) or [image tags](#publish-images-only).
-4. After publication, the workflow opens a ready-for-review PR from that branch
-   to `main`. A user with write access must select **Approve workflows to run**
-   in the PR merge box to start the [PR checks](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+4. After publication, OpenClaw Barnacle opens a ready-for-review PR from that
+   branch to `main`. The [PR checks start automatically](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
 5. Review and merge the PR under normal rules. Keep the branch unchanged until
    merge. Do not rebase it. The same patch version stays blocked until the
    version on `main` advances.
 
-If PR creation reports a warning, check for an existing PR. If none exists,
-use the compare link in the run summary to open it manually. **Do not republish.**
+If the workflow cannot get the Barnacle token or open the PR, check for an
+existing PR. If none exists, use the compare link in the run summary to open
+it manually. **Do not republish.**
 
 ### Retry a patch release
 

@@ -57,7 +57,7 @@ async function prepare(env: NodeJS.ProcessEnv) {
 
 async function closeout(env: NodeJS.ProcessEnv) {
   const { base, source, patch, promotion, imagesOnly } = verifyPatchSource(env);
-  assert.ok(!promotion && env.GH_TOKEN);
+  assert.ok(!promotion);
   match(env.GITHUB_RUN_ID, integerPattern);
   const repoUrl = `https://github.com/${repository}`;
   const run = `${repoUrl}/actions/runs/${env.GITHUB_RUN_ID}`;
@@ -76,7 +76,6 @@ async function closeout(env: NodeJS.ProcessEnv) {
       "The release branch kept later changes on main out of the published artifacts.",
       "## Evidence",
       `[Release checks and receipts](${run}) cover the version change on base \`${base}\`.`,
-      "If GitHub asks for approval, select **Approve workflows to run** to start the required PR checks.",
     ].join("\n\n"),
   };
   // A failed or uncertain PR write must never prompt a second publication.
@@ -85,6 +84,7 @@ async function closeout(env: NodeJS.ProcessEnv) {
     summary,
     `Published ${patch.next} at \`${source}\`. If the PR is missing, [open it manually](${repoUrl}/compare/main...${patch.branch}?expand=1). Do not republish.\n`,
   );
+  assert.ok(env.GH_TOKEN, "Missing Barnacle token for the version PR.");
   const response = await fetch(`https://api.github.com/${api}/pulls`, {
     method: "POST",
     headers: { Authorization: `Bearer ${env.GH_TOKEN}`, "Content-Type": "application/json" },
@@ -101,7 +101,7 @@ async function closeout(env: NodeJS.ProcessEnv) {
   assert.ok(typeof number === "number" && Number.isSafeInteger(number) && number > 0);
   appendFileSync(
     summary,
-    `Review [version PR #${number}](${repoUrl}/pull/${number}) and select **Approve workflows to run** if prompted. Follow normal merge rules.\n`,
+    `Review [version PR #${number}](${repoUrl}/pull/${number}) and merge it after the required checks and reviews pass.\n`,
   );
 }
 

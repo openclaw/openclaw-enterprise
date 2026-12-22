@@ -376,7 +376,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -386,11 +385,22 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.22.1"
+      # A PR opened with GITHUB_TOKEN would require manual approval to start CI.
+      - name: Request a version PR token from OpenClaw Barnacle
+        id: barnacle
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23liqHwxPRQvijJgQH
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          owner: openclaw
+          repositories: openclaw-enterprise
+          permission-pull-requests: write
       - name: Open a ready version PR against main
         id: version-pr
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.barnacle.outputs.token }}
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
           RELEASE_PATCH_BASE: ${{ needs.source.outputs.patch_base }}
         run: node scripts/ci/release-patch.ts closeout
