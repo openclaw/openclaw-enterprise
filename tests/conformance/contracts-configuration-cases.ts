@@ -73,6 +73,106 @@ export function registerConfigurationCases(): void {
     assertConfigurationSchema(schema);
   });
 
+  test("compiled configuration validation preserves diagnostics, plain-JSON checks, and schema updates", () => {
+    const schema: Record<string, unknown> = {
+      type: "object",
+      additionalProperties: false,
+      required: ["endpoint"],
+      properties: { endpoint: { type: "string", maxLength: 8 } },
+    };
+    assert.deepEqual(validateConfiguration(schema, { endpoint: "ok" }), {
+      success: true,
+      data: { endpoint: "ok" },
+    });
+    // Repeated validation on the cached schema preserves exact failure diagnostics.
+    assert.deepEqual(validateConfiguration(schema, { endpoint: "too-long-value", extra: 1 }), {
+      success: false,
+      error: {
+        details: [
+          {
+            path: "",
+            code: "UNKNOWN_FIELD",
+            message: "Configuration does not satisfy additionalProperties.",
+          },
+          {
+            path: "/endpoint",
+            code: "TOO_LONG",
+            message: "Configuration does not satisfy maxLength.",
+          },
+        ],
+      },
+    });
+    assert.deepEqual(validateConfiguration(schema, {}), {
+      success: false,
+      error: {
+        details: [
+          {
+            path: "/endpoint",
+            code: "REQUIRED",
+            message: "This configuration field is required.",
+          },
+        ],
+      },
+    });
+    // Non-JSON inputs remain rejected even after the schema is cached.
+    const circular: Record<string, unknown> = { endpoint: "ok" };
+    circular.self = circular;
+    class CustomEndpoint {
+      endpoint = "ok";
+    }
+    for (const invalid of [
+      undefined,
+      { endpoint: undefined },
+      { endpoint: Number.NaN },
+      { endpoint: Number.POSITIVE_INFINITY },
+      { endpoint: new Date() },
+      { endpoint: 1n },
+      circular,
+      new CustomEndpoint(),
+    ]) {
+      assert.deepEqual(validateConfiguration(schema, invalid), {
+        success: false,
+        error: {
+          details: [
+            {
+              path: "",
+              code: "INVALID_TYPE",
+              message: "Configuration must contain only plain JSON values.",
+            },
+          ],
+        },
+      });
+    }
+    // Mutating the schema in place invalidates the memoized validator.
+    (schema.properties as { endpoint: { type: string } }).endpoint.type = "integer";
+    assert.deepEqual(validateConfiguration(schema, { endpoint: "ok" }), {
+      success: false,
+      error: {
+        details: [
+          {
+            path: "/endpoint",
+            code: "INVALID_TYPE",
+            message: "Configuration does not satisfy type.",
+          },
+        ],
+      },
+    });
+    assert.deepEqual(validateConfiguration(schema, { endpoint: 42 }), {
+      success: true,
+      data: { endpoint: 42 },
+    });
+    // Boolean and non-JSON-serializable schemas fall back cleanly without caching errors.
+    // @ts-expect-error A JavaScript caller can pass a boolean root schema.
+    assert.deepEqual(validateConfiguration(true, { ok: 1 }), { success: true, data: { ok: 1 } });
+    const cyclicSchema: Record<string, unknown> = { type: "object", properties: {} };
+    (cyclicSchema.properties as Record<string, unknown>).self = cyclicSchema;
+    assert.deepEqual(validateConfiguration(cyclicSchema, { self: {} }), {
+      success: true,
+      data: { self: {} },
+    });
+    assert.equal(validateConfiguration(cyclicSchema, { self: "nope" }).success, false);
+  });
+
   test("configuration admission retains original values while isolating semantic callback references", () => {
     const input = { endpoint: { port: 443 } };
     let retained: Readonly<typeof input> | undefined;
