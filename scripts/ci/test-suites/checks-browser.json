@@ -690,6 +690,8 @@
           "the focus ring is a 2 px focus-colour outline": "console/navigate",
           "the phone top bar opens the account menu from its avatar and the drawer from its toggle": "console/navigate",
           "Settings shows the account and session cards, and its Sign out ends the session": "identity/sign-in",
+          "Console appearance follows the system until overridden and persists through sign-out": "console/navigate",
+          "Console changes appearance for the page when site storage is blocked": "console/navigate",
           "Settings shows an account without a display name by its email once": "identity/sign-in",
           "changing between desktop and phone layouts closes the account menu left behind": "console/navigate",
           "generated: tests/browser/console-shell.test.ts :: `an offline Refresh keeps the signed-in shell and names the connection at ${context.viewport.width} px`": "identity/sign-in",
