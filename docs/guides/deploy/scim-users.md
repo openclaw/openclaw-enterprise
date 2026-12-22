@@ -242,7 +242,30 @@ no active token and one verified HTTPS origin. Read the Installation ID at
 `GET /installation` and `sourceId` and `providerId` at `GET /api/auth/scim`.
 Set `origin`, `installation`, `source` and `provider` to these values.
 Set `email` to the recovery address and `file` to a runner-owned regular
-password file with mode `0600`. Run the scenario alone from the repository root.
+password file with mode `0600`.
+
+To test the [Group allowlist](./scim-group-allowlist.md), generate a values
+file in the test shell. It pins two disposable Group names to one source ID.
+
+```sh
+qa=$(mktemp -d)
+export OCC_TEST_QA_SCIM_GROUP_VALUES_FILE="$qa/groups.json"
+node tests/helpers/qa-scim-group-values.ts "$OCC_TEST_QA_SCIM_GROUP_VALUES_FILE"
+```
+
+Deploy with `--values "$OCC_TEST_QA_SCIM_GROUP_VALUES_FILE"` in Helm.
+For other deployments, set `OCC_SCIM_GROUP_ALLOWLIST` to the file's
+`auth.scim.groupAllowlist` array on every Controller. Keep the file
+private and run the scenario below from the same shell. It checks that
+OCE rejects an unlisted name and a rename without proof, preserves the
+roster after both denials, and omits the pin from an ordinary Group read.
+The test deletes the Group, which reserves both names. Deploy fresh
+values for each run.
+Remove the file when you tear down the Installation.
+
+If you don't use an allowlist, leave the values file variable unset.
+
+Run the scenario alone from the repository root.
 
 ```sh
 unset OCC_TEST_QA_PRESET

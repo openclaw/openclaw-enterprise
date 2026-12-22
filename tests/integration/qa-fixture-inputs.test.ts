@@ -13,6 +13,7 @@ import {
   registerQaSecret,
   redactQaError,
 } from "../helpers/qa-secrets.ts";
+import { qaGroupFromValues } from "../helpers/qa-scim-group-values.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   registerQaCommandFailureCases,
@@ -704,4 +705,28 @@ test("a failed reviewed read names the review outcome before the evidence", asyn
 
 test("QA model failure evidence preserves the failure and its admitted revision", async () => {
   await runQaModelFailureEvidenceCase(randomUUID, registerQaSecret);
+});
+
+test("SCIM staging uses only its generated Group and approved rename", async (t) => {
+  const path = join(await temporaryDirectory(t, "scim-staging-"), "groups.json");
+  const cli = fileURLToPath(new URL("../helpers/qa-scim-group-values.ts", import.meta.url));
+  const generate = () => spawnSync(process.execPath, [cli, path]);
+  const first = generate();
+  assert.equal(first.status, 0);
+  assert.equal(first.stdout.length, 0);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  const values = await readFile(path, "utf8");
+  const { displayName, externalId } = qaGroupFromValues(values);
+  assert.equal(generate().status, 1);
+  assert.ok((await readFile(path, "utf8")) === values, "second run overwrote the values");
+
+  // Refuse real Group names, mismatched source IDs and IDs exposed in a name.
+  const run = displayName.slice("scim-qa-".length);
+  for (const invalid of [
+    values.replaceAll(displayName, "Editors"),
+    values.replace(externalId, run),
+    values.replaceAll(run, externalId),
+  ]) {
+    assert.throws(() => qaGroupFromValues(invalid), /Expected generated SCIM staging Group values/);
+  }
 });
