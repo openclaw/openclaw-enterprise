@@ -572,7 +572,13 @@ test("the version PR follows successful publication of the selected patch in eit
     new Set([closeout.needs].flat()),
     new Set(["source", "publish", "publish-images"]),
   );
-  assert.deepEqual(closeout.permissions, { contents: "write", actions: "read" });
+  assert.deepEqual(closeout.permissions, {
+    contents: "write",
+    actions: "read",
+    "pull-requests": "read",
+  });
+  // Only a post-publication main job may read the existing model key.
+  assert.deepEqual(closeout.environment, { name: "integration-main", deployment: false });
   const token = present(closeout.steps?.find((step) => step.id === "barnacle"));
   assert.match(text(token.uses), /^actions\/create-github-app-token@[a-f0-9]{40}$/u);
   assert.deepEqual(token.with, {
@@ -586,6 +592,8 @@ test("the version PR follows successful publication of the selected patch in eit
   assert.equal(token["continue-on-error"], true);
   const openPr = present(closeout.steps?.find((step) => step.id === "version-pr"));
   assert.equal(record(openPr.env).GH_TOKEN, "${{ github.token }}");
+  assert.equal(record(openPr.env).OCE_CHANGELOG_MODEL, "${{ secrets.OCE_CHANGELOG_MODEL }}");
+  assert.equal(record(openPr.env).CHANGELOG_OPENAI_API_KEY, "${{ secrets.OPENAI_API_KEY }}");
   assert.equal(record(openPr.env).PR_TOKEN, "${{ steps.barnacle.outputs.token }}");
   assert.equal(openPr["continue-on-error"], true);
   const source = { result: "success", outputs: patch };
@@ -845,6 +853,8 @@ async function closeoutFixture(t: TestContext, imagesOnly: boolean, legacy = fal
   const { root, checkout, api, command, source, base, previous, env } = patch;
   const requests = join(root, "requests");
   const summary = join(root, "closeout.md");
+  const highlights = join(root, "highlights");
+  await writeFile(highlights, "");
   const actions = api + "/actions";
   const releasedAt = "2026-05-01T04:00:00Z";
   const rehearsedAt = "2026-05-02T04:00:00Z";
@@ -929,6 +939,17 @@ async function closeoutFixture(t: TestContext, imagesOnly: boolean, legacy = fal
       })),
     },
     [actions + "/runs/101/attempts/1/jobs"]: { jobs },
+    [api + "/pulls/12"]: {
+      number: 12,
+      merged: true,
+      merge_commit_sha: base,
+      base: { repo: { full_name: "openclaw/openclaw-enterprise" } },
+      user: { login: "release-editor" },
+      title: "fix: selected change",
+      body: legacy
+        ? "## Release Notes\n\n<script>unsafe()</script> @team"
+        : "## User Impact\n\nOperators can see active deployments.",
+    },
     [api + "/pulls"]: { number: 1234, draft: false, base: { ref: "main" } },
   };
   if (legacy) {
@@ -936,13 +957,18 @@ async function closeoutFixture(t: TestContext, imagesOnly: boolean, legacy = fal
       artifacts: [await previousReceipt(root, previous, published)],
     };
   }
-  const run = (status = 201, token = "app-token") =>
+  const run = ({ status = 201, token = "app-token", highlightsStatus = 0 } = {}) =>
     command(
       checkout,
       "closeout",
       {
         PATH: `${root}:${env.PATH}`,
+        GH_TOKEN: "workflow-token",
         PR_TOKEN: token,
+        OCE_CHANGELOG_MODEL: "release-test-model",
+        CHANGELOG_OPENAI_API_KEY: highlightsStatus ? "highlights-test-key" : "",
+        HIGHLIGHT_STATUS: String(highlightsStatus),
+        HIGHLIGHT_REQUEST_FILE: highlights,
         PR_REQUEST_FILE: requests,
         PR_STATUS: String(status),
         GITHUB_STEP_SUMMARY: summary,
@@ -951,18 +977,16 @@ async function closeoutFixture(t: TestContext, imagesOnly: boolean, legacy = fal
       },
       metadata,
     );
-  return { ...patch, run, summary, requests };
+  return { ...patch, run, summary, requests, highlights };
 }
 
 const closeoutBranch = "release-closeout-0.1.10";
 
 test("the version PR adds one changelog commit without moving the published patch", async (t) => {
   for (const imagesOnly of [true, false]) {
-    const { origin, ref, git, source, requests, summary, run, api } = await closeoutFixture(
-      t,
-      imagesOnly,
-    );
-    const opened = run();
+    const { origin, ref, git, source, requests, summary, run, api, highlights } =
+      await closeoutFixture(t, imagesOnly);
+    const opened = run({ highlightsStatus: imagesOnly ? 503 : 200 });
     assert.equal(opened.status, 0, opened.stderr);
     const request = record(JSON.parse(await readFile(requests, "utf8")));
     assert.equal(request.url, "https://api.github.com" + api + "/pulls");
@@ -970,17 +994,48 @@ test("the version PR adds one changelog commit without moving the published patc
     assert.equal(request.base, "main");
     assert.equal(request.draft, false);
     assert.ok(text(request.body).includes(source));
-    assert.match(await readFile(summary, "utf8"), /pull\/1234/);
+    const report = await readFile(summary, "utf8");
+    assert.match(report, /pull\/1234/);
+    const method = imagesOnly ? /fallback/i : /AI-assisted/i;
+    assert.match(report, method);
+    assert.match(text(request.body), method);
+    const prompt = await readFile(highlights, "utf8");
+    const requestBody = record(JSON.parse(prompt));
+    assert.equal(requestBody.model, "release-test-model");
+    assert.equal(record(requestBody.reasoning).effort, "high");
+    // The command runs from a separate release checkout. It must read the
+    // reviewed rules that ship with the trusted workflow.
+    const editorial = await readFile(
+      ".agents/skills/oce-changelog/references/editorial.md",
+      "utf8",
+    );
+    assert.ok(text(requestBody.instructions).includes(editorial.trim()));
+    assert.match(prompt, /active deployments|selected change/i);
     assert.equal(git(origin, "rev-parse", ref), source);
     assert.equal(git(origin, "show", "-s", "--format=%P", closeoutBranch), source);
     assert.deepEqual(git(origin, "diff", "--name-only", source, closeoutBranch).split("\n"), [
       "CHANGELOG.md",
       "CHANGELOG/0.1.10.md",
+      "CHANGELOG/records/0.1.10.md",
     ]);
     assert.ok(git(origin, "show", closeoutBranch + ":CHANGELOG.md").includes(source));
     const page = git(origin, "show", closeoutBranch + ":CHANGELOG/0.1.10.md");
     assert.ok(page.includes("[#12](https://github.com/openclaw/openclaw-enterprise/pull/12)"));
-    assert.doesNotMatch(page, /older entry|Rename package on main/);
+    assert.match(
+      page,
+      imagesOnly ? /Operators can see active deployments/ : /Operators can check deployment status/,
+    );
+    const contributions = git(origin, "show", closeoutBranch + ":CHANGELOG/records/0.1.10.md");
+    assert.match(contributions, /fix: selected change/);
+    assert.ok(contributions.includes("[@release-editor](https://github.com/release-editor)"));
+    assert.doesNotMatch(page + contributions, /older entry|Rename package on main/);
+    // A provider error may echo its key. No credential belongs in the prompt,
+    // Git files, PR, summary or process logs.
+    const published = git(origin, "show", closeoutBranch);
+    assert.doesNotMatch(
+      [prompt, published, JSON.stringify(request), report, opened.stdout, opened.stderr].join("\n"),
+      /highlights-test-key|workflow-token|app-token/,
+    );
   }
 });
 
@@ -998,19 +1053,23 @@ test("closeout leaves the changelog branch for manual review when the PR cannot 
     [201, ""],
   ] as const) {
     await writeFile(summary, "");
-    const denied = run(status, token);
+    const denied = run({ status, token });
     assert.notEqual(denied.status, 0);
     const fallback = await readFile(summary, "utf8");
     assert.ok(fallback.includes("compare/main..." + closeoutBranch), denied.stderr);
     assert.match(fallback, /Do not republish/);
+    assert.match(fallback, /fallback/i);
     assert.equal(git(origin, "rev-parse", head + "^"), source);
     // The receipt identifies a release older than the publishing workflow itself.
-    assert.match(git(origin, "show", head + ":CHANGELOG/0.1.10.md"), /selected change/);
+    const fallbackPage = git(origin, "show", head + ":CHANGELOG/0.1.10.md");
+    assert.match(fallbackPage, /Selected change/);
+    assert.doesNotMatch(fallbackPage, /unsafe|team/);
     // Start the next failure scenario with no existing PR branch.
     git(origin, "update-ref", "-d", head);
   }
   await bumpMain(patch);
   assert.match(run().stderr, /Another version bump landed/);
   assert.equal(git(origin, "branch", "--list", closeoutBranch), "");
+  assert.equal(await readFile(patch.highlights, "utf8"), "");
   assert.equal((await readFile(requests, "utf8")).trim().split("\n").length, 1);
 });

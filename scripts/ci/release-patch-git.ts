@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
 import { field, integerPattern, repository, shaPattern } from "./container-release/metadata.ts";
-import { renderChangelog } from "./release-changelog.ts";
+import type { renderChangelog } from "./release-changelog.ts";
 
 const chartPath = "deploy/helm/openclaw-enterprise/Chart.yaml";
 
@@ -98,20 +98,37 @@ export function createPatch(base: string, runId: string) {
   return { source, branch, next };
 }
 
+export function readChangelogIndex(source: string) {
+  assert.match(source, shaPattern);
+  const entry = git("ls-tree", source, "--", "CHANGELOG.md");
+  assert.match(entry, /^(?:100644 blob |$)/u);
+  return entry
+    ? execFileSync("git", ["cat-file", "blob", `${source}:CHANGELOG.md`], { encoding: "utf8" })
+    : "";
+}
+
 // Keep the published branch immutable. Only the PR branch contains the notes.
-export function createCloseout(source: string, version: string, previous: string) {
+export function createCloseout(
+  source: string,
+  version: string,
+  notes: Awaited<ReturnType<typeof renderChangelog>>,
+) {
   assert.match(source, shaPattern);
   assert.match(version, /^\d+\.\d+\.\d+$/u);
   const branch = `release-closeout-${version}`;
   const page = `CHANGELOG/${version}.md`;
-  assert.equal(git("ls-tree", source, "--", page), "", "Release notes already exist.");
-  assert.match(git("ls-tree", source, "--", "CHANGELOG"), /^(?:040000 tree |$)/u);
-  const index = git("ls-tree", source, "--", "CHANGELOG.md")
-    ? execFileSync("git", ["cat-file", "blob", `${source}:CHANGELOG.md`], { encoding: "utf8" })
-    : "";
-  const notes = renderChangelog({ version, source, previous, index });
+  const record = `CHANGELOG/records/${version}.md`;
+  for (const dir of ["CHANGELOG", "CHANGELOG/records"]) {
+    assert.match(git("ls-tree", source, "--", dir), /^(?:040000 tree |$)/u);
+  }
+  assert.equal(
+    git("ls-tree", source, "--", page, record),
+    "",
+    "Release notes or record already exist.",
+  );
   const tree = treeWithFiles(source, [
     [page, notes.page],
+    [record, notes.record],
     ["CHANGELOG.md", notes.index],
   ]);
   const head = pushBranch(source, branch, tree, `chore(release): add OCE ${version} changelog`);

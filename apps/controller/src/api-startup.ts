@@ -292,6 +292,10 @@ function configuration(env: ApiEnvironment): ApiSettings {
   }
 
   const nativeAdminEnabled = optionalBooleanEnvironment(env, "OCC_AGENT_NATIVE_ADMIN_ENABLED");
+  const nativeAdminGitCoauthorEnabled = optionalBooleanEnvironment(
+    env,
+    "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED",
+  );
   const audit = apiAuditSettings(mode, env);
   // Default on: the routes are IAM-gated and audited; the chart value turns them off.
   const agentRuntimeLogsEnabled =
@@ -317,6 +321,9 @@ function configuration(env: ApiEnvironment): ApiSettings {
     enabled: nativeAdminEnabled,
     ...(nativeAdminDomain === undefined ? {} : { domain: nativeAdminDomain }),
     sessionMode,
+    ...(nativeAdminGitCoauthorEnabled === undefined
+      ? {}
+      : { gitCoauthor: nativeAdminGitCoauthorEnabled }),
   };
 
   const configuredAuthBaseURL = stringEnvironment(env, "OCC_AUTH_BASE_URL");
