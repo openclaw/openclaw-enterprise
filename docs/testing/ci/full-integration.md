@@ -34,8 +34,9 @@ On a PR, the `full-integ` label requests
 [the full suite on the merge commit](#run-the-full-suite-on-a-pr).
 
 To qualify a full release, [Release OCE](../../release/README.md) calls `ci.yml` directly
-with `lane=all` for the selected commit in protected `main` history and
-requires a successful aggregate for that SHA in its own run and attempt.
+with `lane=all`. The source must be in protected `main` history or be the
+[verified patch commit](../../../scripts/ci/release-source.ts) for an approved version change.
+The release requires a successful aggregate for that SHA in its own run and attempt.
 CI, schedule and PR results cannot qualify a release.
 
 ## Scenarios

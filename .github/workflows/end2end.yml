@@ -25,6 +25,10 @@ on:
         description: Full Integration selection (all or skipper-prepared-git-installed).
         type: string
         required: true
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
+        type: string
+        default: ""
       source_sha:
         description: Reviewed source commit for Release OCE. Empty for Full Integration.
         type: string
@@ -333,7 +337,7 @@ jobs:
       ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' &&
         ((github.workflow == 'QA Matrix Requests' &&
           github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@refs/heads/main' &&
-          inputs.source_sha == '' &&
+          inputs.source_sha == '' && !inputs.patch_base &&
           ((github.event_name == 'schedule' && github.event.schedule == '7 3,15 * * *' && inputs.lane == 'all') ||
            (github.event_name == 'workflow_dispatch' && inputs.lane == fromJSON(toJSON(github.event.inputs)).lane &&
             !fromJSON(toJSON(github.event.inputs)).test_file && !fromJSON(toJSON(github.event.inputs)).paths &&
@@ -341,8 +345,11 @@ jobs:
          (github.workflow == 'Release OCE' &&
           github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' &&
           github.event_name == 'workflow_dispatch' && github.ref_protected && github.workflow_sha == github.sha &&
-          inputs.lane == 'all' && inputs.source_sha != '' && inputs.source_sha == fromJSON(toJSON(github.event.inputs)).source_sha &&
-          fromJSON(toJSON(github.event.inputs)).images_only != 'true' && !fromJSON(toJSON(github.event.inputs)).recovery_run_id))) ||
+          inputs.lane == 'all' && inputs.source_sha != '' && fromJSON(toJSON(github.event.inputs)).images_only != 'true' &&
+          ((inputs.source_sha == fromJSON(toJSON(github.event.inputs)).source_sha && !fromJSON(toJSON(github.event.inputs)).recovery_run_id &&
+            fromJSON(toJSON(github.event.inputs)).bump_patch != 'true' && !inputs.patch_base) ||
+           (fromJSON(toJSON(github.event.inputs)).publish == 'true' && inputs.patch_base != '' &&
+            (fromJSON(toJSON(github.event.inputs)).bump_patch == 'true' || fromJSON(toJSON(github.event.inputs)).recovery_run_id != '')))))) ||
        (github.workflow == 'QA Matrix Requests' && github.event_name == 'pull_request' && github.event.action == 'labeled' &&
         github.event.label.name == 'full-integ' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
@@ -351,10 +358,11 @@ jobs:
         github.event.sender.type == 'User' &&
         github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
         github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@{0}', github.ref) &&
-        github.workflow_sha == github.sha && inputs.source_sha == '' && inputs.lane == 'all'))
+        github.workflow_sha == github.sha && inputs.source_sha == '' && !inputs.patch_base && inputs.lane == 'all'))
     env:
       CI: "1"
       OCC_CI_FULL_INTEGRATION: "true"
+      RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
       NODE_VERSION: "24.22.1"
     # The First Agent Smoke runner supports the packaged Codex sandbox and k3d policy.
     # Only synthetic, job-local model and private Git credentials enter this installation.

@@ -40,7 +40,7 @@ import {
 import { fullIntegrationMatrixCase } from "./full-integration-workflow-matrix-cases.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
-const fullInputs = { request: "full-integ", lane: "all", source_sha: "" };
+const fullInputs = { request: "full-integ", lane: "all", source_sha: "", patch_base: "" };
 const approvalPermissions = { contents: "read", actions: "read", deployments: "read" };
 const callPermissions = { ...approvalPermissions, "pull-requests": "read" };
 
@@ -196,10 +196,11 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
     "workflow_call",
     "workflow_dispatch",
   ]);
-  const request = record(record(record(trigger.workflow_call).inputs).request);
+  const callInputs = record(record(trigger.workflow_call).inputs);
+  const request = record(callInputs.request);
   assert.equal(request.type, "string");
   assert.equal(request.required, true);
-  assert.deepEqual(record(record(trigger.workflow_call).inputs).lane, {
+  assert.deepEqual(callInputs.lane, {
     type: "string",
     default: "",
   });
@@ -218,6 +219,11 @@ test("split dispatcher leaves skipped ticks outside the execution queue", async 
   assert.equal(
     workflowCondition(record(execution.env).CI, { inputs: fullInputs }),
     record(dispatcher.env).CI,
+  );
+  assert.equal(record(callInputs.patch_base).default, "");
+  assert.equal(
+    workflowCondition(record(execution.env).RELEASE_PATCH_BASE, { inputs: fullInputs }),
+    "",
   );
   const preflightSteps = (workflow: ReturnType<typeof parseWorkflow>) =>
     present(present(workflow.jobs.preflight).steps);
@@ -377,7 +383,7 @@ test("OpenShell waits for its protected-input warm export before source builds",
   assert.equal(workflowCondition(inputs.environment, { github }), "integration-main");
   assert.equal(workflowCondition(inputs.environment, { github: pr }), "integration-qa-pr");
   const warm = present(warmer.jobs.warm);
-  const required = { "require-export": true, source_sha: "" };
+  const required = { "require-export": true, source_sha: "", patch_base: "" };
   assert.equal(workflowCondition(warm.if, { github }), true);
   for (const lane of ["openshell", "all", "advisory", "slack"]) {
     assert.equal(
@@ -401,6 +407,26 @@ test("OpenShell waits for its protected-input warm export before source builds",
     workflow: "Release OCE",
     workflow_ref: github.workflow_ref.replace("qa-advisory", "release-oce"),
   };
+  // The cache and shared runtime must build the patch commit. Each must also
+  // receive its approved parent so checkout can verify the source.
+  const patch = { source_sha, patch_base: github.sha };
+  for (const selected of [producer, present(execution.jobs["full-runtime-artifact"])]) {
+    for (const [input, expected] of Object.entries(patch)) {
+      assert.equal(workflowCondition(record(selected.with)[input], { inputs: patch }), expected);
+    }
+  }
+  for (const change of [
+    { source_sha: github.sha, bump_patch: "true" },
+    { source_sha, recovery_run_id: "9" },
+  ]) {
+    const event = { inputs: { publish: "true", images_only: "false", ...change } };
+    const context = { github: { ...release, event }, inputs: { ...required, ...patch } };
+    assert.equal(workflowCondition(warm.if, context), true);
+    assert.equal(
+      workflowCondition(warm.if, { ...context, inputs: { ...required, source_sha } }),
+      false,
+    );
+  }
   for (const change of [
     {},
     { images_only: "true" },
@@ -424,6 +450,7 @@ test("OpenShell waits for its protected-input warm export before source builds",
     { github: { ...pr, ref: github.ref } },
     { github: { ...pr, event: { ...pr.event, label: { name: "full-qa" } } } },
     { inputs: { ...required, source_sha: github.sha } },
+    { inputs: { ...required, patch_base: github.sha } },
     { inputs: { ...required, "require-export": false } },
   ]) {
     assert.equal(workflowCondition(warm.if, { github: pr, inputs: required, ...invalid }), false);
@@ -546,7 +573,7 @@ function assertRequestRouting(workflow: Workflow, execution: Workflow) {
   assert.equal(record(workflow).name, mainRun.GITHUB_WORKFLOW);
   const quality = present(workflow.jobs.quality);
   const reject = present(workflow.jobs["reject-request"]);
-  const qualityInputs = { request: "advisory", lane: "", source_sha: "" };
+  const qualityInputs = { request: "advisory", lane: "", source_sha: "", patch_base: "" };
   assert.equal(quality.uses, "./.github/workflows/ci.yml");
   assert.deepEqual(quality.with, { request: "advisory" });
   assert.deepEqual(Object.keys(record(quality.secrets)).sort(), [
@@ -1057,7 +1084,12 @@ async function assertPrAdmission(workflow: Workflow, execution: Workflow) {
     assert.equal(workflowCondition(preflight.if, invalid), false, JSON.stringify(change));
   }
   // A PR cannot acquire a targeted lane or substitute a release source.
-  for (const change of [{ request: "advisory" }, { lane: "slack" }, { source_sha: pr.base.sha }]) {
+  for (const change of [
+    { request: "advisory" },
+    { lane: "slack" },
+    { source_sha: pr.base.sha },
+    { patch_base: pr.base.sha },
+  ]) {
     assert.equal(
       workflowCondition(preflight.if, { github, inputs: { ...inputs, ...change } }),
       false,
@@ -1632,8 +1664,10 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
   ]);
   const call = record(record(end2end.on).workflow_call);
   assert.equal(call.secrets, undefined);
-  assert.deepEqual(Object.keys(record(call.inputs)).sort(), ["lane", "request", "source_sha"]);
-  for (const input of Object.values(record(call.inputs))) {
+  const { patch_base, ...required } = record(call.inputs);
+  assert.equal(record(patch_base).default, "");
+  assert.deepEqual(Object.keys(required).sort(), ["lane", "request", "source_sha"]);
+  for (const input of Object.values(required)) {
     assert.equal(record(input).type, "string");
     assert.equal(record(input).required, true);
   }
@@ -1652,6 +1686,7 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
     { inputs: { ...fullInputs, request: "advisory" } },
     { inputs: { ...fullInputs, lane: privateGit } },
     { inputs: { ...fullInputs, source_sha: pr.event.pull_request.base.sha } },
+    { inputs: { ...fullInputs, patch_base: pr.event.pull_request.base.sha } },
     { github: { ...pr, run_attempt: "2" } },
     { github: { ...pr, workflow_ref: pr.workflow_ref.replace("qa-advisory", "end2end") } },
     { github: { ...pr, workflow_ref: pr.workflow_ref.replace("qa-advisory", "full-integration") } },
@@ -1661,7 +1696,7 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
   }
 
   // Reusable workflows see the original event. Only an approved release can
-  // switch from the workflow commit to the reviewed ancestor before setup.
+  // switch from the workflow commit to the verified release source.
   const workflowRef = (name: string) =>
     `${mainRun.GITHUB_REPOSITORY}/.github/workflows/${name}.yml@${mainRun.GITHUB_REF}`;
   const ancestor = "b".repeat(40);
@@ -1692,6 +1727,7 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
       request: record(caller.with).request,
       lane: workflowCondition(record(caller.with).lane, context),
       source_sha: workflowCondition(record(caller.with).source_sha, context),
+      patch_base: workflowCondition(record(caller.with).patch_base, context),
     };
     assert.deepEqual(inputs, { ...fullInputs, lane, source_sha });
     const nested = { github, inputs };
@@ -1707,7 +1743,48 @@ function assertSkipperAdmission(workflow: Workflow, end2end: Workflow) {
     }
     if (release) {
       assert.equal(workflowCondition(record(checkout.with)["source-sha"], nested), ancestor);
-      // Image-only publication and recovery must not start a new installation.
+      // The workflow receives the original dispatch SHA. Test the version commit
+      // while preserving its approved parent for the checkout verifier.
+      const patch = {
+        ...context,
+        inputs: { ...context.inputs, source_sha: "c".repeat(40), patch_base: github.sha },
+      };
+      assert.equal(workflowCondition(record(workflow.env).RELEASE_PATCH_BASE, patch), github.sha);
+      const patchInputs = {
+        ...inputs,
+        source_sha: workflowCondition(record(caller.with).source_sha, patch),
+        patch_base: workflowCondition(record(caller.with).patch_base, patch),
+      };
+      const bump = {
+        ...dispatchInputs,
+        source_sha: github.sha,
+        bump_patch: "true",
+        publish: "true",
+      };
+      const patched = { github: { ...github, event: { inputs: bump } }, inputs: patchInputs };
+      assert.equal(workflowCondition(preflight.if, patched), true);
+      assert.equal(workflowCondition(job.if, patched), true);
+      assert.equal(
+        workflowCondition(record(checkout.with)["source-sha"], patched),
+        patch.inputs.source_sha,
+      );
+      assert.equal(
+        workflowCondition(record(job.env).RELEASE_PATCH_BASE, patched),
+        patch.inputs.patch_base,
+      );
+      const missingParent = { ...patched, inputs: { ...patchInputs, patch_base: "" } };
+      assert.equal(workflowCondition(preflight.if, missingParent), false);
+      assert.equal(workflowCondition(job.if, missingParent), false);
+      const retry = {
+        ...dispatchInputs,
+        source_sha: patch.inputs.source_sha,
+        publish: "true",
+        recovery_run_id: "123",
+      };
+      const retryContext = { github: { ...github, event: { inputs: retry } }, inputs: patchInputs };
+      assert.equal(workflowCondition(preflight.if, retryContext), true);
+      assert.equal(workflowCondition(job.if, retryContext), true);
+      // Image-only publication and partial publication recovery skip a fresh installation.
       for (const change of [{ images_only: "true" }, { recovery_run_id: "123" }]) {
         const event = { inputs: { ...dispatchInputs, ...change } };
         assert.equal(workflowCondition(job.if, { github: { ...github, event }, inputs }), false);

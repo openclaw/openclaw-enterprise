@@ -40,10 +40,14 @@ on:
         description: The approved QA Matrix request (advisory or full-integ).
         type: string
         required: true
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
+        type: string
+        default: ""
       source_sha:
         type: string
         default: ""
-        description: Reviewed ancestor to test for Release OCE.
+        description: Approved source to test for Release OCE.
       lane:
         type: string
         default: ""
@@ -65,6 +69,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.request }}
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   CI: ${{ inputs.request == 'advisory' && 'true' || '1' }}
   OCC_CI_FULL_INTEGRATION: ${{ inputs.request == 'full-integ' }}
   NODE_VERSION: "24.22.1"
@@ -914,7 +919,7 @@ jobs:
   eligibility:
     name: Select advisory QA
     if: >-
-      inputs.request == 'advisory' && inputs.lane == '' && inputs.source_sha == '' &&
+      inputs.request == 'advisory' && inputs.lane == '' && inputs.source_sha == '' && !inputs.patch_base &&
       github.workflow == 'QA Matrix Requests' &&
       github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@{0}', github.ref) &&
       (
@@ -1359,9 +1364,12 @@ jobs:
         ((github.workflow == 'Release OCE' && github.event_name == 'workflow_dispatch' &&
           github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' &&
           github.ref == 'refs/heads/main' && github.ref_type == 'branch' && inputs.lane == 'all' &&
-          inputs.source_sha != '' && inputs.source_sha == fromJSON(toJSON(github.event.inputs)).source_sha &&
-          fromJSON(toJSON(github.event.inputs)).images_only != 'true' && !fromJSON(toJSON(github.event.inputs)).recovery_run_id) ||
-         (github.workflow == 'QA Matrix Requests' && inputs.source_sha == '' &&
+          inputs.source_sha != '' && fromJSON(toJSON(github.event.inputs)).images_only != 'true' &&
+          ((inputs.source_sha == fromJSON(toJSON(github.event.inputs)).source_sha && !fromJSON(toJSON(github.event.inputs)).recovery_run_id &&
+            fromJSON(toJSON(github.event.inputs)).bump_patch != 'true' && !inputs.patch_base) ||
+           (fromJSON(toJSON(github.event.inputs)).publish == 'true' && inputs.patch_base != '' &&
+            (fromJSON(toJSON(github.event.inputs)).bump_patch == 'true' || fromJSON(toJSON(github.event.inputs)).recovery_run_id != '')))) ||
+         (github.workflow == 'QA Matrix Requests' && inputs.source_sha == '' && !inputs.patch_base &&
           github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@{0}', github.ref) &&
           ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' &&
             ((github.event_name == 'schedule' && github.event.schedule == '7 3,15 * * *' && inputs.lane == '') ||
@@ -1418,18 +1426,26 @@ jobs:
         id: source
         env:
           SELECTED_SOURCE: ${{ inputs.source_sha }}
+          BUMP_PATCH: ${{ fromJSON(toJSON(github.event.inputs)).bump_patch }}
+          RECOVERY_RUN_ID: ${{ fromJSON(toJSON(github.event.inputs)).recovery_run_id }}
           SELECTED_LANE: ${{ steps.select.outputs.selected_lane }}
           DISPATCH_SOURCE: ${{ fromJSON(toJSON(github.event.inputs)).source_sha }}
         run: |
           source="$GITHUB_SHA"
           if [[ "$GITHUB_WORKFLOW_REF" == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF_PROTECTED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
-            [[ "$SELECTED_LANE" == all && "$SELECTED_SOURCE" =~ ^[0-9a-f]{40}$ && "$SELECTED_SOURCE" == "$DISPATCH_SOURCE" ]] || exit 1
+            [[ "$SELECTED_LANE" == all && "$SELECTED_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
             [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
-            git merge-base --is-ancestor "$SELECTED_SOURCE" "$GITHUB_SHA"
+            if [[ -n "$RELEASE_PATCH_BASE" ]]; then
+              SOURCE_SHA="$SELECTED_SOURCE" node scripts/ci/release-source.ts check
+            else
+              [[ "$BUMP_PATCH" != true && -z "$RECOVERY_RUN_ID" ]] || exit 1
+              test "$SELECTED_SOURCE" = "$DISPATCH_SOURCE"
+              git merge-base --is-ancestor "$SELECTED_SOURCE" "$GITHUB_SHA"
+            fi
             source="$SELECTED_SOURCE"
           else
-            [[ -z "$SELECTED_SOURCE" ]] || exit 1
+            [[ -z "$SELECTED_SOURCE" && -z "$RELEASE_PATCH_BASE" ]] || exit 1
           fi
           echo "sha=$source" >> "$GITHUB_OUTPUT"
       - name: Check automatic tiers before setup
@@ -1559,6 +1575,7 @@ jobs:
     uses: ./.github/workflows/ci-runtime-artifact.yml
     with:
       source_sha: ${{ inputs.source_sha }}
+      patch_base: ${{ inputs.patch_base }}
 
   image-lanes-same-sha:
     permissions:
@@ -2023,6 +2040,7 @@ jobs:
     uses: ./.github/workflows/ci-image-cache.yml
     with:
       source_sha: ${{ inputs.source_sha }}
+      patch_base: ${{ inputs.patch_base }}
       require-export: true
       node-base-image: ${{ needs.openshell-build-inputs.outputs.node-base-image }}
 
@@ -2253,6 +2271,7 @@ jobs:
       request: full-integ
       lane: ${{ needs.preflight.outputs.selected_lane }}
       source_sha: ${{ inputs.source_sha }}
+      patch_base: ${{ inputs.patch_base }}
 
   full-aggregate:
     permissions:
@@ -2355,8 +2374,13 @@ jobs:
           test_root=.
           if [[ "$GITHUB_WORKFLOW_REF" == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' ]]; then
             [[ "$GITHUB_REF_PROTECTED" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
-            [[ "$TEST_SOURCE" =~ ^[0-9a-f]{40}$ && "$TEST_SOURCE" == "$DISPATCH_SOURCE" && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]] || exit 1
-            git merge-base --is-ancestor "$TEST_SOURCE" "$GITHUB_SHA"
+            [[ "$TEST_SOURCE" =~ ^[0-9a-f]{40}$ && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]] || exit 1
+            if [[ -n "$RELEASE_PATCH_BASE" ]]; then
+              SOURCE_SHA="$TEST_SOURCE" node scripts/ci/release-source.ts check
+            else
+              test "$TEST_SOURCE" = "$DISPATCH_SOURCE"
+              git merge-base --is-ancestor "$TEST_SOURCE" "$GITHUB_SHA"
+            fi
             test_root=$(mktemp -d "$RUNNER_TEMP/full-suite-source.XXXXXXXX")
             git worktree add --quiet --detach "$test_root" "$TEST_SOURCE"
             trap 'git worktree remove "$test_root"' EXIT
