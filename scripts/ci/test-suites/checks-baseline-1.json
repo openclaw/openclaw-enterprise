@@ -1242,6 +1242,7 @@
           "OpenShell checks the current Source after the first projected Provider becomes visible": "drivers/sandbox/openshell/rotate-credential",
           "staged OpenShell Proxy refuses a stale concurrent first-use winner without attaching or repairing": "drivers/sandbox/openshell/rotate-credential",
           "staged OpenShell Proxy reobserves the canonical serving model policy from main": "drivers/sandbox/openshell/enforce-policy",
+          "staged OpenShell Proxy rechecks readiness when a credential renewal lands during the check": "drivers/sandbox/openshell/rotate-credential",
           "model-only readiness checks public Git access after Provider expansion": "drivers/sandbox/openshell/git-access",
           "OpenShell refuses a direct Source on github.com:443 beside public Git reads with the remedies": "drivers/sandbox/openshell/git-access",
           "staged OpenShell Proxy refuses a loaded policy outside the admitted request": "drivers/sandbox/openshell/enforce-policy",

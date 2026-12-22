@@ -1162,21 +1162,46 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           status.networkInstanceId !== initialProcessId
             ? (await this.readSandboxTarget(context, expected)).sandbox.mainProcessInstanceId
             : initialProcessId;
-        assertProviderStatusReady(status, {
-          kind: "PROVIDER_MUTATION_KIND_OBSERVE",
-          workspace: target.workspace,
-          sandboxId: expected.targetRef.sandboxId,
-          sandboxName: target.name,
-          provider,
-          attachmentEpoch: config.provider_attachment_epoch,
-          providerEnvRevision: config.provider_env_revision,
-          configRevision: config.config_revision,
-          policyHash: config.policy_hash,
-          mainProcessInstanceId: currentProcessId,
-        });
+        let refusal: OpenShellCredentialDeliveryRefusedError | undefined;
+        try {
+          assertProviderStatusReady(status, {
+            kind: "PROVIDER_MUTATION_KIND_OBSERVE",
+            workspace: target.workspace,
+            sandboxId: expected.targetRef.sandboxId,
+            sandboxName: target.name,
+            provider,
+            attachmentEpoch: config.provider_attachment_epoch,
+            providerEnvRevision: config.provider_env_revision,
+            configRevision: config.config_revision,
+            policyHash: config.policy_hash,
+            mainProcessInstanceId: currentProcessId,
+          });
+        } catch (error) {
+          if (!(error instanceof OpenShellCredentialDeliveryRefusedError)) {
+            throw error;
+          }
+          refusal = error;
+        }
         const after = await this.readDeploymentProvider(context, target, binding);
-        if (!isDeepStrictEqual(after, provider)) {
-          throw new OpenShellCredentialDeliveryRefusedError();
+        if (refusal || !isDeepStrictEqual(after, provider)) {
+          // A credential renewal updates the Provider in place and gives the Sandbox a new
+          // Provider environment. If one landed after the reads above, check the new snapshot.
+          // A replaced Provider, a mismatch with no such change, or a FAILED report for the
+          // new snapshot stays a refusal.
+          const latestConfig = await target.client.getSandboxConfig(
+            target.workspace,
+            target.name,
+            context.signal,
+          );
+          if (
+            after.id === provider.id &&
+            (after.resourceVersion !== provider.resourceVersion ||
+              latestConfig.provider_env_revision !== config.provider_env_revision) &&
+            !providerStatusFailedOnSnapshot(status, after, latestConfig)
+          ) {
+            return { state: "pending" };
+          }
+          throw refusal ?? new OpenShellCredentialDeliveryRefusedError();
         }
         // Recheck the entire configuration against one process before release.
         if (currentProcessId !== initialProcessId) {
@@ -1895,6 +1920,34 @@ function assertProviderStatusReady(
     throw new OpenShellCredentialDeliveryRefusedError();
   }
   return desired;
+}
+
+/**
+ * True when OpenShell reports FAILED for exactly this snapshot. A receipt recorded without a
+ * consistent snapshot has no matching revisions. WITHHELD can clear when a refresh completes,
+ * so the next check decides it.
+ */
+function providerStatusFailedOnSnapshot(
+  status: OpenShellSandboxProviderStatus,
+  provider: { readonly id: string; readonly resourceVersion: string },
+  config: {
+    readonly provider_attachment_epoch?: unknown;
+    readonly provider_env_revision?: unknown;
+    readonly config_revision?: unknown;
+    readonly policy_hash?: unknown;
+  },
+): boolean {
+  const desired = status.receipt?.desired;
+  return (
+    status.state === "PROVIDER_READINESS_STATE_FAILED" &&
+    desired !== undefined &&
+    desired.providerId === provider.id &&
+    desired.providerResourceVersion === provider.resourceVersion &&
+    desired.attachmentEpoch === config.provider_attachment_epoch &&
+    desired.providerEnvRevision === config.provider_env_revision &&
+    desired.configRevision === config.config_revision &&
+    desired.policyHash === config.policy_hash
+  );
 }
 
 function positivePolicyVersion(value: unknown): value is number {
