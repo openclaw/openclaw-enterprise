@@ -5,7 +5,7 @@ import {
   renderConsoleThemeShell,
   type ConsoleTheme,
 } from "../../apps/controller/src/console-theme.ts";
-import { stampConsoleBuildRevision } from "../build-console-metadata.mjs";
+import { stampConsoleBuildRevision } from "../build-console-metadata.ts";
 
 export const ASSET_PATH = "/console/console.css";
 export const ENTRY_PATH = "/console/console.mjs";

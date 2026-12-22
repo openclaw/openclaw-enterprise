@@ -121,7 +121,7 @@ Startup passes Backend `{id,type}` to `createFastifyApp`.
 according to `Accept-Encoding` and `Vary`; higher-weight `identity` wins.
 HTML, including sign-in, stays uncompressed.
 
-`scripts/build-console-metadata.mjs` stamps `OCC_BUILD_REVISION` into HTML.
+`scripts/build-console-metadata.ts` stamps `OCC_BUILD_REVISION` into HTML.
 `internal/occdev/openshell_k3d.go:importDevelopmentController` resolves Git `HEAD`
 and runs the engine directly for cancellation and timing. Missing metadata
 stops builds; the SHA excludes uncommitted edits.

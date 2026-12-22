@@ -38,6 +38,7 @@ const signinChanges = [
   "historical-auth",
   "historical-migration",
   "typed-migration",
+  "typed-console-metadata",
   "probe",
 ] as const;
 
@@ -152,6 +153,9 @@ async function checkWorkflowCommand(
   }
   if (signin === "typed-migration") {
     await cp("scripts/migrate-production.ts", join(root, "scripts/migrate-production.ts"));
+  }
+  if (signin === "typed-console-metadata") {
+    await cp("scripts/build-console-metadata.ts", join(root, "scripts/build-console-metadata.ts"));
   }
   if (signin === "probe") {
     // The new script is a production build input even though the reviewed pair has only .mjs.
