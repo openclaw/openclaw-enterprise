@@ -538,6 +538,9 @@ export async function createConsoleAppFixture(t, options = {}) {
     ...(options.consoleTheme === undefined ? {} : { consoleTheme: options.consoleTheme }),
     ...(channelDrivers === undefined ? {} : { channelDrivers }),
     ...(options.nativeAdmin === undefined ? {} : { nativeAdmin: options.nativeAdmin }),
+    ...(options.agentTraceReader === undefined
+      ? {}
+      : { agentTraceReader: options.agentTraceReader }),
     ...(options.agentRuntimeLogs === undefined
       ? {}
       : { agentRuntimeLogs: options.agentRuntimeLogs }),

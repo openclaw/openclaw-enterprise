@@ -772,6 +772,19 @@ export function createAgentDetailScenarios({
         description:
           "An Agent without a version can edit saved settings and deploy its first immutable version.",
       },
+      phoneTabOverflow: {
+        ...runtimeLogsPage,
+        name: "Phone tab overflow",
+        mobile: true,
+        steps: [
+          "At 390px, the selected Logs tab sits near the end of the long strip. Both edges can show a scroll cue while Access remains clipped on the right.",
+          "Scroll the strip left and right. Each cue follows its edge and disappears when that edge has no more tabs.",
+          "Press Home, End, Left and Right. Focus moves between tabs without changing the selected panel, and each focused tab clears the cue.",
+        ],
+        description:
+          "A phone-width Agent detail with a long tab strip and a selected tab near the end shows which side still has more tabs.",
+        gap: "Simulated UI proof only; runtime log behavior is covered by browser tests.",
+      },
       failedFirstVersion: {
         group: "Pages/Agent detail",
         name: "Failed first version",
@@ -4114,6 +4127,12 @@ export function createAgentDetailScenarios({
             },
           },
           { suffix: "/traces/22222222222222222222222222222222", status: 403, code: "FORBIDDEN" },
+          {
+            path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            status: 403,
+            code: "FORBIDDEN",
+          },
         ],
       },
       agentTracesUnavailable: {

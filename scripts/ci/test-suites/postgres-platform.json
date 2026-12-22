@@ -765,6 +765,7 @@
       "path": "tests/integration/postgres-api-request-audit.test.ts",
       "expectedTests": [
         "PostgreSQL asynchronously records scoped API observations across the route inventory",
+        "PostgreSQL records every Gateway extension and one authorized deployment for large manifests",
         "PostgreSQL retains the mutation and result audit when an admitted client disconnects",
         "Milestone 4 permits authorized work while the PostgreSQL audit writer is unavailable",
         "an audit outage permits exact-grant evidence reads and denies a signed-in caller without that grant",
@@ -834,9 +835,11 @@
     },
     {
       "path": "tests/integration/postgres-agent-traces.test.ts",
+      "env": { "OCC_TEST_TRACE_TEMPO_CONTAINER": "1" },
       "expectedTests": [
         "a normal deployed Agent has no trace dependency by default",
-        "unavailable trace query credentials do not block Agent deployment"
+        "unavailable trace query credentials do not block Agent deployment",
+        "the exact Agent grant reads sampled metadata from Tempo and revocation stops the next read"
       ],
       "optionalEnv": [
         "OCC_TEST_TRACE_TEMPO_QUERY",

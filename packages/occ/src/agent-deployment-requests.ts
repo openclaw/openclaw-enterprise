@@ -1,9 +1,5 @@
 import { createHash } from "node:crypto";
-import type {
-  AuditEvent,
-  ComputeDriver,
-  FirstDeploymentReceipt,
-} from "@openclaw-enterprise/contracts";
+import type { ComputeDriver, FirstDeploymentReceipt } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
@@ -20,6 +16,7 @@ import {
   authorizeFirstDeploymentReceipt,
   requireExpectedPlatformDrivers,
   type AuthorizedAgentDeployment,
+  type DeploymentAudit,
   type DeployAgentInput,
   type FirstDeploymentIntent,
 } from "./deployment-authorization.ts";
@@ -177,7 +174,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     input: DeployAgentInput,
     intent: FirstDeploymentIntent,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<FirstDeploymentReceipt>> {
     if (dependencies.transactions.hasContext()) {
       throw new ResourceConflictError(
@@ -278,7 +275,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     principalId: string,
     input: DeployAgentInput,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     const captured = immutableCopy({
       ...input,

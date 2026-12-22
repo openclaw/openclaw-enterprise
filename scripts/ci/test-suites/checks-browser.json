@@ -236,6 +236,7 @@
           "Agent detail refocus checks access once without reloading an unfinished revision edit": "agent/edit-draft",
           "a link to an unavailable Agent tab names it and shows Configuration": "console/navigate",
           "a tab refused after a revoke makes the next tab change read the page again": "drivers/iam/grant-access",
+          "a refused trace refresh rechecks Agent access before restoring another tab": "drivers/iam/grant-access",
           "A refused recheck of an open Agent page names the grant the API checked": "drivers/iam/grant-access",
           "A refocus does not read again a version the Agent page proved unreadable": "drivers/iam/grant-access",
           "generated: tests/browser/console-agent-detail-cases.mts :: `Agent detail refocus removes a revision when ${kind} access is revoked`": "drivers/iam/grant-access",
@@ -495,6 +496,7 @@
         "cases": {
           "mounted theme brands sign-in, Agent navigation and mobile without losing session behavior": "console/apply-theme",
           "generated: tests/browser/console.test.ts :: `mounted ${name} accent keeps keyboard selection readable at phone width`": "console/apply-theme",
+          "matching page and surface colors keep the Agent tab overflow cue visible at phone width": "console/apply-theme",
           "a collection body disconnected after headers shows interruption and Retry reloads real data": "console/navigate",
           "console debug preference persists and follows Namespace navigation without leaking prior Agent reads": "agent/diagnose",
           "console reports a refused debug preference save without enabling diagnostics": "agent/diagnose",

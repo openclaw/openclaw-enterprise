@@ -1,4 +1,5 @@
 import type { OpenClawConfigurationDocument } from "@openclaw-enterprise/contracts";
+import { pluginPolicyId } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
 import { ConfigurationFailure } from "./failures.ts";
@@ -7,6 +8,31 @@ export const GATEWAY_TRACE_CA_FILE = "trace-ca.pem";
 export const GATEWAY_TRACE_SETTINGS_FILE = "trace-settings.json";
 
 const PLUGIN = "diagnostics-otel";
+
+/** The fixed remedy is safe to return to a deployment caller. */
+export class GatewayTracePluginConflict extends ConfigurationFailure {
+  constructor() {
+    super(
+      `Installation tracing requires the ${PLUGIN} Gateway plugin. Enable plugins, enable ${PLUGIN} and remove it from plugins.deny.`,
+    );
+  }
+}
+
+// Check normalized IDs before a new extension handoff. Keep the renderer's
+// original rules below so repair can reproduce older, approved snapshots.
+export function checkNewTracePluginPolicy(document: OpenClawConfigurationDocument): void {
+  const plugins = asRecord(document.plugins);
+  const deny = plugins?.deny;
+  if (Array.isArray(deny) && deny.some((id) => pluginPolicyId(id) === PLUGIN)) {
+    throw new GatewayTracePluginConflict();
+  }
+  const entries = asRecord(plugins?.entries);
+  for (const [id, entry] of Object.entries(entries ?? {})) {
+    if (pluginPolicyId(id) === PLUGIN && asRecord(entry)?.enabled === false) {
+      throw new GatewayTracePluginConflict();
+    }
+  }
+}
 
 export interface GatewayTraceSettings {
   readonly sampleRate: number;
@@ -42,9 +68,7 @@ export function gatewayTraceDocument(
   const entries = asRecord(plugins?.entries);
   const deny = plugins?.deny;
   if (plugins?.enabled === false || (Array.isArray(deny) && deny.includes(PLUGIN))) {
-    throw new ConfigurationFailure(
-      "Installation tracing requires the diagnostics-otel Gateway plugin.",
-    );
+    throw new GatewayTracePluginConflict();
   }
   const env = asRecord(document.env);
   const envVars = asRecord(env?.vars);

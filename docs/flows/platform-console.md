@@ -142,7 +142,9 @@ Disabling Debug mode stops new reads. See the
 
 `agents/collection.mts:renderAgentList` focuses the Agent link on plain row clicks.
 Interactive targets, modified clicks and selected text retain behavior. Search
-arrows visit visible names. Enter opens the sole match for a nonempty query.
+arrows visit visible names. Enter opens a nonempty query's sole match.
+
+`dom.mts:collectionSearch` clears and refocuses.
 
 On return to focused **Search Agents**, a 5xx without `Retry-After` hides rows
 and focuses **Retry**. Enter retries. Success restores focus and selection if

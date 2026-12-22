@@ -2127,13 +2127,20 @@ export {
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
 
-export { PlatformManifestSchema, PlatformRegistrationSchema } from "./drivers/platform/index.ts";
+export {
+  PlatformManifestSchema,
+  PlatformManifestSourceSchema,
+  PlatformRegistrationSchema,
+} from "./drivers/platform/index.ts";
 export type {
   PlatformBinding,
   PlatformDriver,
   PlatformRegistration,
   PlatformRevisionContext,
   PlatformManifest,
+  PlatformManifestSource,
+  GatewayExtension,
+  GatewayExtensionDescriptor,
   PlatformSnapshot,
   PlatformConsumer,
   PlatformContainer,

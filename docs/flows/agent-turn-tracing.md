@@ -97,8 +97,10 @@ for the time window. The list sets `limitReached` when the candidate batch is
 full, even if it omits a candidate after scope verification. A trace ID lookup
 verifies that every returned span group belongs to the requested scope. OCC returns approved phase names,
 timing, outcomes, and relationships after checking the grants again and
-writing an attributed access record. The Console discards this view when it
-observes a permission refusal.
+writing an attributed access record. When a trace read receives a permission
+refusal, the Console clears the trace list and timeline. If any trace read
+succeeded on that version, the next Agent tab change reloads the page and
+checks access before showing data.
 
 ## Debugging and Verification
 

@@ -39,8 +39,10 @@ Open **Pages / Agent detail / Traces** (`agentTraces`) at desktop and 390 px.
 Select **Traces** on the deployed version and wait for the search limit notice.
 Open the completed turn and compare the Model bar with the Harness bar. Choose
 **1 minute** in **Window length**. The limit notice and timeline clear and the
-list shows an empty window. Reset, open the completed turn, then select the
-failed turn. The simulated denial clears the list and timeline.
+list shows an empty window. Reset, open **Configuration**, and return to
+**Traces**. Open the completed turn, then select the failed turn. The simulated
+denial clears the list and timeline. Select **Configuration** again. The Console
+checks the Agent read and shows **Access denied**.
 
 Open **Traces Unavailable** and select **Refresh traces**. The outage message
 changes to the empty result. In **Traces Operate Only**, the direct link

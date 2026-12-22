@@ -1134,15 +1134,18 @@ export async function renderAgentDetail(
   let accessChanged = false;
   // Reads that succeeded on this page. A later refusal of one is a revocation (finding 2568).
   const allowedReads = new Set<string>([path]);
+  const tracePath = `${path}/deployments/${selected}/traces`;
   // Whether refusing this read means the caller's access changed: the same read succeeded on this
   // page, or it needs only Agent read, which the page's own Agent read used. A read whose grant
   // the page never had (a Namespace's Secrets for an Agent reader, say) changes nothing. Runtime
   // status and log reads are left to Logs, which weighs a refusal against the permission answer.
   const readHadGrant = (readPath: string) =>
-    !readPath.startsWith(`${path}/deployments/`) &&
-    (allowedReads.has(readPath) ||
-      readPath.startsWith(`${path}/workspace/files/`) ||
-      readPath === `${path}/driver-configurations`);
+    readPath === tracePath
+      ? allowedReads.has(readPath)
+      : !readPath.startsWith(`${path}/deployments/`) &&
+        (allowedReads.has(readPath) ||
+          readPath.startsWith(`${path}/workspace/files/`) ||
+          readPath === `${path}/driver-configurations`);
   let deployInFlight = false;
   // The draft holds below are declared before a deleting Agent's early return: ← Agents and the
   // reload check read them on that page too (finding 2125).
@@ -1909,6 +1912,8 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
+  const tabsFrame = element("div", { className: "agent-tabs-frame" });
+  tabsFrame.append(tabs);
   function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
     if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
@@ -2047,10 +2052,15 @@ export async function renderAgentDetail(
       "data-more-after",
       tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
     );
+    tabsFrame.toggleAttribute("data-more-before", tabs.scrollLeft > 0);
+    tabsFrame.toggleAttribute(
+      "data-more-after",
+      tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
+    );
   };
   tabs.addEventListener("scroll", fadeTabEdges, { passive: true });
   versionSummary.append(detailHeading);
-  detailPane.append(tabs, tabNotice, deploymentPanels, content);
+  detailPane.append(tabsFrame, tabNotice, deploymentPanels, content);
   if (selected !== "draft") {
     detailPane.append(pageDisclosure);
   }
@@ -6085,6 +6095,8 @@ export async function renderAgentDetail(
       isPageCurrent: () => context.isCurrent(),
       request: async (readPath, options) => {
         const read = (options?.method ?? "GET") === "GET";
+        // List filters and trace IDs use the same grants on the selected version.
+        const grantPath = state.id === "traces" ? tracePath : readPath;
         const keeps = options?.keepsTab === true;
         const showsOutcome = keeps || options?.showsOutcome === true;
         const unchanged = state.mutations === context.mutationVersion();
@@ -6101,7 +6113,7 @@ export async function renderAgentDetail(
           }
           const result = await reply;
           if (read) {
-            allowedReads.add(readPath);
+            allowedReads.add(grantPath);
           }
           return result;
         } catch (error) {
@@ -6112,7 +6124,7 @@ export async function renderAgentDetail(
           }
           // Any tab's refusal of a read the page had the grant for, not only Logs', makes the next
           // tab change read the page again instead of reusing tabs read before (finding 2568).
-          if (read && requestFailure(error).status === 403 && readHadGrant(readPath)) {
+          if (read && requestFailure(error).status === 403 && readHadGrant(grantPath)) {
             accessChanged = true;
           }
           throw error;
@@ -6269,9 +6281,7 @@ export async function renderAgentDetail(
     if (tab === "traces") {
       state.reusable = false;
       if (canViewTraces()) {
-        content.append(
-          renderAgentTraces(tabContext, path + "/deployments/" + selected + "/traces"),
-        );
+        content.append(renderAgentTraces(tabContext, tracePath));
       }
       state.loading = false;
       content.style.minHeight = "";

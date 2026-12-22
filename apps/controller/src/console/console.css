@@ -1241,8 +1241,26 @@ form[aria-busy="true"] button.progress-label[type="submit"]::before {
   gap: var(--space-3);
   margin-block: var(--space-5);
 }
-.collection-toolbar > input[type="search"] {
+.collection-search {
+  position: relative;
+  width: 100%;
   max-width: 360px;
+}
+.collection-search > input::-webkit-search-cancel-button {
+  display: none;
+}
+.collection-search > button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 1px;
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  padding: 0;
+  color: var(--color-text-muted);
+}
+.collection-search > input:placeholder-shown + button {
+  display: none;
 }
 .plugin-directory-toolbar {
   justify-content: flex-start;
@@ -1343,7 +1361,7 @@ form[aria-busy="true"] button.progress-label[type="submit"]::before {
   border-radius: var(--radius-sm);
 }
 @container (min-width: 760px) {
-  input:focus + .agent-search-keys:not([hidden]),
+  .collection-search:has(input:focus) + .agent-search-keys:not([hidden]),
   .agent-list-toolbar:has(~ div .agent-table td:first-child > a:focus-visible) .agent-name-keys {
     display: flex;
   }
@@ -3111,7 +3129,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .form-field input,
 .form-field select,
 .form-field textarea,
-.collection-toolbar > input[type="search"],
+.collection-search > input,
 .plugin-directory-toolbar > select,
 .sandbox-policy input[type="search"],
 .sandbox-rule-collection > input[type="search"],
@@ -3136,13 +3154,19 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .field :is(input, select, textarea):is(:disabled, [readonly]),
 .form-field :is(input, select, textarea):is(:disabled, [readonly]),
-.collection-toolbar > input[type="search"]:is(:disabled, [readonly]),
+.collection-search > input:is(:disabled, [readonly]),
 .sandbox-policy :is(input[type="search"], select):is(:disabled, [readonly]),
 .plugin-control select:disabled,
 .plugin-json textarea:is(:disabled, [readonly]),
 .revision-selector select:disabled,
 .slack-approver-field select:disabled {
   box-shadow: none;
+}
+.collection-search > input {
+  min-height: max(var(--control-h), 44px);
+}
+.collection-search > input:not(:placeholder-shown) {
+  padding-inline-end: var(--space-12);
 }
 /* A fixed value (the inline Create Secret dialog's Binding key) reads as text, not as a field
    the reader could edit (finding 2370). */
@@ -3187,13 +3211,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   justify-content: flex-end;
   flex-wrap: wrap;
   margin-top: var(--space-5);
-}
-.namespace-search {
-  justify-content: flex-start;
-}
-.namespace-search > input[type="search"] {
-  flex: 1 1 190px;
-  min-width: 0;
 }
 .namespace-toolbar {
   display: flex;
@@ -3564,8 +3581,48 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: 0;
   background: transparent;
 }
-/* An edge with more tabs past it fades (detail.mts sets the attributes as the strip scrolls).
-   A mask reads only alpha, so the opaque stop may be any opaque colour. */
+/* The frame owns the cue so it stays outside the strip's content mask. */
+.agent-tabs-frame {
+  position: relative;
+  max-width: 100%;
+  margin-bottom: var(--space-5);
+  overflow-anchor: none;
+}
+.agent-tabs-frame > .agent-tabs {
+  margin-bottom: 0;
+}
+.agent-tabs-frame::before,
+.agent-tabs-frame::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--space-8);
+  pointer-events: none;
+  opacity: 0;
+}
+.agent-tabs-frame::before {
+  left: 0;
+}
+.agent-tabs-frame::after {
+  right: 0;
+}
+.agent-tabs-frame[data-more-before]::before {
+  opacity: 1;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--color-text) 14%, transparent),
+    transparent
+  );
+}
+.agent-tabs-frame[data-more-after]::after {
+  opacity: 1;
+  background: linear-gradient(
+    to left,
+    color-mix(in srgb, var(--color-text) 14%, transparent),
+    transparent
+  );
+}
 .agent-tabs[data-more-before] {
   --agent-tabs-fade-before: var(--space-8);
 }
@@ -8635,9 +8692,9 @@ html:has(#create-agent-form) {
 .agent-trace-controls {
   display: flex;
   align-items: end;
-  gap: 0.75rem;
+  gap: var(--space-3);
   flex-wrap: wrap;
-  margin-block: 0.75rem;
+  margin-block: var(--space-3);
 }
 
 .agent-trace-results,
@@ -8647,7 +8704,7 @@ html:has(#create-agent-form) {
 }
 
 .agent-trace-results li + li {
-  margin-block-start: 0.35rem;
+  margin-block-start: var(--space-1);
 }
 
 .agent-trace-results button {
@@ -8657,7 +8714,7 @@ html:has(#create-agent-form) {
 }
 
 .agent-trace-results button[aria-pressed="true"] {
-  font-weight: 700;
+  font-weight: var(--weight-semibold);
   text-decoration: underline;
 }
 
@@ -8665,7 +8722,7 @@ html:has(#create-agent-form) {
   display: grid;
   grid-template-columns: minmax(5rem, 1fr) minmax(2rem, 3fr) minmax(5rem, 1fr);
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--space-2);
   min-block-size: 2.5rem;
 }
 
@@ -8682,14 +8739,12 @@ html:has(#create-agent-form) {
 .agent-trace-track {
   position: relative;
   block-size: 0.9rem;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, currentColor 9%, transparent);
 }
 
 .agent-trace-bar {
   position: absolute;
-  inset-inline-start: var(--trace-offset);
-  inline-size: var(--trace-width);
   min-inline-size: 1px;
   block-size: 100%;
   border-radius: inherit;

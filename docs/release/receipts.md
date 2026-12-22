@@ -20,7 +20,20 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 | `release-registry-immutable-<run>-1` | `publication.json` and `chart-publication.json` |   30 | Full publication              |
 | `container-publication-<run>-1`      | Final `publication.json`                        |   30 | Both publications             |
 
-`<image>` is `controller` or `runtime`; `<arch>` is `amd64` or `arm64`. Full Integration also retains [test results](../testing/ci/full-integration.md). They are separate from publication receipts. A rehearsal creates preparation and qualification artifacts but no public outputs. A recovery uses the original producer's artifacts; new publication receipts belong to the recovery run, while their image entries retain the original producer identity. Receipt artifact names use the publishing run's attempt.
+`<image>` is `controller` or `runtime`; `<arch>` is `amd64` or `arm64`. Full Integration also retains [test results](../testing/ci/full-integration.md). They are separate from publication receipts. A rehearsal creates preparation and qualification artifacts but no public outputs. Recovery after partial publication uses the original producer's artifacts; new publication receipts belong to the recovery run, while their image entries retain the original producer identity. Receipt artifact names use the publishing run's attempt.
+
+## Patch release source
+
+For an [automatic patch bump](README.md#bump-the-patch-version), open the
+release run in GitHub Actions. The source selection job name lists the
+approved `main` base SHA, release SHA, publication mode, image alias and
+producer run ID.
+
+Use the release SHA for `source_sha` on retry or promotion. It identifies the
+commit that adds the version change to the approved base. Match that SHA to
+the image tags and any Git release tag. Match the producer run ID to each
+image's `runId` in `publication.json` and, for a full release, to `producer`
+in `release.json`.
 
 ## JSON examples
 

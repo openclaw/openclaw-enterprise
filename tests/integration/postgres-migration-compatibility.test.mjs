@@ -1940,6 +1940,7 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentTraceReadRestriction"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4004,6 +4005,7 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentTraceReadRestriction"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -7067,6 +7069,7 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentTraceReadRestriction"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7322,6 +7325,7 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentTraceReadRestriction"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8180,6 +8184,7 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentTraceReadRestriction"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });

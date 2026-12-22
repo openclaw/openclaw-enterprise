@@ -51,7 +51,10 @@ and unmodified Tempo 2.9.0. It uses an Agent workflow with a Compute fixture
 and submits fixture spans to Tempo. The read test verifies that a Namespace-wide
 trace grant cannot authorize an Agent trace read and that narrowing the time
 window returns the expected sample. Storybook verifies the limit notice,
-timeline, outage, empty window, and permission states.
+timeline, outage, empty window, and permission states. A signed-in Console
+regression verifies that a refused trace refresh rechecks Agent access before
+restoring Configuration. PostgreSQL 18.6 verified the new catalog and upgrades
+from the supported logical-restore prefixes.
 
 Live OpenShift operator authentication, real model turns through the Console
 query path, and Collector and Tempo outage recovery on that installation

@@ -614,7 +614,7 @@ process.exit(73);
     GITHUB_REF: "refs/pull/42/merge",
     GITHUB_EVENT_NAME: "pull_request",
     GITHUB_WORKFLOW_REF:
-      "openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/pull/42/merge",
+      "openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@refs/pull/42/merge",
     GITHUB_WORKFLOW_SHA: "b".repeat(40),
     GITHUB_SHA: "b".repeat(40),
   };
@@ -938,7 +938,7 @@ process.exit(73);
         "pull request with a different workflow",
         {
           ...prCacheEnv,
-          GITHUB_WORKFLOW_REF: prCacheEnv.GITHUB_WORKFLOW_REF.replace("full-integration", "ci"),
+          GITHUB_WORKFLOW_REF: prCacheEnv.GITHUB_WORKFLOW_REF.replace("qa-advisory", "ci"),
         },
         ["--require-cache-export", "--node-base-image", nodeBaseImage],
         unsupportedRun,

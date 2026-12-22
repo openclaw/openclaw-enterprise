@@ -518,6 +518,17 @@ function repositoryEditor(
       const canRead = canAssign && ns?.status === "ready";
       const canWrite = canRead && cap !== "read" && permissions.contents === "write";
       const canGrantWrite = canWrite && !data.installation.suspended;
+      const savedWrite = savedAccess?.access === "write" ? savedAccess : undefined;
+      const writeGrant: GitHubNamespaceAccess | undefined = canGrantWrite
+        ? {
+            namespaceId: id,
+            access: "write",
+            ...(pullRequests && { apiLimits: { pull_requests: "write" } }),
+          }
+        : savedWrite;
+      if (!savedAccess && writeGrant) {
+        selected.set(id, writeGrant);
+      }
       const level = element(
         "select",
         {
@@ -525,9 +536,9 @@ function repositoryEditor(
         },
         option("none", "No grant"),
         canRead || savedAccess ? option("read", "Read") : null,
-        canWrite || savedAccess?.access === "write" ? option("write", "Write") : null,
+        writeGrant ? option("write", "Write") : null,
       );
-      level.value = savedAccess?.access ?? "none";
+      level.value = selected.get(id)?.access ?? "none";
       const help = element("span", {});
       function describeAccess() {
         const grant = selected.get(id);
@@ -554,19 +565,10 @@ function repositoryEditor(
       level.addEventListener("change", () => {
         if (level.value === "none") {
           selected.delete(id);
-        } else {
-          const access = level.value === "write" ? "write" : "read";
-          if (access === "write" && !canGrantWrite && savedAccess?.access === "write") {
-            selected.set(id, savedAccess);
-          } else {
-            selected.set(id, {
-              namespaceId: id,
-              access,
-              ...(access === "write" &&
-                canGrantWrite &&
-                pullRequests && { apiLimits: { pull_requests: "write" } }),
-            });
-          }
+        } else if (level.value === "read") {
+          selected.set(id, { namespaceId: id, access: "read" });
+        } else if (writeGrant) {
+          selected.set(id, writeGrant);
         }
         describeAccess();
         update();

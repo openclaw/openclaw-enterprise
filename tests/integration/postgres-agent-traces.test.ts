@@ -12,6 +12,7 @@ import type {
   AgentTraceListResponse,
   AgentTraceResponse,
 } from "../../packages/contracts/src/index.ts";
+import { startAgentTraceTempo } from "../helpers/agent-trace-tempo.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
@@ -21,6 +22,9 @@ const endpoint = process.env.OCC_TEST_TRACE_TEMPO_QUERY;
 const ingest = process.env.OCC_TEST_TRACE_TEMPO_INGEST;
 const caFile = process.env.OCC_TEST_TRACE_TEMPO_CA;
 const tokenFile = process.env.OCC_TEST_TRACE_TEMPO_TOKEN_FILE;
+const manualTempo =
+  endpoint && ingest && caFile && tokenFile ? { endpoint, ingest, caFile, tokenFile } : undefined;
+const containerTempo = process.env.OCC_TEST_TRACE_TEMPO_CONTAINER === "1";
 
 test("a normal deployed Agent has no trace dependency by default", requiresPostgres, async (t) => {
   const app = await createPostgresAgentApp(t, { label: "trace-off", authSecret });
@@ -88,13 +92,13 @@ test(
   {
     skip:
       requiresPostgres.skip ||
-      (endpoint && ingest && caFile && tokenFile
+      (manualTempo || containerTempo
         ? false
         : "Select the loopback TLS Tempo fixture documented in docs/testing/ci/observability-demo.md."),
-    timeout: 60_000,
+    timeout: 13 * 60_000,
   },
   async (t) => {
-    assert.ok(endpoint && ingest && caFile && tokenFile);
+    const { endpoint, ingest, caFile, tokenFile } = manualTempo ?? (await startAgentTraceTempo(t));
     for (const url of [endpoint, ingest]) {
       assert.equal(new URL(url).hostname, "127.0.0.1", "Use a disposable loopback Tempo fixture");
     }

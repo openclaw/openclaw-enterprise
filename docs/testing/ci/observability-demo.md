@@ -91,7 +91,12 @@ through the lane procedure after local failures.
 
 ### Console trace query verification
 
-Run `tests/integration/postgres-agent-traces.test.ts` using a migrated
+The PostgreSQL Platform CI lane starts a disposable Tempo container for the
+scoped read case. Set `OCC_TEST_TRACE_TEMPO_CONTAINER=1` to use the same
+container in a local test with Docker. The container uses the demo chart image and exposes TLS query
+and OTLP HTTP ingest ports on loopback.
+
+To run `tests/integration/postgres-agent-traces.test.ts` outside CI, use a migrated
 [disposable PostgreSQL database](../postgresql.md#postgresql) and the
 `occ_app` role. The default-off case needs no telemetry services. To run the
 read and revocation case, also provide a disposable, empty Tempo instance with

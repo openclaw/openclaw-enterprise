@@ -34,8 +34,8 @@ function traceTimeline(trace: Trace) {
     const parent = span.parentId === undefined ? undefined : parents.get(span.parentId);
     const track = element("span", { className: "agent-trace-track", "aria-hidden": "true" });
     const bar = element("span", { className: "agent-trace-bar", "data-outcome": span.outcome });
-    bar.style.setProperty("--trace-offset", (100 * span.offsetMs) / scale + "%");
-    bar.style.setProperty("--trace-width", (100 * span.durationMs) / scale + "%");
+    bar.style.insetInlineStart = (100 * span.offsetMs) / scale + "%";
+    bar.style.inlineSize = (100 * span.durationMs) / scale + "%";
     track.append(bar);
     rows.append(
       element(

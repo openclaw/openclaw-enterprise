@@ -20,6 +20,7 @@ import {
   NamespaceNotReadyError,
   RepositoryOptionsUnavailableError,
   type AgentProvisioningProgress,
+  type AuthorizedAgentDeployment,
   type CreateAgentInput,
   type DeployAgentInput,
   type HarnessResolver,
@@ -110,6 +111,70 @@ function clientAgentProvisioning(
     error: provisioning.error,
     progress: provisioning.progress,
   };
+}
+
+function deploymentAudit(
+  mutationEvent: Parameters<ResourceHandler>[0]["mutationEvent"],
+  { revision, authorization }: AuthorizedAgentDeployment,
+) {
+  const { id, namespaceId, platform = [] } = revision;
+  const resource = { kind: "agent_revision", id, namespaceId } as const;
+  const platformDrivers = platform.map(({ id }) => runtimeAuditReference(id));
+  const event = mutationEvent(resource, undefined, authorization);
+  const deployment = { ...event, details: { ...event.details, platformDrivers } };
+  const gatewayExtensions = platform.flatMap(({ id, manifest }) =>
+    (manifest.gateway?.extensions ?? []).map((extension) => ({
+      registrationId: runtimeAuditReference(id),
+      id: runtimeAuditReference(extension.id),
+      sha256: extension.sha256,
+    })),
+  );
+  if (!gatewayExtensions.length) {
+    return deployment;
+  }
+
+  // The 8192-byte PostgreSQL limit includes the whole row. Count whitespace for
+  // JSONB separators and leave 1 KiB for the storage envelope.
+  const fits = (record: unknown) => Buffer.byteLength(JSON.stringify(record, null, 1)) <= 7 * 1024;
+  const inline = { ...deployment, details: { ...deployment.details, gatewayExtensions } };
+  if (fits(inline)) {
+    return inline;
+  }
+
+  // Keep the grant list on the deployment. If even the registration IDs
+  // cannot fit alongside it, carry those IDs on the first continuation.
+  const moveDrivers = !fits(deployment);
+  // Two safe IDs (at most 71 bytes each) and a 64-byte digest fit in 256 JSONB
+  // bytes. Allow 4 KiB of descriptors, or 2 KiB alongside up to 32 driver IDs.
+  const batchSize = moveDrivers ? 8 : 16;
+  const batchCount = Math.ceil(gatewayExtensions.length / batchSize);
+  const details = { ...event.details };
+  delete details.iamEvidence;
+  return [
+    {
+      ...event,
+      details: {
+        ...event.details,
+        ...(moveDrivers ? { platformDriverCount: platformDrivers.length } : { platformDrivers }),
+        gatewayExtensionCount: gatewayExtensions.length,
+      },
+    },
+    ...Array.from({ length: batchCount }, (_, batchIndex) => ({
+      ...mutationEvent(resource, undefined, authorization),
+      action: "openclaw.agents.platform.extensions",
+      details: {
+        ...details,
+        ...(moveDrivers && batchIndex === 0 && { platformDrivers }),
+        deploymentEventId: deployment.id,
+        batchIndex,
+        batchCount,
+        gatewayExtensions: gatewayExtensions.slice(
+          batchIndex * batchSize,
+          (batchIndex + 1) * batchSize,
+        ),
+      },
+    })),
+  ];
 }
 
 function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, unknown> {
@@ -616,15 +681,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           },
           intent,
           options.resolveHarness,
-          (admitted) =>
-            mutationEvent(
-              { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              {
-                platformDrivers:
-                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
-              },
-              admitted.authorization,
-            ),
+          (admitted) => deploymentAudit(mutationEvent, admitted),
         );
         reply.status(202).send({ data: receipt, meta: { requestId: request.id } });
       } catch (error) {
@@ -706,15 +763,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
             harnessOverrides: body?.harnessOverrides,
           },
           options.resolveHarness,
-          (admitted) =>
-            mutationEvent(
-              { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              {
-                platformDrivers:
-                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
-              },
-              admitted.authorization,
-            ),
+          (admitted) => deploymentAudit(mutationEvent, admitted),
         );
         const revision = clientRevision(admitted.revision);
         reply.status(202).send({ data: revision, meta: { requestId: request.id } });

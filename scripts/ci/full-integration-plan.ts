@@ -5,7 +5,7 @@ import { appendFileSync } from "node:fs";
 import { fullIntegrationLanes } from "./full-integration-preflight.ts";
 import { fullIntegrationOpenShellLanes } from "./openshell-full-integration.ts";
 import { record } from "./records.ts";
-import { taggedGroups } from "./suite-selection.ts";
+import { scheduledFullLanes, taggedGroups } from "./suite-selection.ts";
 
 export const fullEnd2EndLane = "skipper-prepared-git-installed";
 
@@ -105,6 +105,25 @@ export function fullIntegrationJobs(
   return jobs;
 }
 
+// A schedule is a current-main request. Derive it from the complete validated
+// job table so each retained fixture keeps its original job and lane order.
+export function scheduledFullJobs(manifest: unknown, matrix: unknown) {
+  const jobs = fullIntegrationJobs(manifest, matrix, "all");
+  const { ci } = taggedGroups(manifest);
+  for (const [job, lanes] of Object.entries(jobs)) {
+    const selected = scheduledFullLanes(lanes, ci);
+    if (selected.length === 0) {
+      delete jobs[job];
+    } else {
+      // Only this matrix takes its rows from the scheduler. Other jobs have
+      // fixed rows or own shared state and must stay intact.
+      assert.ok(job === "pr-safe-same-sha" || selected.length === lanes.length, job);
+      jobs[job] = selected;
+    }
+  }
+  return jobs;
+}
+
 if (import.meta.main) {
   const { GITHUB_OUTPUT, GITHUB_SHA, TEST_SOURCE, SELECTED_LANE } = process.env;
   assert.ok(GITHUB_OUTPUT && TEST_SOURCE && SELECTED_LANE && GITHUB_SHA);
@@ -128,11 +147,23 @@ if (import.meta.main) {
       "c6d2c1274967fb03443c33abcd889d68b5f88438",
     ]);
   }
-  const jobs = fullIntegrationJobs(suites, matrix, SELECTED_LANE, legacy);
+  const scheduled = process.env.GITHUB_EVENT_NAME === "schedule";
+  let rows = matrix;
+  let jobs: Record<string, string[]>;
+  if (scheduled) {
+    assert.ok(TEST_SOURCE === GITHUB_SHA && SELECTED_LANE === "all" && !legacy);
+    jobs = scheduledFullJobs(suites, matrix);
+    assert.ok(Array.isArray(matrix));
+    rows = matrix.filter((row) => jobs["pr-safe-same-sha"]?.includes(row.lane));
+    const lanes = Object.values(jobs).flat();
+    appendFileSync(GITHUB_OUTPUT, `scheduled_lanes=${JSON.stringify(lanes)}\n`);
+  } else {
+    jobs = fullIntegrationJobs(suites, matrix, SELECTED_LANE, legacy);
+  }
   // A historical checkout must use its original lane action and selectors.
   const request = TEST_SOURCE === GITHUB_SHA ? "full-integ" : "";
   appendFileSync(
     GITHUB_OUTPUT,
-    `matrix=${JSON.stringify(matrix)}\njobs=${JSON.stringify(jobs)}\nqa_request=${request}\n`,
+    `matrix=${JSON.stringify(rows)}\njobs=${JSON.stringify(jobs)}\nqa_request=${request}\n`,
   );
 }
