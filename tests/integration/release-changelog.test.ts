@@ -7,7 +7,7 @@ import { renderChangelog } from "../../scripts/ci/release-changelog.ts";
 import { preparePatchCheckout } from "../helpers/release-patch.ts";
 
 test("release notes describe shipped changes and retain the complete first-parent record", async (t) => {
-  const { git, checkout, base, source: previous } = await preparePatchCheckout(t);
+  const { git, checkout, base, source: previous, env } = await preparePatchCheckout(t);
   const commit = (message: string, parent: string, file = "app.ts", second?: string) => {
     mkdirSync(dirname(join(checkout, file)), { recursive: true });
     writeFileSync(join(checkout, file), message);
@@ -39,9 +39,19 @@ test("release notes describe shipped changes and retain the complete first-paren
   const tests = commit("fix: stop flaky retries (#24)", docs, "tests/retry.ts");
   const chart = commit("fix: preserve Helm settings (#25)", tests, "deploy/helm/chart.yaml");
   const cli = commit("fix: retry CLI connections (#26)", chart, "internal/occcli/retry.go");
+  // One contributor used a different Git author name on a CLI support fix.
+  const originalName = env.GIT_AUTHOR_NAME;
+  env.GIT_AUTHOR_NAME = "Another name";
+  const credentials = commit(
+    "fix: refresh bootstrap credentials (#27)",
+    cli,
+    "internal/bootstrapcredentials/credentials.go",
+  );
+  env.GIT_AUTHOR_NAME = originalName;
+  const tls = commit("fix: renew local certificates (#28)", credentials, "internal/devtls/tls.go");
   const direct = commit(
     "Adjust defaults\n\nCo-authored-by: Contributor <person@example.invalid>",
-    cli,
+    tls,
   );
   const source = commit("Bump OCE to 0.1.11 for release run 456", direct);
   const later = commit("chore(release): add OCE 0.1.11 changelog", source);
@@ -51,6 +61,15 @@ test("release notes describe shipped changes and retain the complete first-paren
   process.env.GH_TOKEN = "fixture";
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const number = Number(url.split("/").at(-1));
+    if (number === 27) {
+      return Response.json({
+        number,
+        merged: true,
+        base: { repo: { full_name: "openclaw/openclaw-enterprise" } },
+        merge_commit_sha: credentials,
+        user: { login: "first-author" },
+      });
+    }
     if (number !== 21 && number !== 22) {
       return new Response("", { status: 403 });
     }
@@ -81,18 +100,18 @@ test("release notes describe shipped changes and retain the complete first-paren
     const { page, index, record, status } = await renderChangelog(input);
     const repo = "https://github.com/openclaw/openclaw-enterprise";
     assert.match(page, /## Highlights\n\n- Users can find Agents\./u);
-    assert.match(page, /## Console\n\n(?:- .*\n)*- Console searches now find Agents by name\./u);
+    assert.match(page, /## Changes\n\n(?:- .*\n)*- Console searches now find Agents by name\./u);
     assert.ok(page.includes(`[#21](${repo}/pull/21)`));
     assert.match(page, /Remove stale items\./u);
     // The two verified PR authors share a Git name. Count both logins, the
     // unresolved Git author and the coauthor once each.
-    assert.match(page, /6 pull requests, 2 direct commits, 4 contributors/u);
+    assert.match(page, /8 pull requests, 2 direct commits, 4 contributors/u);
     assert.doesNotMatch(
       page,
-      /pull\/(?:23|24|25|26)|CLI|flaky|Helm|feat\(|fix\(|Old summary|Second sentence|private/u,
+      /pull\/(?:23|24|25|26|27|28)|CLI|flaky|Helm|feat\(|fix\(|Old summary|Second sentence|private/u,
     );
     assert.equal(record.split("/pull/22)").length, 2);
-    for (const number of [21, 22, 23, 24, 25, 26]) {
+    for (const number of [21, 22, 23, 24, 25, 26, 27, 28]) {
       assert.ok(record.includes(`[#${number}](${repo}/pull/${number})`));
     }
     assert.ok(record.includes(`[${direct.slice(0, 12)}](${repo}/commit/${direct})`));
@@ -113,8 +132,10 @@ test("release notes describe shipped changes and retain the complete first-paren
     assert.match(index, /CHANGELOG\/records\/0\.1\.11\.md/u);
     assert.deepEqual(await renderChangelog({ ...input, index }), { page, index, record, status });
     const full = await renderChangelog({ ...input, imagesOnly: false });
-    assert.match(full.page, /## Deployment\n\n- Preserve Helm settings/u);
+    assert.match(full.page, /Preserve Helm settings/u);
     assert.match(full.page, /Retry CLI connections/u);
+    assert.match(full.page, /Refresh bootstrap credentials/u);
+    assert.match(full.page, /Renew local certificates/u);
     assert.equal(full.record, record);
     await assert.rejects(
       renderChangelog({ ...input, index, source: later }),

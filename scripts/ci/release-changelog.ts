@@ -102,6 +102,8 @@ function productChanges(previous: string, source: string, imagesOnly: boolean) {
   if (imagesOnly) {
     internal.push(
       "deploy/helm",
+      "internal/bootstrapcredentials",
+      "internal/devtls",
       "internal/occdev",
       "internal/occcli",
       "internal/occclient",
@@ -125,21 +127,6 @@ function productChanges(previous: string, source: string, imagesOnly: boolean) {
   );
 }
 
-const areasByTopic = [
-  [
-    "Permissions and access",
-    /\b(?:permissions?|access|grants?|iam|auth(?:orization|entication)?|shar(?:e|ing)|credentials?|roles?|sign[- ]in)\b/iu,
-  ],
-  ["Console", /\b(?:console|UI|dashboard|browser)\b/iu],
-  ["Operations", /\b(?:trac(?:e[sd]?|ing)|telemetry|audit|logs?|metrics|monitoring)\b/iu],
-  ["Deployment", /\b(?:helm|kubernetes|deploy\w*|installation|upgrade\w*|setup)\b/iu],
-  ["Agents and Gateways", /\b(?:agents?|skills?|gateways?|chat|harness|plugins?|sessions?)\b/iu],
-] as const;
-
-function area(title: string) {
-  return areasByTopic.find(([, pattern]) => pattern.test(title))?.[0];
-}
-
 function sentence(text: string) {
   const result = text
     .replace(/^let people /iu, "You can let people ")
@@ -155,12 +142,12 @@ function count(n: number, unit: string) {
 function fallbackNotes(changes: EditorialChange[]) {
   const page: string[] = [];
   const highlights: string[] = [];
-  const areas = new Map<string, Map<string, string[]>>();
-  for (const { title, link, impact, summary, type } of changes) {
+  const sections = new Map<string, Map<string, string[]>>();
+  for (const { link, impact, summary, type } of changes) {
     const outcome = impact || summary;
-    const group = area(title) ?? area(outcome) ?? "Other changes";
-    const stories = areas.get(group) ?? new Map<string, string[]>();
-    areas.set(group, stories);
+    const group = type === "fix" ? "Fixes" : "Changes";
+    const stories = sections.get(group) ?? new Map<string, string[]>();
+    sections.set(group, stories);
     const line = sentence(outcome);
     const links = stories.get(line) ?? [];
     links.push(link);
@@ -179,7 +166,7 @@ function fallbackNotes(changes: EditorialChange[]) {
   if (highlights.length) {
     page.push("## Highlights", highlights.join("\n"));
   }
-  for (const [heading, stories] of areas) {
+  for (const [heading, stories] of sections) {
     page.push(
       `## ${heading}`,
       [...stories].map(([line, links]) => `- ${line} ${links.join(", ")}`).join("\n"),
@@ -220,7 +207,7 @@ export async function renderChangelog({
         continue;
       }
       if (login || !name.endsWith("[bot]")) {
-        authors.add((login || name).toLowerCase());
+        authors.add(login ? "github:" + login.toLowerCase() : "git:" + name.toLowerCase());
       }
       credits.push(login ? `[@${login}](https://github.com/${login})` : plainText(name));
     }

@@ -158,7 +158,7 @@ cited guide excerpts mention upgrades, migration or breaking changes.
 
 The workflow rejects unsafe text, unknown source IDs and incomplete coverage.
 If the model, key or editorial rules are missing, the workflow groups changes
-by area with fixed rules. It does the same for oversized input, incomplete
+by commit type under **Changes** and **Fixes**. It does the same for oversized input, incomplete
 output, API errors, timeouts and validation failures. The PR and
 job summary flag this fallback. The workflow generates all links, counts
 and contributor credits in either case.
