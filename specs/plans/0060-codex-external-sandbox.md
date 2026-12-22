@@ -59,12 +59,12 @@ Use the supported Agent deployment and chat workflow with a packaged Gateway,
 pinned Codex, valid credentials and each real provider. Capture policy fields
 and outcomes without prompts, credentials or raw errors.
 
-| Required outcome                      | Real check and prerequisites                                                                                                                                                                                                     | Result or remaining proof |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| AC-1: tools and lifecycle             | Extend `openshell-private-model-codex-real.test.ts` and `strands-stock-model-real.test.ts`; write and independently read unique markers before and after fresh-process resume, and check loaded resume, fork and side questions. | Pending                   |
-| AC-2: provider isolation and approval | Real forbidden write and destination, denied action with no side effect, approved action, and each credential delivery mode.                                                                                                     | Pending                   |
-| AC-3: no unconfirmed turn             | Real Gateway client with refused requirements, stale/wrong-thread events, missing notification, changed reviewer, disconnect and unsupported RPC; observe zero affected turns.                                                   | Pending                   |
-| AC-4: unchanged native behavior       | Native workspace-write and named proxy cases, forged marker and conflicting override rejection, no override on the OpenClaw worker.                                                                                              | Pending                   |
+| Required outcome                      | Real check and prerequisites                                                                                                                                                                                                     | Result or remaining proof                                                          |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| AC-1: tools and lifecycle             | Extend `openshell-private-model-codex-real.test.ts` and `strands-stock-model-real.test.ts`; write and independently read unique markers before and after fresh-process resume, and check loaded resume, fork and side questions. | Pending                                                                            |
+| AC-2: provider isolation and approval | Real forbidden write and destination, denied action with no side effect, approved action, and each credential delivery mode.                                                                                                     | Packaged approval routing passed; real-provider isolation and effects pending.     |
+| AC-3: no unconfirmed turn             | Real Gateway client with refused requirements, stale/wrong-thread events, missing notification, changed reviewer, disconnect and unsupported RPC; observe zero affected turns.                                                   | Packaged guard and managed-refusal checks passed; see delivery record.             |
+| AC-4: unchanged native behavior       | Native workspace-write and named proxy cases, forged marker and conflicting override rejection, no override on the OpenClaw worker.                                                                                              | Native policy, rejection and approval checks passed; live workflow parity pending. |
 
 ## Delivery record
 
@@ -97,14 +97,49 @@ suppresses unchanged-settings notifications. Updates serialize per thread.
   checks and test registration checks passed. The complete Sandbox contract stays
   together below 2,500 words because its methods share one lifecycle and trust boundary.
 - The Docker source stage verified the pinned archive and applied the patch
-  with TLS verification enabled. The full runtime build stopped because the
-  configured registry returned 404 for pinned `@openclaw/crabline@0.2.4`.
-  Alternate-registry installation awaits explicit authorization.
+  with TLS verification enabled. The local full runtime build stopped because
+  the configured registry returned 404 for pinned `@openclaw/crabline@0.2.4`.
+  The CI artifact below subsequently enabled packaged verification without
+  changing registries.
+
+### Fixture correction and packaged verification
+
+[CI run 50957539758](https://github.com/openclaw/openclaw-enterprise/actions/runs/50957539758)
+built the ordinary runtime successfully. Artifact `17504497646` has ZIP digest
+`89046000dfc318c75d04f0a464326c6efb1893a77698b195a563b7d3603f82f6`.
+Its receipt records merge commit `d7986f0dfa10bd6026c164eb8d819966e4b73a04`,
+whose PR parent is `7634afa78800108db0b8a6245915fd92c9bd13da`. The other
+parent adds CI/documentation changes; runtime source files match the PR.
+
+The archive, OCI index, manifest, configuration and layer digests were verified
+before a local debugging import. Loaded configuration and layer IDs matched the
+receipt. The image reference is
+`sha256:ae554724593b395c71d831d25706b77e8b5312c8003981da8aa11d24672a7c4f`.
+No workflow identity was fabricated and no shared tag or credential was used.
+This local import is not same-workflow or release qualification.
+
+- Corrected native profile requests omit `sandbox`; real Codex 0.164.0
+  reproduces the combined-selector protocol refusal and passes the restored
+  managed-fallback and exact redaction checks.
+- The complete packaged policy probe passes, including configuration resolution,
+  exported fixture functions, matching/conflicting policy comparisons and
+  provider confirmation. Historical qualification also passes on the supported
+  Codex 0.163.0-alpha.2 image for controller `54bfa7fc1b99e362450beb5f9211e164991fa7b4`.
+- Packaged Gateway approval routing passes for both native full access and provider
+  external policy. The provider case confirms thread settings before its explicit
+  turn policy; both cases retain the exact reviewer verdict. The Codex peer is
+  controlled, so this proves the Gateway approval bridge, not provider execution.
+- The affected controller and probe files pass **143 tests**. The connected-egress
+  rerun passes **65 tests**, including requirements/update refusal diagnostics.
+  Exact native failure fields and message counts include the new setup exchange.
+- The unchanged k3d sibling-drain case passed its initial local run and three
+  focused repeats. Its earlier CI `3 !== 2` failure was not reproduced; its
+  assertion remains unchanged.
 
 ### Remaining qualification
 
-The full packaged-client fixture and both real-provider workflows have not run
-against candidate images. OpenShell coverage now checks shell-written markers
+Packaged policy and approval checks pass as recorded above. Both real-provider
+workflows remain unrun against candidate images. OpenShell coverage now checks shell-written markers
 and a retained conversation after normal Stop/deploy with a new Harness Pod.
 Strands coverage checks workspace writes through the supported chat and file API,
 then restores the existing file. Strands fresh-process resume, real forks and

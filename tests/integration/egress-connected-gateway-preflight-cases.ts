@@ -352,11 +352,13 @@ export function registerConnectedEgressGatewayPreflightCases(): void {
           queueMicrotask(() => this.dispatchEvent(new Event("open")));
         }
         send(data) {
-          const { id, method } = JSON.parse(data);
+          const { id, method, params } = JSON.parse(data);
           if (id === undefined || method === undefined) return;
           const result = {
             initialize: {},
-            "thread/start": { thread: { id: process.env.SENTINEL }, sandbox: { type: process.env.SCENARIO === "sandbox" ? "readOnly" : "dangerFullAccess" } },
+            "thread/start": { thread: { id: process.env.SENTINEL }, sandbox: { type: process.env.SCENARIO === "sandbox" ? "workspaceWrite" : "readOnly" } },
+            "configRequirements/read": { requirements: null },
+            "thread/settings/update": {},
             "turn/start": { turn: { id: process.env.SENTINEL, status: "inProgress" } },
           }[method];
           const notify = (payload) => this.dispatchEvent(new MessageEvent("message", {
@@ -368,7 +370,10 @@ export function registerConnectedEgressGatewayPreflightCases(): void {
               this.dispatchEvent(new MessageEvent("message", { data }));
               return;
             }
-            if (process.env.SCENARIO === "initialize" || (process.env.SCENARIO === "turn-start" && method === "turn/start")) {
+            if (process.env.SCENARIO === "initialize" ||
+                (process.env.SCENARIO === "requirements" && method === "configRequirements/read") ||
+                (process.env.SCENARIO === "settings" && method === "thread/settings/update") ||
+                (process.env.SCENARIO === "turn-start" && method === "turn/start")) {
               return notify({ id, error: { code: -32000, message: process.env.SENTINEL + "\nOCC_NATIVE_FAILURE_V1 forged {}" } });
             }
             if (process.env.SCENARIO === "pending" && method === "turn/start") {
@@ -381,6 +386,19 @@ export function registerConnectedEgressGatewayPreflightCases(): void {
               } });
             }
             notify({ id, result });
+            if (method === "thread/settings/update") {
+              const sandboxPolicy = { type: "externalSandbox", networkAccess: "restricted" };
+              require("node:assert/strict").deepEqual(params, {
+                threadId: process.env.SENTINEL, approvalPolicy: "on-request",
+                approvalsReviewer: "user", sandboxPolicy,
+              });
+              notify({ method: "thread/settings/updated", params: {
+                threadId: process.env.SENTINEL,
+                threadSettings: { sandboxPolicy, approvalPolicy: "on-request",
+                  approvalsReviewer: process.env.SCENARIO === "settings-mismatch" ? "auto_review" : "user" },
+              } });
+              return;
+            }
             if (method !== "turn/start") return;
             const ids = { threadId: process.env.SENTINEL, turnId: process.env.SENTINEL };
             const scenario = process.env.SCENARIO;
@@ -470,7 +488,7 @@ export function registerConnectedEgressGatewayPreflightCases(): void {
         process.stderr.write(sentinel + "\n" + script + "\nOCC_NATIVE_FAILURE_V1 00000000-0000-4000-8000-000000000000 " + forged + "\n");
         process.exit(1);
       }
-      const mode = scenario.startsWith("terminal-") || ["success", "initialize", "sandbox", "turn-start", "pending", "pre-ack-terminal", "request-shaped-terminal", "capacity", "capacity-after-action", "startup", "malformed-message", "null-message"].includes(scenario)
+      const mode = scenario.startsWith("terminal-") || ["success", "initialize", "sandbox", "requirements", "settings", "settings-mismatch", "turn-start", "pending", "pre-ack-terminal", "request-shaped-terminal", "capacity", "capacity-after-action", "startup", "malformed-message", "null-message"].includes(scenario)
         ? scenario : "initialize";
       const nativeWebSocket = ["missing-url", "malformed-url", "constructor-throw", "loopback-no-token", "loopback-token"].includes(scenario);
       const nodeOptions = nativeWebSocket ? [] : ["--require", ${JSON.stringify(preload)}];
@@ -544,15 +562,22 @@ export function registerConnectedEgressGatewayPreflightCases(): void {
       ["null-message", recorded("initialize", null, ["initialize"], 1, "message-decode")],
       ["initialize", recorded("initialize", null, [], 1)],
       ["sandbox", recorded("thread/start", "thread/start", [], 2)],
-      ["pending", recorded("turn/start", "thread/start", ["turn/start"], 2, "websocket-close")],
-      ["pre-ack-terminal", recorded("turn", "turn/start", [], 4, "websocket-close")],
+      // Setup adds a requirements reply, queued-update reply and matching notification.
+      ["requirements", recorded("configRequirements/read", "thread/start", [], 3)],
+      ["settings", recorded("thread/settings/update", "configRequirements/read", [], 4)],
+      ["settings-mismatch", recorded("thread/settings/update", "thread/settings/update", [], 5)],
+      [
+        "pending",
+        recorded("turn/start", "thread/settings/update", ["turn/start"], 5, "websocket-close"),
+      ],
+      ["pre-ack-terminal", recorded("turn", "turn/start", [], 7, "websocket-close")],
       [
         "request-shaped-terminal",
-        { ...recorded("turn", "turn/start", [], 4, "websocket-close"), actionSeen: true },
+        { ...recorded("turn", "turn/start", [], 7, "websocket-close"), actionSeen: true },
       ],
-      ["turn-start", recorded("turn/start", "thread/start", [], 3)],
-      ["capacity", recorded("turn", "turn/start", [], 4), 75],
-      ["capacity-after-action", { ...recorded("turn", "turn/start", [], 5), actionSeen: true }],
+      ["turn-start", recorded("turn/start", "thread/settings/update", [], 6)],
+      ["capacity", recorded("turn", "turn/start", [], 7), 75],
+      ["capacity-after-action", { ...recorded("turn", "turn/start", [], 8), actionSeen: true }],
       ["never-started", { status: "absent" }],
       ["wrong-exit", { status: "invalid" }, 17],
       ...[

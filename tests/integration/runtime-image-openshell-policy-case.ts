@@ -7,6 +7,10 @@ import {
   probeOpenShellPolicy,
 } from "../fixtures/runtime-image-startup/openshell-policy.ts";
 import {
+  probeNativeCodexPermissions,
+  probeNativeCodexPeer,
+} from "../fixtures/runtime-image-startup/native-permissions.ts";
+import {
   bundledExport,
   loadCodexClient,
   loadCodexConfig,
@@ -25,6 +29,9 @@ export async function verifyOpenShellPolicy(image: string, historicalCodex: bool
     url: "ws://127.0.0.1:1",
     authToken: "synthetic",
   };
+  const policy = historicalCodex
+    ? { sandbox: "danger-full-access", approvalsReviewer: "user" }
+    : OPENSHELL_CODEX_APP_SERVER_POLICY;
   const cases = [
     { documented },
     { documented: { ...documented, approvalPolicy: "never" } },
@@ -34,7 +41,7 @@ export async function verifyOpenShellPolicy(image: string, historicalCodex: bool
     // The Gateway passes no provider for the documented `codex/<model>` ref; `openai` is a
     // model it can verify for model-backed review.
     [undefined, "openai"].map((modelProvider) => ({
-      appServer: { ...appServer, ...OPENSHELL_CODEX_APP_SERVER_POLICY },
+      appServer: { ...appServer, ...policy },
       modelProvider,
     })),
   );
@@ -51,6 +58,8 @@ export async function verifyOpenShellPolicy(image: string, historicalCodex: bool
       record,
       text,
       probeOpenShellPeer,
+      probeNativeCodexPermissions,
+      probeNativeCodexPeer,
     ],
     "module",
   );

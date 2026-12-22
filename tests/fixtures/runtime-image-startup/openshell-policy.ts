@@ -1,4 +1,5 @@
 import type { bundledExport, loadCodexClient, loadCodexConfig } from "./bundled-codex.ts";
+import type { probeNativeCodexPermissions, probeNativeCodexPeer } from "./native-permissions.ts";
 import type { list, parseJson, record, text } from "./wire.ts";
 
 export async function probeOpenShellPolicy(
@@ -11,15 +12,18 @@ export async function probeOpenShellPolicy(
   read: typeof record,
   asText: typeof text,
   peerScript: typeof probeOpenShellPeer,
+  nativeProbe: typeof probeNativeCodexPermissions,
+  nativePeer: typeof probeNativeCodexPeer,
 ) {
   const assert: typeof import("node:assert/strict") = (await import("node:assert/strict")).default;
   const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
   const resolve = await loadConfig(load, read);
   const threadPermissions = await load("thread-requests", "codexThreadSandboxOrPermissions");
-  const startKey = await load("config-options", "codexAppServerStartOptionsKey");
+  const startKey = historicalCodex
+    ? undefined
+    : await load("config-options", "codexAppServerStartOptionsKey");
   const buildTurn = await load("dynamic-tools", "buildTurnStartParams");
   const startClient = await loadClient(load, read);
-  assert.equal(historicalCodex, false, "External sandbox requires matching current components");
   const external = { type: "externalSandbox", networkAccess: "restricted" };
   const providerEnv = {
     OPENCLAW_CODEX_PROVIDER_SANDBOX: "external",
@@ -48,13 +52,6 @@ export async function probeOpenShellPolicy(
       env,
       requirementsToml: null,
     });
-    const runtime = resolve(options(providerEnv));
-    assert.notEqual(
-      startKey(runtime.start),
-      startKey({ ...read(runtime.start), providerSandbox: undefined }),
-      "Changing provider selection must not reuse a native client",
-    );
-    assert.deepEqual(threadPermissions(runtime), { sandbox: "read-only" });
     const turn = async (app: unknown, sandboxPolicy?: unknown) =>
       read(
         await buildTurn(
@@ -62,7 +59,50 @@ export async function probeOpenShellPolicy(
           { appServer: app, sandboxPolicy, cwd: "/tmp", preserveNativeTurnSettings: true },
         ),
       );
+    const legacyEnv = { OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE: ":danger-full-access" };
+    const runtime = resolve(options(historicalCodex ? legacyEnv : providerEnv));
+    if (historicalCodex) {
+      // Preserve the reviewed historical image contract, without accepting it on current images.
+      assert.deepEqual(threadPermissions(runtime), { permissions: ":danger-full-access" });
+      assert.equal((await turn(runtime)).permissions, ":danger-full-access");
+      const local = resolve(options({}));
+      assert.deepEqual(threadPermissions(local), { sandbox: "danger-full-access" });
+      assert.equal(read((await turn(local)).sandboxPolicy).type, "dangerFullAccess");
+      const restricted = { ...runtime, sandbox: "workspace-write" };
+      assert.deepEqual(threadPermissions(restricted), { sandbox: "workspace-write" });
+      assert.equal(read((await turn(restricted)).sandboxPolicy).type, "workspaceWrite");
+      const proxied = resolve(
+        options(legacyEnv, {
+          ...read(appServer),
+          networkProxy: {
+            enabled: true,
+            baseProfile: "workspace",
+            mode: "limited",
+            domains: {},
+            unixSockets: {},
+          },
+        }),
+      );
+      assert.ok(read(proxied.networkProxy).profileName);
+      assert.deepEqual(threadPermissions(proxied), {});
+      assert.equal((await turn(proxied)).permissions, undefined);
+      assert.equal((await turn(proxied)).sandboxPolicy, undefined);
+      assert.equal(
+        read((await turn(runtime, { type: "readOnly" })).sandboxPolicy).type,
+        "readOnly",
+      );
+      results.push({ sandbox: runtime.sandbox, approvalsReviewer: runtime.approvalsReviewer });
+      continue;
+    }
+    assert.ok(startKey);
+    assert.notEqual(
+      startKey(runtime.start),
+      startKey({ ...read(runtime.start), providerSandbox: undefined }),
+      "Changing provider selection must not reuse a native client",
+    );
+    assert.deepEqual(threadPermissions(runtime), { sandbox: "read-only" });
     assert.deepEqual((await turn(runtime)).sandboxPolicy, external);
+    assert.deepEqual((await turn(runtime, external)).sandboxPolicy, external);
     assert.equal((await turn(runtime)).permissions, undefined);
     const native = resolve(options({}, { ...read(appServer), sandbox: "workspace-write" }));
     assert.deepEqual(threadPermissions(native), { sandbox: "workspace-write" });
@@ -117,29 +157,17 @@ export async function probeOpenShellPolicy(
     approvalPolicy: "on-request",
     approvalsReviewer: "user",
   };
-  const native = await startClient(start);
-  let control: Record<string, unknown>;
-  let version: string;
-  try {
-    await native.initialize();
-    version = asText(native.getServerVersion());
-    control = read(await native.request("thread/start", request));
-    assert.equal(read(control.sandbox).type, "readOnly");
-    // Native named-profile checks still reject the managed read-only fallback.
-    for (const selection of [
-      { permissions: ":danger-full-access" },
-      { permissions: ":workspace" },
-      { config: { default_permissions: ":workspace" } },
-      { permissions: ":workspace", config: { default_permissions: ":workspace" } },
-      { permissions: ":workspace", config: { default_permissions: ":read-only" } },
-    ]) {
-      await assert.rejects(
-        native.request("thread/start", { ...request, ...selection }),
-        /Codex did not grant the requested (?:permission profile|:danger-full-access profile)/,
-      );
-    }
-  } finally {
-    await native.closeAndWait({ exitTimeoutMs: 2000, forceKillDelayMs: 500 });
+  const { control, version } = await nativeProbe(
+    historicalCodex,
+    startClient,
+    parse,
+    read,
+    asText,
+    nativePeer,
+  );
+  if (historicalCodex) {
+    process.stdout.write(JSON.stringify(results));
+    return;
   }
   // The mounted managed requirements permit read-only but deny external-sandbox.
   // A real Codex must not be treated as confirmed merely because setup succeeds.
@@ -230,7 +258,12 @@ export async function probeOpenShellPolicy(
               input: [{ type: "text", text: "must not execute" }],
               sandboxPolicy: external,
             }),
-            /Codex provider sandbox|client is closed/,
+            {
+              message:
+                scenario === "disconnect"
+                  ? "codex app-server exited: code=0 signal=null"
+                  : "codex app-server client is closed",
+            },
           );
         } else {
           const started = read(await setup);
