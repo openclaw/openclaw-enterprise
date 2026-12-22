@@ -9,11 +9,15 @@ import {
 } from "@openclaw-enterprise/audit";
 import type { AuditEvent } from "@openclaw-enterprise/contracts";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
-import { ResourceConflictError, ScopeViolationError } from "../errors.ts";
+import {
+  DependencyUnavailableError,
+  ResourceConflictError,
+  ScopeViolationError,
+} from "../errors.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import { decodeQueryRows, text, type PostgresRow } from "./postgres-audit-client.ts";
 import { boundAgentAuditTransaction } from "./postgres-audit-lifecycle.ts";
-import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
+import { effectiveCapturePolicyFromRow, postgresAuditPolicy } from "./postgres-audit-policy.ts";
 
 export interface GatewayRuntimeAuditGrant {
   readonly namespaceId: string;
@@ -433,17 +437,53 @@ export function postgresRuntimeAudit(host: PostgresRuntimeAuditHost) {
     tokenDigest: string,
     source: string | undefined,
   ): Promise<EffectiveCapturePolicy | undefined> {
-    return withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
-      if (source !== grant.runtimeSource) {
-        return undefined;
-      }
-      const policy = auditPolicy(unit);
-      const installation = await policy.installation(installationId);
-      const namespace = installation.policy.allowNamespaceOverride
-        ? await policy.namespace(installationId, grant.namespaceId)
-        : undefined;
-      return effectiveCapturePolicy(installation, namespace);
-    });
+    // Poll-only read: resolve grant, active Agent, Installation, and effective capture
+    // policy in one lock-free MVCC snapshot query instead of a FOR SHARE transaction.
+    const rows = await host.readStatement(
+      `SELECT credential.runtime_source,
+              installation.id AS installation_id,
+              installation_policy.version,
+              installation_policy.enabled,
+              installation_policy.allow_namespace_override,
+              installation_policy.allow_audit_deletion,
+              installation_policy.content_retention_days,
+              installation_policy.max_item_bytes,
+              installation_policy.capacity_bytes,
+              namespace_policy.version AS namespace_version,
+              namespace_policy.enabled AS namespace_enabled
+       FROM occ.gateway_runtime_audit_grants AS credential
+       JOIN occ.agent_revisions AS revision
+         ON (revision.namespace_id, revision.agent_id, revision.id) =
+            (credential.namespace_id, credential.agent_id, credential.revision_id)
+       JOIN occ.agents AS agent
+         ON (agent.namespace_id, agent.id) = (revision.namespace_id, revision.agent_id)
+       LEFT JOIN occ.installation AS installation
+         ON true
+       LEFT JOIN occ.installation_audit_capture_policy AS installation_policy
+         ON installation_policy.installation_id = installation.id
+       LEFT JOIN occ.namespace_audit_capture_policy AS namespace_policy
+         ON namespace_policy.installation_id = installation.id
+        AND namespace_policy.namespace_id = credential.namespace_id
+        AND installation_policy.allow_namespace_override
+       WHERE credential.token_digest = $1
+         AND agent.status = 'active'
+         AND revision.admitted_spec #>> '{harness,id}' = credential.runtime_source`,
+      [tokenDigest],
+    );
+    if (rows.length > 1) {
+      throw new DependencyUnavailableError("The platform Installation is ambiguous.");
+    }
+    const row = rows[0];
+    if (row === undefined) {
+      return undefined;
+    }
+    if (typeof row.installation_id !== "string" || row.installation_id.length === 0) {
+      throw new ScopeViolationError("A runtime audit event requires an Installation.");
+    }
+    if (source !== text(row, "runtime_source")) {
+      return undefined;
+    }
+    return effectiveCapturePolicyFromRow(row);
   }
 
   async function reportGatewayRuntimeCaptureGap(
