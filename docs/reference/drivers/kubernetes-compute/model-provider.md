@@ -296,9 +296,9 @@ requires the OpenAI preset and does not support standalone search. Changing the
 Installation default or allowing a host in network policy cannot expand the
 Source's grant.
 
-When replacing an active Agent revision, check both revisions. If either
-uses Credential Proxy for the model, [complete **Stop**](../../agents/deployment.md#stop-and-resume)
-before deploying the replacement.
+When the running or new Agent revision uses Credential Proxy for the model,
+check the [replacement rules](../../agents.md#replace-managed-credential-version) before
+deploying the replacement.
 
 ## Validation and recovery
 

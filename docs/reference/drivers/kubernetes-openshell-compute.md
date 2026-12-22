@@ -143,6 +143,9 @@ The Worker's local `worker.compute-prepare-failed` log event names up to three
 settings that differ, for example `template.resources.requests.memory`. It
 never holds a value. Exported logs do not keep the message. After a Stop, a
 deployment makes the same comparison and the Agent stays stopped.
+A missing Sandbox passes the comparison only while OCE can read the Namespace's
+Workspace. If it cannot, OCE retries, then fails the deployment. The current
+version keeps running.
 
 The Sandbox and runtime Provider names derive from the Agent ID. Stop and
 revision retirement retain the Sandbox and its storage. Replacement updates

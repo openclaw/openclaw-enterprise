@@ -248,8 +248,9 @@ for the next deployment. Live application returns HTTP 409.
 Native Git requires a supported TokenService model Source, a dedicated Harness
 and a compatible [Sandbox and Credential Proxy](repository-credentials/access-levels.md#native-git-delivery).
 You can add native Git to an existing Agent regardless of earlier Git access
-or execution mode. Complete Stop before replacing an active managed
-revision. OCC checks the new scope and current approvals at deployment.
+or execution mode. With GitHub App access,
+[complete Stop](agents.md#replace-managed-credential-version) before replacing an
+active managed revision. OCC checks the new scope and current approvals at deployment.
 Clear the Agent's repository selections to request withdrawal on its running
 revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 

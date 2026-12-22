@@ -512,11 +512,49 @@ export function registerManagedStartupRenderingCases(): void {
       code: "SANDBOX_RECREATION_REQUIRED",
     });
     currentRequest().spec.template = originalTemplate;
-    // An Agent without a Sandbox has nothing to compare.
+    // An Agent without a Sandbox has nothing to compare. The gateway also answers NOT_FOUND
+    // for a Sandbox in a Workspace that it hides from the controller, so the missing Sandbox
+    // counts only while the owned Workspace is visible.
+    const { getWorkspace } = client;
     client.getSandbox = async () => undefined;
     await resizedDriver.verifyRetainedHarness({ ...context, revision: successor });
+    // With a Workspace that the gateway reports missing, the check must fail. The Worker then
+    // stops nothing, and the predecessor keeps serving. The later stop could not confirm the
+    // absence either.
+    client.getWorkspace = async () => undefined;
+    await assert.rejects(
+      resizedDriver.verifyRetainedHarness({ ...context, revision: successor }),
+      /Cannot confirm managed Sandbox absence/,
+    );
+    // An identity that lost its Workspace role gets a refusal of the Workspace read. That
+    // failure must reach the Worker too.
+    const refused = new Error("OpenShell GetWorkspace refused: PERMISSION_DENIED");
+    client.getWorkspace = async () => {
+      throw refused;
+    };
+    await assert.rejects(
+      resizedDriver.verifyRetainedHarness({ ...context, revision: successor }),
+      (error) => error === refused,
+    );
+    client.getWorkspace = getWorkspace;
+    // A Sandbox that only a later read finds is compared like any retained Sandbox: the
+    // refusal below needs its sizing.
+    let sandboxReads = 0;
+    client.getSandbox = async (selector, signal) => {
+      sandboxReads += 1;
+      return sandboxReads === 1 ? undefined : readRetained.call(client, selector, signal);
+    };
+    await assert.rejects(resizedDriver.verifyRetainedHarness({ ...context, revision: successor }), {
+      code: "SANDBOX_WORKLOAD_IMMUTABLE",
+    });
     client.getSandbox = readRetained;
-    assert.deepEqual(gatewayState(), stateBefore);
+    // The checks added only reads of the Workspace, for the missing Sandbox cases.
+    const stateAfter = gatewayState();
+    assert.deepEqual(
+      stateAfter.calls.slice(stateBefore.calls.length).filter(([call]) => call !== "getWorkspace"),
+      [],
+    );
+    assert.deepEqual({ ...stateAfter, calls: stateBefore.calls }, stateBefore);
     // After the stop, preparation refuses a changed static policy with the same code.
     phase = "SANDBOX_PHASE_STOPPED";
     await assert.rejects(reownedDriver.provisionHarness({ ...context, revision, requirements }), {

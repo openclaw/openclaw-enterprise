@@ -1293,21 +1293,12 @@ test(
         nativeContext,
         "native-redeploy",
         async () => {
-          const stopped = await request(
-            "POST",
-            `${nativePath}/stop?expectedActiveRevisionId=${initialRevisionId}`,
-          );
-          assert.equal(stopped.desiredRuntimeState, "stopped");
-          await waitUntil(
-            "the initial staged OpenClaw revision to stop",
-            async () => {
-              const agent = await request("GET", nativePath);
-              return (
-                agent.desiredRuntimeState === "stopped" && agent.activeRevisionId === undefined
-              );
-            },
-            { timeoutMs: 4 * 60_000, intervalMs: 2000 },
-          );
+          // The initial revision still runs with its managed model credential. No Stop comes
+          // first: exclusive replacement lets the Worker stop that revision, which removes its
+          // credential delivery, before it prepares the replacement.
+          const running = await request("GET", nativePath);
+          assert.equal(running.desiredRuntimeState, "running");
+          assert.equal(running.activeRevisionId, initialRevisionId);
           const replacement = await request("POST", `${nativePath}/deploy`);
           assert.notEqual(replacement.id, initialRevisionId);
           assert.equal(replacement.harness.id, "openclaw");

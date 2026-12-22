@@ -327,6 +327,8 @@ export interface ComputeDriver extends Driver {
    * preparation and supersedes their reconciliation once a newer exclusive
    * revision is admitted. Recovery uses a new revision, never an older snapshot.
    * Stop must wait for resource release; repeated calls must preserve durable data.
+   * When true, stopRevision must also remove the stopped revision's recorded managed
+   * credential delivery before it returns, because deployment admission relies on it.
    */
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
   /**
@@ -334,7 +336,8 @@ export interface ComputeDriver extends Driver {
    * accepts this revision. The Worker calls it for an unselected revision before it stops the
    * Agent's selected revision for exclusive replacement, so a refusal leaves that revision
    * running. Throw a permanent refusal only for a difference that preparation of this revision
-   * also refuses after the stop.
+   * also refuses after the stop. Reject when the Driver cannot confirm that the Agent retains no
+   * workload.
    */
   verifyRetainedWorkload?(revision: Readonly<AgentRevision>, signal: AbortSignal): Promise<void>;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;

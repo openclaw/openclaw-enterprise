@@ -88,10 +88,29 @@ export function assertSourceRef(ref: string | undefined) {
   }
 }
 
+function calledBy(env: NodeJS.ProcessEnv, workflow: string, file: string) {
+  return (
+    env.GITHUB_WORKFLOW === workflow &&
+    env.GITHUB_WORKFLOW_REF === `${repository}/.github/workflows/${file}.yml@${env.GITHUB_REF}`
+  );
+}
+
+export function isQaMatrixRequest(env: NodeJS.ProcessEnv) {
+  return calledBy(env, "QA Matrix Requests", "qa-advisory");
+}
+
 function assertRunContext(env: NodeJS.ProcessEnv) {
   assertSourceRef(env.GITHUB_REF);
   if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF_TYPE !== "branch") {
     throw new Error("Full integration requires this repository and the main branch.");
+  }
+  // Release and End2End also use this check for their main approval policy.
+  const policyOnly =
+    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+    env.INPUT_LANE === "all" &&
+    (calledBy(env, "Release OCE", "release-oce") || calledBy(env, "End2End", "end2end"));
+  if (!isQaMatrixRequest(env) && !policyOnly) {
+    throw new Error("Full integration requires an approved workflow on main.");
   }
   if (env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_RUN_ATTEMPT !== "1") {
     throw new Error("Manual integration reruns are refused; start a new approved dispatch.");
@@ -348,7 +367,9 @@ async function fetchGithubJson(
       ? response.status
       : "other";
     recordFailure(`http-${status}`);
-    throw new Error(`GitHub API ${path} returned ${response.status}.`);
+    throw Object.assign(new Error(`GitHub API ${path} returned ${response.status}.`), {
+      status: response.status,
+    });
   }
   const body = await response.text().catch((error: unknown) => {
     recordFailure("body");
@@ -357,6 +378,9 @@ async function fetchGithubJson(
     }
     throw error;
   });
+  // Repository history can replace a retired workflow index. Its response
+  // must not inherit the earlier HTTP failure in admission diagnostics.
+  delete progress.readFailure;
   try {
     return JSON.parse(body);
   } catch {
@@ -461,7 +485,6 @@ const scheduleSkipReasons = {
   "active-full": "Another run is still active and may be using the full suite.",
   cooldown: "The scheduler is waiting before it can start another full run.",
   "stale-event": "The scheduled commit is no longer the tip of main.",
-  "unchanged-main": "An earlier run exercised this commit. Check its results before relying on it.",
 } satisfies Record<ScheduleSkipReason, string>;
 
 function appendScheduleSkipSummary(reason: ScheduleSkipReason, cooldownEligibleAt?: number) {
@@ -488,7 +511,7 @@ function appendScheduleSkipSummary(reason: ScheduleSkipReason, cooldownEligibleA
     }
     lines.push(
       "",
-      `Open [Full Integration history](https://github.com/${repository}/actions/workflows/full-integration.yml). Check \`Execute / Full Integration Aggregate\` and the selected lane jobs.`,
+      `Open [QA Matrix Requests history](https://github.com/${repository}/actions/workflows/qa-advisory.yml). Check \`Execute / Full Integration Aggregate\` and the selected lane jobs.`,
       "",
     );
     appendFileSync(summary, lines.join("\n"));
@@ -501,15 +524,14 @@ async function main() {
   if (process.env.GITHUB_EVENT_NAME === "pull_request") {
     // The dispatcher verified the label and both merge parents. Recheck the team
     // review in the execution workflow before selecting any credentialed job.
-    const { GITHUB_REF, GITHUB_OUTPUT, GITHUB_SHA, GITHUB_WORKFLOW_REF } = process.env;
+    const { GITHUB_REF, GITHUB_OUTPUT, GITHUB_SHA } = process.env;
     if (
       process.env.GITHUB_REPOSITORY !== repository ||
       process.env.GITHUB_RUN_ATTEMPT !== "1" ||
       process.env.INPUT_LANE !== "all" ||
       !GITHUB_REF ||
       !/^refs\/pull\/[1-9]\d*\/merge$/.test(GITHUB_REF) ||
-      GITHUB_WORKFLOW_REF !==
-        `${repository}/.github/workflows/full-integration.yml@${GITHUB_REF}` ||
+      !isQaMatrixRequest(process.env) ||
       !GITHUB_SHA ||
       process.env.GITHUB_WORKFLOW_SHA !== GITHUB_SHA ||
       !GITHUB_OUTPUT

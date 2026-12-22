@@ -170,6 +170,30 @@ test("main pushes and retries require no manual approval or team credential", as
 });
 
 test("manual preflight checks native team approval before reading integration credentials policy", async () => {
+  // Release and End2End reuse the same approval policy for all lanes.
+  // Neither workflow can ask this gate to approve a single lane.
+  for (const [workflow, file] of [
+    ["Release OCE", "release-oce"],
+    ["End2End", "end2end"],
+  ] as const) {
+    const env = {
+      ...mainRun,
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_WORKFLOW: workflow,
+      GITHUB_WORKFLOW_REF: `${mainRun.GITHUB_REPOSITORY}/.github/workflows/${file}.yml@${mainRun.GITHUB_REF}`,
+    };
+    assert.deepEqual(await validateFullIntegrationPreflight({ env, github: approvalApi() }), {
+      selectedLane: "all",
+      runAll: true,
+    });
+    await assert.rejects(
+      validateFullIntegrationPreflight({
+        env: { ...env, INPUT_LANE: "slack" },
+        github: approvalApi(),
+      }),
+      /workflow/,
+    );
+  }
   for (const lane of [
     ...credentialedLanes,
     "all",
@@ -201,6 +225,10 @@ test("preflight denies foreign sources, old branch routes and manual reruns befo
   for (const eventName of ["push", "workflow_dispatch"]) {
     for (const patch of [
       { GITHUB_REPOSITORY: "other-owner/openclaw-enterprise" },
+      {
+        GITHUB_WORKFLOW_REF: mainRun.GITHUB_WORKFLOW_REF.replace("qa-advisory", "full-integration"),
+      },
+      { GITHUB_WORKFLOW: "Full Integration" },
       { GITHUB_REF: "refs/tags/main", GITHUB_REF_TYPE: "tag" },
       { GITHUB_REF_TYPE: undefined },
       { GITHUB_REF: "refs/pull/1/merge" },

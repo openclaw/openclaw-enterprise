@@ -129,15 +129,22 @@ async function resolveJob(env) {
   assert.equal(env.CI_ADVISORY_PATHS, "");
   const suites = read("scripts/ci/test-suites.json");
   if (env.CI_QA_REQUEST === "full-integ") {
-    const { fullEnd2EndLane, fullIntegrationJobs } = await import("./full-integration-plan.ts");
+    const { fullEnd2EndLane, fullIntegrationJobs, scheduledFullJobs } =
+      await import("./full-integration-plan.ts");
     const request = read(env.GITHUB_EVENT_PATH).inputs?.lane ?? "all";
-    const jobs = fullIntegrationJobs(
-      suites,
-      read("scripts/ci/full-integration-lanes.json"),
-      request,
-    );
-    assert.notEqual(env.GITHUB_JOB, fullEnd2EndLane);
-    assert.ok(jobs[env.GITHUB_JOB]?.includes(lane));
+    const matrix = read("scripts/ci/full-integration-lanes.json");
+    const scheduled = env.GITHUB_EVENT_NAME === "schedule";
+    if (scheduled) {
+      assert.equal(request, "all");
+    }
+    const jobs = scheduled
+      ? scheduledFullJobs(suites, matrix)
+      : fullIntegrationJobs(suites, matrix, request);
+    const job = Object.keys(jobs).find((name) => jobs[name].includes(lane));
+    assert.ok(job && job !== fullEnd2EndLane, "No QA Matrix job for this Full lane");
+    // Ordinary CI and Quality own the unprefixed IDs in the same workflow.
+    const sharedName = job === "openshell" || job === "runtime-image-fixture";
+    assert.equal(env.GITHUB_JOB, sharedName ? "full-" + job : job);
   } else if (env.CI_QA_REQUEST === "ci") {
     const { taggedGroups } = await import("./suite-selection.ts");
     return selectedRow(ciJobs(JSON.parse(env.CI_QA_IMPACT), taggedGroups(suites).ci), env);
