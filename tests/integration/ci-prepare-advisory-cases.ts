@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { planEvent } from "../../scripts/ci/qa-advisory.mjs";
+import { advisoryJobs } from "../../scripts/ci/qa-matrix-jobs.mjs";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
 import {
   createRunnerFixture,
@@ -662,14 +664,15 @@ test("child starts without the parent journal owner", () => {
     await assert.rejects(stat(next.state), { code: "ENOENT" });
   });
 
+  const readWorkflow = async (name: string) =>
+    parseWorkflow(await readFile(join(repo, `.github/workflows/${name}.yml`), "utf8"));
+
   async function loadAdvisoryWorkflow() {
-    const read = async (name: string) =>
-      parseWorkflow(await readFile(join(repo, `.github/workflows/${name}.yml`), "utf8"));
-    const dispatcher = await read("qa-advisory");
+    const dispatcher = await readWorkflow("qa-advisory");
     const quality = getJob(dispatcher, "quality");
     assert.equal(quality.uses, "./.github/workflows/ci.yml");
     assert.deepEqual(quality.with, { request: "advisory" });
-    const workflow = await read("ci");
+    const workflow = await readWorkflow("ci");
     const qa = getJob(workflow, "qa");
     const steps = getSteps(qa);
     const selected = steps.find(({ name }) => name === "Materialize focused OpenClaw credentials");
@@ -1425,6 +1428,220 @@ test("child starts without the parent journal owner", () => {
       } finally {
         await writeFile(path, original);
       }
+    }
+  });
+
+  test("Merge QA verifies the protected merge and cannot replace CI or a label request", async () => {
+    const caller = await readWorkflow("qa-merge");
+    const { workflow, quality } = await loadAdvisoryWorkflow();
+    const extra = getJob(caller, "extra");
+    const [verify] = getSteps(getJob(caller, "verify"));
+    assert.ok(verify && typeof verify.run === "string");
+    assert.deepEqual(Object.keys(asRecord(caller.on) ?? {}), ["workflow_dispatch"]);
+    assert.equal(extra.needs, "verify");
+    assert.equal(extra.uses, quality.uses);
+    assert.deepEqual(extra.secrets, quality.secrets);
+    const repoName = "openclaw/openclaw-enterprise";
+    const sha = "a".repeat(40);
+    const ref = "refs/heads/main";
+    const github = {
+      event_name: "workflow_dispatch",
+      event: { inputs: { merge_sha: sha, paths: "agent/chat@compose/Codex" } },
+      workflow: caller.name,
+      workflow_ref: `${repoName}/.github/workflows/qa-merge.yml@${ref}`,
+      ref,
+      ref_protected: true,
+      sha,
+      workflow_sha: sha,
+      run_attempt: "1",
+      run_id: "11",
+    };
+    const source = {
+      state: "closed",
+      merged_at: "2026-12-15T01:00:00Z",
+      merge_commit_sha: sha,
+      base: { repo: { full_name: repoName }, ref: "main" },
+    };
+    // Feed real workflow code GitHub's response shape without reading live PRs.
+    const verifySource = (pulls: unknown[], requested = sha) =>
+      bash(`gh() { printf '%s' "$PULLS"; }\n${verify.run}`, repo, {
+        PULLS: JSON.stringify(pulls),
+        GITHUB_WORKFLOW_REF: github.workflow_ref,
+        GITHUB_REF_PROTECTED: "true",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_SHA: sha,
+        GITHUB_WORKFLOW_SHA: sha,
+        GITHUB_REPOSITORY: repoName,
+        MERGE_SHA: requested,
+      }).status;
+    assert.equal(verifySource([source]), 0);
+    const other = "b".repeat(40);
+    assert.notEqual(verifySource([source], other), 0);
+    for (const pulls of [
+      [],
+      [{ ...source, merged_at: null }],
+      [{ ...source, merge_commit_sha: other }],
+      [{ ...source, base: { ...source.base, ref: "feature" } }],
+      [{ ...source, base: { ...source.base, repo: { full_name: "other/repo" } } }],
+    ]) {
+      assert.notEqual(verifySource(pulls), 0);
+    }
+
+    const inputs = { lane: "", source_sha: "", patch_base: "", ...asRecord(extra.with) };
+    const ctx = { github, inputs };
+    const eligibility = getJob(workflow, "eligibility");
+    assert.equal(evaluate(eligibility.if, ctx), true);
+    for (const change of [
+      { ref_protected: false },
+      { workflow_sha: other },
+      { run_attempt: "2" },
+      { workflow_ref: github.workflow_ref.replace("qa-merge", "qa-advisory") },
+    ]) {
+      assert.equal(evaluate(eligibility.if, { inputs, github: { ...github, ...change } }), false);
+    }
+    for (const id of ["impact", "ci-required", "preflight"]) {
+      assert.equal(evaluate(getJob(workflow, id).if, ctx), false);
+    }
+    const queue = asRecord(workflow.concurrency);
+    assert.ok(queue);
+    const group = (event_name: string, run_id: string, request: object) =>
+      evaluate(queue.group, { github: { ...github, event_name, run_id }, inputs: request });
+    const groups = [
+      group("workflow_dispatch", "11", inputs),
+      group("workflow_dispatch", "12", inputs),
+      group("pull_request", "13", asRecord(quality.with)!),
+      group("push", "14", {}),
+    ];
+    assert.equal(new Set(groups).size, groups.length);
+    assert.equal(evaluate(queue["cancel-in-progress"], ctx), false);
+  });
+
+  test("Merge QA admits only requested scenario and configuration pairs before setup", () => {
+    const sha = "a".repeat(40);
+    const repository = "openclaw/openclaw-enterprise";
+    const sender = { login: "maintainer", type: "User" };
+    const env = {
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_WORKFLOW: "Merge QA",
+      GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/qa-merge.yml@refs/heads/main`,
+      GITHUB_REPOSITORY: repository,
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_REF_TYPE: "branch",
+      GITHUB_REF_PROTECTED: "true",
+      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_SHA: sha,
+      GITHUB_WORKFLOW_SHA: sha,
+      GITHUB_ACTOR: sender.login,
+      GITHUB_TRIGGERING_ACTOR: sender.login,
+    };
+    const plan = (paths: string, inputs: Record<string, string> = {}, context = env) =>
+      planEvent({ sender, inputs: { merge_sha: sha, paths, ...inputs } }, context);
+
+    // Each cell keeps its own selectors and credentials. Two owners of
+    // console-secrets must share one Kubernetes installation and cleanup.
+    const chat = "agent/chat@compose/Codex";
+    const podman = "agent/switch-model@compose/OpenClaw/Podman/OpenShell";
+    const openclaw = "agent/chat@kubernetes/OpenClaw";
+    const cells = plan(
+      [
+        chat,
+        chat,
+        "observability/trace-audit@compose/Codex",
+        "credentials@kubernetes/Codex",
+        "credentials/manage-source@kubernetes/Codex",
+        "installation/remove-namespace@kubernetes/Codex",
+        "credentials/start-gateway@kubernetes/Codex/Vault",
+        openclaw,
+        podman,
+      ].join(","),
+    );
+    assert.deepEqual(
+      cells.invocations.map((job) => ("matrix" in job ? job.matrix : job.lane)),
+      [
+        qaRow("compose", "Codex", "agent-audit,http-chat", false),
+        qaRow("kubernetes", "Codex", "console-secrets,gateway-startup-credentials", false),
+        qaRow("kubernetes", "Codex", "vault-gateway-startup-credentials", true),
+        qaRow("kubernetes", "OpenClaw", "http-chat", true),
+        { installation: "compose", preset: "OpenClaw", scenarios: "model-ui" },
+      ],
+    );
+    // The Podman selector proves two outcomes. Only the requested one gets credit.
+    assert.deepEqual(
+      cells.invocations.at(-1)?.cases.map((item) => item.paths),
+      [["agent/switch-model"]],
+    );
+
+    const proxy = "network/enforce-egress@gateway-routing";
+    const single = plan(proxy);
+    assert.deepEqual(
+      single.invocations.map((job) => job.file),
+      ["tests/integration/agent-network-proxy-kubernetes-real.test.ts"],
+    );
+    assert.equal(advisoryJobs(single.invocations).consumers.size, 0);
+
+    // A second routing file uses the same cluster. OpenShell shares the
+    // runtime build with that cluster, while installation jobs stay separate.
+    const upstream = "tests/integration/openshell-upstream-real.test.ts";
+    const keycloak = "tests/integration/dev-up-k3d-keycloak-real.test.ts";
+    const shared = plan(
+      [
+        proxy,
+        "agent/chat@gateway-routing",
+        `drivers/sandbox/openshell@${upstream}`,
+        `identity/sign-in@${keycloak}`,
+        "installation/initialize@dev-up-podman",
+      ].join(","),
+    );
+    assert.deepEqual(
+      shared.invocations.map(({ lane, file }) => [lane, file]),
+      [
+        ["openshell", upstream],
+        ["dev-up-k3d", keycloak],
+        ["gateway-routing", ""],
+        ["dev-up-podman", ""],
+      ],
+    );
+    const { consumers } = advisoryJobs(shared.invocations);
+    assert.deepEqual(
+      [...consumers].map((job) => job.lane),
+      ["openshell", "gateway-routing"],
+    );
+
+    // A valid sibling must not hide a bad pair or grant a PR-only configuration.
+    for (const paths of [
+      "",
+      " ",
+      "all",
+      "all@compose/Codex",
+      "agent/chat",
+      chat + ",",
+      chat + "@other",
+      chat + ",unknown@compose/Codex",
+      chat + ",agent/chat@unknown",
+      `${openclaw},${podman},agent/switch-model@kubernetes/OpenClaw`,
+      chat + ",agent/chat@" + keycloak,
+      "drivers/sandbox/openshell@openshell",
+      "agent/chat@qa-matrix",
+    ]) {
+      assert.throws(() => plan(paths), assert.AssertionError, paths);
+    }
+    // A missing payload must never fall through to the ordinary all-jobs default.
+    assert.throws(() => planEvent({ sender }, env), assert.AssertionError);
+    for (const inputs of [
+      { lane: "all" },
+      { test_file: keycloak },
+      { merge_sha: "b".repeat(40) },
+    ]) {
+      assert.throws(() => plan(chat, inputs), assert.AssertionError);
+    }
+    for (const change of [
+      { GITHUB_WORKFLOW: "QA Matrix Requests" },
+      { GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/qa-advisory.yml@refs/heads/main` },
+      { GITHUB_WORKFLOW_SHA: "b".repeat(40) },
+      { GITHUB_REF_PROTECTED: "false" },
+      { GITHUB_TRIGGERING_ACTOR: "someone-else" },
+    ]) {
+      assert.throws(() => plan(chat, {}, { ...env, ...change }), assert.AssertionError);
     }
   });
 

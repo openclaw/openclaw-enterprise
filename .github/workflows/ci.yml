@@ -920,23 +920,27 @@ jobs:
     name: Select advisory QA
     if: >-
       inputs.request == 'advisory' && inputs.lane == '' && inputs.source_sha == '' && !inputs.patch_base &&
-      github.workflow == 'QA Matrix Requests' &&
-      github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@{0}', github.ref) &&
-      (
-        (github.ref == 'refs/heads/main' &&
-          ((github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *') ||
-           (github.event_name == 'workflow_dispatch' && github.actor != 'dependabot[bot]' &&
-            fromJSON(toJSON(github.event.inputs)).lane == 'advisory' && (!fromJSON(toJSON(github.event.inputs)).test_file || !fromJSON(toJSON(github.event.inputs)).paths)))) ||
-        (github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-          (github.event.action != 'labeled' || github.event.label.name == 'full-qa' || github.event.label.name == 'qa-openshell-compose' || github.event.label.name == 'qa-openshell-k3d' || github.event.label.name == 'qa-keycloak-installation' || github.event.label.name == 'qa-openclaw-model-ui') &&
-          (contains(github.event.pull_request.labels.*.name, 'full-qa') ||
-           contains(github.event.pull_request.labels.*.name, 'qa-openshell-compose') ||
-           contains(github.event.pull_request.labels.*.name, 'qa-openshell-k3d') ||
-           contains(github.event.pull_request.labels.*.name, 'qa-keycloak-installation') ||
-           contains(github.event.pull_request.labels.*.name, 'qa-openclaw-model-ui')))
-      )
+      ((github.workflow == 'Merge QA' && github.event_name == 'workflow_dispatch' &&
+        github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/qa-merge.yml@refs/heads/main' &&
+        github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1' &&
+        github.sha == github.workflow_sha && github.sha == fromJSON(toJSON(github.event.inputs)).merge_sha) ||
+       (github.workflow == 'QA Matrix Requests' &&
+        github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@{0}', github.ref) &&
+        (
+          (github.ref == 'refs/heads/main' &&
+            ((github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *') ||
+             (github.event_name == 'workflow_dispatch' && github.actor != 'dependabot[bot]' &&
+              fromJSON(toJSON(github.event.inputs)).lane == 'advisory' && (!fromJSON(toJSON(github.event.inputs)).test_file || !fromJSON(toJSON(github.event.inputs)).paths)))) ||
+          (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
+            (github.event.action != 'labeled' || github.event.label.name == 'full-qa' || github.event.label.name == 'qa-openshell-compose' || github.event.label.name == 'qa-openshell-k3d' || github.event.label.name == 'qa-keycloak-installation' || github.event.label.name == 'qa-openclaw-model-ui') &&
+            (contains(github.event.pull_request.labels.*.name, 'full-qa') ||
+             contains(github.event.pull_request.labels.*.name, 'qa-openshell-compose') ||
+             contains(github.event.pull_request.labels.*.name, 'qa-openshell-k3d') ||
+             contains(github.event.pull_request.labels.*.name, 'qa-keycloak-installation') ||
+             contains(github.event.pull_request.labels.*.name, 'qa-openclaw-model-ui')))
+        )))
     runs-on: ubuntu-24.04
     outputs:
       openshell: ${{ steps.selection.outputs.openshell }}
@@ -978,9 +982,14 @@ jobs:
           const oidc = Boolean(routing);
           const oidcFile = routing?.file ?? '';
           const source = { sha: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
+          if (focused || process.env.GITHUB_WORKFLOW === 'Merge QA') {
+            assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), source.sha);
+          }
+          if (process.env.GITHUB_WORKFLOW === 'Merge QA') {
+            source.selections = [...new Set(event.inputs.paths.split(',').map(pair => pair.trim()))];
+          }
           if (focused) {
             assert.equal(process.env.GITHUB_REF, `refs/pull/${event.number}/merge`);
-            assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), source.sha);
             const headers = execFileSync('git', ['cat-file', '-p', 'HEAD'], { encoding: 'utf8' }).split('\n\n')[0];
             const parents = [...headers.matchAll(/^parent ([a-f0-9]{40})$/gm)].map((match) => match[1]);
             const expected = [event.pull_request.base.sha, event.pull_request.head.sha];

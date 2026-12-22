@@ -39,12 +39,15 @@ failure impact, elapsed time and runner cost.
 
 ## Ad hoc requests
 
-In a later change, a separate GitHub Action can request specific QA Advisory
-scenarios and configurations for a protected merge SHA. Validate the caller,
-SHA and existing access rules. Without a request, start no extra work.
-Reject unknown or empty selections. Keep extra results separate from
-`CI Required`. They cannot cancel, replace or expand the required run.
-Do not enable this action during migration.
+A user with workflow access can dispatch [Merge QA](../../../docs/testing/ci.md#run-merge-qa)
+for a merged PR at the tip of protected `main`. Verify the caller, merge SHA
+and checkout. A retry needs a new request. A push starts no extra work.
+
+Require a configuration for each topic or scenario. Expand each pair against
+the existing Advisory permissions. Reject the entire request if any pair is
+empty, unknown or unavailable. Never default to `all`. Combine cases that
+share an installation and teardown. Keep runs independent. An extra request
+cannot cancel, replace or expand `CI Required` or qualify a release.
 
 ## Stage 2 exit criteria
 

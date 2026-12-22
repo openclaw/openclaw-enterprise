@@ -28,7 +28,7 @@ to each test configuration to preserve what runs for each request.
 **Implementation status.** [Scenario ownership](../../../docs/testing/scenario-taxonomy.md)
 and [automatic tiers](../../../docs/testing/ci.md) are in use.
 The [plan](../../plans/20261130-integration-test-strategy.md#implementation)
-tracks the remaining rollout checks, shared workflows and requests for extra tests.
+tracks rollout checks and [extra tests for a merge](merge.md#ad-hoc-requests).
 
 ## Scope
 
@@ -63,8 +63,7 @@ This proposal changes no product capabilities, credentials or supported runtime 
 - **Triggers.** Mark mandatory QA Advisory cases `require-on-every-merge`.
   Mark existing Full Integration cases `full-integ` in either workflow.
   Allow both tags. Record an explicit empty list and caller for other cases.
-  A merge must never start broad Advisory by default. Keep
-  [extra requests for one merge](merge.md#ad-hoc-requests) as future work.
+  Run extra Advisory tests for one merge only on [explicit request](merge.md#ad-hoc-requests).
 - **Selection.** Choose a path or a whole topic. Expand descendants and combine
   selections once per case and configuration. Reject unknown, empty or ambiguous
   selections. Keep the environment separate from the path. A focused result

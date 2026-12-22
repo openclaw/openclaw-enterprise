@@ -33,9 +33,9 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   await mkdir(join(directory, "qa-matrix-evidence"));
 
   async function check(
-    paths: string,
+    request: string | { path: string; configuration: string },
     names: string[],
-    status: 0 | 1,
+    status: 0 | 1 | "wrong-row",
     overrides: Record<string, unknown> = {},
     file = matrixFile,
     fileOverrides: Record<string, unknown> = {},
@@ -78,11 +78,18 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
       ...overrides,
     };
     await writeFile(join(directory, `results/${lane}.json`), JSON.stringify(result));
-    await writeFile(event, JSON.stringify({ inputs: { paths } }));
+    const merge = typeof request !== "string";
+    const paths = merge ? request.path : request;
+    const sender = { login: "maintainer", type: "User" };
+    const repository = "openclaw/openclaw-enterprise";
+    const payload = merge
+      ? { sender, inputs: { merge_sha: sha, paths: `${paths}@${request.configuration}` } }
+      : { inputs: { paths } };
+    await writeFile(event, JSON.stringify(payload));
     await writeFile(summary, "");
-    const command = spawnSync(process.execPath, ["scripts/ci/qa-advisory-results.ts"], {
+    const options = {
       cwd: new URL("../../", import.meta.url),
-      encoding: "utf8",
+      encoding: "utf8" as const,
       timeout: 5000,
       env: {
         RUNNER_TEMP: directory,
@@ -92,7 +99,18 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_SHA: sha,
         GITHUB_RUN_ID: "12",
-        GITHUB_RUN_ATTEMPT: "3",
+        GITHUB_RUN_ATTEMPT: merge ? "1" : "3",
+        ...(merge
+          ? {
+              GITHUB_WORKFLOW: "Merge QA",
+              GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/qa-merge.yml@refs/heads/main`,
+              GITHUB_WORKFLOW_SHA: sha,
+              GITHUB_REPOSITORY: repository,
+              GITHUB_REF_PROTECTED: "true",
+              GITHUB_ACTOR: sender.login,
+              GITHUB_TRIGGERING_ACTOR: sender.login,
+            }
+          : {}),
         GITHUB_JOB: jobs[lane],
         CI_QA_INDEX: "0",
         CI_SHARED_RUNTIME: String(lane === "gateway-routing"),
@@ -104,12 +122,31 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
           ? { OCC_TEST_QA_CONTAINER_ENGINE: "podman", OCC_TEST_QA_SANDBOX_DRIVER: "openshell" }
           : {}),
       },
-    });
+    };
+    if (merge) {
+      const output = join(directory, "selection.txt");
+      await writeFile(output, "");
+      const row = spawnSync(process.execPath, ["scripts/ci/qa-matrix-jobs.mjs"], {
+        ...options,
+        env: { ...options.env, CI_QA_REQUEST: "advisory", GITHUB_OUTPUT: output },
+      });
+      assert.ifError(row.error);
+      assert.equal(row.status, status === "wrong-row" ? 1 : 0, row.stderr);
+      assert.equal(
+        await readFile(output, "utf8"),
+        status === "wrong-row" ? "" : `lane=${lane}\nfile=${file}\n`,
+      );
+    }
+    const command = spawnSync(process.execPath, ["scripts/ci/qa-advisory-results.ts"], options);
     assert.ifError(command.error);
     const text = await readFile(summary, "utf8");
-    assert.equal(command.status, status, text + command.stderr);
+    assert.equal(command.status, status === "wrong-row" ? 1 : status, text + command.stderr);
     assert.ok(!(command.stdout + command.stderr + text).includes(marker));
-    assert.match(text, /Run 12, attempt 3/);
+    if (status === "wrong-row") {
+      assert.match(text, /No Advisory evidence recorded/);
+      return text;
+    }
+    assert.ok(text.includes(`Run 12, attempt ${options.env.GITHUB_RUN_ATTEMPT}`));
     assert.equal(text.includes("evidence is incomplete"), status !== 0);
     return text;
   }
@@ -149,6 +186,14 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   await writeFile(report, JSON.stringify(evidence));
   const single = await check(source, names, 0);
   assert.ok(single.includes(source) && !single.includes(deletion));
+  // Both cells own this path at index zero when requested alone. The Compose
+  // row must never start or receive credit for a Kubernetes request.
+  const merge = { path: source, configuration: cell };
+  const accepted = await check(merge, names, 0);
+  assert.ok(accepted.includes(source) && accepted.includes(cell) && !accepted.includes(deletion));
+  await check({ ...merge, configuration: "kubernetes/Codex" }, names, "wrong-row");
+  const incomplete = await check(merge, names, 1, { cleanup: undefined });
+  assert.match(incomplete, /no successful cleanup result/);
   const shared = await check(`${source},${deletion}`, names, 0);
   assert.ok(shared.includes(source) && shared.includes(deletion));
   await check(source, names.slice(0, -1), 1);
