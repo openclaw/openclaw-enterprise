@@ -757,6 +757,10 @@ export async function verifyStagedModelPolicyObservation(
   };
   const repositoryContext = {
     ...context,
+    resolveGitCommitIdentity: async () => ({
+      name: "reviewer[bot]",
+      email: "123+reviewer[bot]@users.noreply.github.com",
+    }),
     revision: repositoryRevision,
     requirements: {
       ...context.requirements,
@@ -922,7 +926,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       : "OPENAI_API_KEY",
     async (run) => {
       gateway.execSandbox = async ({ command, stdin }) => run(command, stdin);
-      await driver.prepareStagedHarness(repositoryContext, [
+      const projections = [
         {
           bindingRef: binding.bindingRef,
           environment: binding.projection.environment,
@@ -933,7 +937,16 @@ ${NATIVE_WORKER_ENTRYPOINT}
           environment: repositoryBinding.projection.environment,
           placeholder: { kind: "runtime" },
         },
-      ]);
+      ] as const;
+      await driver.prepareStagedHarness(repositoryContext, projections);
+      await driver.prepareStagedHarness(
+        {
+          ...repositoryContext,
+          resolveGitCommitIdentity: async () =>
+            assert.fail("Retry must keep the prepared identity"),
+        },
+        projections,
+      );
     },
   );
 
@@ -1288,15 +1301,16 @@ async function prepareLocalWorker(
   const planPath = join(home, ".oce-staged-harness.json");
   const caPath = join(home, "ca.pem");
   writeFileSync(caPath, getCACertificates("bundled")[0]!);
+  // The image bootstrap creates this private directory before the supervisor runs.
+  mkdirSync(join(home, "tmp"), { mode: 0o700 });
   const environment = { ...process.env, HOME: home, MARKER: receipt, NODE_EXTRA_CA_CERTS: caPath };
   const localNodeArgs = (command: readonly string[]) => {
     const args = command.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
     // The container already prepared its HOME and /sandbox mounts in this fixture.
-    assert.match(
-      args[1]!,
-      /^require\("\/opt\/oce\/runtime\/openshell-bootstrap\.cjs"\)\.prepareManaged/,
-    );
-    args[1] = args[1]!.slice(args[1]!.indexOf("\n") + 1);
+    const bootstrap =
+      /^require\("\/opt\/oce\/runtime\/openshell-bootstrap\.cjs"\)\.prepareManaged.*\n/m;
+    assert.match(args[1]!, bootstrap);
+    args[1] = args[1]!.replace(bootstrap, "");
     return args;
   };
   // Run the production Sandbox supervisor and activation programs locally. Only the
@@ -1311,11 +1325,6 @@ async function prepareLocalWorker(
     () => existsSync(join(home, ".oce-staged-harness.sock")),
     5000,
   );
-  const plan = JSON.parse(readFileSync(planPath, "utf8"));
-  writeFileSync(
-    planPath,
-    JSON.stringify({ ...plan, command: [process.execPath, ...localNodeArgs(plan.command)] }),
-  );
   await prepare((command, stdin) => {
     const { status } = spawnSync(process.execPath, command.slice(1), {
       env: environment,
@@ -1324,6 +1333,11 @@ async function prepareLocalWorker(
     assert.ok(status !== null);
     return status;
   });
+  const plan = JSON.parse(readFileSync(planPath, "utf8"));
+  writeFileSync(
+    planPath,
+    JSON.stringify({ ...plan, command: [process.execPath, ...localNodeArgs(plan.command)] }),
+  );
   return { home, receipt, environment };
 }
 
@@ -1439,14 +1453,31 @@ async function verifyWorkerGitActivation(
   await waitFor("staged worker launch", () => existsSync(receipt), 5000);
   const launch = JSON.parse(readFileSync(receipt, "utf8"));
   assert.deepEqual(launch, {
-    gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+    gitConfigFile: launch.gitConfigFile,
     toolData: { gitRepositories: repository, gitPlaceholder },
   });
+  const identity = readFileSync(launch.gitConfigFile, "utf8");
+  const imageConfig = "/usr/local/lib/oce/openshell-worker.gitconfig";
+  assert.ok(identity.includes(imageConfig));
 
   // Run the Runner configuration with stock Git. Only the immutable helper's
   // install location changes for this checkout; the issued marker comes from activation.
   const runtimeFiles = new URL("../../deploy/runtime/", import.meta.url);
   const config = join(home, "worker.gitconfig");
+  const system = join(home, "system.gitconfig");
+  writeFileSync(system, identity.replace(imageConfig, config));
+  for (const field of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
+    const result = spawnSync("/usr/bin/git", ["var", field], {
+      cwd: home,
+      env: { HOME: home, GIT_CONFIG_SYSTEM: system, GIT_CONFIG_GLOBAL: "/dev/null" },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(
+      result.stdout,
+      /^reviewer\[bot\] <123\+reviewer\[bot\]@users\.noreply\.github\.com> /,
+    );
+  }
   writeFileSync(
     config,
     readFileSync(new URL("openshell-worker.gitconfig", runtimeFiles), "utf8").replace(
@@ -1463,7 +1494,7 @@ async function verifyWorkerGitActivation(
       cwd: home,
       env: {
         HOME: home,
-        GIT_CONFIG_SYSTEM: config,
+        GIT_CONFIG_SYSTEM: system,
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_TERMINAL_PROMPT: "0",
         RUNNER_NODE: process.execPath,

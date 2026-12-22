@@ -9,6 +9,7 @@ author: kevinlin-openai
 - **ID:** RFC-20261222-git-commit-identity
 - **Created:** 2026-12-22
 - **Last updated:** 2026-12-22
+- **RFC PR:** [#9042](https://github.com/openclaw/openclaw-enterprise/pull/9042)
 - **Related:** [Repository credentials](../../docs/reference/repository-credentials.md) and [Agent workspace files](../../docs/reference/agents/workspace-files.md)
 
 ## Summary
@@ -76,9 +77,10 @@ config:
     padding: 14
 ---
 flowchart TB
-  Worker["<b>Worker</b><br/>Check repository authority"] -.->|eligible App| Repo["<b>Repository Driver</b><br/>Verify App and bot"]
-  Repo -.->|name and email| Launch["<b>Worker</b><br/>Prepare launch context"]
-  Launch -.->|Compute and Sandbox| Start["<b>Shared startup</b><br/>Set Git defaults"]
+  Worker["<b>Worker</b><br/>Check repository authority"] -.->|provide callback| Launch["<b>Compute or Sandbox</b><br/>Prepare new workload"]
+  Launch -.->|invoke Worker callback| Repo["<b>Repository Driver</b><br/>Verify App and bot"]
+  Repo -.->|return name and email| Launch
+  Launch -.->|launch inputs| Start["<b>Shared startup</b><br/>Set Git defaults"]
   Start -.->|one identity| Git["<b>Agent's Git</b><br/>All checkouts"]
 
   classDef owner fill:#eef4fa,stroke:#8294a8,color:#26364a
@@ -91,11 +93,12 @@ flowchart TB
 
 The [Worker](../../apps/controller/src/worker.ts) checks current repository
 authority in `prepareAfterPredecessors`. After those checks, use the Agent's
-authorized bindings to select a single App. Multiple repositories or
-installations of the same App need only one lookup. Public reads, static
+authorized bindings to select a single App. Multiple repositories under
+the same installation need only one lookup. Public reads, static
 tokens and metadata-only grants cannot select a bot. If no App qualifies,
-leave Git unchanged. If several distinct Apps qualify, warn and omit the
-default. Binding order must never choose the bot.
+leave Git unchanged. Current admission requires a single credential owner.
+If a future Driver allows conflicting Apps, warn and omit the default.
+Binding order must never choose the bot.
 
 The [GitHub Repository Driver](../../apps/controller/src/drivers/repo/github/policy.ts)
 uses the credential owner selected for that launch.
@@ -117,7 +120,7 @@ The Driver applies the same checks on both paths.
 2. Append `[bot]` to the slug. Request
    [`GET /users/{username}`](https://docs.github.com/en/rest/users/users#get-a-user)
    with the entire login encoded as one path segment. Use a separate public
-   request to the trusted GitHub.com API origin. Never forward the App JWT.
+   request to the same trusted GitHub API origin. Never forward the App JWT.
    Enforce TLS, a deadline and response size limits. Reject redirects.
 3. Require an exact login match, type `Bot` and a positive integer user ID
    parsed without loss. Use the login as the name. Form the
@@ -125,8 +128,8 @@ The Driver applies the same checks on both paths.
    from `<bot-user-id>+<login>@users.noreply.github.com`. The App and
    installation IDs identify different objects.
 
-Reuse an authenticated App response only from the same launch and credential
-owner. Never enable [Secret reveal](../../docs/reference/credential-sources/openshell.md#github-app-custody)
+Limit the optional lookup to five seconds. Never enable
+[Secret reveal](../../docs/reference/credential-sources/openshell.md#github-app-custody)
 or move a key for attribution. If only identity resolution fails, continue
 without the managed default and warn the operator that Git may require an
 explicit identity. This includes timeouts, rate limits, an unavailable signer
@@ -136,7 +139,9 @@ still block launch.
 
 ### Launch and restart behavior
 
-The Worker passes the optional name and email through the launch context.
+Compute or the Sandbox calls the Worker only when preparing a new launch.
+The Worker rechecks authority before the Driver asks the owner to sign.
+The callback stays in the control plane. Only its result reaches startup.
 A fresh launch resolves again, even for the same Agent revision. It can
 pick up a bot rename or recover from an earlier lookup failure. A container
 restart using existing launch inputs reuses those inputs. Status checks,
@@ -148,8 +153,8 @@ their next fresh launch.
 
 Extend [shared runtime startup](../../apps/controller/src/drivers/compute/runtime-startup.ts)
 with one routine that runs where Git executes, before the Agent starts.
-Write a single Agent-private Git configuration fragment at system or global
-scope. The example App produces this fragment.
+Write one private system configuration for the Agent. Keep the existing
+credential configuration and add these defaults for the example App.
 
 ```gitconfig
 [user]
@@ -158,21 +163,21 @@ scope. The example App produces this fragment.
 ```
 
 Validate both values, reject control characters and quote them using Git
-syntax. Keep the fragment outside retained workspaces. Start with an empty
-managed fragment if the launch has no identity, so a previous bot cannot
-survive a failed lookup or a removed grant. Leave user files and existing
+syntax. Keep the fragment outside retained workspaces. Skip it if the launch
+has no identity, so a previous bot cannot survive a failed lookup or a
+removed grant. Leave user files and existing
 credential settings intact. Never set author or committer environment
 variables. Preserve explicit overrides and the original author of a
 cherry-picked commit.
 
 ### Deliver the same defaults where Git runs
 
-| Execution path                                                                            | How it uses the shared routine                                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Kubernetes](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts) | Pass the data to the supported Harness entrypoint. For prepared Git, preserve the [material initializer](../../apps/controller/src/drivers/compute/kubernetes/repository-material-init.ts), URL rewrites, hooks, helper and TLS configuration.                                       |
-| [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts)                | Run inside the dedicated Codex Sandbox or OpenClaw worker. Expose the include through the image system configuration read by Git and the [worker configuration](../../deploy/runtime/openshell-worker.gitconfig). Preserve existing helper entries, CA trust and token placeholders. |
-| [Strands Box](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts)         | Run inside the Box before Codex starts. The [inner launcher](../../deploy/runtime/strands-box/inner.mjs) exposes the shared include through its existing private Git configuration for child processes. Preserve the scoped authorization header and proxy.                          |
-| [Docker](../../apps/controller/src/drivers/compute/docker/index.ts)                       | The shared wrapper receives no eligible grants today. Install no defaults. Keep rejection of unsupported managed repository deployments.                                                                                                                                             |
+| Execution path                                                                            | How it uses the shared routine                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Kubernetes](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts) | Pass the data to the supported Harness entrypoint. For prepared Git, preserve the [material initializer](../../apps/controller/src/drivers/compute/kubernetes/repository-material-init.ts), URL rewrites, hooks, helper and TLS configuration.                                |
+| [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts)                | Run inside the dedicated Codex Sandbox or OpenClaw worker. The private system file includes the image configuration for Codex or the [worker configuration](../../deploy/runtime/openshell-worker.gitconfig) for OpenClaw. Preserve helpers, CA trust and token placeholders. |
+| [Strands Box](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts)         | Run inside the Box before Codex starts. Set `GIT_CONFIG_SYSTEM` for Codex. Keep the [inner launcher’s](../../deploy/runtime/strands-box/inner.mjs) separate global Git configuration, scoped authorization header and proxy.                                                  |
+| [Docker](../../apps/controller/src/drivers/compute/docker/index.ts)                       | The shared wrapper receives no eligible grants today. Install no defaults. Keep rejection of unsupported managed repository deployments.                                                                                                                                      |
 
 A Gateway-only initializer misses dedicated workers. Both the Codex command
 and the OpenClaw worker entrypoint must call the same routine. Compute and
@@ -211,7 +216,11 @@ type GitIdentityRequest = {
   readonly namespaceId: string;
   readonly bindings: readonly AdmittedRepositoryBinding[];
   readonly source:
-    | { readonly kind: "client"; readonly credentialClientId: string }
+    | {
+        readonly kind: "client";
+        readonly credentialClientId: string;
+        readonly installationId: string;
+      }
     | { readonly kind: "prepared"; readonly backendId: string };
 };
 
@@ -223,16 +232,16 @@ interface RepositoryPolicyDriver {
 }
 
 interface ComputeRevisionContext {
-  readonly gitCommitIdentity?: GitCommitIdentity;
+  resolveGitCommitIdentity?(signal: AbortSignal): Promise<GitCommitIdentity | undefined>;
 }
 
 interface SandboxHarnessContext {
-  readonly gitCommitIdentity?: GitCommitIdentity;
+  resolveGitCommitIdentity?(signal: AbortSignal): Promise<GitCommitIdentity | undefined>;
 }
 ```
 
 These are additions to the existing interfaces. [Compute](../../packages/contracts/src/drivers/compute/index.ts)
-forwards the same value to the [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts)
+forwards the same callback to the [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts)
 when it hosts Git. The Agent receives no repository list for attribution.
 A future GitLab Driver could return the same pair without changing startup.
 
@@ -261,7 +270,7 @@ the signing key with its owner and avoids a separate admission-time lookup.
   on a fresh launch with the same revision. Expect a warning, no stale bot
   and continued access within the grant. Restore lookup and launch again.
   Verify recovery without changing the revision. Check a mismatched bot,
-  conflicting Apps and unavailable signing for attribution. A failed required
+  withdrawn access and unavailable signing for attribution. A failed required
   credential or scope check must still block launch. Confirm that maintenance
   and container restarts with unchanged inputs perform no lookup.
 - **AC-4 (G3).** Repeat the commit check through real Agent tools on Kubernetes
@@ -272,13 +281,16 @@ the signing key with its owner and avoids a separate admission-time lookup.
 
 ## Delivery and verification
 
-Source review only. All four criteria await implementation. Verify a fresh
-launch and a restart on each supported execution path before rollout.
+The [credential flow](../../docs/flows/agent-repository-credentials.md)
+traces the implementation. Controlled tests exercise Git, the issuer,
+Worker and launch programs. Verify fresh launches, restarts and pushes
+on each installed runtime before rollout.
 
 ## Manual Notes
 
 ## Changelog
 
+- 2026-12-22 14:36 — Specified the Worker callback and launch-time authorization check. (authoring-run/e464c02c2ef70c6f - f5692feb0fe21ba3200a05c6e70836dd7b7de64e)
 - 2026-12-22 14:16 — Moved identity resolution to runtime launch and selected one default for all Agent checkouts. Removed the migration and remote matching. (authoring-run/e464c02c2ef70c6f - 807e303c6a021e7f08022bc3b80d17068788cd17)
 - 2026-12-22 13:38 — Kept Git defaults only in the Agent revision and removed Client and session caching. (authoring-run/e464c02c2ef70c6f - 807e303c6a021e7f08022bc3b80d17068788cd17)
 - 2026-12-22 13:34 — Confirmed both access levels, matching remotes with local overrides and deployment on bot lookup failure. Updated AC-1 through AC-3. (authoring-run/e464c02c2ef70c6f - 807e303c6a021e7f08022bc3b80d17068788cd17)

@@ -1875,6 +1875,43 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     data: { [transportRef.key]: Buffer.from(transportToken).toString("base64") },
   } as KubernetesObject);
 
+  // Crash after writing the immutable launch inputs. A retry must preserve
+  // both a verified bot and the absence of a bot without trusting stored code.
+  const bot = { name: "box-app[bot]", email: "123+box-app[bot]@users.noreply.github.com" };
+  for (const identity of [bot, undefined]) {
+    const interrupted = createStrandsBoxKubernetesStore({
+      initial: resources.values(),
+      hooks: {
+        beforeCreate(resource) {
+          if (resource.kind === "Service") {
+            throw new Error("Worker interrupted");
+          }
+        },
+      },
+    });
+    const request = { ...context, kubernetes: interrupted.client };
+    await assert.rejects(
+      driver.provisionStagedHarness({ ...request, resolveGitCommitIdentity: async () => identity }),
+      /Worker interrupted/,
+    );
+    delete interrupted.hooks.beforeCreate;
+    const map = interrupted.resources.get("ConfigMap/" + name) as V1ConfigMap;
+    const original = map.data!["workload.json"]!;
+    const manifest = JSON.parse(original);
+    assert.equal(Object.hasOwn(manifest.environment, "OCE_GIT_COMMIT_IDENTITY"), !!identity);
+    const retry = () =>
+      driver.provisionStagedHarness({
+        ...request,
+        resolveGitCommitIdentity: async () => assert.fail("A retry must not look up the bot again"),
+      });
+    map.data!["workload.json"] = JSON.stringify({ ...manifest, command: ["unexpected"] });
+    await assert.rejects(retry(), /ConfigMap differs/);
+    assert.ok(!interrupted.resources.has("Deployment/" + name));
+    map.data!["workload.json"] = original;
+    await retry();
+    assert.ok(interrupted.resources.has("Deployment/" + name));
+  }
+
   const targetRef = await driver.provisionStagedHarness(context);
   const expected = { targetRef, configurationId };
   const rs = {

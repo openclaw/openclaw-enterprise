@@ -27,7 +27,11 @@ test("Dedicated repository custody and networking belong only to Codex", async (
   const f = await fixture("dedicated");
   f.revision.configuration.tools = { exec: { pathPrepend: ["/operator/bin"] } };
   const original = JSON.stringify(f.revision.configuration);
-  await f.driver.prepareRevision(f.revision, f.context([runtimeBinding()]));
+  const identity = { name: "example[bot]", email: "123+example[bot]@users.noreply.github.com" };
+  await f.driver.prepareRevision(f.revision, {
+    ...f.context([runtimeBinding()]),
+    resolveGitCommitIdentity: async () => identity,
+  });
   const agent = f.requireConsumer();
   const gateway = present(f.deployments().find((deployment) => deployment !== agent));
   const gatewayConfiguration = parseRecord(preparedNativeDocument(f));
@@ -79,6 +83,7 @@ test("Dedicated repository custody and networking belong only to Codex", async (
           ({ name, value }) =>
             name !== "OPENAI_API_KEY" &&
             name !== "OPENCLAW_GATEWAY_TOKEN" &&
+            name !== "OCE_GIT_COMMIT_IDENTITY" &&
             !value?.includes("repository-credentials"),
         ),
       );
@@ -89,6 +94,20 @@ test("Dedicated repository custody and networking belong only to Codex", async (
   };
   assertGatewayIsolated(gateway);
   const environment = agent.spec.template.spec.containers[0].env;
+  const launchIdentity = present(
+    environment.find(({ name }) => name === "OCE_GIT_COMMIT_IDENTITY")?.value,
+  );
+  assert.deepEqual(JSON.parse(Buffer.from(launchIdentity, "base64").toString("utf8")), identity);
+  await f.driver.prepareRevision(f.revision, {
+    ...f.context([runtimeBinding()]),
+    resolveGitCommitIdentity: async () =>
+      assert.fail("reconciliation must reuse the launch identity"),
+  });
+  assert.deepEqual(
+    f.requireConsumer().spec.template.spec.containers[0].env,
+    environment,
+    "reconciliation must preserve the Harness launch inputs",
+  );
   assert.ok(environment.some(({ name }) => name === "OPENAI_API_KEY"));
   assert.match(
     present(environment.find(({ name }) => name === "PATH")?.value),
@@ -122,6 +141,19 @@ test("Dedicated repository custody and networking belong only to Codex", async (
     present(
       f.deployments().find((deployment) => deployment.metadata.name === gateway.metadata.name),
     ),
+  );
+  const damaged = structuredClone(f.requireConsumer());
+  const variables = damaged.spec.template.spec.containers[0].env;
+  present(variables.find(({ name }) => name === "OCE_GIT_COMMIT_IDENTITY")).value = Buffer.from(
+    JSON.stringify({ ...identity, name: "unsafe\n[credential]" }),
+  ).toString("base64");
+  f.save(damaged);
+  await f.driver.prepareRevision(f.revision, f.context([runtimeBinding()]));
+  assert.ok(
+    f
+      .requireConsumer()
+      .spec.template.spec.containers[0].env.every(({ name }) => name !== "OCE_GIT_COMMIT_IDENTITY"),
+    "malformed retained identity must not block Git or inject configuration",
   );
 });
 

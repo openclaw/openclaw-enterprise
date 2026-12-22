@@ -262,6 +262,8 @@ export type {
   RepositoryExecutionIdentity,
   RepositoryAccess,
   AdmittedRepositoryBinding,
+  GitCommitIdentity,
+  GitIdentityRequest,
   NativeRepositorySender,
   OpenRepositorySessionInput,
   OpenRepositorySessionResult,

@@ -16,6 +16,7 @@ import {
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
+  clientRegistration,
   CredentialWithdrawalRefusedError,
   ResourceStateConflictError,
   SecretBackendMissingError,
@@ -41,11 +42,20 @@ import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-au
 import {
   createGitHubAppSourceIssuer,
   type GitHubAppIssuerOptions,
+  type GitHubAppSourceIssuer,
+  type GitHubSigningClient,
 } from "../connections/github-app-issuer.ts";
 import {
   admitGitHubAppSourceScope,
   type GitHubAppEnrollment,
+  type GitHubAppPolicy,
+  requireInstallationTokenUrl,
 } from "../connections/github-app-enrollment.ts";
+import {
+  resolveGitHubBotIdentity,
+  type ClientIdentityLookup,
+} from "../drivers/repo/github/commit-identity.ts";
+import { resolveSelectedRepositoryScope } from "../drivers/repo/github/access/registry.ts";
 import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
@@ -110,6 +120,48 @@ async function credentialStoreIdentity(
   return value;
 }
 
+/** Recheck the launch bindings before signing. Never hold a database read across GitHub calls. */
+function createClientIdentityLookup(
+  state: PlatformStateStore,
+  policy: GitHubAppPolicy,
+  issuer: GitHubAppSourceIssuer,
+  sign: (client: GitHubSigningClient, signal: AbortSignal) => Promise<string>,
+): ClientIdentityLookup {
+  const live = typeof policy === "function";
+  return async (source, namespaceId, bindings, signal) => {
+    const { credentialClientId, installationId } = source;
+    const client = await state.read(async (view) => {
+      const current = live
+        ? await policy(view, namespaceId, credentialClientId, installationId)
+        : policy;
+      const saved = await view.credentialClients.find(credentialClientId);
+      if (
+        !current ||
+        saved?.kind !== "github-app" ||
+        (saved.namespaceId !== undefined && saved.namespaceId !== namespaceId) ||
+        saved.appId !== current.registry.appId ||
+        installationId !== current.registry.githubInstallationId ||
+        (saved.githubOrigin !== undefined && saved.githubOrigin !== issuer.origin)
+      ) {
+        throw new ResourceStateConflictError("The GitHub App no longer matches the grant.");
+      }
+      const selected = resolveSelectedRepositoryScope(current.registry, namespaceId, bindings);
+      const access = selected.permissions.contents;
+      if (selected.credentialSource !== undefined || (access !== "read" && access !== "write")) {
+        return undefined;
+      }
+      requireInstallationTokenUrl(saved, issuer.installationTokenUrl(installationId), live);
+      return clientRegistration(saved);
+    });
+    if (client?.kind !== "github-app") {
+      return undefined;
+    }
+    signal.throwIfAborted();
+    const jwt = await sign(client, signal);
+    return resolveGitHubBotIdentity(issuer, client.appId, jwt, signal);
+  };
+}
+
 export function bindGitHubApp(
   controller: OpenClawController,
   owner: OCCTokenServiceDriver | OpenShellTokenServiceDriver,
@@ -134,6 +186,7 @@ export function bindGitHubApp(
     verifySigningKey: issuer.verifySigningKey,
     ...createGitHubDiscovery(issuer, owner.signClientAssertion.bind(owner)),
   });
+  return issuer;
 }
 
 /** Only an absent provider selects GKE. A broken projection must never
@@ -173,6 +226,16 @@ export async function installTokenServiceDriver(
     repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
   };
   const policy = live ?? githubApp;
+  const admission = drivers.repositoryAdmission;
+  function installGitHubApp(owner: OCCTokenServiceDriver | OpenShellTokenServiceDriver) {
+    const issuer = bindGitHubApp(controller, owner, githubApp, options.githubAppIssuerOptions);
+    if (options.role !== "worker" || !admission || !policy) {
+      return;
+    }
+    admission.policy.bindClientIdentity(
+      createClientIdentityLookup(state, policy, issuer, owner.signClientAssertion.bind(owner)),
+    );
+  }
   if (selection.implementation === OpenShellTokenServiceDriver.implementation) {
     const backend = drivers.openShellTokenServiceBackend;
     if (!backend || backend.drivers.token_service !== selection.id) {
@@ -226,7 +289,7 @@ export async function installTokenServiceDriver(
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
-    bindGitHubApp(controller, owner, githubApp, options.githubAppIssuerOptions);
+    installGitHubApp(owner);
     return owner;
   }
   const store = drivers.secretDriver;
@@ -276,7 +339,7 @@ export async function installTokenServiceDriver(
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
-  bindGitHubApp(controller, owner, githubApp, options.githubAppIssuerOptions);
+  installGitHubApp(owner);
 
   const resolveBinding = (input: Parameters<typeof resolveGitHubRepositorySourceBinding>[1]) =>
     resolveGitHubRepositorySourceBinding(drivers.repositoryRegistry, input);

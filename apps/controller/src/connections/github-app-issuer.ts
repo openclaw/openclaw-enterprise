@@ -156,11 +156,12 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
   async function request(
     method: "GET" | "POST" | "DELETE",
     path: string,
-    bearer: string,
+    bearer: string | null,
     signal: AbortSignal,
     body?: object,
   ) {
-    if (!isGitHubWireCredential(bearer)) {
+    const publicLookup = method === "GET" && path.startsWith("/users/") && bearer === null;
+    if (!publicLookup && !isGitHubWireCredential(bearer)) {
       throw new Error("The GitHub authorization is invalid.");
     }
     const dispatcher = new Agent({
@@ -174,7 +175,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         dispatcher,
         headers: {
           accept: "application/vnd.github+json",
-          authorization: `Bearer ${bearer}`,
+          ...(bearer !== null && { authorization: `Bearer ${bearer}` }),
           "user-agent": "openclaw-enterprise-token-service",
           "x-github-api-version": "2026-03-10",
           "accept-encoding": "identity",
@@ -231,7 +232,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
     return origin + tokenPath(installationId);
   }
 
-  async function get(path: string, bearer: string, signal: AbortSignal) {
+  async function get(path: string, bearer: string | null, signal: AbortSignal) {
     const reply = await request("GET", path, bearer, signal);
     try {
       return {
@@ -249,7 +250,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
 
   async function app(appId: string, jwt: string, signal: AbortSignal) {
     const record = asRecord((await get("/app", jwt, signal)).data);
-    if (!record || record.id !== parseGitHubNumericId(appId)) {
+    if (!record || typeof record.id !== "number" || record.id !== parseGitHubNumericId(appId)) {
       throw new Error("The GitHub App identity could not be verified.");
     }
     return record;
@@ -287,7 +288,10 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
   return {
     origin,
     now,
-    get,
+    get: (path: string, bearer: string, signal: AbortSignal) => get(path, bearer, signal),
+    async publicUser(login: string, signal: AbortSignal) {
+      return asRecord((await get(`/users/${encodeURIComponent(login)}`, null, signal)).data);
+    },
     app,
     installation,
     mint,

@@ -336,8 +336,8 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   env -u OPENAI_API_KEY OPENCLAW_STATE_DIR=/tmp/occ-tui-client \
   node /app/openclaw.mjs tui --session "$REPOSITORY_TASK_SESSION" --message \
   'Clone https://github.com/example/project.git into a fresh directory.
-Create branch review/example-123. Set the repository-local Git author to
-Repository Agent with email agent@example.invalid. Add a new
+Create branch review/example-123. Verify the Git author and committer
+match the expected App bot. Add a new
 repository-access-check.md and commit it. Push once with
 git push origin HEAD:refs/heads/review/example-123.
 Report the commit ID and push result. Stop on error.
@@ -345,8 +345,8 @@ Do not repeat a write or open a pull request.'
 ```
 
 Dedicated Codex uses the model credential. The TUI client runs without
-`OPENAI_API_KEY`. Git uses `user.name` and `user.email` for attribution.
-The GitHub App authorizes the push.
+`OPENAI_API_KEY`. Check [commit identity](../reference/repository-credentials.md#git-commit-identity)
+separately from push access.
 
 Git resolves normal remotes and push URLs. The scoped credential helper
 selects an admitted binding from the effective HTTPS host and repository path.

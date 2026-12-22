@@ -2,6 +2,8 @@ import { repositoryGitRestOperations } from "../access/delivery.ts";
 import { hasControlCharacter } from "../access/client-contracts.ts";
 import type {
   ErrorDetail,
+  GitCommitIdentity,
+  GitIdentityRequest,
   JSONSchema,
   RepositoryPolicyDriver,
   RepositoryBindingRequest,
@@ -14,12 +16,14 @@ import { ScopeViolationError } from "@openclaw-enterprise/occ";
 import {
   allowsGitHubRepositoryNetworkGrant,
   githubInstallationProfile,
+  resolveCurrentGitHubRepositoryBinding,
   resolveGitHubRepositoryBinding,
   resolveSelectedRepositoryScope,
   resolveGitHubStandingApprovalScope,
   validateGitHubRepositoryRegistry,
   type GitHubRepositoryRegistry,
 } from "./access/registry.ts";
+import type { ClientIdentityLookup } from "./commit-identity.ts";
 
 /** Desired-state bounds only. Release checks the credential’s actual delivery scope. */
 function selectedRepositoryGitNetworkGrants({
@@ -76,6 +80,8 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
   readonly capability = "repo" as const;
   readonly implementation = "github";
   readonly id: string;
+  #clientIdentity?: ClientIdentityLookup;
+  #preparedIdentity?: (signal: AbortSignal) => Promise<GitCommitIdentity>;
   readonly #configured: GitHubRepositoryRegistry | undefined;
   get registry(): GitHubRepositoryRegistry {
     if (!this.#configured) {
@@ -112,6 +118,46 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
     }
     this.#duration = options.sessionDurationSeconds;
   }
+
+  bindClientIdentity(lookup: ClientIdentityLookup) {
+    this.#clientIdentity = lookup;
+  }
+
+  bindPreparedIdentity(lookup: (signal: AbortSignal) => Promise<GitCommitIdentity>) {
+    this.#preparedIdentity = lookup;
+  }
+
+  async resolveGitCommitIdentity(
+    { namespaceId, bindings, source }: GitIdentityRequest,
+    signal: AbortSignal,
+  ): Promise<GitCommitIdentity | undefined> {
+    if (!bindings.length) {
+      return undefined;
+    }
+    if (source.kind === "client") {
+      if (!this.#clientIdentity) {
+        throw new Error("The GitHub App signer is unavailable.");
+      }
+      return this.#clientIdentity(source, namespaceId, bindings, signal);
+    }
+    const registry = this.#configured;
+    if (
+      !registry ||
+      registry.backendId !== source.backendId ||
+      !bindings.every(
+        (binding) =>
+          binding.profile === "git-write" &&
+          resolveCurrentGitHubRepositoryBinding(registry, namespaceId, binding),
+      )
+    ) {
+      return undefined;
+    }
+    if (!this.#preparedIdentity) {
+      throw new Error("The prepared Git signer is unavailable.");
+    }
+    return this.#preparedIdentity(signal);
+  }
+
   async listOptions(input: { readonly namespaceId: string }): Promise<RepositoryOptions> {
     return this.listCatalog(input);
   }

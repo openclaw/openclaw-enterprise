@@ -318,7 +318,9 @@ Reconcile an uncertain teardown before taking another action.
 
 Select the [prepared TokenService Git Agent lane](manual-tests.md) for live
 native delivery. It exercises Source-backed model and Git on one revision with
-stock OpenShell. The [PostgreSQL staged Git test](../../tests/integration/postgres-staged-github-source-admission.test.ts)
+stock OpenShell. To check commit attribution, the Worker needs a signer at
+launch. Verify the bot author and committer, then a repository-local override.
+The [PostgreSQL staged Git test](../../tests/integration/postgres-staged-github-source-admission.test.ts)
 separately verifies Agent admission, Source reuse, and scheduled renewal and
 Provider update with a controlled issuer.
 

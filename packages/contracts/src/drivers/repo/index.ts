@@ -143,8 +143,31 @@ export type RepositoryApprovalValue =
   | { readonly [key: string]: RepositoryApprovalValue };
 export type RepositoryApprovalScope = Readonly<Record<string, RepositoryApprovalValue>>;
 
+/** Public attribution defaults for one Agent launch. These grant no repository access. */
+export interface GitCommitIdentity {
+  readonly name: string;
+  readonly email: string;
+}
+
+export interface GitIdentityRequest {
+  readonly namespaceId: string;
+  readonly bindings: readonly AdmittedRepositoryBinding[];
+  readonly source:
+    | {
+        readonly kind: "client";
+        readonly credentialClientId: string;
+        readonly installationId: string;
+      }
+    | { readonly kind: "prepared"; readonly backendId: string };
+}
+
 export interface RepositoryPolicyDriver extends Driver {
   readonly capability: "repo";
+  /** Resolve one verified bot for the authorized launch. Omit for ineligible grants. */
+  resolveGitCommitIdentity?(
+    input: GitIdentityRequest,
+    signal: AbortSignal,
+  ): Promise<GitCommitIdentity | undefined>;
   listOptions(input: { readonly namespaceId: string }): Promise<RepositoryOptions>;
   standingApprovalScope?(input: {
     readonly namespaceId: string;

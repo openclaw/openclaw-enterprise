@@ -29,6 +29,11 @@ import type {
   KubernetesWorkloadPeer,
 } from "../../compute/kubernetes/index.ts";
 import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
+import {
+  GIT_COMMIT_IDENTITY_ENVIRONMENT,
+  gitCommitIdentityValue,
+  validGitCommitIdentityValue,
+} from "../../compute/runtime-startup.ts";
 import type { StrandsBoxOptions } from "./options.ts";
 import { STOCK_RESPONSES_MATCH } from "./model.ts";
 import {
@@ -514,6 +519,48 @@ export async function gatewayRoute(
   return { host: endpoint.hostname, port, egress: strandsBoxGatewayEgress(routing) };
 }
 
+// The Worker can stop after creating the immutable inputs but before creating
+// the Deployment. Recover only the launch value, including its absence. Always
+// regenerate the command and compare the entire ConfigMap before adoption.
+async function gitIdentityInput(
+  driverId: string,
+  context: SandboxHarnessContext,
+  metadata: { namespace: string; name: string },
+  hash: string,
+): Promise<string | undefined> {
+  if (!context.revision.repositoryCredentials) {
+    return undefined;
+  }
+  const config = await read(context, { apiVersion: "v1", kind: "ConfigMap", metadata });
+  if (!config) {
+    const identity = await context.resolveGitCommitIdentity?.(context.signal);
+    return identity && gitCommitIdentityValue(identity);
+  }
+  requireAdoptable(driverId, context, config, hash);
+  const map = asRecord(config);
+  const workload = asRecord(map?.data)?.["workload.json"];
+  if (
+    config.kind !== "ConfigMap" ||
+    config.metadata?.namespace !== metadata.namespace ||
+    config.metadata.name !== metadata.name ||
+    map?.immutable !== true ||
+    typeof workload !== "string"
+  ) {
+    throw new Error("Strands Box revision ConfigMap is not adoptable.");
+  }
+  let retained: unknown;
+  try {
+    const manifest = asRecord(JSON.parse(workload));
+    retained = asRecord(manifest?.environment)?.[GIT_COMMIT_IDENTITY_ENVIRONMENT];
+  } catch {
+    throw new Error("Strands Box workload is invalid.");
+  }
+  if (retained !== undefined && !validGitCommitIdentityValue(retained)) {
+    throw new Error("Invalid Strands Box Git commit identity.");
+  }
+  return retained;
+}
+
 export async function provisionHarnessResources(
   params: ProvisionHarnessParams,
   context: SandboxHarnessContext,
@@ -585,6 +632,7 @@ export async function provisionHarnessResources(
     gateway,
     inputs,
     endpointEgress,
+    await gitIdentityInput(driverId, context, metadata, hash),
   );
   // Preflight all names before creating any object. Revalidate the object actually
   // found when creating or adopting each name because another writer may have arrived.

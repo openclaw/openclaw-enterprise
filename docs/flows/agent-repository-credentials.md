@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-21"
-last_updated_session: "authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/e464c02c2ef70c6f"
 ---
 
 # Agent repository credential flow
@@ -37,6 +37,7 @@ graph TD
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
   Revision -->|Nonempty addition| Prompt["Gateway plugin supplies instructions"]
   Revision --> Git["Worker checks access"]
+  Git -->|Fresh launch| Bot["Shared startup sets verified bot defaults if available"]
   Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
   Revision -->|Access reduced| Remove["Worker withdraws access"]
 ```
@@ -86,6 +87,7 @@ graph TD
   Repair -->|Missing| Refuse
   Refuse --> Close
   Compute --> Pod["<b>Consumer</b><br/>Matching Agent revision ID and material generation"]
+  Pod -->|Fresh launch| Bot["Optional Git identity"]
   Pod --> Command["<b>Git or oce-github</b><br/>Select the repository session"]
   Command -->|Other requests| Gateway["<b>HTTPS gateway</b><br/>Exact repository/profile"]
   Command -->|Managed push with policy| PushRefs["<b>Pre-push</b><br/>Check destination refs"]
@@ -255,6 +257,11 @@ protected sessions. TokenService handles Source-backed Git.
 
 ### 4. Deliver and retain one complete runtime generation
 
+`apps/controller/src/worker.ts:ControllerWorker.resolveLaunchIdentity`
+rechecks access on launch. The [Repository Driver](../../apps/controller/src/drivers/repo/github/commit-identity.ts)
+verifies the App and bot. [Shared startup](../../apps/controller/src/drivers/compute/runtime-startup.ts)
+sets [Git defaults](../reference/repository-credentials.md#git-commit-identity) independently of credentials.
+
 `apps/controller/src/drivers/compute/kubernetes/repository-material.ts:repositoryMaterialSpec`
 validates version bindings and hashes sorted reference/session pairs.
 `apps/controller/src/drivers/compute/kubernetes/repository-material-store.ts:RepositoryMaterialStore.prepare`
@@ -291,12 +298,10 @@ For [prepared native Git](../reference/repository-credentials/prepared-native-gi
 requires the peer’s hostname, TLS port and worker selector to match Helm’s
 broker Service. System Git includes `/run/oce/repository-credentials/gitconfig`
 and preserves global settings.
-Compute puts the directory with `oce-github` on the command path.
-`AGENT_RUNTIME_ENTRYPOINT` sets Codex's
-`allow_login_shell=false` and `shell_environment_policy.set.PATH` and retains
-the Pod's `NODE_EXTRA_CA_CERTS` for sandboxed commands. Model authentication
-persists. Consumer material excludes App keys, JWTs, installation tokens and
-the control socket. See the [networking contract](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+Compute adds `oce-github` to PATH. `AGENT_RUNTIME_ENTRYPOINT` sets
+`allow_login_shell=false` and `shell_environment_policy.set.PATH` and preserves
+`NODE_EXTRA_CA_CERTS` and model authentication. Consumers lack App keys,
+JWTs, installation tokens and the [control socket](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
 Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
@@ -391,8 +396,8 @@ Restart cannot prove revocation.
 ## Debugging and Verification
 
 The [installation check](../snippets/openshell-quickstart/verify-github-installation.mts)
-verifies TLS before a signed, bodyless GET. It checks IDs, rejects replies above
-65,536 bytes and reports only status and connection diagnostics.
+checks TLS and IDs, caps signed GET replies at 65,536 bytes and reports only
+status and connection diagnostics.
 
 Before retry, check registry identity, expiry and `activeRevisionId`
 (`occ agent get AGENT_ID --output json`). `processRepositoryCleanup`
@@ -415,6 +420,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
+- 2026-12-22 14:35: Trace Git identity at launch. (authoring-run/e464c02c2ef70c6f - f5692feb0fe21ba3200a05c6e70836dd7b7de64e)
 - 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
 
 [Earlier changes](agent-repository-credentials/history.md)

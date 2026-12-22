@@ -15,6 +15,10 @@ import {
   preparationIssuerAuthority,
 } from "../../drivers/repo/github/access/origin.ts";
 import { createGitHubKeyOwner } from "../../drivers/repo/github/access/material.ts";
+import {
+  resolveGitHubBotIdentity,
+  type GitHubIdentityIssuer,
+} from "../../drivers/repo/github/commit-identity.ts";
 import { createGitHubPreparationOwner } from "../../drivers/repo/github/access/prepared-owner.ts";
 import { retirePreparedGitHubToken } from "../../drivers/repo/github/access/prepared-retirement.ts";
 import { PreparedRepositoryGitStore } from "../../drivers/repo/github/access/prepared-repository-git.ts";
@@ -37,6 +41,7 @@ export interface PreparedRepositoryGitConfiguration {
 }
 
 interface Options extends Omit<PreparedRepositoryGitConfiguration, "issuerCaPath"> {
+  readonly identityIssuer?: GitHubIdentityIssuer;
   auditAuthorization?: ReceiptAuditObserver;
   ca?: Uint8Array;
   pool: PostgresPool;
@@ -355,6 +360,23 @@ export async function startPreparedGitHubGitOwner(
   }
   return {
     use,
+    async resolveGitCommitIdentity(signal: AbortSignal) {
+      const issuer = options.identityIssuer;
+      if (!issuer || issuer.origin !== apiOrigin) {
+        throw new Error("The prepared Git identity issuer is unavailable.");
+      }
+      const active = AbortSignal.any([signal, stop.signal]);
+      active.throwIfAborted();
+      const { owner } = await appSigningKey(options.privateKeyPath, app.appId, clock);
+      try {
+        active.throwIfAborted();
+        return await owner.withJwt((jwt) =>
+          resolveGitHubBotIdentity(issuer, app.appId, jwt, active),
+        );
+      } finally {
+        owner.close();
+      }
+    },
     // Recovery-only observation for the worker, never part of its use socket.
     inspectTokenAttempt: (familyId: string, attemptId: string) =>
       store.inspectTokenAttempt(familyId, attemptId),

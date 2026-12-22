@@ -33,6 +33,8 @@ import { text } from "node:stream/consumers";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
+import { gitCommitIdentityValue } from "../../apps/controller/src/drivers/compute/runtime-startup.ts";
 import {
   admitRepositoryNetworkPolicy,
   type RepositoryNetworkGrant,
@@ -55,6 +57,7 @@ import {
 } from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
 import {
   ConfigurationValidationError,
+  type GitCommitIdentity,
   injectionRequestMatch,
   type CredentialInjectionRule,
   type DeploymentPolicy,
@@ -118,7 +121,11 @@ const gateway = {
   port: 18789,
 };
 
-function render(context: Context, options = selection(context.namespace.name)) {
+function render(
+  context: Context,
+  options = selection(context.namespace.name),
+  gitCommitIdentity?: GitCommitIdentity,
+) {
   const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
   const inputs = strandsBoxResourceInputs(context, options, {}, dns, gatewayRouting);
   const resources = strandsBoxResources(
@@ -131,6 +138,7 @@ function render(context: Context, options = selection(context.namespace.name)) {
     { ...gateway, egress: strandsBoxGatewayEgress(gatewayRouting) },
     inputs,
     [strandsBoxEndpointEgress({ cidr: "192.0.2.7/32", port: 443 })],
+    gitCommitIdentity && gitCommitIdentityValue(gitCommitIdentity),
   );
   const deployment = resources.find(({ kind }) => kind === "Deployment") as V1Deployment;
   const pod = deployment.spec!.template.spec!;
@@ -4090,7 +4098,8 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     },
   };
   validateStockRevision(mixedContext.revision, githubOptions);
-  const mixed = render(mixedContext, githubOptions);
+  const identity = { name: "box-app[bot]", email: "123+box-app[bot]@users.noreply.github.com" };
+  const mixed = render(mixedContext, githubOptions, identity);
   const mixedPolicy = mixed.data["policy.dw"]!;
   const mixedToml = mixed.data["box.toml"]!;
   assert.equal(
@@ -4141,6 +4150,33 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     return result.status === 0 ? result.stdout.trim() : undefined;
   };
   const scoped = stockGitConfig(phantom, mixed.workload.managedGitRepositories);
+  // Keep the Box startup prelude and substitute a Git probe for the compressed Codex payload.
+  const gitConfig = join(tempDir, "gitconfig");
+  await writeFile(gitConfig, scoped);
+  const probe = nodeProgramArguments(`
+    const { execFileSync, spawnSync } = require("node:child_process");
+    const match = ["config", "--get-urlmatch", "http.extraHeader"];
+    process.stdout.write(execFileSync("git", ["var", "GIT_AUTHOR_IDENT"]));
+    process.stdout.write(execFileSync("git", [...match, "https://github.com/acme/app.git/"]));
+    const unrelated = spawnSync("git", [...match, "https://github.com/acme/fork.git/"]);
+    require("node:assert/strict").equal(unrelated.status, 1);
+  `);
+  const command: string[] = mixed.workload.command;
+  const result = spawnSync(command[0]!, [...command.slice(1, 3), ...probe.slice(1)], {
+    cwd: tempDir,
+    env: {
+      HOME: tempDir,
+      TMPDIR: tempDir,
+      PATH: process.env.PATH,
+      GIT_CONFIG_GLOBAL: gitConfig,
+      OCE_GIT_COMMIT_IDENTITY: mixed.workload.environment.OCE_GIT_COMMIT_IDENTITY,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const [author, authorization] = result.stdout.trim().split("\n");
+  assert.ok(author?.startsWith(`${identity.name} <${identity.email}> `));
+  assert.equal(authorization, header);
   for (const url of [
     "https://github.com/acme/app.git/info/refs",
     "https://github.com/acme/app.git/",

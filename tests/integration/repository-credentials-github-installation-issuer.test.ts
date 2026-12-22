@@ -5,6 +5,7 @@ import test from "node:test";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/repo/github/access/origin.ts";
+import { resolveGitHubBotIdentity } from "../../apps/controller/src/drivers/repo/github/commit-identity.ts";
 import type { GitHubPreparationAdmission } from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
 import { createGitHubPreparationOwner } from "../../apps/controller/src/drivers/repo/github/access/prepared-owner.ts";
 import type { GitHubPreparationDiagnostic } from "../../apps/controller/src/drivers/repo/github/access/provider-diagnostics.ts";
@@ -26,6 +27,62 @@ function assertCredentialMatches(actual: Uint8Array | undefined, expected: strin
     "credential material mismatch",
   );
 }
+
+test("GitHub commit identity verifies the App and bot without sending the JWT to the public lookup", async (t) => {
+  const tls = await createTlsMaterial(t);
+  const app = { id: 79, slug: "review-tools", name: "Display name" };
+  const bot = { login: "review-tools[bot]", type: "Bot", id: 9301 };
+  let account = JSON.stringify(bot);
+  let status = 200;
+  const requests: string[] = [];
+  const server = createServer(tls, (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.url === "/app") {
+      assert(req.headers.authorization === "Bearer synthetic-app-authorization");
+      res.end(JSON.stringify(app));
+      return;
+    }
+    assert(!req.headers.authorization, "public user request leaked the App JWT");
+    if (status === 302 && req.url !== "/redirected") {
+      res.writeHead(status, { location: "/redirected" }).end();
+      return;
+    }
+    res.writeHead(status).end(account);
+  });
+  const apiOrigin = await listen(t, server);
+  const issuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca });
+  const lookup = () =>
+    resolveGitHubBotIdentity(issuer, "79", "synthetic-app-authorization", t.signal);
+  assert.deepEqual(await lookup(), {
+    name: "review-tools[bot]",
+    email: "9301+review-tools[bot]@users.noreply.github.com",
+  });
+  assert.deepEqual(requests, ["GET /app", "GET /users/review-tools%5Bbot%5D"]);
+  for (const invalid of [
+    { ...bot, login: "someone-else[bot]" },
+    { ...bot, type: "User" },
+    { ...bot, id: 0 },
+    { ...bot, id: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    account = JSON.stringify(invalid);
+    await assert.rejects(lookup(), /bot identity could not be verified/);
+  }
+  account = JSON.stringify(bot);
+  status = 429;
+  requests.length = 0;
+  await assert.rejects(lookup(), /bot identity could not be verified/);
+  assert.deepEqual(requests, ["GET /app", "GET /users/review-tools%5Bbot%5D"]);
+  status = 302;
+  await assert.rejects(lookup(), /bot identity could not be verified/);
+  assert(!requests.includes("GET /redirected"));
+  requests.length = 0;
+  app.id = 91;
+  await assert.rejects(lookup(), /App identity could not be verified/);
+  app.id = 79;
+  app.slug = "malformed\n[include]";
+  await assert.rejects(lookup(), /App slug is invalid/);
+  assert.deepEqual(requests, ["GET /app", "GET /app"]);
+});
 
 test("prepared issuer inherits the installation only for its explicit grant; unusable replies stay in custody", async (t) => {
   const tls = await createTlsMaterial(t);

@@ -569,6 +569,26 @@ export async function startSkipperPrivateGitOrigin({
           reply(404);
           return;
         }
+        if (request.url === "/app" && request.method === "GET") {
+          endpoint = "app";
+          try {
+            authority.verifyAppJwt(request.headers.authorization);
+          } catch {
+            reply(401);
+            return;
+          }
+          reply(200, { id: Number(fixtureAppId), slug: "skipper-fixture" });
+          return;
+        }
+        if (request.url === "/users/skipper-fixture%5Bbot%5D" && request.method === "GET") {
+          endpoint = "bot";
+          if (request.headers.authorization !== undefined) {
+            reply(403);
+            return;
+          }
+          reply(200, { id: 283940, type: "Bot", login: "skipper-fixture[bot]" });
+          return;
+        }
         if (url.pathname === tokenPath && request.method === "POST") {
           endpoint = "issue";
           const chunks = [];
