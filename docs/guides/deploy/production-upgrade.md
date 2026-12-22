@@ -39,6 +39,11 @@ For managed stock Box, [confirm retirement](../integrations/build-strands-box-co
 with the original API and Worker before replacing or rolling back the controller.
 Check the image pair first. Some releases need the matching companion before the controller.
 
+New deployments include [managed repository names and permissions](../../reference/settings.md#agent-system-prompt)
+by default. Model providers and chat users may see them. Check custom Gateway
+plugin paths and verify compatible API, worker and runtime images before
+reopening deployments.
+
 For retained conversations, send a unique nonsecret marker through the approved
 interface. Privately record its Agent and location.
 
@@ -228,13 +233,13 @@ Stop and settle affected Agents during authorized downtime or plan [replacement]
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
 
-After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin maintenance.
-Freeze other Helm changes and automated OCC Deployment restarts and scaling.
-The helper stops only this release's API and worker. Stop other Installation
-database writers, including independent APIs, workers and maintenance processes.
-Check node connectivity. Never force-delete OCC Pods. Verify partitioned processes
-stopped despite Pod removal. Freeze Agent deployments. Settle queued and running
-work. Freeze drafts for runtime upgrades. Maintain restrictions through recovery.
+After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources),
+freeze other Helm changes, automated OCC restarts and scaling, and Agent deployments.
+Freeze drafts for runtime upgrades. Settle queued and running work.
+The helper stops this release's API and worker. Stop all other writers,
+including independent APIs, workers and maintenance processes. Check node connectivity. Never force-delete
+OCC Pods. Verify partitioned processes stopped despite Pod removal.
+Maintain restrictions through recovery.
 
 Omit `--preflight-only` and use unused `"$UPGRADE_EVIDENCE"`. Checks repeat.
 
@@ -385,13 +390,12 @@ After traffic selection, [verify the served Console](production-upgrade-console.
 
 ## Recover from a partial failure
 
-Keep the original evidence directory, the runtime upgrade's sibling
-`.dispatch-state` journal, and maintenance restrictions. If the
-terminal disconnected, inspect the `completed` marker and the recorded Helm,
-rollout and Agent results. A missing marker leaves the outcome uncertain.
+Maintain the freeze. Use a recovery controller that reads saved revisions.
+Keep the evidence directory and sibling runtime `.dispatch-state` journal.
+After disconnect, check Helm, rollout and Agent results. Without `completed`,
+the outcome remains uncertain.
 
-If initialization is unclear, inspect the current Helm initialization Job with
-the matching CLI and a trusted kubeconfig that can read it:
+Check initialization with the matching CLI and a trusted kubeconfig:
 
 ```bash
 job_target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
@@ -399,10 +403,10 @@ job_target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
 /secure/occ/bin/occ installation plan "${job_target[@]}"
 ```
 
-Use `doctor` instead of `plan` for the Job status alone. Both are read-only.
-Without a recorded Job UID, the result describes the current Job. See [how to interpret the result](production-handoff.md#resume-an-installation-in-progress).
-The Job alone cannot establish the database state or whether the upgrade finished. Follow the [upgrade recovery procedure](production-upgrade-recovery.md)
-to reconcile migrations and Agent deployments before deciding whether to resume.
+Both `plan` and `doctor` (Job status only) are read-only. Without a recorded
+UID, [results](production-handoff.md#resume-an-installation-in-progress) describe the current Job.
+To confirm database state and completion, [reconcile migrations and Agent deployments](production-upgrade-recovery.md)
+before resuming.
 
 ### Roll back across human sign-in
 

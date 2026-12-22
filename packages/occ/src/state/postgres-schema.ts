@@ -857,7 +857,20 @@ export const agentRevisions = occSchema.table(
             - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
             - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
             - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
-            - 'plugin_approvers' - 'repository_credentials' - 'credential_deployment') = '{}'::jsonb
+            - 'plugin_approvers' - 'repository_credentials' - 'credential_deployment' - 'system_prompt') = '{}'::jsonb
+          AND (
+            NOT (${table.admittedSpec} ? 'system_prompt')
+            OR (
+              jsonb_typeof(${table.admittedSpec}->'system_prompt') = 'object'
+              AND (${table.admittedSpec}->'system_prompt') ?& ARRAY['templateVersion', 'addition']
+              AND (${table.admittedSpec}->'system_prompt') - 'templateVersion' - 'addition' = '{}'::jsonb
+              AND jsonb_typeof(${table.admittedSpec} #> '{system_prompt,templateVersion}') = 'number'
+              AND (${table.admittedSpec} #>> '{system_prompt,templateVersion}')::numeric BETWEEN 0 AND 2147483647
+              AND mod((${table.admittedSpec} #>> '{system_prompt,templateVersion}')::numeric, 1) = 0
+              AND jsonb_typeof(${table.admittedSpec} #> '{system_prompt,addition}') = 'string'
+              AND octet_length(${table.admittedSpec} #>> '{system_prompt,addition}') <= 16384
+            )
+          )
           AND jsonb_typeof(${table.admittedSpec}->'configuration_kind') = 'string'
           AND (${table.admittedSpec}->>'configuration_kind') = 'agent'
           AND jsonb_typeof(${table.admittedSpec}->'draft_spec') = 'object'
@@ -3630,6 +3643,23 @@ export const nativeBrowserHandles = occSchema.table(
     ),
     index("native_browser_handle_parent").on(table.parentSessionId),
     index("native_browser_handle_expiry").on(table.installationId, table.expiresAt),
+  ],
+);
+
+export const installationAgentSystemPrompt = occSchema.table(
+  "installation_agent_system_prompt",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id, { onDelete: "cascade", onUpdate: "restrict" }),
+    version: integer("version").notNull(),
+    template: text("template"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+    updatedBy: text("updated_by").notNull(),
+  },
+  (table) => [
+    check("installation_prompt_version", sql`${table.version} > 0`),
+    check("installation_prompt_size", sql`octet_length(${table.template}) <= 8192`),
   ],
 );
 

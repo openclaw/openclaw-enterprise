@@ -87,6 +87,102 @@ For contributor test variables, fixtures, and commands, see the
 Choose [development mode](agents/deployment.md#development-mode) separately
 for each Agent deployment. The controller process environment cannot opt in.
 
+## Agent system prompt
+
+By default, each new deployment tells the Agent which managed GitHub
+repositories it can use, even without a local checkout. The Gateway adds
+the following template's result to the Harness instructions. It leaves
+workspace files such as `AGENTS.md` unchanged.
+
+```text
+{{#if repository_access}}
+You have access to these repositories.
+{{repository_access}}
+{{/if}}
+```
+
+The model provider and anyone who chats with the Agent
+may learn the repository names and permissions. Keep secrets out of the
+template. Review who can use the Agent before deployment.
+
+### Repository access
+
+`{{repository_access}}` expands to one line per managed repository, sorted by
+`owner/repo`. Each line shows Git read-only or read/write and the permitted
+[GitHub operations](repository-credentials/access-levels.md). For example,
+creating a pull request and requesting a merge are separate permissions.
+GitHub can still deny the request.
+
+Only grants approved for this deployment on Dedicated Codex or Dedicated
+OpenClaw supply the list. Public reads, separate broker sessions and other
+repositories available to the Namespace do not appear. With no matching
+grants the variable is empty, so the default adds nothing.
+
+### Change the template
+
+Both API operations require `administer` on the Installation. A custom
+template replaces the built-in template for future deployments across
+all Namespaces.
+
+1. [GET /installation/agent-system-prompt](api.md#get-installationagentsystemprompt)
+   returns `data.version`, the saved override in `data.template`,
+   `data.defaultTemplate` and `data.variables`. Initially the version is
+   `0` and the override is `null`.
+2. [PUT /installation/agent-system-prompt](api.md#put-installationagentsystemprompt)
+   accepts exactly `expectedVersion` and `template`. Use the version from GET.
+   This example adds a general instruction and limits the Git instruction to
+   Agents with managed repository access.
+
+   ```json
+   {
+     "expectedVersion": 0,
+     "template": "Summarize your findings.\n{{#if repository_access}}\nAsk before pushing.\n{{repository_access}}\n{{/if}}"
+   }
+   ```
+
+3. Check the returned version. Each change increments it, including a reset.
+   For `409 RESOURCE_CONFLICT` or a lost response, read the current template
+   and version before retrying.
+4. [Deploy the Agent](agents/deployment.md#versions-and-deployment) and start
+   a new chat. Ask which repositories it can use. To check actual access,
+   verify an allowed Git operation against a known repository.
+
+Use plain text, `{{repository_access}}` and Handlebars
+`{{#if repository_access}}…{{else}}…{{/if}}`. The `else` branch is optional.
+OCC checks both branches. Other variables, helpers, partials and
+subexpressions are invalid. PUT rejects invalid syntax, NUL, nonempty
+whitespace-only strings and input over 8 KiB in UTF-8. Deployment fails
+if rendering fails or the result exceeds 16 KiB in UTF-8.
+
+Set `template` to `""` to disable the addition or JSON `null` to restore
+the default. A plain text template without the variable omits the list.
+
+### Delivery limits
+
+A nonempty result requires [Compute support](drivers/compute.md#property-supports-system-prompt).
+Kubernetes uses the `oce-system-prompt` Gateway plugin for embedded OpenClaw,
+Dedicated OpenClaw and Dedicated Codex. Docker and SSH reject nonempty
+results. If deployment fails, check the Gateway image and plugin settings.
+The plugin requires conversation access and permission to modify the prompt.
+It ignores conversation content. A blank result needs no plugin.
+
+For a nonempty addition, remove custom `plugins.load.paths` from the Gateway
+configuration. Only the following image paths can appear in this list.
+OCE adds the prompt plugin itself.
+
+- `/app/oce-plugins/oce-system-prompt`
+- `/app/oce-plugins/oce-runtime-audit`
+- `/usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy`
+
+Deployment fails if the configuration disables the plugin or its required
+permissions, installs another copy or defines a conflicting plugin ID.
+
+A resumed chat can retain old instructions after a deployment. A hook error
+or the model's context limit can omit or shorten the addition. OCE does not
+check each model request or block a turn on delivery. The prompt grants
+no access. Repository policy and credential checks still apply after access
+changes, even when an earlier prompt lists the repository.
+
 ## Deployment and startup
 
 [Local Setup](../guides/quickstart.md) covers the Kubernetes development profile
