@@ -1013,13 +1013,14 @@ test("stock seccomp generator validates reviewed ARM64 and AMD64 baselines and a
   const amd = linux("amd64", current);
   const arm = linux("arm64", current);
   const older = linux("amd64", [...low, when("socket", 0, 40, "SCMP_CMP_GT")]);
+  const expectedProfile = (input: ReturnType<typeof linux>) => ({
+    ...input.seccomp,
+    syscalls: [...input.seccomp.syscalls, ...additions],
+  });
   for (const input of [arm, older, amd]) {
     const result = run(input);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), {
-      ...input.seccomp,
-      syscalls: [...input.seccomp.syscalls, ...additions],
-    });
+    assert.deepEqual(JSON.parse(result.stdout), expectedProfile(input));
   }
   const refuse = (input: ReturnType<typeof linux>, error: RegExp) => {
     const result = run(input);
@@ -1037,7 +1038,25 @@ test("stock seccomp generator validates reviewed ARM64 and AMD64 baselines and a
     refuse(linux("amd64", [...current, when("socket", 0, family)]), /unreviewed RuntimeDefault/u);
   }
   // The earlier Ubuntu rule accepts every raw socket(2) domain argument except 40.
-  refuse(linux("amd64", [when("socket", 0, 40, "SCMP_CMP_NE")]), /unreviewed RuntimeDefault/u);
+  // Only this exact baseline can be tightened to the full reviewed amd64 policy.
+  const vendor = linux("amd64", [when("socket", 0, 40, "SCMP_CMP_NE")]);
+  const tightened = run(vendor);
+  assert.equal(tightened.status, 0, tightened.stderr);
+  assert.deepEqual(JSON.parse(tightened.stdout), expectedProfile(amd));
+  // Exact CLI bytes generated from the reviewed, canonically ordered 2.3.8 input.
+  assert.equal(
+    createHash("sha256").update(tightened.stdout).digest("hex"),
+    "c17f0485805df93eab98416785fbd574a5e5e7d9c4d1ff464b54c532270ca1b9",
+  );
+  // These would survive a loose match or be silently erased by an unconditional replacement.
+  refuse(linux("amd64", [when("socket", 0, 39, "SCMP_CMP_NE")]), /unreviewed RuntimeDefault/u);
+  const duplicate = structuredClone(vendor);
+  duplicate.seccomp.syscalls.push(allow(["socket"]));
+  refuse(duplicate, /unreviewed RuntimeDefault/u);
+  // Ubuntu normalization must not admit the same socket rule on another architecture.
+  const wrongArchitecture = structuredClone(vendor);
+  wrongArchitecture.seccomp.architectures = ["SCMP_ARCH_ARM", "SCMP_ARCH_AARCH64"];
+  refuse(wrongArchitecture, /unreviewed RuntimeDefault/u);
   for (const key of ["maskedPaths", "readonlyPaths"] as const) {
     const missing = structuredClone(amd);
     missing[key].pop();

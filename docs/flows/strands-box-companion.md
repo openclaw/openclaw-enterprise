@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-22"
-last_updated_session: "authoring-run/c79e8bfa-67a3-41ad-a3ba-17752b972c28"
+last_updated_session: "authoring-run/446e46e9-3f26-4909-bb50-62a8b89bd205"
 ---
 
 # Run the Strands Box companion
@@ -90,13 +90,13 @@ For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recove
 
 Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting `oce-strands-box` skips every Pod Security check for that class cluster-wide. Keep the validating policy and Deny binding active throughout.
 
-1. Pin the image digest and verify the Box binaries. Schedule only on reviewed
-   nodes with matching image architecture (`kubernetes.io/arch: arm64` or `amd64`)
-   and enforcing [node profiles](../../deploy/runtime/strands-box/profiles/README.md).
+1. Pin the image digest and verify Box binaries. Use reviewed nodes with matching
+   `kubernetes.io/arch` (`arm64` or `amd64`) and enforcing
+   [node profiles](../../deploy/runtime/strands-box/profiles/README.md).
    [`seccomp.py:generate`](../../deploy/runtime/strands-box/profiles/seccomp.py)
-   checks the Restricted control's policy digest and exact kernel path sets.
-   It preserves containerd 2.3.8 amd64's narrower socket rules before appending
-   the existing Box allowances.
+   checks exact kernel path sets and policy digests from a Restricted control.
+   It narrows only the reviewed Ubuntu 2.2.1 amd64 input to the 2.3.8 policy
+   before appending unchanged Box allowances.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
    for the exact image, ReplicaSet controller ServiceAccount and
    `request.namespace`. Use the same namespace in the
@@ -315,6 +315,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 20:01: Document Ubuntu policy normalization. (authoring-run/446e46e9-3f26-4909-bb50-62a8b89bd205 - 58b0f509b0250cba6b2d801383af30535aa29f21)
 
 - 2026-12-22 19:26: Trace reviewed seccomp baseline acceptance. (authoring-run/c79e8bfa-67a3-41ad-a3ba-17752b972c28 - 7afc89f015d7dafb80900972217b143041037d4f)
 
