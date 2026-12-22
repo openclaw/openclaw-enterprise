@@ -9,6 +9,7 @@ import {
   issue,
   laneNamesForTarget,
   type loadRunnerManifest,
+  scheduledFullLane,
   selectedLaneNames,
   sourceEvidence,
 } from "./runner-inputs.ts";
@@ -354,7 +355,8 @@ export async function aggregateGroup(
 
     try {
       const summary = evidenceRecord(await readJson(resultPath));
-      const lane = manifest.lanes.get(laneName);
+      const definition = manifest.lanes.get(laneName);
+      const lane = scheduled && definition ? scheduledFullLane(definition) : definition;
       if (summary.lane !== laneName) {
         issues.push(
           issue("lane-output-mismatch", `result file for ${laneName} reports ${summary.lane}`, {

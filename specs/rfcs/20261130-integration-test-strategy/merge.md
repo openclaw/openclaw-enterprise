@@ -4,7 +4,7 @@ rfc: index.md
 
 # Select mandatory QA Advisory tests on merge
 
-[Decision](index.md) · [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Test sources](routing.md)
+[Decision](index.md) · [Migration plan](../../plans/20261130-integration-test-strategy/index.md) · [Test sources](routing.md)
 
 Use the QA Advisory catalog for feature ownership. Run the high-value,
 low-cost checks required for a merge in parallel. Keep the rest available
@@ -51,7 +51,7 @@ cannot cancel, replace or expand `CI Required` or qualify a release.
 
 ## Stage 2 exit criteria
 
-Use these four comparisons for each move. The [delivery record](../../plans/20261130-integration-test-strategy.md#remaining-work)
+Use these four comparisons for each move. The [delivery record](../../plans/20261130-integration-test-strategy/index.md#remaining-work)
 identifies the limits of earlier evidence. Compare the old and
 new selection on the same source SHA and inputs. Check fixtures and cleanup
 for every test that uses a changed helper, including tests outside Advisory.
