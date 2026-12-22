@@ -12,6 +12,7 @@ import {
 import { verifyIdToken } from "./id-token.ts";
 import {
   oidcEnrollmentPolicy,
+  oidcMappedGroupIds,
   type OidcEnrollmentPolicy,
   type ResolvedOidcEnrollmentPolicy,
 } from "./oidc-enrollment.ts";
@@ -505,10 +506,26 @@ export async function exchangeOidcSubject(
       ) {
         return { denial: "EXTERNAL_IDENTITY_REJECTED" };
       }
+      const mappings = policy.groupMappings;
       return {
         ...identity,
         enrollment: {
           groupIds: policy.groupIds,
+          ...(mappings === undefined
+            ? {}
+            : {
+                groupMappings: {
+                  issuedAt: claims.iat as number,
+                  matched: [
+                    ...new Set(
+                      mappings
+                        .filter(({ claimValue }) => groups.includes(claimValue))
+                        .flatMap(({ groupIds }) => groupIds),
+                    ),
+                  ].sort(),
+                  managed: oidcMappedGroupIds(policy),
+                },
+              }),
           createAccount: policy.createAccount,
           policyId: policy.policyId,
           profile: oidcEnrollmentProfile(claims, policy.createAccount.requireVerifiedEmail),

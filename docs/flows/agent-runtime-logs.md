@@ -238,6 +238,9 @@ See the [CLI reference](../reference/cli.md#runtime-status-and-logs) for flags,
 polling and `Retry-After` (`internal/occclient/transport.go:apiError`).
 A cursor poll keeps the initial `tailLines`; timing stays cursor-owned, so the
 poll does not send `sinceSeconds` again or widen the tail.
+If OCC rejects a cursor, `runAgentLogs` writes a notice to stderr before
+it clears the cursor. A failed write stops both text and JSON output before
+a new view can repeat earlier lines.
 Cancellation succeeds only for `runAgentLogs --follow`.
 
 When an Agent has no active revision, a failed fallback notice stops

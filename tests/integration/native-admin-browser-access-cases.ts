@@ -141,7 +141,7 @@ export const registerNativeAdminAvailabilityCases: RegisterNativeAdminCases = (
       path = "/healthz",
       headers: Record<string, string> = {},
     ) => injectJson(context.fixture, "GET", path, { headers: { ...headers, host, cookie } });
-    // Signed out, and signed in without Agent operate, for the probe and the page load: each whole
+    // Signed out, and signed in without Agent interact, for the probe and the page load: each whole
     // answer, request ID and date aside.
     const outsiders = async () => {
       const answers: {
@@ -334,7 +334,7 @@ export const registerNativeAdminAvailabilityCases: RegisterNativeAdminCases = (
 
 export const registerNativeAdminCopiedLinkCase: RegisterNativeAdminCases = (
   test: typeof nodeTest,
-  { createNativeAdminFixture, createReadOnlySession }: NativeAdminCaseDependencies,
+  { createNativeAdminFixture, createAgentPermissionSession }: NativeAdminCaseDependencies,
 ): void => {
   test("a copied Agent chat link redirects an activated browser navigation to the configured console without granting access", async (t) => {
     const auditSink = new InMemoryAuditSink();
@@ -458,7 +458,9 @@ export const registerNativeAdminCopiedLinkCase: RegisterNativeAdminCases = (
       assert.match(contentType(denied), /^application\/json/);
       assert.equal(errorEnvelope(context.fixture, denied, 403).error.code, "FORBIDDEN");
     }
-    const limited = await createReadOnlySession(context);
+    const limited = await createAgentPermissionSession(context, "copied-operator", {
+      agent: ["read", "operate"],
+    });
     const limitedRequests: readonly [string, Record<string, string>][] = [
       ["/", navigation],
       ["/chat/main", navigation],
@@ -475,8 +477,11 @@ export const registerNativeAdminCopiedLinkCase: RegisterNativeAdminCases = (
       assert.equal(unauthorized.body.includes(context.agent.id), false);
     }
     const endpoint = `/native-admin/return/${key}`;
+    const chat = await createAgentPermissionSession(context, "copied-chat", {
+      agent: ["interact"],
+    });
     const found = await injectJson(context.fixture, "GET", endpoint, {
-      headers: { host: new URL(publicOrigin).host, cookie: context.session.cookie },
+      headers: { host: new URL(publicOrigin).host, cookie: chat.cookie },
     });
     assert.equal(found.statusCode, 200, found.body);
     assert.deepEqual(returnData(context.fixture, found), {
@@ -505,6 +510,7 @@ export const registerNativeAdminCopiedLinkCase: RegisterNativeAdminCases = (
       auditSink.events.some(
         (event) =>
           event.action === "openclaw.agents.native_admin.return.authorize" &&
+          event.authorization?.action === "interact" &&
           event.requestId === errorEnvelope(context.fixture, forbidden, 404).meta.requestId &&
           event.outcome === "denied",
       ),
@@ -745,7 +751,7 @@ export async function continueNativeAdminProxyCase(
     errorEnvelope(context.fixture, siblingDenied, 403).error.message,
     NATIVE_ADMIN_DENIED,
   );
-  assert.deepEqual(denials, [{ action: "operate", kind: "agent", id: sibling.agent.id }]);
+  assert.deepEqual(denials, [{ action: "interact", kind: "agent", id: sibling.agent.id }]);
   assert.equal(context.upstream.requests.length, 7);
 
   restrict(context.fixture.policy, "administer", "agent", {
@@ -886,7 +892,7 @@ export const registerNativeAdminHostResolutionCase: RegisterNativeAdminCases = (
     assert.equal(upstream.requests.length, 1, "no refused host may reach a native gateway");
 
     const chat = await createAgentPermissionSession(context, "deleting-agent-chat", {
-      agent: ["operate"],
+      agent: ["interact"],
     });
     const beforeDeletion = await proxied(namespace.id, agent.id, chat.cookie);
     assert.equal(beforeDeletion.statusCode, 200, beforeDeletion.body);

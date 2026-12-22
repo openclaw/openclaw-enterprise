@@ -226,7 +226,6 @@ export function dockerAgentRevision(
     configurationId: "cfg_00000000-0000-4000-8000-000000000001",
     configurationKind: "agent",
     configurationGeneration: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configuration: admitLoggingConfiguration({}, "info"),
     harness: {
       id: mode === "dedicated" ? "codex" : "openclaw",

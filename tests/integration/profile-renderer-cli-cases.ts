@@ -13,6 +13,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -161,6 +162,7 @@ export function registerCliCases(): void {
   });
 
   const stockCommon = {
+    credentialDelivery: "managed",
     companionImage: `registry.example.invalid/box/companion@sha256:${"c".repeat(64)}`,
     policyVersion: "v1.36",
   };
@@ -187,7 +189,7 @@ export function registerCliCases(): void {
     return {
       ...input,
       runtime: { ...input.runtime, nodeSelector: pool },
-      channels: { managedEgress: false },
+      channels: { ...input.channels, managedEgress: false },
       stockBox,
     };
   }
@@ -254,12 +256,17 @@ export function registerCliCases(): void {
   });
 
   test("stock-box CLI binds only the managed tenant and loads the paired production drivers", async () => {
-    const before = renderCli("stock-box", stockInput(bootstrap));
-    const after = renderCli("stock-box", stockInput(bound));
-    for (const [output, target, phase] of [
-      [before, bootstrap.bootstrapNamespace, bootstrap],
-      [after, bound.namespaceName, bound],
-    ] as const) {
+    const rendered = ([undefined, [], ["github-public-git"]] as const).flatMap((selection) => {
+      const defaults = selection === undefined ? {} : { sandboxNetworkPolicyDefaults: selection };
+      const before = renderCli("stock-box", { ...stockInput(bootstrap), ...defaults });
+      const after = renderCli("stock-box", { ...stockInput(bound), ...defaults });
+      assert.notEqual(before.installation, after.installation);
+      return [
+        { output: before, target: bootstrap.bootstrapNamespace, selection, phase: "bootstrap" },
+        { output: after, target: bound.namespaceName, selection, phase: "bound" },
+      ];
+    });
+    for (const { output, target, selection, phase } of rendered) {
       const installation = loadYaml(output.installation);
       const values = loadYaml(output.values);
       const compute = objectAt(installation, "drivers", "compute", "configuration");
@@ -279,8 +286,14 @@ export function registerCliCases(): void {
             },
           },
         },
-        policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+        policy: { networkPolicies: [] },
       });
+      // The Sandbox still needs Pod, Service and node exclusions without the channel fleet.
+      assert.deepEqual(
+        propertyAt(compute, "network", "excludedCidrs"),
+        baseInput().channels.excludedCidrs,
+      );
+      assert.equal(propertyAt(compute, "runtime", "channelEgress"), undefined);
       assert.deepEqual(compute.images, {
         gateway: baseInput().runtime.image,
         agent: stockCommon.companionImage,
@@ -323,7 +336,7 @@ export function registerCliCases(): void {
           last = index;
         }
       };
-      if (output === before) {
+      if (phase === "bootstrap") {
         assert.ok(!Object.hasOwn(compute, "stockTenantAdmission"));
         ordered([
           /bootstrap Secret name unused/,
@@ -360,7 +373,7 @@ export function registerCliCases(): void {
       // This is the real production loader. The live guard/UID and the node
       // contract remain deployment checks, outside a file renderer.
       const manifests = helmSkip ? undefined : helmTemplate(output);
-      if (manifests && output === after) {
+      if (manifests && phase === "bound") {
         assert.match(manifests, /name: OCC_CHART_STRANDS_BOX_WORKER_READINESS\s+value: "enabled"/);
         assert.match(manifests, /resources: \[replicasets\]\s+verbs: \[get\]/);
         const routes = manifests
@@ -392,9 +405,19 @@ export function registerCliCases(): void {
           : profileChartRouting,
       };
       const runtime = await loadInstallationConfiguration({ mode: "production", environment });
+      assert.deepEqual(propertyAt(installation, "sandboxNetworkPolicyDefaults"), selection);
+      assert.deepEqual(
+        Object.keys(runtime!.sandboxDriver!.admitNetworkPolicy!([], 1).defaults),
+        selection?.length === 0 ? [] : ["oce-public-git-reads"],
+      );
       assert.equal(runtime?.installation.drivers.token_service?.id, "occ");
-      assert.equal(runtime?.nativeCredentialDelivery, undefined);
-      assert.equal(propertyAt(installation, "drivers", "credential_proxy"), undefined);
+      assert.ok(runtime?.nativeCredentialDelivery?.kind === "strands-box");
+      assert.equal(runtime.nativeCredentialDelivery.sandbox, runtime.sandboxDriver);
+      assert.equal(runtime.nativeCredentialDelivery.sandbox.modelDelivery, "proxy");
+      assert.deepEqual(propertyAt(installation, "drivers", "credential_proxy"), {
+        id: "strands-box-sandbox",
+        implementation: "strands-box",
+      });
       await assert.rejects(
         loadInstallationConfiguration({
           mode: "production",
@@ -402,44 +425,7 @@ export function registerCliCases(): void {
         }),
         /strandsBox.workerReadiness/,
       );
-
-      // Existing startup Secrets are pinned by their exact bytes. Naming the
-      // default must preserve them, while opting in changes only the Proxy.
-      const dedicated = await render(
-        "stock-box",
-        stockInput({ ...phase, credentialDelivery: "dedicated-key" }),
-      );
-      assert.equal(dedicated.installation, output.installation);
-      assert.equal(dedicated.values, output.values);
-      const managed = await render(
-        "stock-box",
-        stockInput({ ...phase, credentialDelivery: "managed" }),
-      );
-      assert.deepEqual(loadYaml(managed.installation), {
-        ...objectAt(installation),
-        drivers: {
-          ...objectAt(installation, "drivers"),
-          credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
-        },
-      });
-      const managedValues = structuredClone(objectAt(values));
-      objectAt(managedValues, "controlPlane").installationChecksum = createHash("sha256")
-        .update(managed.installation)
-        .digest("hex");
-      assert.deepEqual(loadYaml(managed.values), managedValues);
-      const loaded = await loadInstallationConfiguration({
-        mode: "production",
-        environment: {
-          ...environment,
-          OCC_CONFIG_PATH: join(managed.directory, "installation.yaml"),
-        },
-      });
-      assert.equal(loaded?.installation.drivers.token_service?.id, "occ");
-      assert.ok(loaded?.nativeCredentialDelivery?.kind === "strands-box");
-      assert.equal(loaded.nativeCredentialDelivery.sandbox, loaded.sandboxDriver);
-      assert.equal(loaded.nativeCredentialDelivery.sandbox.modelDelivery, "proxy");
     }
-    assert.notEqual(before.installation, after.installation);
   });
 
   test("offline admission fixture renders only the bound stock Pod shape, before Agent creation", (t) => {
@@ -505,19 +491,9 @@ export function registerCliCases(): void {
     for (const container of containers) {
       assert.equal(propertyAt(container, "image"), stockCommon.companionImage);
     }
-    const box = containers.find((c) => propertyAt(c, "name") === "box-workload");
-    const env = arrayAt(box, "env");
-    assert.equal(env.length, 1);
-    assert.equal(propertyAt(env[0], "name"), "OCE_STRANDS_OPENAI_KEY");
-    assert.equal(propertyAt(env[0], "value"), undefined);
-    assert.ok(textAt(env[0], "valueFrom", "secretKeyRef", "name"));
     assert.equal(invoke(dir).status, 1);
     assert.deepEqual(readPrivateOutput(file), bytes);
-
-    save(site, stockInput({ ...bootstrap, credentialDelivery: "managed" }));
-    const managedDir = join(root, "managed");
-    const managed = invoke(managedDir);
-    assert.equal(managed.status, 0, managed.stderr);
+    const managedDir = dir;
     const staged: unknown = JSON.parse(
       readPrivateOutput(join(managedDir, "approved-deployment.json")).toString("utf8"),
     );
@@ -562,6 +538,11 @@ export function registerCliCases(): void {
       { file: tenant, value: { ...pins, data: { value: "invented" } }, restore: pins },
       { file: tenant, value: { ...pins, namespaceName: "oce-incorrect" }, restore: pins },
       { file: site, value: stockInput(bound), restore: stockInput(bootstrap) },
+      ...[undefined, "dedicated-key"].map((credentialDelivery) => ({
+        file: site,
+        value: stockInput({ ...bootstrap, credentialDelivery }),
+        restore: stockInput(bootstrap),
+      })),
     ];
     for (const entry of negativeCases) {
       if (entry.file) {
@@ -584,12 +565,12 @@ export function registerCliCases(): void {
     objectAt(site, "controlPlane").clusterPort = 443;
     const original = renderCli("stock-box", site);
     const commissioned = renderCli("stock-box", { ...site, stockBox: bound });
-    const managedSite = { ...site, stockBox: { ...bootstrap, credentialDelivery: "managed" } };
-    const managed = {
-      original: renderCli("stock-box", managedSite),
+    const noPublicSite = { ...site, sandboxNetworkPolicyDefaults: [] };
+    const noPublicDefaults = {
+      original: renderCli("stock-box", noPublicSite),
       commissioned: renderCli("stock-box", {
-        ...site,
-        stockBox: { ...bound, credentialDelivery: "managed" },
+        ...noPublicSite,
+        stockBox: bound,
       }),
     };
     const tenant = {
@@ -647,7 +628,10 @@ export function registerCliCases(): void {
         assert.equal(result.status, 1, label);
         assert.equal(
           result.stderr,
-          "prepare-stock-box-transition: refused at " + refusalStage + ".\n",
+          `prepare-stock-box-transition: refused at ${refusalStage}.\n` +
+            (refusalStage === "controller image comparison"
+              ? "Verify the running release, then recapture Helm images.controller or correct controlPlane.controllerImage in a private copy of the bootstrap site.\n"
+              : ""),
           label,
         );
       }
@@ -865,17 +849,45 @@ export function registerCliCases(): void {
         saved,
       );
       const refused = join(root, "refused");
+      // Exercise bind and zero-Worker recovery with unchanged mounted bytes.
+      if (typeof count === "number") {
+        // Even matching external checksums cannot adopt an unsupported predecessor
+        // that lacks the managed Proxy. No staged files may survive this refusal.
+        const unsupported = objectAt(loadYaml(prior));
+        delete objectAt(unsupported, "drivers").credential_proxy;
+        const unsupportedBytes = JSON.stringify(unsupported);
+        const unsupportedValues = structuredClone(values);
+        objectAt(unsupportedValues, "controlPlane").installationChecksum = sha(unsupportedBytes);
+        save("values.json", unsupportedValues);
+        save("secret.json", { ...secret, data: data(unsupportedBytes) });
+        save("request.json", {
+          ...request,
+          predecessor: { ...predecessor, sha256: sha(unsupportedBytes) },
+        });
+        invoke(refused, "predecessor and transition", "unsupported predecessor without Proxy");
+        assert.equal(existsSync(refused), false);
+        save("values.json", values);
+        save("secret.json", secret);
+        save("request.json", request);
+        const otherRelease = structuredClone(values);
+        objectAt(otherRelease, "images").controller =
+          `registry.example.invalid/other@sha256:${"a".repeat(64)}`;
+        save("values.json", otherRelease);
+        invoke(refused, "controller image comparison", "different controller, same mounted bytes");
+        assert.equal(existsSync(refused), false);
+        save("values.json", values);
+      }
       if (binding && typeof count === "number") {
         // Atomic mkdir must refuse even a pre-existing empty directory.
-        const preExistingEmpty = join(root, "empty-dir");
+        const preExistingEmpty = join(root, `${step}-empty-dir`);
         mkdirSync(preExistingEmpty, { mode: 0o700 });
         invoke(preExistingEmpty, "output path", "pre-existing empty out-dir");
         assert.deepEqual(readdirSync(preExistingEmpty), []);
 
-        // Binding cannot switch the mounted dedicated-key release to managed delivery.
-        save("managed.json", managedSite);
-        save("request.json", { ...request, bootstrapSite: "managed.json" });
-        invoke(refused, "predecessor and transition", "different credential delivery");
+        // Binding cannot silently change the mounted public Git defaults.
+        save("different-defaults.json", noPublicSite);
+        save("request.json", { ...request, bootstrapSite: "different-defaults.json" });
+        invoke(refused, "predecessor and transition", "different public Git defaults");
         assert.equal(existsSync(refused), false);
         save("request.json", request);
 
@@ -905,6 +917,10 @@ export function registerCliCases(): void {
         assert.equal(current.dev, substitute.dev);
         assert.equal(current.ino, substitute.ino);
         assert.equal(existsSync(refused), false);
+        // Each defaults selection repeats this proof with fresh owned parents.
+        for (const dirName of ["source", "displaced"]) {
+          rmSync(join(root, dirName), { recursive: true });
+        }
 
         // Verify every transition validation refusal directly against prepareStockBoxTransition
         // with specific error messages (avoiding 20+ redundant CLI/render subprocesses).
@@ -922,8 +938,8 @@ export function registerCliCases(): void {
         };
         const cases: readonly [string, (input: typeof baseTransition) => void, RegExp][] = [
           [
-            "mixed credential delivery",
-            (i) => void (i.bootstrapInstallation = managed.original.installation),
+            "different public Git defaults",
+            (i) => void (i.bootstrapInstallation = noPublicDefaults.original.installation),
             /Unexpected change outside the stock tenant binding/,
           ],
           [
@@ -1066,16 +1082,59 @@ export function registerCliCases(): void {
     const numeric = transition("bind", "bind", initial, startup);
     transition("unbind", "recover", numeric.api, numeric.successor);
 
-    // Exercise managed delivery with Helm's --set-string worker.replicaCount=1.
+    // Exercise empty public defaults with Helm's --set-string worker.replicaCount=1.
     // Both API-only recovery and full retirement must retain the same Proxy.
-    save("bootstrap.json", managedSite);
+    save("bootstrap.json", noPublicSite);
     const quoted = structuredClone(initial);
     objectAt(quoted, "worker").replicaCount = "1";
-    objectAt(quoted, "controlPlane").installationChecksum = sha(managed.original.installation);
-    const managedStartup = { ...startup, data: data(managed.original.installation) };
-    const boundStages = transition("bind", "bind-quoted", quoted, managedStartup, managed);
-    transition("unbind", "recover-quoted", boundStages.api, boundStages.successor, managed);
-    transition("unbind", "retire", boundStages.worker, boundStages.successor, managed);
+    objectAt(quoted, "controlPlane").installationChecksum = sha(
+      noPublicDefaults.original.installation,
+    );
+    const managedStartup = { ...startup, data: data(noPublicDefaults.original.installation) };
+    const boundStages = transition("bind", "bind-quoted", quoted, managedStartup, noPublicDefaults);
+    transition(
+      "unbind",
+      "recover-quoted",
+      boundStages.api,
+      boundStages.successor,
+      noPublicDefaults,
+    );
+    transition("unbind", "retire", boundStages.worker, boundStages.successor, noPublicDefaults);
+
+    // Explicit public defaults need no authenticated GitHub enrollment and must
+    // survive both the API-only recovery and full Worker stages unchanged.
+    const publicSite = { ...site, sandboxNetworkPolicyDefaults: ["github-public-git"] };
+    const publicProfiles = {
+      original: renderCli("stock-box", publicSite),
+      commissioned: renderCli("stock-box", { ...publicSite, stockBox: bound }),
+    };
+    save("bootstrap.json", publicSite);
+    const publicValues = structuredClone(initial);
+    objectAt(publicValues, "controlPlane").installationChecksum = sha(
+      publicProfiles.original.installation,
+    );
+    const publicStartup = { ...startup, data: data(publicProfiles.original.installation) };
+    const publicStages = transition(
+      "bind",
+      "bind-public",
+      publicValues,
+      publicStartup,
+      publicProfiles,
+    );
+    transition(
+      "unbind",
+      "recover-public",
+      publicStages.api,
+      publicStages.successor,
+      publicProfiles,
+    );
+    transition(
+      "unbind",
+      "retire-public",
+      publicStages.worker,
+      publicStages.successor,
+      publicProfiles,
+    );
   });
 
   test("stock-box CLI rejects mixed phases, unsafe inputs and stale deployment files", async (t) => {
@@ -1094,7 +1153,7 @@ export function registerCliCases(): void {
     );
     assert.equal(existsSync(join(dir, "installation.yaml")), false);
     assert.equal(existsSync(join(dir, "values.yaml")), false);
-    const invalid: [unknown, RegExp][] = [
+    const invalid: readonly (readonly [unknown, RegExp])[] = [
       [baseInput(), /stockBox is required/],
       [
         stockInput({ ...bootstrap, namespaceUid: bound.namespaceUid }),
@@ -1125,8 +1184,31 @@ export function registerCliCases(): void {
         /different digest/,
       ],
       [stockInput({ ...bound, agentGrants: [] }), /stockBox.agentGrants/],
+      ...[bootstrap, bound].flatMap(
+        (phase) =>
+          [
+            [
+              stockInput({ ...phase, credentialDelivery: undefined }),
+              /stockBox\.credentialDelivery/,
+            ],
+            [
+              stockInput({ ...phase, credentialDelivery: "dedicated-key" }),
+              /stockBox\.credentialDelivery/,
+            ],
+          ] as const,
+      ),
       [stockInput({ ...bootstrap, credentialDelivery: null }), /stockBox\.credentialDelivery/],
       [stockInput({ ...bound, credentialDelivery: "proxy" }), /stockBox\.credentialDelivery/],
+      ...[
+        null,
+        "github-public-git",
+        ["unknown"],
+        [1],
+        ["github-public-git", "github-public-git"],
+      ].map(
+        (sandboxNetworkPolicyDefaults) =>
+          [{ ...good, sandboxNetworkPolicyDefaults }, /sandboxNetworkPolicyDefaults/] as const,
+      ),
       [{ ...good, repository: repositoryConfiguration() }, /input.repository/],
       [{ ...good, codex: {} }, /input.codex/],
       [{ ...good, publicGithubRead: { enabled: true } }, /input.publicGithubRead/],
@@ -1166,6 +1248,17 @@ export function registerCliCases(): void {
         /stockBox must not target/,
       ],
       [{ ...good, channels: { managedEgress: true } }, /channels.managedEgress must be disabled/],
+      [{ ...good, channels: { managedEgress: false } }, /channels.excludedCidrs/],
+      ...[
+        [],
+        ["192.0.2.1/24"],
+        ["0.0.0.0/0"],
+        ["::ffff:ac10:0/108"],
+        ["10.0.0.0/8", "10.0.0.0/8"],
+      ].map((excludedCidrs): [unknown, RegExp] => [
+        { ...good, channels: { managedEgress: false, excludedCidrs } },
+        /channels.excludedCidrs/,
+      ]),
     ];
     for (const [input, expected] of invalid) {
       await assertPreflightFailure("stock-box", input, expected);

@@ -29,6 +29,14 @@ type NamespaceRule = { path: "/namespaces" } & (
     }
   | {
       method: "POST";
+      delayMs: number;
+      status?: never;
+      code?: never;
+      hold?: never;
+      data?: never;
+    }
+  | {
+      method: "POST";
       hold: true;
       status?: never;
       code?: never;
@@ -45,6 +53,7 @@ type NamespaceScenario = {
   gap?: string;
   mobile?: true;
   emptyAgents?: true;
+  pluginImport?: "admin";
   emptyNamespaces?: true;
   additionalNamespaceNames?: readonly string[];
   namespaceRechecks?: readonly NamespaceStatus[];
@@ -63,9 +72,11 @@ export const namespacesScenarios = {
     group: "Pages/Namespaces",
     name: "Ready and provisioning",
     path: "/console/namespaces",
+    pluginImport: "admin",
     description:
       "Installation-wide Namespace cards and Create Namespace, without a Namespace selector. Each card opens that Namespace's Agents; status badges read Ready or Provisioning.",
     steps: [
+      "Check that Namespace rows have no Import plugin action. Open Plugins to import into the selected Namespace or the Installation.",
       "Select Create Namespace, enter a unique name, and submit. The success dialog explains provisioning; Open Agents selects the created Namespace.",
       "Reset, then cancel a new form with Escape. No Namespace is created and focus returns to Create Namespace.",
     ],
@@ -83,8 +94,8 @@ export const namespacesScenarios = {
     namespaceRechecks: ["ready"],
     description: "Find a readable Namespace in a long list and return to it from Agents.",
     steps: [
-      "Enter TEAM 22 in Search Namespaces. Check that only Team 22 is visible. Clear search, then paste an ID from a row to find it.",
-      "Enter a name that has no match. Check the no-match message, then use Clear search to show all rows.",
+      "Enter TEAM 22 in Search Namespaces. Check that only Team 22 is visible. Select Clear search inside the field, then paste an ID from a row to find it.",
+      "Enter a name that has no match. Check the no-match message, then select Clear search. The readable rows return and Search Namespaces has focus.",
       "Focus Team 22 and press Enter. Go Back and check that Team 22 is focused and visible.",
       "At phone width, repeat the search and use Clear search. Scroll to check the Ready and Provisioning badges.",
     ],
@@ -137,7 +148,7 @@ export const namespacesScenarios = {
     path: "/console/namespaces",
     namespaceDeleteDenied: true,
     description:
-      "A member's advisory permission answer refuses deletion. The trash icon is disabled. Its reason says Namespace delete is required and asks the member to have an Installation administrator check their access.",
+      "A member's trash icon is disabled. Hover over it, focus it with Tab, or tap it on a touchscreen to see which permission to ask an Installation administrator to check.",
   },
   namespaceDeleteRestricted: {
     group: "Pages/Namespaces",
@@ -145,7 +156,7 @@ export const namespacesScenarios = {
     path: "/console/namespaces",
     namespaceDeleteRestricted: true,
     description:
-      "A simulated Restriction blocks an Installation administrator from deleting the Namespace. The advisory result names Namespace delete and asks them to check their access and whether an IAM Restriction applies.",
+      "A simulated Restriction blocks an Installation administrator from deleting the Namespace. Hover over the trash icon to see the required permission and which IAM rules to check.",
     gap: "The permission answer is advisory. The controller still authorizes each delete.",
   },
   namespaceDeleteRefused: {
@@ -170,7 +181,7 @@ export const namespacesScenarios = {
       { click: "Delete Namespace" },
     ],
     description:
-      "The pending write blocks dismissal and navigation. Its timeout requires a status read before another attempt.",
+      "The spinner appears beside Deleting… while the request blocks dismissal and navigation. The dialog closes when the simulated response confirms that cleanup started.",
   },
   namespaceDeleteUnknown: {
     group: "Pages/Namespaces",
@@ -298,6 +309,18 @@ export const namespacesScenarios = {
       "A name-only dialog uses the shared field and modal patterns. No credentials or infrastructure configuration are required in this form.",
     steps: [
       "Enter a unique name and create. Inspect the provisioning explanation, then select Done to see the new Namespace or Open Agents to use it.",
+    ],
+  },
+  namespaceCreateWithProgress: {
+    group: "Pages/Namespaces",
+    name: "Namespace creation progress",
+    path: "/console/namespaces",
+    rules: [{ path: "/namespaces", method: "POST", delayMs: 4_500 }],
+    description:
+      "Create a Namespace to see the spinner while the request runs. The response confirms that setup started.",
+    steps: [
+      "Select Create Namespace, enter Support, and submit. Check the spinner beside Creating… on the disabled button.",
+      "Wait for the success dialog and select Done. The new row shows Provisioning with a spinner. Ready rows have no spinner.",
     ],
   },
   namespaceCreateMobile: {

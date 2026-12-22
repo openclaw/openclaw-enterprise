@@ -27,26 +27,26 @@ Fresh native-IAM bootstrap provisions the human administrator and one
 Installation-scoped non-Agent ServicePrincipal. Separate unfiltered bindings
 grant both the same administrator Role.
 
-| Resource kind                                | Actions                                                                                  |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `installation`                               | `administer`, `read`                                                                     |
-| `namespace`                                  | `create`, `read`, `delete`, `publish_plugins`                                            |
-| `configuration`, `preset`, `service_account` | `create`, `read`, `update`, `delete`                                                     |
-| `credential_source`                          | `create`, `read`, `update`, `delete`, `operate`                                          |
-| `agent`                                      | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `administer`, `manage_policy` |
-| `agent_revision`                             | `read`                                                                                   |
-| `sandbox_policy`                             | `read`, `update`                                                                         |
+| Resource kind                                | Actions                                                                                              |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `installation`                               | `administer`, `read`                                                                                 |
+| `namespace`                                  | `create`, `read`, `delete`, `publish_plugins`                                                        |
+| `configuration`, `preset`, `service_account` | `create`, `read`, `update`, `delete`                                                                 |
+| `credential_source`                          | `create`, `read`, `update`, `delete`, `operate`                                                      |
+| `agent`                                      | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `interact`, `administer`, `manage_policy` |
+| `agent_revision`                             | `read`                                                                                               |
+| `sandbox_policy`                             | `read`, `update`                                                                                     |
 
-These grants cover existing and future Namespaces in this Installation, subject
-to exact authorization and matching Restrictions. They confer no Kubernetes or
-provider authority. Rerunning bootstrap leaves stored grants unchanged. Upgrades
-can extend an unchanged built-in administrator Role with credential source,
-Preset, sandbox policy, and plugin publication permissions. Check the stored
-Role after upgrading. These upgrades leave custom Roles unchanged. See
-[Preset upgrade eligibility](presets.md#crud-and-permissions). Removing the original human account does not
-remove the service identity. See
-[bootstrap authentication](authentication.md#installation-and-account-ownership)
-for credential delivery and lifecycle.
+The grants cover existing and future Namespaces, subject to exact checks and
+Restrictions. They confer no Kubernetes or provider authority. Rerunning bootstrap
+preserves stored grants. Removing the original [human administrator](authentication.md#installation-and-account-ownership) leaves the service identity.
+
+Earlier upgrades extended only unchanged administrator Roles for Credential Sources,
+[Presets](presets.md#crud-and-permissions), sandbox policy and plugin publication.
+The [chat upgrade](../guides/deploy/one-off-upgrades.md#agent-chat-permissions)
+copies each Native IAM Agent `operate` grant and deny to `interact` once,
+including grants in custom Roles. Later changes are
+independent. Check stored Roles after upgrading.
 
 Administrators can provision additional local authentication accounts with a
 binding to an existing Role, as defined in
@@ -196,19 +196,30 @@ during COMMIT and rolls back policy if the session expired. State discards the s
 A protected write may finish before logout completes.
 See the [Namespace IAM flow](../flows/namespace-iam-policy.md) for the implementation.
 
-Use `/namespaces/:namespaceId/iam/roles`,
-`/namespaces/:namespaceId/iam/access-bindings`, and
-`/namespaces/:namespaceId/iam/service-principals`. Collection `GET` lists policy in
-that Namespace (`200`) and `POST` creates a server-identified resource (`201`).
-Item `GET` reads one (`200`); item `DELETE` removes only that Role or AccessBinding
-(`204`). Missing resources return `404`. A ServicePrincipal created here is a
-non-Agent identity fixed to the Namespace with no grant; bind it like any
-subject and issue its [service key](authentication/service-api-keys.md). The API
-cannot delete one yet: revoke its keys and AccessBindings to remove its access.
-Deleting the Namespace does not revoke them, so revoke its keys first.
-Lists exclude Installation bootstrap policy but include existing broad and
-Group bindings in the Namespace, which deletion can revoke by exact ID. The
-narrower subject and target requirements below apply to creation.
+Under `/namespaces/:namespaceId/iam/`, use `roles`, `access-bindings` or
+`service-principals`. Collection `GET` lists Namespace policy (`200`).
+`POST` creates a resource with a server-generated ID (`201`). Item `GET`
+reads one resource (`200`). Item `DELETE` removes one Role or AccessBinding
+(`204`). Missing items return `404`.
+
+A new ServicePrincipal belongs to one Namespace and starts without grants.
+Bind it and issue its [service key](authentication/service-api-keys.md).
+You cannot delete it through the API. Revoke its keys before deleting the
+Namespace. To remove access, revoke its keys and AccessBindings.
+
+Lists exclude Installation bootstrap policy. You can list and delete existing
+Namespace-wide and Group bindings by ID.
+
+To narrow a collection `GET`, use these optional filters:
+
+- `access-bindings?resourceKind=agent&resourceId={agentId}` returns only
+  direct bindings to that Agent. Supply both parameters for an exact target.
+  Omit both to include Namespace-wide bindings.
+- `roles?ids={roleId1},{roleId2}` returns each matching Namespace Role once.
+  Separate IDs with commas. The decoded list can contain up to 4,000 characters.
+  Each ID must contain 1 to 200 characters without whitespace or commas.
+
+Invalid filters return `400`. A valid filter with no matches returns an empty list.
 
 Every operation requires Installation `administer` and exact Namespace `read`,
 evaluated by the selected IAM Driver and applicable Restrictions. Creating a
@@ -222,30 +233,9 @@ it). One Role may still name several kinds and be bound to a target of each.
 Ordinary resource access does not authorize delegation. Drivers without policy
 management return `503 DEPENDENCY_UNAVAILABLE`; OCC never substitutes native IAM.
 
-These interfaces summarize the [HTTP creation bodies](../../packages/contracts/src/api/common.ts).
-All binding fields are required, including `resourceId`; Role `name` is optional.
-OCC generates `id` and supplies `namespaceId` from the URL. Neither belongs in
-these request bodies; extra fields are rejected.
-
-```ts
-import type { ManagedIAMResourceKind, PermissionAction } from "@openclaw-enterprise/contracts";
-
-interface CreateRoleRequest {
-  name?: string;
-  permissions: {
-    action: PermissionAction;
-    resourceKind: ManagedIAMResourceKind;
-  }[];
-}
-
-interface CreateAccessBindingRequest {
-  subjectKind: "identity";
-  subjectId: string;
-  roleId: string;
-  resourceKind: ManagedIAMResourceKind;
-  resourceId: string;
-}
-```
+The [creation bodies](../../packages/contracts/src/api/common.ts) require all
+binding fields. Role `name` is optional. OCC generates `id` and takes
+`namespaceId` from the URL. It rejects extra fields.
 
 Role creation requires 1–64 duplicate-free Permissions with supported action/kind
 pairs. Unsupported pairs such as `credential_source:read_logs` return `400 INVALID_REQUEST`

@@ -21,9 +21,15 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [namespaces]
-    {{- with .Values.preprovisionedNamespace }}
-    resourceNames: [{{ printf "oce-%s" (.namespaceId | sha256sum | trunc 15) | quote }}]
+    {{- if .Values.preprovisionedNamespace }}
+    resourceNames: [{{ printf "oce-%s" (.Values.preprovisionedNamespace.namespaceId | sha256sum | trunc 15) | quote }}]
     verbs: [get]
+    {{- else if .Values.namespaceWorker.tenantNamespace }}
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [{{ .Values.namespaceWorker.tenantNamespace | quote }}]
+    verbs: [patch, delete]
     {{- else }}
     verbs: [get, list, create, patch, delete]
     {{- end }}
