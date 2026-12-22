@@ -377,7 +377,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -398,14 +399,15 @@ jobs:
           owner: openclaw
           repositories: openclaw-enterprise
           permission-pull-requests: write
-      - name: Open a ready version PR against main
+      - name: Generate the changelog and open a ready version PR against main
         id: version-pr
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ steps.barnacle.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ steps.barnacle.outputs.token }}
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
           RELEASE_PATCH_BASE: ${{ needs.source.outputs.patch_base }}
         run: node scripts/ci/release-patch.ts closeout
       - name: Report a pending version PR
         if: steps.version-pr.outcome == 'failure'
-        run: echo "::warning::Publication succeeded. Check the version PR and open it manually if missing. Do not republish."
+        run: echo "::warning::Publication succeeded. Check the changelog and version PR. Complete missing steps manually. Do not republish."
