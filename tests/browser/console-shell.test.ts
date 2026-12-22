@@ -344,18 +344,32 @@ test("Console appearance follows the system until overridden and persists throug
   await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
   assert.equal(await canvas(), darkCanvas);
 
-  // Hold the app entry so the static loading shell must apply the choice on its own.
+  // Hold both modules so only the static shell can paint. Release appearance first
+  // to prove the saved choice can apply before the main Console loads.
   const entry = await holdRequests(t, page, "**/console/console.mjs", { once: true });
+  const bootstrap = await holdRequests(t, page, "**/console/appearance.mjs", { once: true });
   await page.reload({ waitUntil: "commit" });
-  await entry.requested;
+  await Promise.all([entry.requested, bootstrap.requested]);
   try {
     await page.getByText("Loading OpenClaw Enterprise…", { exact: true }).waitFor();
+    await page.waitForFunction(
+      () => globalThis.performance.getEntriesByName("first-contentful-paint").length > 0,
+      undefined,
+      { timeout: 5_000 },
+    );
+    assert.equal(
+      await canvas(),
+      lightCanvas,
+      "the static shell paints in System while assets wait",
+    );
+    bootstrap.release();
     await waitFor(
       () => "the stored Dark appearance on the public loading shell",
       async () => (await canvas()) === darkCanvas,
       5_000,
     );
   } finally {
+    bootstrap.release();
     entry.release();
   }
   await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();

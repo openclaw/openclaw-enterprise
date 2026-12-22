@@ -26,7 +26,7 @@ function loadAppearance() {
   }
 }
 
-// The shell loads this module before first paint. CSS handles the System choice.
+// CSS supplies System appearance while the shell loads this module.
 let appearance = loadAppearance();
 
 export function currentAppearance(): Appearance {

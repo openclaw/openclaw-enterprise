@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-21"
-last_updated_session: "authoring-run/2af43010-9d88-4a97-ba99-ca1b420791db"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0"
 ---
 
 # Platform console request flow
@@ -122,9 +122,9 @@ same-origin CSP and specific MIME types. Unknown paths return HTML 404s. API
 errors use JSON. `encodedAsset` caches brotli and gzip by `Accept-Encoding`;
 higher-weight `identity` wins. HTML stays uncompressed.
 
-`console/appearance.mts:loadAppearance` applies a valid stored override before
-first paint. CSS otherwise follows the device. `settingsView` applies changes
-immediately, clears storage for System, and reports save failures.
+The loading and recovery screens paint in System while
+`console/appearance.mts:loadAppearance` loads and applies a stored override.
+`settingsView` applies changes, clears storage for System, and reports save failures.
 
 `scripts/build-console-metadata.mjs` stamps the required `OCC_BUILD_REVISION`
 into HTML. `importDevelopmentController` resolves Git `HEAD` and runs the engine
@@ -388,7 +388,7 @@ gateway startup and file availability.
 
 ## Changelog
 
-- 2026-12-21 16:39: Trace browser appearance and palette selection. (authoring-run/2af43010-9d88-4a97-ba99-ca1b420791db - 80a5cd4dbc5054984adc188215303c5034673ccf)
+- 2026-12-22 10:06: Trace browser appearance during startup. (authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0 - 195994586771382fe45f552c7574e384efa431cc)
 - 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 - 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
 - 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)

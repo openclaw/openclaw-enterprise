@@ -34,6 +34,7 @@
       "/console/agents/plugin-fields.mjs": [
         "../apps/controller/src/console/agents/plugin-fields.mts"
       ],
+      "/console/appearance.mjs": ["../apps/controller/src/console/appearance.mts"],
       "/console/console.mjs": ["../apps/controller/src/console/console.mts"],
       "/console/agents/plugin-fields.production.mjs": [
         "../apps/controller/src/console/agents/plugin-fields.mts"
