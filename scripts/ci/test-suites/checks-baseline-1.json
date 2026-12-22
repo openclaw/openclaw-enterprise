@@ -511,6 +511,7 @@
       "path": "tests/conformance/kubernetes-compute.test.mjs",
       "ownership": {
         "cases": {
+          "dedicated Gateway pins inline Platform modules through admission, projection and repair": "drivers/platform/customize-gateway",
           "Kubernetes peer Pod selectors and node selectors reject labels the API refuses before provisioning": "installation/initialize",
           "repository capability admits only configured Compute-owned native topologies": "drivers/repo/git-access",
           "gateway readiness waits for the updated replica to replace the old ready pod": "agent/deploy",

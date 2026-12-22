@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-21"
-last_updated_session: "authoring-run/5b18ffd9-f21d-4a0e-bf5a-91cbc3bdf968"
+last_updated_session: "authoring-run/e4981697-0a02-4859-aeab-a075fd407d49"
 ---
 
 # Agent repository credential flow
@@ -121,13 +121,14 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
 It reports `githubSelection.issueCreation` from the permissions in the review
-hash. The Console includes `apiLimits.pull_requests: write` when an admin
-selects Write and the App permits it. Unedited grants keep their saved limits.
+hash.
+[`repositoryEditor`](../../apps/controller/src/console/github-app-access.mts)
+preselects Write for eligible new grants. Saving Write includes
+`apiLimits.pull_requests: write` when permitted. Untouched grants retain their limits.
 `repositories.mts:createRepositoryFields` offers one [Git access choice](../reference/console/repository-access.md).
 `sharedWriteLimit` checks Git and PR limits; `keepSharedRead` prevents automatic
 upgrades. `accessIntent` preserves per-repository grants and reviews.
-The Console offers **Reload draft** after an assignment change. Save and Clear
-send the saved assignment version when present.
+Save and Clear send the saved assignment version when present.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
 server's assignment version before discovery.
 At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
@@ -403,6 +404,8 @@ and Pod generation without printing credentials.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)
 
 - 2026-12-21 16:35: Trace picker checks for configured PAT selections. (authoring-run/5b18ffd9-f21d-4a0e-bf5a-91cbc3bdf968 - 4c78cc4f00)
 

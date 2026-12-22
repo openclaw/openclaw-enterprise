@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { advisoryJobTitle, planAdvisory } from "./qa-advisory.mjs";
+import { advisoryJobTitle, checkAdvisoryRequest, planAdvisory } from "./qa-advisory.mjs";
 import { advisoryJobs } from "./qa-matrix-jobs.mjs";
 
 const [mode, ...directories] = process.argv.slice(2);
@@ -12,7 +12,7 @@ const limitMs = 1_200_000;
 const repository = "openclaw/openclaw-enterprise";
 const shaPattern = /^[a-f0-9]{40}$/;
 
-function expectedJobs(invocations) {
+function expectedJobs(invocations, nested) {
   const jobs = new Map([["Select advisory QA", null]]);
   const { jobs: groups, consumers } = advisoryJobs(invocations);
   if (consumers.size) {
@@ -33,7 +33,9 @@ function expectedJobs(invocations) {
       jobs.set(name, { job, jobIndex, lane: row.lane });
     }
   }
-  return jobs;
+  // The original workflow ran these jobs directly. The dispatcher calls
+  // CI once and Actions prefixes each job, including the nested image build.
+  return nested ? new Map(Array.from(jobs, ([name, row]) => ["Quality / " + name, row])) : jobs;
 }
 
 function timestamp(value) {
@@ -82,14 +84,18 @@ function measure(directory) {
   const read = (name) => JSON.parse(readFileSync(join(directory, name), "utf8"));
   const run = read("run.json");
   const { event, id, run_attempt: attempt, head_sha: head } = run;
+  const nested = run.name === "QA Matrix Requests";
   assert(
     run.path === ".github/workflows/qa-advisory.yml" &&
+      (nested || run.name === "QA Matrix Advisory" || run.name === undefined) &&
       run.repository.full_name === repository &&
       run.head_repository.full_name === repository,
     "Wrong Advisory source",
   );
   assert([id, attempt].every((n) => Number.isSafeInteger(n) && n > 0) && shaPattern.test(head));
   assert(run.status === "completed" && run.conclusion === "success", "Run did not pass");
+  assert(!nested || event !== "push", "The Quality dispatcher does not run on push");
+  checkAdvisoryRequest(run, event);
   const pr = event === "pull_request";
   assert(
     pr
@@ -123,30 +129,38 @@ function measure(directory) {
       "Partial dispatch",
     );
   }
-  const expected = expectedJobs(plan.invocations);
+  const expected = expectedJobs(plan.invocations, nested);
   const created = timestamp(run.created_at);
   const visible = timestamp(run.updated_at);
   const { jobs, total_count: total } = read("jobs.json");
-  assert(
-    Array.isArray(jobs) && jobs.length === total && total === expected.size,
-    "Incomplete full job list",
-  );
+  assert(Array.isArray(jobs) && jobs.length === total, "Incomplete full job list");
   const ids = new Set();
-  const lanes = jobs.map((job) => {
-    const { name, labels } = job;
-    const row = expected.get(name);
+  const active = jobs.filter((job) => {
     assert(
-      expected.delete(name) && Number.isSafeInteger(job.id) && job.id > 0 && !ids.has(job.id),
+      typeof job.name === "string" &&
+        job.name &&
+        Number.isSafeInteger(job.id) &&
+        job.id > 0 &&
+        !ids.has(job.id),
       "Unexpected or duplicate job",
     );
     ids.add(job.id);
-    matches(job, {
-      run_id: id,
-      run_attempt: attempt,
-      head_sha: head,
-      status: "completed",
-      conclusion: "success",
-    });
+    matches(job, { run_id: id, run_attempt: attempt, head_sha: head, status: "completed" });
+    // The shared workflows also report skipped dispatch and ordinary CI jobs.
+    // A skipped planned job must still fail the budget check.
+    return (
+      !nested ||
+      job.conclusion !== "skipped" ||
+      expected.has(job.name) ||
+      job.name.startsWith("Quality / QA ")
+    );
+  });
+  assert(active.length === expected.size, "Incomplete full job list");
+  const lanes = active.map((job) => {
+    const { name, labels } = job;
+    const row = expected.get(name);
+    assert(expected.delete(name), "Unexpected or duplicate job");
+    matches(job, { conclusion: "success" });
     const queued = timestamp(job.created_at);
     const start = timestamp(job.started_at);
     const end = timestamp(job.completed_at);

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-17 12:15"
-last_updated_session: "authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3"
+updated: "2026-12-21 17:29"
+last_updated_session: "authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c"
 ---
 
 # OpenClaw Enterprise release flow
@@ -12,22 +12,27 @@ A maintainer dispatches **Release OCE** on protected `main`. The default
 rehearsal qualifies the images, Helm chart, and CLI from one commit. A full
 publication verifies all four outputs before moving the selected image alias.
 Image-only publication runs the native image checks and skips Full Integration.
+With `bump_patch=true`, the same run publishes from a pinned release branch
+commit and then opens a version PR. Unrelated merges stay out of the release.
 
 ## Entry Points
 
 - `.github/workflows/release-oce.yml:jobs.validate` requires only the 40-character source SHA.
-  The image alias, publication choices, and recovery run ID are optional.
-- `scripts/ci/full-integration-preflight.ts:validateManualApproval` verifies
+  The image alias, publication choices, `bump_patch` and recovery run ID are optional.
+- `scripts/ci/full-integration-preflight.ts:validateTeamApproval` verifies
   the protected environment, reviewer team, and dispatcher's approval.
 
 ## Flow
 
 ```mermaid
 graph TD
-  Gate["Verify dispatch and source ancestry"] --> Approval["Approve release run"]
-  Approval -->|new release| Tests["Full Integration, lane all"]
+  Gate["Verify dispatch and source"] --> Approval["Approve release run"]
+  Approval -->|patch bump| Branch["Commit the version change"]
+  Branch --> Source["Select the release commit"]
+  Approval -->|existing source or retry| Source
+  Source -->|full| Tests["Call CI for Full Integration"]
   Tests --> Suites["QA Matrix and End2End"]
-  Approval -->|new release| Build["Native images, chart and CLI"]
+  Source -->|full| Build["Native images, chart and CLI"]
   Suites --> Check["Verify qualification and prepared bytes"]
   Build --> Check
   Approval -->|full release recovery| Lock
@@ -38,31 +43,57 @@ graph TD
   Image --> Chart["Verify and publish chart"]
   Chart --> CLI["Verify and publish GitHub Release"]
   CLI --> Alias["Update selected image aliases"]
-  Approval -->|images only| Native["Build and test both native images"]
+  Source -->|images only| Native["Build and test both native images"]
   Native --> ImageLock["Acquire shared publication lock"]
   Approval -->|image-only recovery| ImageLock
   ImageLock --> Sha["Verify both immutable source tags"]
   Sha --> Alias
+  Alias -->|patch release| PR["Open the version PR against main"]
 ```
 
 ## Execution Trace
 
 ### 1. Bind approval to the reviewed release
 
-`.github/workflows/release-oce.yml:jobs.validate` verifies that the
-selected source commit is the protected workflow commit or one of its
-ancestors. Full releases validate the package and chart versions at that source.
-The summary identifies the source, alias, and publication mode before approval.
-`scripts/ci/full-integration-preflight.ts:validateManualApproval`
+`.github/workflows/release-oce.yml:jobs.validate` normally requires the
+selected source commit to be the protected workflow commit or one of its
+ancestors. A new patch bump requires the workflow commit itself as the base,
+`publish=true` and no recovery run ID. The summary identifies the source,
+version change, alias and publication mode before approval.
+`scripts/ci/full-integration-preflight.ts:validateTeamApproval`
 checks the dispatcher against the approval history of the release run.
 
-### 2. Qualify one set of artifacts
+### 2. Pin the release source
 
+After approval, `scripts/ci/release-patch-git.ts:createPatch` creates
+`release-patch-<version>` with one commit on the approved base. It changes
+only the root package version and the chart's `version` and `appVersion`.
+An existing branch for that version stops a new bump.
+
+The protected workflow passes the approved base and pinned release SHA to
+the release jobs. `scripts/ci/release-source.ts:verifyReleaseSource` checks
+that the live release branch points to that SHA. The approved base must be
+the commit's only parent. The entire Git tree must match the result of
+applying the expected version change to that base. Unrelated merges on
+`main` stay out of the release. A competing version change stops the run.
+
+`.github/workflows/release-oce.yml:jobs.source` records the base, release SHA,
+mode, alias and producer run ID in the [job name](../release/receipts.md#patch-release-source).
+Recovery and promotion use that selection to identify the source. Promotion
+checks the version tag so it can verify the commit after branch deletion.
+
+<a id="2-qualify-one-set-of-artifacts"></a>
+
+### 3. Qualify one set of artifacts
+
+`.github/workflows/release-oce.yml:jobs.integration` calls `ci.yml` directly
+with `request=full-integ`, `lane=all` and the selected commit as `source_sha`.
+For a patch release, it also passes the approved base as `patch_base`.
 The trusted workflow reads the [Full Integration selection](../testing/ci/full-integration.md#scenarios)
-at the approved source SHA. Each test job uses that source's helpers.
-`.github/workflows/qa-matrix-full.yml:jobs.full-aggregate` checks the
-QA Matrix and End2End results for `lane=all` in this attempt.
-A coverage marker alone cannot qualify a release.
+at that commit. Each test job uses that source's helpers.
+`.github/workflows/ci.yml:jobs.full-aggregate` checks the QA Matrix and
+End2End results in this attempt. A scheduled result or coverage marker
+cannot qualify a release.
 `scripts/ci/release-oce.ts:validateQualification` requires evidence that the
 full aggregate passed for that source in this release run and attempt. The
 qualification record identifies the protected workflow commit separately
@@ -77,7 +108,7 @@ The qualification job saves `release.json` in
 `qualified-release-<run-id>-1`. A rehearsal checks registry and CLI
 destinations with read permissions, then ends.
 
-### 3. Verify each public write
+### 4. Verify each public write
 
 `.github/workflows/release-oce-publish.yml:jobs.immutable` calls
 **Publish OCE images** to write and verify the immutable source and version
@@ -101,14 +132,33 @@ the previous alias digests, verifies both source tags, then moves both aliases.
 The `container-publication-<run-id>-1` receipt identifies the two published images. The full release
 version tags, chart, CLI binaries, and GitHub Release belong to the qualified path.
 
-### 4. Recover from an interrupted publication
+### 5. Open the version PR
+
+After successful patch publication, `.github/workflows/release-oce.yml:jobs.closeout`
+requests a short-lived [OpenClaw Barnacle installation token](../release/configuration.md#overview).
+It uses that token to open a ready-for-review PR from the release branch to
+`main`. The PR checks start automatically. Normal review and merge rules
+apply. Keep the branch unchanged until merge.
+
+If the token request or PR creation fails, the job reports a warning.
+It cannot use its read-only `GITHUB_TOKEN` to open the PR. Check for an
+existing PR. If none exists, open it from the summary's compare link.
+Do not publish again.
+
+### 6. Retry or recover a release
+
+For a [patch retry](../release/README.md#retry-a-patch-release), the new
+dispatch supplies the release branch SHA and the original run ID. It requires
+the same branch head, mode and alias. A failed qualification before publication
+requires fresh checks and produces new artifacts. Once publication starts,
+recovery must reuse the original bytes.
 
 `scripts/ci/release-oce.ts:verifyProducer` checks the producer for a fresh recovery dispatch with the
 original publish run ID. The recovery workflow runs at the protected `main`
 commit selected for recovery. It checks the original producer's workflow SHA,
-source SHA, approval, full-suite result, and artifact evidence. The reviewed
-source must remain in `main` history.
-Recovery uses the original bytes. It verifies completed steps and stops at a
+source SHA, approval, full-suite result and artifact evidence. An ordinary
+source must remain in `main` history. A verified patch can use the release commit
+outside that history. Recovery verifies completed steps and stops at a
 conflicting immutable object or an alias that another release has moved. Each
 registry or GitHub write can succeed before the next one fails.
 
@@ -121,7 +171,10 @@ qualification record.
 
 ## Debugging and Verification
 
-- For an admission failure, check whether the selected source belongs to the
+- For a patch failure, compare the release branch head and its only parent
+  with the release SHA and base in the source selection job name. Check the
+  publication receipts before deciding whether to recover or just open the PR.
+- For an ordinary admission failure, check whether the selected source belongs to the
   protected workflow commit's history. For a qualification failure, inspect
   that run's environment review and full-suite aggregate for the source SHA.
 - For a partial full release, inspect the protected jobs and compare registry
@@ -144,6 +197,22 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 17:29: Use a flat patch branch name so the existing `release` branch can stay in place. (authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
+
+- 2026-12-21 17:24: Trace the selected release commit and patch base through CI. (authoring-run/30882af4-c2ad-4360-be56-6e7699bf5271 - 40c336e49fdcdb545a9cddfb1e29c1f07d941454)
+
+- 2026-12-21 17:09: Open the version PR with OpenClaw Barnacle so checks start automatically. (authoring-run/20a1b5b0-0523-437d-8ee3-c095843fdbe9 - d4865a7077d45867f9adc4c4e6cb6f81ea00b6d6)
+
+- 2026-12-21 16:46: Trace the pinned patch commit and producer through the source selection job. (authoring-run/39594197-9867-4caa-a8ff-0a2c1f5b44c5 - 7d117ac3f7c2bf2ee6b1ea83d3008fcbfdc8be07)
+
+- 2026-12-21 16:43: Use the workflow token for the version PR and explain who starts its checks. (authoring-run/84614e2d-7738-42b6-ad1d-8de6098c1cd0 - e041ac3f0fe0a3f8984b6fc953b5cf7a281371b2)
+
+- 2026-12-21 16:41: Trace the direct CI call for release qualification. (authoring-run/068d54be-a9c9-40e9-936c-41e8f9f3312b - f685b33438913bd95471bef2292daadd0859ed23)
+
+- 2026-12-21 14:19: Open the version PR after publication and document manual PR recovery. (authoring-run/4324e7b3-a89b-46b1-91b6-0dca7d6bdf5c - c9aa9c4c9cca5d8543fd2104ed0268ad36e14062)
+
+- 2026-12-21 13:00: Trace the version PR and release from its pinned branch commit. (authoring-run/c2f9eac8-e348-4533-a9ad-719390cc8ab7 - cc22fe8c84a8d3f2f90391b7528129cacab00cf7)
 
 - 2026-12-17 12:15: Trace the release aggregate across QA Matrix and End2End. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 

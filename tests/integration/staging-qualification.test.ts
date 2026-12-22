@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { qaFiles } from "../../scripts/ci/direct-tests.ts";
 
 const execute = promisify(execFile);
 const digest = `sha256:${"b".repeat(64)}`;
@@ -1004,6 +1005,13 @@ async function pairImage(
 }
 
 async function checkRuntimeChild(t: TestContext) {
+  // A staging pair must select only the two startup files, even when the
+  // native build or the CI lanes run additional image checks.
+  assert.deepEqual(qaFiles("staging-controller"), [
+    "tests/integration/production-image-startup.test.ts",
+  ]);
+  const runtimeFiles = qaFiles("staging-runtime");
+  assert.deepEqual(runtimeFiles, [runtimeFile]);
   const root = await mkdtemp(join(tmpdir(), "staging-runtime-lane-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const lane = "images-runtime-startup";
@@ -1053,7 +1061,7 @@ async function checkRuntimeChild(t: TestContext) {
         "run",
         lane,
         "--file",
-        runtimeFile,
+        ...runtimeFiles,
         "--root",
         root,
         "--manifest",

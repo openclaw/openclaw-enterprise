@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { ResourceStateConflictError } from "./errors.ts";
-import type { AgentRevision } from "@openclaw-enterprise/contracts";
+import type { AgentRevision, AuditEvent } from "@openclaw-enterprise/contracts";
 import type { AuthorizationSnapshot, ControllerAuthority } from "./controller-authority.ts";
 
 export interface DeployAgentInput {
@@ -38,6 +38,10 @@ export interface AuthorizedAgentDeployment {
   readonly revision: Readonly<AgentRevision>;
   readonly authorization: Readonly<AuthorizationSnapshot>;
 }
+
+export type DeploymentAudit = (
+  result: Readonly<AuthorizedAgentDeployment>,
+) => AuditEvent | readonly AuditEvent[];
 
 export async function authorizeFirstDeploymentReceipt(
   authority: Pick<ControllerAuthority, "authorize">,

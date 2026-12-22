@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openShellHarnessError } from "./openshell-model-inputs.ts";
-import { installedLanes, loadTestSuites } from "./test-suites.ts";
+import { baselineLanes, installedLanes, loadTestSuites } from "./test-suites.ts";
 import { isRecord } from "./records.ts";
 
 type IssueDetails = {
@@ -189,8 +189,11 @@ function normalizeFile(
     }
   }
 
-  const ownership = installedLanes.has(laneName) ? file.ownership : undefined;
-  if (installedLanes.has(laneName) && !isRecord(ownership)) {
+  // Historical manifests can predate baseline scenario ownership.
+  const useOwnership =
+    installedLanes.has(laneName) || (baselineLanes.has(laneName) && file.ownership !== undefined);
+  const ownership = useOwnership ? file.ownership : undefined;
+  if (useOwnership && !isRecord(ownership)) {
     issues.push(issue("invalid-manifest", `${path}: missing scenario ownership`));
   }
   return {

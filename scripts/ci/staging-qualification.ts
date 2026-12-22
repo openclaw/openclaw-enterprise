@@ -21,14 +21,15 @@ import {
 } from "./container-release.ts";
 import { readStandalonePublicationWorkflow } from "./container-release/admission.ts";
 import { field as jsonField, match } from "./container-release/metadata.ts";
+import { qaFiles } from "./direct-tests.ts";
 import { loadTestSuites } from "./test-suites.ts";
 
 const env = process.env;
 const workflow = ".github/workflows/staging-qualification.yml";
 const maxReceiptBytes = 64 * 1024;
-const startupFiles = [
-  ["images-packaging", "tests/integration/production-image-startup.test.ts"],
-  ["images-runtime-startup", "tests/integration/runtime-image-startup.test.ts"],
+const startupTests = [
+  ["images-packaging", "staging-controller"],
+  ["images-runtime-startup", "staging-runtime"],
 ] as const;
 
 function decimal(value: unknown): string {
@@ -887,7 +888,9 @@ async function smoke(directory: string) {
     codexVersion: profile.codexVersion,
   });
   try {
-    for (const [lane, file] of startupFiles) {
+    for (const [lane, id] of startupTests) {
+      const files = qaFiles(id);
+      assert.equal(files.length, 1, "Each staging image must run one startup file.");
       execFileSync(
         process.execPath,
         [
@@ -895,7 +898,7 @@ async function smoke(directory: string) {
           "run",
           lane,
           "--file",
-          file,
+          ...files,
           "--root",
           root,
           "--state",

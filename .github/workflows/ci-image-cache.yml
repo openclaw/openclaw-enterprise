@@ -63,6 +63,10 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
+        type: string
+        default: ""
       source_sha:
         type: string
         default: ""
@@ -88,24 +92,45 @@ concurrency:
   queue: max
 
 env:
+  RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
   CI: "1"
   NODE_VERSION: "24.22.1"
 
 jobs:
+  # A reusable call retains its caller's dispatch inputs. Read that payload
+  # separately from the inputs declared for this workflow's own dispatch.
   warm:
     name: Warm Image Cache
     if: >-
       (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
-       (!inputs.require-export || github.repository == 'openclaw/openclaw-enterprise')) ||
-      (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+       (!inputs.require-export ||
+        (github.repository == 'openclaw/openclaw-enterprise' && github.run_attempt == '1' &&
+         github.ref_type == 'branch' &&
+         ((github.workflow == 'QA Matrix Requests' &&
+           github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@refs/heads/main' &&
+           inputs.source_sha == '' && !inputs.patch_base &&
+           ((github.event_name == 'schedule' && github.event.schedule == '7 3,15 * * *') ||
+            (github.event_name == 'workflow_dispatch' &&
+             !fromJSON(toJSON(github.event.inputs)).test_file && !fromJSON(toJSON(github.event.inputs)).paths &&
+             (fromJSON(toJSON(github.event.inputs)).lane == 'all' || fromJSON(toJSON(github.event.inputs)).lane == 'openshell')))) ||
+          (github.workflow == 'Release OCE' &&
+           github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' &&
+           github.event_name == 'workflow_dispatch' && github.ref_protected && github.workflow_sha == github.sha &&
+           inputs.source_sha != '' && fromJSON(toJSON(github.event.inputs)).images_only != 'true' &&
+           ((inputs.source_sha == fromJSON(toJSON(github.event.inputs)).source_sha && !fromJSON(toJSON(github.event.inputs)).recovery_run_id &&
+             fromJSON(toJSON(github.event.inputs)).bump_patch != 'true' && !inputs.patch_base) ||
+            (fromJSON(toJSON(github.event.inputs)).publish == 'true' && inputs.patch_base != '' &&
+             (fromJSON(toJSON(github.event.inputs)).bump_patch == 'true' || fromJSON(toJSON(github.event.inputs)).recovery_run_id != '')))))))) ||
+      (github.workflow == 'QA Matrix Requests' && github.event_name == 'pull_request' && github.event.action == 'labeled' &&
        github.event.label.name == 'full-integ' && github.run_attempt == '1' &&
        github.repository == 'openclaw/openclaw-enterprise' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.base.ref == 'main' &&
        github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+       github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User' &&
        github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
-       github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@{0}', github.ref) &&
-       github.workflow_sha == github.sha && inputs.require-export && inputs.source_sha == '')
+       github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@{0}', github.ref) &&
+       github.workflow_sha == github.sha && inputs.require-export && inputs.source_sha == '' && !inputs.patch_base)
     outputs:
       source-sha: ${{ steps.export.outputs.source-sha }}
     # The image lanes' runner, so the cache is written where they read it.

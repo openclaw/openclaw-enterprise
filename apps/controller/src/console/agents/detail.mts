@@ -1896,6 +1896,8 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
+  const tabsFrame = element("div", { className: "agent-tabs-frame" });
+  tabsFrame.append(tabs);
   function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
     if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
@@ -2033,10 +2035,15 @@ export async function renderAgentDetail(
       "data-more-after",
       tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
     );
+    tabsFrame.toggleAttribute("data-more-before", tabs.scrollLeft > 0);
+    tabsFrame.toggleAttribute(
+      "data-more-after",
+      tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
+    );
   };
   tabs.addEventListener("scroll", fadeTabEdges, { passive: true });
   versionSummary.append(detailHeading);
-  detailPane.append(tabs, tabNotice, deploymentPanels, content);
+  detailPane.append(tabsFrame, tabNotice, deploymentPanels, content);
   if (selected !== "draft") {
     detailPane.append(pageDisclosure);
   }
