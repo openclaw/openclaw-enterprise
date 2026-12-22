@@ -303,7 +303,9 @@ guards, mounts, queues and recoverable work before starting the Worker.
 
 Reject mismatched cluster or tenant bindings and Installation Secrets in the
 tenant Namespace. Keep the Pod admission guard, node profiles and restrictions
-on workload writers. Before delivery or release, verify the live Pod UID
+on workload writers. Only the launcher may mount the Pod UID-bound material,
+release and optional refresh projections, all read-only. Reject extra mounts
+and identities. Before delivery or release, verify the live Pod UID
 and its listener receipt. Keep the configuration and policy hashes in each
 launch approval. Reject stale receipts and approvals for another execution.
 Recheck grants and withdrawal before each delivery, including renewal.
@@ -334,6 +336,9 @@ the Installation continue using Restricted enforcement unaffected.
   inference alone and independent approvals. After Stop or withdrawal on one,
   require a fresh authenticated request from its unchanged peer.
   Qualify Git and `-refresh` renewal separately.
+- Admit the rendered managed Pod. Deny each attempt to mount material,
+  release or refresh data in a sibling container. Include a model-only Pod
+  with no refresh projection in the positive case.
 - Deny unauthorized startup Secret writes. Have an authorized operator
   detect a stale Secret before enabling writers. Verify startup without an
   independent configuration digest after reviewing the intended configuration.
