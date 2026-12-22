@@ -5,7 +5,7 @@ import {
   type AgentRevision,
   type CredentialSourceReference,
   type Namespace,
-  type StoredCredentialSource,
+  type CredentialSource,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryCleanupWorkKey,
@@ -23,24 +23,20 @@ export type DeliveryRecipientWarningEvent =
 type RevisionCredentialDeployment = NonNullable<AgentRevision["credentialDeployment"]>;
 type DeliveryDriverRef = RevisionCredentialDeployment["driver"];
 type WorkLookup = { readonly get: (key: string) => unknown };
-type TokenServiceCredentialSource = Extract<
-  StoredCredentialSource,
-  { readonly ownerCapability: "token_service" }
->;
 
 interface CandidateState {
   readonly namespace?: Readonly<Namespace> | undefined;
   readonly agent: Readonly<Agent> | undefined;
   readonly revision: Readonly<AgentRevision> | undefined;
   readonly withdrawals: readonly Readonly<{ readonly credentialSourceId: string }>[];
-  readonly source: Readonly<StoredCredentialSource> | undefined;
+  readonly source: Readonly<CredentialSource> | undefined;
 }
 
 export interface ResolvedStagedRecipient {
   readonly agent: Readonly<Agent>;
   readonly revision: Readonly<AgentRevision>;
   readonly deployment: Readonly<RevisionCredentialDeployment>;
-  readonly source: Readonly<TokenServiceCredentialSource>;
+  readonly source: Readonly<CredentialSource>;
   readonly activeBindings: readonly RevisionCredentialDeployment["bindings"][number][];
 }
 
@@ -144,16 +140,13 @@ export function createStagedRecipientAuthority(
       (requireRunning && agent.desiredRuntimeState !== "running") ||
       agent.activeRevisionId !== revisionId ||
       revision?.servicePrincipalId !== agent.servicePrincipalId ||
-      revision.executionAdmission.version !== 8 ||
-      revision.executionAdmission.mode !== "standalone" ||
       revision.sandboxDriverId !== sandboxDriverId ||
       deployment?.proxyDriverId !== proxyDriverId ||
       !matchesDriver(deployment.driver, deliveryDriverRef) ||
       deployment.bindings.some(
         ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
       ) ||
-      source?.ownerCapability !== "token_service" ||
-      source.state !== "ready" ||
+      source?.state !== "ready" ||
       source.tokenServiceInstanceId !== tokenServiceInstanceId ||
       !credentialSourceMatchesSnapshot(
         source,
@@ -201,7 +194,7 @@ export function createStagedRecipientAuthority(
       repositoryWithdrawals: await view.operations.findWorkByKeys(withdrawalKeys),
     }));
     const warningEvent: DeliveryRecipientWarningEvent =
-      snapshot.source?.ownerCapability !== "token_service"
+      snapshot.source === undefined
         ? defaultWarningEvent
         : snapshot.source.type === "github-app-installation"
           ? "git-source.delivery-recipient-warning"

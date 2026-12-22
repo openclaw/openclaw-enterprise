@@ -7,15 +7,17 @@ import type {
   SandboxDriver,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
-import { HARNESS_EXECUTION_MODES } from "@openclaw-enterprise/contracts";
+import { HARNESS_EXECUTION_MODES, PLUGIN_CATALOG_HARNESSES } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
+import { supportsCatalogDiscovery } from "./driver-registry.ts";
 import { ConfigurationHarnessError, DependencyUnavailableError } from "./errors.ts";
 import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 interface InstallationCapabilityDependencies {
+  readonly supportsSavedModelProviders: boolean;
   readonly dedicatedModelDelivery?: NonNullable<
     import("./agent-credential-delivery.ts").CredentialDeliveryPolicy["dedicatedModelDelivery"]
   >;
@@ -46,6 +48,8 @@ function readModelCapabilities(
     typeof owner.pollDeviceAuthorization === "function";
   const delivery = {
     ...(dedicatedModelDelivery && { dedicatedModelDelivery }),
+    ...(dedicatedModelDelivery === "proxy" &&
+      dependencies.supportsSavedModelProviders && { savedModelProviders: true as const }),
     ...(deviceAuthorization && { deviceAuthorization: true as const }),
     openclaw: {
       executionModes: openclaw.executionModes,
@@ -64,6 +68,7 @@ async function readInstallationCapabilities(
   // sandboxDriverUnavailable distinguishes a temporary outage from an unsupported mode.
   const {
     dedicatedModelDelivery: _delivery,
+    savedModelProviders: _savedModelProviders,
     nativeWorkers: _unchecked,
     openclaw: _derived,
     pluginCatalogs: _catalogs,
@@ -75,16 +80,33 @@ async function readInstallationCapabilities(
   const nativeWorkers = openclaw.executionModes.includes("dedicated")
     ? nativeWorkerSupport
     : undefined;
-  const catalogs = dependencies.enabledPluginDrivers().map((driver) => ({
-    harnessId: driver.harnessId,
-    pluginPolicies: {
-      driver: { id: driver.id, implementation: driver.implementation },
-      ...driver.policyCapabilities,
-    },
-    ...(driver.discoverCatalog && driver.getCatalogPlugin
-      ? { pluginDiscovery: { credential: driver.discoveryCredential ?? "required" } }
-      : {}),
-  }));
+  // Keep the default Driver first for clients that show a single catalog.
+  const drivers = dependencies.enabledPluginDrivers();
+  const catalogs = PLUGIN_CATALOG_HARNESSES.flatMap((harnessId) =>
+    [...drivers]
+      .sort((a, b) => Number(b.harnessId === harnessId) - Number(a.harnessId === harnessId))
+      .flatMap((driver) => {
+        const support = driver.catalogForHarness?.({ id: harnessId, mode: "dedicated" });
+        if (!support && driver.harnessId !== harnessId) {
+          return [];
+        }
+        return [
+          {
+            harnessId,
+            pluginPolicies: {
+              driver: { id: driver.id, implementation: driver.implementation },
+              ...(support?.policyCapabilities ?? driver.policyCapabilities),
+            },
+            ...(supportsCatalogDiscovery(driver) && {
+              pluginDiscovery: {
+                catalog: driver.catalogKind ?? ("default" as const),
+                credential: driver.discoveryCredential ?? ("required" as const),
+              },
+            }),
+          },
+        ];
+      }),
+  );
   const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {
     ...declared,
@@ -165,13 +187,12 @@ export function createInstallationCapabilityQueries(
 
   /**
    * The capabilities Agent creation in a Namespace needs, for a caller who may create Agents
-   * there but cannot read the Installation, such as a Default user (RFC-0026). Browser access
-   * is available to resource owners; guided provisioning still requires Installation administration.
+   * there but cannot read the Installation, such as a Default user (RFC-0026).
    */
   async function getNamespaceAgentCapabilities(
     principalId: string,
     namespaceId: string,
-  ): Promise<Readonly<Omit<InstallationCapabilities, "agentProvisioning">>> {
+  ): Promise<Readonly<InstallationCapabilities>> {
     namespaceIdentity(namespaceId);
     await dependencies.authority.authorize(principalId, "create", {
       kind: "agent",
@@ -179,8 +200,7 @@ export function createInstallationCapabilityQueries(
       id: namespaceId,
     });
     await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    const { agentProvisioning: _administratorOnly, ...capabilities } = await readCapabilities();
-    return immutableCopy(capabilities);
+    return immutableCopy(await readCapabilities());
   }
 
   // An editor needs the same placement decision as Create, without permission to

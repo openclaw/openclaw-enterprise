@@ -1,6 +1,11 @@
 images:
   controller: ""
 
+# For Kubernetes outside GKE, use the workload identity pool provider resource name.
+# Leave empty on GKE. The target service account belongs on the Credential Source.
+googleWorkloadIdentity:
+  provider: ""
+
 metrics:
   # Private listeners are available by default; paired selectors admit scrapers.
   enabled: true
@@ -36,6 +41,11 @@ logging:
     tmp:
       sizeLimit: 64Mi
 
+tracing:
+  # Public CA ConfigMap in the release namespace, with a ca.crt key.
+  # Enable tracing in the trusted Installation YAML.
+  caConfigMap: ""
+
 installation:
   # For the experimental Argo CD workflow only. Omit for occ and Helm releases.
   # Set phase in the site values. Pin installationId in the Application.
@@ -47,6 +57,7 @@ installation:
   upgradeAttemptId: ""
   name: openclaw-enterprise
   secretName: occ-installation-startup
+  platformManifestConfigMap: ""
   key: installation.yaml
   # Set to false when OpenShell owns the credentials and installation.yaml omits drivers.secret.
   # This setting controls only the private storage Namespace and its access grants.
@@ -111,6 +122,10 @@ auth:
     # createAccount.requireVerifiedEmail defaults to true; false permits an absent
     # or false email_verified claim without marking the email as verified.
     # Admission group strings are one exact group; arrays contain exact strings.
+    # groupMappings: [{claimValue, groupIds}] adds or removes memberships by exact claim
+    # value at admitted sign-in. Older tokens cannot change mapped Groups. Ties allow
+    # only removals. Use dedicated group_config_ Groups outside iam.defaultUserGroups,
+    # all providers' fixed groupIds and other providers' groupMappings.
     # Optional multi-provider OIDC map (auth.oidc.providers.<key>, up to 8 providers).
     # Quote provider keys in YAML (for example, "corp":, "on":) so Helm's YAML 1.1
     # parser does not rewrite bare boolean spellings (on/yes/off/no) to true/false.
@@ -367,6 +382,7 @@ cluster:
   port: 443
 
 controlPlane:
+  # Set podIdentity: admission to let OpenShift assign UID and filesystem group.
   nodeSelector: {}
   installationChecksum: ""
 
@@ -399,6 +415,17 @@ worker:
   leaseDurationMs: 5000
   maxAttempts: 5
   convergenceTimeoutMs: 900000
+
+# Automatically bind the standard tenant roles in Worker-managed namespaces.
+# Requires single-cluster Gateway routing and Kubernetes ValidatingAdmissionPolicy.
+# A cluster administrator verifies the guards and binds the reconciler ClusterRole.
+tenantRoleBindings:
+  enabled: false
+
+# After bootstrap, limit Worker Namespace writes to this existing tenant's Kubernetes name.
+# Empty lets the Worker create, patch and delete Namespaces.
+namespaceWorker:
+  tenantNamespace: ""
 
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.

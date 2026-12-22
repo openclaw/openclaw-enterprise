@@ -83,7 +83,7 @@ export async function createControlledChannelProxy(
       const host = target?.[1]?.toLowerCase();
       const allowed =
         host &&
-        ["slack.com", "slack-edge.com", "slack-msgs.com"].some(
+        ["slack.com", "slack-edge.com", "slack-msgs.com", "slack-files.com"].some(
           (suffix) => host === suffix || host.endsWith(`.${suffix}`),
         );
       if (!forward || !allowed || !host) {

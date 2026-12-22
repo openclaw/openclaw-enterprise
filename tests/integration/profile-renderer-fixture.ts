@@ -101,6 +101,10 @@ export function profileDriverConfiguration(configuration: DataRecord): DataRecor
 }
 
 export function renderedProfileRouting(manifests: string): string {
+  return renderedApiEnvironment(manifests, "OCC_CHART_GATEWAY_ROUTING");
+}
+
+export function renderedApiEnvironment(manifests: string, name: string): string {
   const api = manifests
     .split(/\n---\n/)
     .map((document) => loadYaml(document))
@@ -113,9 +117,7 @@ export function renderedProfileRouting(manifests: string): string {
   const container = arrayAt(api, "spec", "template", "spec", "containers").find(
     (entry) => propertyAt(entry, "name") === "api",
   );
-  const env = arrayAt(container, "env").find(
-    (entry) => propertyAt(entry, "name") === "OCC_CHART_GATEWAY_ROUTING",
-  );
+  const env = arrayAt(container, "env").find((entry) => propertyAt(entry, "name") === name);
   return textAt(env, "value");
 }
 

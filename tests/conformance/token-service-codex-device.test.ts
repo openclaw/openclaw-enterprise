@@ -341,9 +341,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   const settled = await state.read(({ credentialSources }) =>
     credentialSources.findCredentialSource(namespace.id, source.id),
   );
-  assert.ok(
-    settled?.ownerCapability === "token_service" && settled.type === "oauth2-refresh-token",
-  );
+  assert.ok(settled?.type === "oauth2-refresh-token");
   assert.deepEqual(settled.consent.grantedScopes, ["openid"]);
   assert.equal(settled.consent.kind, "builtin_codex");
   assert.deepEqual(settled.consent.account, {
@@ -472,9 +470,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   const unchanged = await state.read(({ credentialSources }) =>
     credentialSources.findCredentialSource(namespace.id, scopedSource.id),
   );
-  assert.ok(
-    unchanged?.ownerCapability === "token_service" && unchanged.type === "oauth2-refresh-token",
-  );
+  assert.ok(unchanged?.type === "oauth2-refresh-token");
   assert.deepEqual(unchanged.consent.grantedScopes, ["openid", "profile"]);
   assert.equal(deliveryEvents.length, deliveriesBeforePartial, "no malformed grant is pushed");
   await assert.rejects(owner.resolveCredential(scopedInstance, signal), {

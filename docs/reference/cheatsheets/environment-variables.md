@@ -1,11 +1,9 @@
 # Environment variables cheat sheet
 
-Find supported environment variables for the CLI, controller, worker, bootstrap,
-and local development. The controller reads its process environment; it does
-not load `.env` automatically. See [Settings](../settings.md) for configuration
-precedence and [Testing](../../testing/README.md) for test-only variables.
-Variables generated internally for Agent containers or development tooling are
-not listed unless they are also documented settings.
+The controller reads its process environment and does not load `.env` automatically.
+See [Settings](../settings.md) for configuration precedence and
+[Testing](../../testing/README.md) for test-only variables. This list omits
+undocumented variables generated for Agent containers and development tools.
 
 ## CLI
 
@@ -27,6 +25,8 @@ For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-st
 
 ## Controller and authentication
 
+- `OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` — Helm sets the [Google workload identity provider](../../guides/console/google-workload-identity.md) on the API container outside GKE. Omit on GKE.
+
 See the [production settings](../settings/production.md) or
 [development settings](../settings/development.md) for required inputs. The browser
 console uses the current origin and has no separate environment settings.
@@ -36,11 +36,12 @@ console uses the current origin and has no separate environment settings.
 - `OCC_PORT` — API listener port; no process default.
 - `OCC_CONSOLE_THEME_DIRECTORY` — Host directory consumed by the [Compose theme override](../../guides/deploy/console-theme.md#podman-or-docker-compose); not read by the API.
 - `OCC_CONSOLE_THEME_DIR` — Optional absolute directory for the API's public [console theme bundle](../console/theming.md); applied at startup.
-- `OCC_CONFIG_PATH` — Absolute path to trusted Installation YAML; required in production and shared with the worker.
+- `OCC_CONFIG_PATH` — Absolute path to trusted Installation YAML. Required in production.
+- `OCC_INSTALLATION_CHECKSUM` — Optional lowercase SHA-256 hex digest of the [exact startup file](../configuration.md#installation-startup-configuration). Helm uses `controlPlane.installationChecksum`.
 - `OCC_AUTH_SECRET` — Signs sessions and provides key material for device-login handles and challenges. Production requires a high-entropy secret. Development has a local-only fallback.
 - `OCC_AUTH_BASE_URL` — Authentication, cookie, and exact development browser origin; required in production; default in development: `http://127.0.0.1:3000`.
 - `OCC_AUTH_RECOVERY_USER_ID` — Existing local password administrator protected for recovery when Google or OIDC sign-in is enabled.
-- `OCC_AUTH_OIDC_ENROLLMENT` — Optional JSON admission and account creation policy, including `createAccount.requireVerifiedEmail` (default `true`); see [OIDC enrollment](../authentication/team-enrollment.md).
+- `OCC_AUTH_OIDC_ENROLLMENT` — Optional JSON admission, account creation and Group mapping policy, including `createAccount.requireVerifiedEmail` (default `true`); see [OIDC enrollment](../authentication/team-enrollment.md).
 - `OCC_AUTH_PASSWORD_SIGN_IN` — `all` (default) or `recovery-only`, which lets only the recovery account sign in with a password; requires Google or OIDC sign-in. See [recovery-only password sign-in](../authentication/external-sign-in.md#recovery-only-password-sign-in).
 - `OCC_AUTH_GOOGLE_CLIENT_ID` — Optional Google OAuth web client ID; selects the provider instance. Requires the client secret and the recovery user ID; see [Google sign-in](../../guides/deploy/google-sign-in.md).
 - `OCC_AUTH_GOOGLE_CLIENT_SECRET` — Protected server-side client secret for the configured Google OAuth client.
@@ -108,7 +109,7 @@ and [development defaults](../settings/development.md#required-development-contr
 
 ## Worker
 
-The worker shares `NODE_ENV`, `OCC_DATABASE_URL`, and `OCC_CONFIG_PATH` with
+The worker shares `NODE_ENV`, `OCC_DATABASE_URL`, `OCC_CONFIG_PATH` and `OCC_INSTALLATION_CHECKSUM` with
 the API. It does not use API listener or session-authentication settings. See
 [worker settings](../settings/operations.md#controller-worker-environment).
 
@@ -119,6 +120,7 @@ the API. It does not use API listener or session-authentication settings. See
 - `OCC_WORKER_DATABASE_TIMEOUT_MS` — Client-side bound on each worker database query; default: `60000` ms; at most `2147483647`.
 - `OCC_WORKER_READINESS_PATH` — Optional absolute path for the readiness marker; packaged probes require it.
 - `OCC_WORKER_LIVENESS_PATH` — Optional absolute path for the run-loop progress marker; the packaged liveness probe checks its age.
+- `OCC_AUDIT_OTLP_ENDPOINT`, `OCC_AUDIT_OTLP_CERT_SHA256`, `OCC_AUDIT_OTLP_TOKEN_FILE`, `OCC_AUDIT_OTLP_CA_FILE` — Worker settings for [Agent audit export](../../guides/topics/audit-export.md). Off by default; not exposed by the stock Helm chart.
 
 ## Local development and Compute
 
@@ -195,12 +197,14 @@ credential on the controller.
 
 ## Observability
 
-The application log level is the Installation YAML setting `logging.level`;
-there is no controller environment override. The variables below configure the
-Collector or local Docker log forwarding. See [Observability](../../guides/observability.md).
+Set `logging.level` in Installation YAML. See [Observability](../../guides/observability.md) and [Agent tracing](../../guides/observability/agent-tracing.md).
 
 - `OCC_METRICS_ENABLED`, `OCC_METRICS_HOST`, `OCC_METRICS_PORT` — Private API/worker metrics; the production Helm chart enables Pod-IP port 9464 by default. See [Metrics](../metrics.md).
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` — Collector export endpoint; required by the logging Compose override.
+- `OCC_TRACE_CA_CONFIG_MAP` — Helm-mounted ConfigMap name for the receiver CA.
+- `OCE_TRACE_TLS_CERT`, `OCE_TRACE_TLS_KEY` — Receiver TLS certificate and key paths.
+- `OCE_TRACE_GATEWAY_NAMESPACE` — Gateway Pod watch namespace. An empty string selects all namespaces.
+- `OCE_TRACE_BACKEND_ENDPOINT` — Trace backend OTLP HTTP base URL.
 - `OTEL_COLLECTOR_PORT` — Local Collector Fluent Forward port; default: `24224`.
 - `OTEL_COLLECTOR_METRICS_PORT` — Local Collector metrics port; default: `8888`.
 - `OCC_DOCKER_LOGGING_ADDRESS` — Docker Compute log destination; local override default: `127.0.0.1:24224`.

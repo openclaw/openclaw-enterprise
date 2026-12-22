@@ -6,23 +6,26 @@ import type {
   Installation,
   OccApiRoute,
   SandboxDriver,
+  SandboxNetworkGrant,
   SecretDriver,
 } from "@openclaw-enterprise/contracts";
-import type { OpenClawController } from "@openclaw-enterprise/occ";
+import {
+  BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
+  type OpenClawController,
+} from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { createBootstrapResources } from "../composition/installation-bootstrap.ts";
 import { dependencyUnavailable, failure } from "./errors.ts";
 import type { CreateAuditEvent, RequireInstallationAdmin } from "./service-key-routes.ts";
 import type { RequestContext } from "./types.ts";
 
-export function clientInstallation(
-  installation: Readonly<Installation>,
+export function clientCapabilities(
+  capabilities: Installation["capabilities"],
   computeDriver: Readonly<ComputeDriver> | undefined,
   nativeAdminEnabled: boolean,
 ): Record<string, unknown> {
   const agentProvisioning = computeDriver?.agentProvisioning;
-  const capabilities = {
-    ...installation.capabilities,
+  return {
+    ...capabilities,
     ...(nativeAdminEnabled ? { nativeAdmin: true } : {}),
     ...(agentProvisioning === undefined
       ? {}
@@ -30,6 +33,18 @@ export function clientInstallation(
           agentProvisioning: { executionModes: [...agentProvisioning.executionModes] },
         }),
   };
+}
+
+export function clientInstallation(
+  installation: Readonly<Installation>,
+  computeDriver: Readonly<ComputeDriver> | undefined,
+  nativeAdminEnabled: boolean,
+): Record<string, unknown> {
+  const capabilities = clientCapabilities(
+    installation.capabilities,
+    computeDriver,
+    nativeAdminEnabled,
+  );
   return {
     id: installation.id,
     name: installation.name,
@@ -66,6 +81,7 @@ export interface BootstrapInstallationInput {
 
 export interface InstallationHandlerInput {
   readonly controller: OpenClawController;
+  readonly body: Record<string, unknown> | undefined;
   readonly operation: OccApiRoute;
   readonly context: RequestContext;
   readonly request: FastifyRequest;
@@ -123,14 +139,25 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
         created.registerDriver(deps.sandboxDriver);
         created.selectDriver("sandbox", deps.sandboxDriver.id);
       }
-      await created.transact(async (unit) => {
-        await createBootstrapResources(created, context.actorId);
-        await unit.audit.append(
-          deps.event(operation, request, target, "bootstrap", context, decision.evidence),
-        );
-      });
+      await created.transact(
+        async (unit) => {
+          await created.initializeSandboxNetworkPolicyCeiling(context.actorId);
+          await created.createNamespace(context.actorId, {
+            name: BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
+          });
+          await unit.audit.append(
+            deps.event(operation, request, target, "bootstrap", context, decision.evidence),
+          );
+        },
+        { readCommitted: true },
+      );
       await created.applyIAMConfiguration();
       deps.setController(created);
+      try {
+        await created.prewarmAgentAuditCapturePolicy();
+      } catch {
+        /* Startup remains available if audit policy cannot be loaded. */
+      }
       reply.status(201).send({
         data: clientInstallation(created.installation, deps.computeDriver, deps.nativeAdminEnabled),
         meta: { requestId: request.id },
@@ -141,6 +168,7 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
   }
 
   async function handle({
+    body,
     controller,
     operation,
     context,
@@ -152,6 +180,31 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
         scope: "installation",
       });
       reply.send({ data: { configurations }, meta: { requestId: request.id } });
+      return true;
+    }
+
+    if (operation.operationId === "validateInstallationSandboxNetworkPolicyCeiling") {
+      const result = await controller.validateInstallationSandboxNetworkPolicyCeiling(
+        context.actorId,
+        body!.expectedVersion as number,
+        body!.rules,
+      );
+      reply.send({ data: result, meta: { requestId: request.id } });
+      return true;
+    }
+    if (
+      operation.operationId === "getInstallationSandboxNetworkPolicyCeiling" ||
+      operation.operationId === "updateInstallationSandboxNetworkPolicyCeiling"
+    ) {
+      const ceiling =
+        operation.operationId === "getInstallationSandboxNetworkPolicyCeiling"
+          ? await controller.getInstallationSandboxNetworkPolicyCeiling(context.actorId)
+          : await controller.updateInstallationSandboxNetworkPolicyCeiling(
+              context.actorId,
+              body!.expectedVersion as number,
+              body!.rules as readonly SandboxNetworkGrant[],
+            );
+      reply.send({ data: ceiling, meta: { requestId: request.id } });
       return true;
     }
 

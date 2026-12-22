@@ -59,7 +59,7 @@ assert.ok(
 );
 const plugin = records(drivers.plugin).find((entry) => entry.id === "codex-plugin");
 assert.ok(plugin, "The generated Installation must define the codex-plugin Driver.");
-assert.equal(record(plugin.configuration).catalogSource, "openai-curated");
+assert.equal(record(plugin.configuration).catalogSource, "hosted");
 if (Object.hasOwn(policy, "codexArtifactRuleNames")) {
   assert.deepEqual(policy.codexArtifactRuleNames, [artifactRuleName]);
 }

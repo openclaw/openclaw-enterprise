@@ -41,8 +41,8 @@ The planned Tool Gateway and Agent Identity components are distinct from the
 per-Agent OpenClaw gateways, ServicePrincipals, and Kubernetes identities that
 exist today. The Sandbox boundary depends on the selected Compute and Sandbox
 Drivers. The shared context layer will cover knowledge retrieval and grounding,
-session history, and long-term memory. Metrics, logs, and audit evidence cover
-implemented paths today; application tracing remains planned. See
+session history, and long-term memory. The platform provides metrics, logs,
+audit evidence, and opt-in traces from managed Kubernetes Gateways. See
 [observability](guides/observability.md) for current signal coverage. Coverage of
 planned services will depend on their implementation.
 
@@ -105,7 +105,9 @@ These approved requirements are not established by the implemented architecture:
 
 Dedicated OpenClaw MCP tools can require human approval for native Gateway-dispatched
 calls; scripts using the credential directly are outside that approval boundary.
-Agent and Plugin Directories, broader plugin approval workflows, audit export and retention, Budgets, and Routers remain future work. Existing logging
+Installation administrators can [monitor PostgreSQL audit storage and set metadata retention](guides/topics/audit-storage.md).
+OCC can [export approved Agent audit metadata](guides/topics/audit-export.md) to a separate OpenTelemetry Collector.
+Agent and Plugin Directories, broader plugin approval workflows, Budgets, and Routers remain future work. Existing logging
 and metrics integrations have their own [operational contracts](guides/observability.md).
 
 ## Control Plane
@@ -176,7 +178,7 @@ When an Agent selects an upstream proxy, Envoy authorizes CONNECT host and port;
 the proxy owns final destination resolution and address enforcement.
 
 Installation configuration selects compute, configuration, IAM, and Secret
-implementations, plus channel and optional service-account, plugin, repository, Sandbox,
+implementations, plus [Platform](reference/drivers/platform.md), channel and optional service-account, plugin, repository, Sandbox,
 TokenService, and Credential Proxy integrations. [Driver development](contributing/driver-development.md)
 links to contracts; [selection](reference/drivers/selection.md) defines trusted
 package loading. [Backends](reference/backends.md) supply authenticated clients
@@ -236,16 +238,18 @@ In direct model authentication paths, the credential reaches the executing Harne
 
 <a id="openclaw-as-the-open-enterprise-agent-platform"></a>
 
-The Worker and Compute refuse saved revisions that require the retired protected
-execution path before preparing the workload. See the [current credential
-workflow](design/credential-proxy.md) for supported delivery.
+OCC keeps [revision metadata](reference/agents.md#unreadable-saved-settings)
+for retired protected execution and blocks those revisions before Compute
+receives them. See the [current credential workflow](design/credential-proxy.md)
+for supported delivery.
 
 ### Native admin pilot exception
 
-Human sessions with exact-Agent `operate` can enter native chat; `administer`
-selects the [stock OpenClaw admin UI](reference/agent-native-admin.md). OCC checks
-admission and session retention, then Compute delegates the OCE Principal and
-selected scope over a private browser route. The Gateway binds that identity to
+Human sessions with exact-Agent `interact` can enter native chat. `administer`
+takes precedence and opens the [native admin UI](reference/agent-native-admin.md).
+[HTTP chat](reference/agent-http-chat.md) requires `interact` even for a native administrator.
+OCC checks browser admission and session retention. Compute delegates the OCE
+Principal and selected scope over a private browser route. The Gateway binds that identity to
 a native profile and applies native roles within the delegated ceiling.
 OCC does not authorize or audit each native command. Profiles do not isolate
 execution or data. Native session rules govern the Gateway’s exposed conversations,

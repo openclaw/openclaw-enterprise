@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -150,30 +149,15 @@ func (r *runner) loadSandboxNetworkPolicyCeiling(ctx context.Context, sandboxDri
 	return document.Grants, nil
 }
 
-// Normal Codex OAuth admission needs one approved executable for this cluster.
-func (r *runner) setDefaultOpenShellModelCeiling(ctx context.Context, state *developmentState) error {
-	if state.SandboxDriver != "openshell" || len(state.SandboxNetworkPolicyCeiling) != 0 {
+// A supplied delegation ceiling does not exempt the cluster from Sandbox isolation.
+func (r *runner) prepareOpenShellNetwork(ctx context.Context, state *developmentState) error {
+	if state.SandboxDriver != "openshell" {
 		return nil
 	}
-	nodes, err := r.output(ctx, "kubectl", "get", "nodes", "-o", "json")
+	exclusions, err := r.developmentClusterExclusions(ctx)
 	if err != nil {
 		return err
 	}
-	_, selected, err := agentSandboxControllerForNodes(nodes)
-	if err != nil {
-		return err
-	}
-	binary := openShellCodexBinaries()[0]
-	if selected.platform == "linux/arm64" {
-		binary = openShellCodexBinaries()[1]
-	}
-	for _, host := range []string{"api.openai.com", "auth.openai.com", "chatgpt.com"} {
-		state.SandboxNetworkPolicyCeiling = append(state.SandboxNetworkPolicyCeiling, map[string]any{
-			"id":     "first-agent-codex-" + strings.ReplaceAll(host, ".", "-"),
-			"binary": binary,
-			"host":   host,
-			"ports":  []map[string]int{{"from": 443, "to": 443}},
-		})
-	}
+	state.clusterExclusions = exclusions
 	return nil
 }

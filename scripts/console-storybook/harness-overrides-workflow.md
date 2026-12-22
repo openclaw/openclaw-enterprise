@@ -8,9 +8,9 @@ source authorization, persistence, deployment, or inference routing.
 2. Open **Harness destination**. Select **Use Installation default** and confirm
    the checklist labels inheritance without claiming a resolved URL. Select
    **Retain v1 requested overrides** to restore the saved request.
-3. Select **Override model provider**. Enter an HTTPS endpoint ending in `/v1`,
-   select Responses, and leave standalone web search off. Change the URL again;
-   the requested destination must follow the field.
+3. Select **Override model provider**. Enter `https://models.example.com/team/ai`,
+   select Responses and leave standalone web search off. Change the URL again.
+   Check that the requested destination follows the field.
 4. Select **Deploy new version**. In **Configuration snapshot**, use Tab and
    Enter to open **View overrides** and **View settings**. Confirm both JSON
    documents show the submitted destination. Labels sit above values, and each

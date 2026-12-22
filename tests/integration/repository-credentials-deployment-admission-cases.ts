@@ -5,10 +5,6 @@ import test, { type TestContext } from "node:test";
 import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import type { createFastifyApp } from "../../apps/controller/src/index.ts";
-import {
-  SandboxPolicyResponse,
-  SandboxPolicyViewResponse,
-} from "../../packages/contracts/src/api/sandbox-policy.ts";
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { type GitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import {
@@ -40,7 +36,6 @@ import {
   type PluginDesiredState,
   type ProvisionAgentBody,
   type RepositoryBindingSelection,
-  type RepositoryNetworkGrant,
   type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import {
@@ -49,7 +44,6 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
-import { grantRole } from "../helpers/iam-grants.ts";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import {
   BROKER_PROXY_DISABLED,
@@ -139,124 +133,6 @@ function checkedEnvelope<Schema extends TSchema>(
   const { status: _status, ...body } = response;
   assert.ok(Check(schemaContext, schema, body), message);
   return body;
-}
-
-export async function verifyRepositoryPolicyWriteProjection(
-  fixture: Composition & {
-    readonly namespace: { readonly id: string };
-    readonly configuration: { readonly id: string };
-    readonly iamState: Parameters<typeof grantRole>[0];
-    requestWithoutGrants(app: App, grant: (principalId: string) => void): Promise<Request>;
-  },
-  editableAgent: () => Promise<{
-    readonly policyPath: string;
-  }>,
-  sourceId: string,
-  grant: RepositoryNetworkGrant,
-) {
-  const absent = await editableAgent();
-  const present = await editableAgent();
-  const read = async (path: string) =>
-    checkedEnvelope(await fixture.request("GET", path), SandboxPolicyViewResponse, 200).data.policy;
-  const original = await read(absent.policyPath);
-  const initial = await read(present.policyPath);
-  for (const policy of [original, initial]) {
-    assert.equal(Object.hasOwn(policy, "repositoryNetworkPolicy"), false);
-  }
-
-  // Grant read on the Agent, Configuration and Harness source, plus mutation
-  // on these two policies. Policy read remains unavailable to this account.
-  const edit = await fixture.requestWithoutGrants(fixture.app, (principalId) => {
-    const namespaceId = fixture.namespace.id;
-    for (const policy of [original, initial]) {
-      grantRole(fixture.iamState, principalId, {
-        id: "manage-" + policy.agentId,
-        namespaceId,
-        resource: { kind: "agent", id: policy.agentId },
-        permissions: { agent: ["read", "manage_policy"] },
-      });
-      grantRole(fixture.iamState, principalId, {
-        id: "update-" + policy.id,
-        namespaceId,
-        resource: { kind: "sandbox_policy", id: policy.id },
-        permissions: { sandbox_policy: ["update"] },
-      });
-    }
-    grantRole(fixture.iamState, principalId, {
-      id: "read-policy-configuration",
-      namespaceId,
-      resource: { kind: "configuration", id: fixture.configuration.id },
-      permissions: { configuration: ["read"] },
-    });
-    grantRole(fixture.iamState, principalId, {
-      id: "read-policy-source",
-      namespaceId,
-      resource: { kind: "credential_source", id: sourceId },
-      permissions: { credential_source: ["read"] },
-    });
-  });
-  assert.equal((await edit("GET", absent.policyPath)).status, 403);
-  assert.equal((await edit("GET", present.policyPath)).status, 403);
-
-  const update = (
-    path: string,
-    expectedVersion: number,
-    repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[],
-  ) =>
-    edit("PUT", path, {
-      expectedVersion,
-      additions: [],
-      ...(repositoryNetworkPolicy === undefined ? {} : { repositoryNetworkPolicy }),
-    });
-  const saved = checkedEnvelope(
-    await update(present.policyPath, initial.version, [grant]),
-    SandboxPolicyResponse,
-    200,
-  ).data;
-  assert.deepEqual(saved.repositoryNetworkPolicy, [grant]);
-  // Align versions with ordinary saves and check that the response omits both
-  // an absent list and the existing list, which this caller cannot read.
-  const omitted = checkedEnvelope(
-    await update(present.policyPath, saved.version),
-    SandboxPolicyResponse,
-    200,
-  ).data;
-  assert.equal(Object.hasOwn(omitted, "repositoryNetworkPolicy"), false);
-  const advance = checkedEnvelope(
-    await update(absent.policyPath, original.version),
-    SandboxPolicyResponse,
-    200,
-  ).data;
-  const omittedAbsent = checkedEnvelope(
-    await update(absent.policyPath, advance.version),
-    SandboxPolicyResponse,
-    200,
-  ).data;
-  assert.equal(Object.hasOwn(omittedAbsent, "repositoryNetworkPolicy"), false);
-  assert.equal(omittedAbsent.version, omitted.version);
-
-  const before = await read(absent.policyPath);
-  const existing = await read(present.policyPath);
-  assert.equal(Object.hasOwn(before, "repositoryNetworkPolicy"), false);
-  assert.deepEqual(existing.repositoryNetworkPolicy, [grant]);
-  const first = checkedEnvelope(
-    await update(absent.policyPath, before.version, []),
-    ErrorResponse,
-    403,
-    "first deny-all save without SandboxPolicy read",
-  ).error;
-  const withdrawal = checkedEnvelope(
-    await update(present.policyPath, existing.version, []),
-    ErrorResponse,
-    403,
-    "withdrawal without SandboxPolicy read",
-  ).error;
-  assert.deepEqual(
-    { ...first, message: first.message.replaceAll(before.id, "<policy>") },
-    { ...withdrawal, message: withdrawal.message.replaceAll(existing.id, "<policy>") },
-  );
-  assert.deepEqual(await read(absent.policyPath), before);
-  assert.deepEqual(await read(present.policyPath), existing);
 }
 
 function narrowRepositoryPolicy(
@@ -697,6 +573,100 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
         .data,
       [],
     );
+  });
+
+  test("Deploy refuses malformed Gateway settings before saving a repository revision", async (t) => {
+    for (const { label, harness, executionMode, values, message } of [
+      {
+        label: "embedded repository tools.exec.pathPrepend string",
+        harness: "openclaw",
+        executionMode: "embedded",
+        values: { tools: { exec: { pathPrepend: "/operator/bin" } } },
+        message: "Configuration setting tools.exec.pathPrepend must be an array of strings.",
+      },
+      {
+        label: "dedicated repository skills.load.extraDirs string",
+        harness: "codex",
+        executionMode: "dedicated",
+        values: { skills: { load: { extraDirs: "/operator/skills" } } },
+        message: "Configuration setting skills.load.extraDirs must be an array of strings.",
+      },
+      {
+        label: "dedicated repository skills array",
+        harness: "codex",
+        executionMode: "dedicated",
+        values: { skills: [] },
+        message: "Configuration setting skills must be an object.",
+      },
+    ] as const) {
+      await t.test(label, async (t) => {
+        const f = await fixture(t, { harness });
+        const agent = await f.createAgent({
+          executionMode,
+          repositoryAccess: { defaultProfile: "git-write", repositories: selection },
+        });
+        await f.prepareDeployment(agent);
+        const path = `${f.collection}/${agent.id}`;
+        const configurationPath = `/namespaces/${f.namespace.id}/configurations/${f.configuration.id}`;
+        const deploy = () => f.request("POST", `${path}/deploy`, { development: true });
+
+        // Seed a selected revision pointer so the refusal proves admission preserves
+        // activeRevisionId without saving a revision, queueing work, or recording replacement.
+        const { data: first } = checkedEnvelope(await deploy(), AgentRevisionResponse, 202);
+        await f.controller.transact((state) =>
+          state.agents.compareAndSetActiveRevision(f.namespace.id, agent.id, undefined, first.id),
+        );
+
+        // Configuration save does not know which tools and skills deployment will add.
+        checkedEnvelope(
+          await f.request("PATCH", configurationPath, {
+            values: { ...f.configuration.values, ...values },
+          }),
+          ConfigurationResponse,
+          200,
+        );
+        const pending = f.state.pendingOperations();
+        const { error } = checkedEnvelope(await deploy(), ErrorResponse, 400);
+        assert.equal(error.code, "INVALID_REQUEST");
+        assert.equal(error.message, message);
+        assert.deepEqual(f.state.pendingOperations(), pending);
+        const { data } = checkedEnvelope(
+          await f.request("GET", `${path}/revisions`),
+          AgentRevisionListResponse,
+          200,
+        );
+        assert.deepEqual(
+          data.map(({ id }) => id),
+          [first.id],
+        );
+        await f.state.read(async (view) => {
+          assert.equal(
+            (await view.agents.findAgent(f.namespace.id, agent.id))?.activeRevisionId,
+            first.id,
+          );
+          assert.equal(
+            await view.agents.findPredecessorReplacement(f.namespace.id, agent.id),
+            undefined,
+          );
+        });
+
+        // The same repository selection can deploy once the Configuration is corrected.
+        checkedEnvelope(
+          await f.request("PATCH", configurationPath, { values: f.configuration.values }),
+          ConfigurationResponse,
+          200,
+        );
+        const { data: next } = checkedEnvelope(await deploy(), AgentRevisionResponse, 202);
+        if (executionMode === "dedicated") {
+          const replacement = await f.state.read((view) =>
+            view.agents.findPredecessorReplacement(f.namespace.id, agent.id),
+          );
+          assert.equal(replacement?.predecessorRevisionId, first.id);
+          assert.equal(replacement?.candidateRevisionId, next.id);
+          assert.equal(replacement?.phase, "pre-stop");
+        }
+      });
+    }
   });
 
   test("Kubernetes admission supports dedicated Codex repositories for every profile", async (t) => {

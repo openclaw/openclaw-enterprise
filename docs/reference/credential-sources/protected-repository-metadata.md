@@ -5,12 +5,9 @@
 The legacy credential-egress Driver and its `credential-free-repository-metadata`
 Source are retired. The Credential Sources API no longer accepts this type.
 
-For an OpenShell Agent with native Git, each admitted Repository Read or Write
-grant adds a GET rule for that repository’s exact GitHub metadata path. The
-Installation network ceiling must allow `/usr/bin/curl` to reach
-`api.github.com:443`. GitHub returns its usual response. OCC adds no credential
-and does not filter the response fields. See
-[Public repository metadata](../repository-credentials/access-levels.md#public-repository-metadata).
+Use [public repository metadata](../repository-credentials/access-levels.md#public-repository-metadata)
+with an admitted repository grant. The Sandbox allows the exact GET.
+OCC supplies no credential. GitHub returns its full response.
 
 <a id="register-a-source"></a>
 <a id="read-and-list-sources"></a>

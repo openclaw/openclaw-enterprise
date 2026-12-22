@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   assertSourceRef,
@@ -165,6 +170,30 @@ test("main pushes and retries require no manual approval or team credential", as
 });
 
 test("manual preflight checks native team approval before reading integration credentials policy", async () => {
+  // Release and End2End reuse the same approval policy for all lanes.
+  // Neither workflow can ask this gate to approve a single lane.
+  for (const [workflow, file] of [
+    ["Release OCE", "release-oce"],
+    ["End2End", "end2end"],
+  ] as const) {
+    const env = {
+      ...mainRun,
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_WORKFLOW: workflow,
+      GITHUB_WORKFLOW_REF: `${mainRun.GITHUB_REPOSITORY}/.github/workflows/${file}.yml@${mainRun.GITHUB_REF}`,
+    };
+    assert.deepEqual(await validateFullIntegrationPreflight({ env, github: approvalApi() }), {
+      selectedLane: "all",
+      runAll: true,
+    });
+    await assert.rejects(
+      validateFullIntegrationPreflight({
+        env: { ...env, INPUT_LANE: "slack" },
+        github: approvalApi(),
+      }),
+      /workflow/,
+    );
+  }
   for (const lane of [
     ...credentialedLanes,
     "all",
@@ -196,6 +225,10 @@ test("preflight denies foreign sources, old branch routes and manual reruns befo
   for (const eventName of ["push", "workflow_dispatch"]) {
     for (const patch of [
       { GITHUB_REPOSITORY: "other-owner/openclaw-enterprise" },
+      {
+        GITHUB_WORKFLOW_REF: mainRun.GITHUB_WORKFLOW_REF.replace("qa-advisory", "full-integration"),
+      },
+      { GITHUB_WORKFLOW: "Full Integration" },
       { GITHUB_REF: "refs/tags/main", GITHUB_REF_TYPE: "tag" },
       { GITHUB_REF_TYPE: undefined },
       { GITHUB_REF: "refs/pull/1/merge" },
@@ -354,5 +387,26 @@ test("manual approval API failures stop before protected environment access", as
       /API unavailable/,
     );
     assert.equal(fetched.includes("/environments/integration-main"), false);
+  }
+});
+
+test("full integration preflight runs when started as the entry script", async () => {
+  // A path with a space makes a hand-built file:// entry guard fail on any OS.
+  const dir = await mkdtemp(join(tmpdir(), "preflight entry "));
+  try {
+    const script = join(dir, "full-integration-preflight.ts");
+    await copyFile(
+      fileURLToPath(new URL("../../scripts/ci/full-integration-preflight.ts", import.meta.url)),
+      script,
+    );
+    const result = spawnSync(process.execPath, [script], {
+      env: { PATH: process.env.PATH },
+      encoding: "utf8",
+    });
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /must run from main/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

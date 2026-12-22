@@ -232,7 +232,9 @@ function succeededDeployment(namespace: NamespaceWire, agent: AgentWire, revisio
 const browser = fileBrowser();
 
 const atBottom = (node: Element) => node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
-const atFullBottom = (node: Element) => node.scrollHeight - node.clientHeight - node.scrollTop < 1;
+// End can settle one pixel short because content and viewport heights are rounded.
+const atFullBottom = (node: Element) =>
+  Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
 
 // Wait for a keyboard smooth scroll to both reach its target and emit scrollend so a later
 // filter resize or opposite-direction key press cannot race an active compositor animation.
@@ -3805,30 +3807,18 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     }
     return { lines: sandboxState.lines, bufferTotal: sandboxState.lines.length };
   };
-  // The selected OpenShell Sandbox/Proxy and model Source use production admission. Only
-  // Kubernetes log transport and the remote Gateway response are synthetic.
+  // Use the log fixture's runtime login so the revision needs no managed model
+  // credential. The OpenShell Driver reads Gateway logs and OCC sanitizes the records.
   const { fixture, namespace } = await createProxyModelFixture(t, "Sandbox logs", {
     gatewayClient: gateway,
-    computeDriverFactory(runtime) {
-      assert.ok(runtime.computeDriver.resolveHarnessConfiguration);
-      assert.ok(runtime.computeDriver.validateExecutionAdmission);
-      return {
-        ...computeDriver,
-        resolveHarnessConfiguration: runtime.computeDriver.resolveHarnessConfiguration.bind(
-          runtime.computeDriver,
-        ),
-        validateExecutionAdmission: runtime.computeDriver.validateExecutionAdmission.bind(
-          runtime.computeDriver,
-        ),
-      };
-    },
+    computeDriver,
     agentRuntimeLogs: { enabled: true, cursorSecret: `console-logs-${randomUUID()}` },
   });
   const agent = await fixture.createAgent(
     namespace.id,
     "Sandbox Agent",
     nativeValues("v1", { harnessId: "codex" }),
-    { executionMode: "dedicated", modelPreset: "openai" },
+    { executionMode: "dedicated", harnessAuth: { method: "runtime" } },
   );
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const sandboxLine = (

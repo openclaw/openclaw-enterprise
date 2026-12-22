@@ -8,6 +8,12 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
+
+- 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)
+
+- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
+
 - 2026-12-07 10:54: Combine Box skills and audit delivery. (authoring-run/b635de85-6cfe-4393-829e-159ee9203894 - cdd35464bea8a37cd46a8f4bcd591edee6535bac)
 
 - 2026-12-07 10:50: Record the managed Box skill default. (authoring-run/d800ee49-55bc-4316-9ac5-c056808cb602 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
@@ -16,7 +22,11 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 - 2026-12-07 10:43: Retain Box skill setup and retirement instructions. (authoring-run/f8f3ad87-cbf8-4843-a4c0-8429370d9af4 - 5c2d2c0775f95ae40cae5c82307446bcb4324062)
 
+- 2026-12-07 09:57: Move earlier entries to the linked history. (authoring-run/5aa6d391-1a79-4599-bac8-6d83cc720830 - 3c388ae33ffa58cb96713e585fa1cf11940f44c0)
+
 - 2026-12-07 09:01: Distinguish unassigned Agents from saved accounts. (authoring-run/ae17c483-ed71-491a-92cf-52e3ff268d7b - aeff3bab7164521509f3bab0833aab2da86b3f78)
+
+- 2026-12-07 01:37: Show issue creation in GitHub choices. (authoring-run/f39811e4-45f0-4d6b-854b-57d901b8ecf6 - ff6135a9cb7a57753599d763a305df4b844fe512)
 
 - 2026-12-07 00:54: Clarify empty Box selections. (authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9 - 80f3cc8100da223d25944c299bdecf6d0a0bc43a)
 

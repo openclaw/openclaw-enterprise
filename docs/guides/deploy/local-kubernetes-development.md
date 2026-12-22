@@ -70,7 +70,7 @@ It prepares [routing prerequisites](workspace-routing.md#requirements)
 and matching Helm/Installation settings before bootstrap.
 
 `occ dev up` enables both [Plugin Drivers](../../reference/drivers/plugin-bundled.md).
-Dedicated Agents use OpenClaw's Google Workspace/Slack catalog or Codex's OpenAI curated catalog.
+Dedicated Agents use the OpenClaw catalog or the hosted Codex catalog.
 [Configure plugins](../../reference/agent-plugins.md) with required credentials and network access.
 
 Before bootstrapping, startup checks the Codex `0.164.0` sandbox with
@@ -297,8 +297,7 @@ Credential Proxy delivery, then [register and bind a Source](deploy-first-agent.
 See [credential implementation status](../../reference/credential-sources.md#implementation-status).
 
 The bundled OpenShell Gateway uses mutual TLS. An [external Gateway](external-openshell-gateway.md) uses OIDC client credentials over TLS.
-Static-inference enforcement is separate and off by default; it is not required
-for model access or protected Git. The Compose-backed profile still permits
+The Compose-backed profile still permits
 unauthenticated Gateway users inside its disposable, loopback-owned cluster.
 Do not carry that setting into a shared cluster or container network.
 

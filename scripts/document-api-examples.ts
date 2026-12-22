@@ -14,6 +14,7 @@ const cursorExamples: Record<string, string | undefined> = {
   listAgentRevisions: "v1.1",
   listAgentAuditEvents: "YXVkaXQtbmV4dC1wYWdl",
   listDeletedAgents: "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U",
+  listServiceKeys: "key-docs-automation",
   getAgentDeploymentRuntimeLogs: "v1.ZXhhbXBsZQ." + "x".repeat(43),
 };
 const externalSignInOperations = new Set([
@@ -29,6 +30,10 @@ const rateLimitCodes: Record<string, string | undefined> = {
   signInEmail: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
   completeNamespaceConnectionAtCallback: "RATE_LIMITED",
+  listInstallationPluginMarketplace: "RATE_LIMITED",
+  previewInstallationPluginRelease: "RATE_LIMITED",
+  publishInstallationPluginRelease: "RATE_LIMITED",
+  listPluginMarketplace: "RATE_LIMITED",
   previewPluginRelease: "RATE_LIMITED",
   publishPluginRelease: "RATE_LIMITED",
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",
@@ -40,6 +45,8 @@ const rateLimitCodes: Record<string, string | undefined> = {
   lookupChannelDirectory: "CHANNEL_DIRECTORY_RATE_LIMITED",
   discoverAgentPlugins: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverAgentPluginDetails: "PLUGIN_DISCOVERY_RATE_LIMITED",
+  discoverPluginReleaseTools: "PLUGIN_DISCOVERY_RATE_LIMITED",
+  discoverInstallationPluginReleaseTools: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverSavedAgentPlugins: "PLUGIN_DISCOVERY_RATE_LIMITED",
   discoverSavedAgentPluginDetails: "PLUGIN_DISCOVERY_RATE_LIMITED",
 };

@@ -60,11 +60,15 @@ export function defaultUsersIAM({
       { id: "namespace_creator", permissions: ["namespace:create"] },
       {
         id: "owner",
-        permissions: Object.entries(NAMESPACE_ACTIONS).flatMap(([kind, actions]) =>
-          actions.map(
-            (action): StartupPermission => `${kind as keyof typeof NAMESPACE_ACTIONS}:${action}`,
+        permissions: [
+          ...Object.entries(NAMESPACE_ACTIONS).flatMap(([kind, actions]) =>
+            actions.map(
+              (action): StartupPermission => `${kind as keyof typeof NAMESPACE_ACTIONS}:${action}`,
+            ),
           ),
-        ),
+          // Match the order of an existing Owner Role after the one-time policy migration.
+          "agent:interact",
+        ],
       },
     ],
     defaultUserGroups: ["default-user"],

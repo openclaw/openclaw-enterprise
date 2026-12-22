@@ -9,8 +9,10 @@ each story at 1440 and at 390.
 1. Open **Pages / Create Agent / Preset required fields**. Use the Preset with
    empty variables. Each required field shows its own error and focus moves to
    the first one. Enter a name and use the Preset again to check the next field.
-2. Open **Pages / Agent detail / Share Agent required fields**. The Principal
-   ID and acknowledgement show their errors beside the controls.
+2. Open **Pages / Agent detail / Share Agent required fields**. Native
+   administration shows an error for the missing Principal ID and confirmation.
+   Choose **Chat**. The confirmation and its error disappear. Switch back to
+   **Native administration**. The box must be empty.
 3. Open **Pages / Agent detail / Plugin selections JSON error**. Check that
    invalid JSON opens the editor, places focus at the problem, and preserves the
    draft. Use **Configure plugins** to inspect the same refusal without saving.
@@ -59,13 +61,13 @@ accessible description should include the field help and the Preset name.
 Press **Enter** without clicking. A blank line should appear and `"enabled"`
 should move to the left edge. Undo the edit.
 
-## Save a token with a Preset selected
+## Create a Codex PAT Source
 
-Follow the **Service Accounts** steps under **Pages / Create Agent** at
-1440 and 390 px. Also try Tab and Enter on **Save service account token**.
-Check that **Preset** receives focus and its accessible description explains
-both choices. After selecting **No Preset**, verify that the description
-clears. Only the next deliberate save should write a simulated Credential Source.
+Open **Pages / Create Agent / Service Accounts** at 1440 and 390 px.
+Check that the dialog shows **Codex PAT**. Press Escape and confirm that focus
+returns to **Model credential**. Choose **Add new credential…** again.
+Enter a dummy token and use Tab and Enter to activate **Create Source**.
+Check for one simulated Source save and the new Source in the picker.
 
 ## Stored Preset refusal
 

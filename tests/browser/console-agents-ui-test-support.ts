@@ -7,19 +7,32 @@ import { settledFetches, waitForIdleFetches } from "./console-fetch-accounting.t
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 
-// Stage a write-only value for the regular Create Agent Source enrollment flow. The Source is
-// not created until Create submits its preflight and enrollment requests.
+// A Source is saved separately from its binding to the new Agent. Wait for the dialog to
+// close so callers can continue editing the draft with its confirmed selection.
 export async function enterModelCredential(page: Page, value: string) {
   await page.locator("#create-agent-form").waitFor();
   await openCreateTab(page, "basics");
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const method = await page.getByLabel("Authentication method", { exact: true }).inputValue();
-  const label = method === "codex_pat" ? "Service account token" : "API key";
-  await page.getByLabel(label, { exact: true }).fill(value);
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption("new");
+  const dialog = page.getByRole("dialog", { name: "Create Credential Source" });
+  const name = dialog.getByLabel("Source name", { exact: true });
+  if (!(await name.inputValue())) {
+    await name.fill("Test model credential");
+  }
+  await dialog.locator("#credential-source-value").fill(value);
+  await dialog.getByRole("button", { name: "Create Source", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const sourceId = await picker.inputValue();
+  assert.match(sourceId, /^cs_/);
+  return sourceId;
 }
 
 export async function enterManualModel(page: Page, apiKey: string, modelId = "gpt-4.1") {
   await enterModelCredential(page, apiKey);
+  await enterModelId(page, modelId);
+}
+
+export async function enterModelId(page: Page, modelId: string) {
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();

@@ -4,12 +4,16 @@ import {
   ConfigurationValidationResponse,
 } from "./driver-configurations.ts";
 import {
+  InstallationSandboxNetworkPolicyCeilingResponse,
+  InstallationSandboxNetworkPolicyCeilingUpdateBody,
+  InstallationSandboxNetworkPolicyCeilingValidateBody,
   SandboxPolicyParams,
   SandboxPolicyRevisionParams,
   SandboxPolicyResponse,
   SandboxPolicyViewResponse,
   SandboxPolicyUpdateBody,
   SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
   SandboxPolicyApplyBody,
   SandboxPolicyEditingBody,
   SandboxPolicyRecommendationsResponse,
@@ -22,6 +26,7 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
+import { CredentialSourceRegistrationSchemas } from "./token-service-sources.ts";
 import {
   AgentAuditContentResponse,
   AgentAuditDeletionResponse,
@@ -38,6 +43,7 @@ import {
   InstallationAuditDeliveryHealthResponse,
   InstallationAuditRetentionPolicyResponse,
   InstallationAuditStorageStatusResponse,
+  UpdateAuditMetadataRetentionSchema,
 } from "./audit-policy.ts";
 import {
   InstallationAuditCapturePolicySchema,
@@ -123,6 +129,7 @@ import {
   AgentRevisionListQuery,
   DeploymentParams,
   EmptyQuery,
+  NamespacePolicyResourceKindSchema,
   IAMAccessBindingParams,
   IAMRoleParams,
   IAMServicePrincipalParams,
@@ -145,6 +152,13 @@ import {
   AgentModelListResponse,
   AgentPluginCatalogResponse,
   InspectPluginPackageBody,
+  ListPluginMarketplaceBody,
+  PluginDirectoryResponse,
+  PluginReleaseDetailsQuery,
+  PluginReleaseDetailsResponse,
+  PluginReleaseToolsResponse,
+  pluginDigest,
+  PluginMarketplaceResponse,
   PublishPluginPackageBody,
   PluginPackagePreviewResponse,
   AgentPluginDetailsResponse,
@@ -163,6 +177,7 @@ import {
   AgentHarnessStatusResponse,
   AgentCallerPermissionsResponse,
   NamespaceAgentCapabilitiesResponse,
+  AgentConfigurationSchemaResponse,
   NamespaceCallerPermissionsResponse,
   AgentResponse,
   AgentReadResponse,
@@ -234,13 +249,162 @@ const chatErrors = Object.fromEntries(
   }).map(([status, schema]) => [status, Type.Union([schema, nativeChatError])]),
 );
 
+// Both scopes use the same source formats, review pins and publication response.
+function pluginReleaseRoutes<const Scope extends "Installation" | "">(scope: Scope) {
+  const installation = scope === "Installation";
+  const base = installation ? "/plugin-releases" : "/namespaces/:namespaceId/plugin-releases";
+  const params = installation ? {} : { params: NamespaceParams };
+  const target = installation
+    ? ({
+        resourceKind: "installation",
+        authorizationTarget: "installation",
+        iamAction: "administer",
+        tags: ["Installation"],
+      } as const)
+    : ({
+        resourceKind: "namespace",
+        authorizationTarget: "namespace",
+        iamAction: "publish_plugins",
+        tags: ["Namespaces"],
+      } as const);
+  const detailsQuery = installation
+    ? Type.Object(
+        {
+          pluginId: PluginReleaseDetailsQuery.properties.pluginId,
+          scope: Type.Literal("installation"),
+        },
+        { additionalProperties: false },
+      )
+    : PluginReleaseDetailsQuery;
+  const uploadErrors = {
+    ...readErrors,
+    413: ErrorResponseRef,
+    415: ErrorResponseRef,
+    422: ErrorResponseRef,
+    429: ErrorResponseRef,
+    501: ErrorResponseRef,
+  };
+  return [
+    {
+      ...target,
+      operationId: `list${scope}PluginReleases`,
+      method: "GET",
+      path: base,
+      action: "openclaw.plugin_releases.list",
+      iamAction: "read",
+      summary: installation
+        ? "List bundled plugins and Installation releases"
+        : "List plugin releases published in this Namespace",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        response: { 200: PluginDirectoryResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `get${scope}PluginReleaseDetails`,
+      method: "GET",
+      path: `${base}/details`,
+      action: "openclaw.plugin_releases.details",
+      iamAction: "read",
+      summary: "Read a published plugin’s artwork, skill instructions and MCP endpoints",
+      schema: {
+        querystring: detailsQuery,
+        ...params,
+        response: { 200: PluginReleaseDetailsResponse, ...readErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `discover${scope}PluginReleaseTools`,
+      method: "POST",
+      path: `${base}/tools`,
+      action: "openclaw.plugin_releases.tools",
+      iamAction: "read",
+      summary: "List public MCP tools at a published plugin endpoint without sending credentials",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: Type.Object(
+          { ...detailsQuery.properties, slot: Type.String({ minLength: 1, maxLength: 128 }) },
+          { additionalProperties: false },
+        ),
+        response: { 200: PluginReleaseToolsResponse, ...createErrors, 429: ErrorResponseRef },
+      },
+    },
+    {
+      ...target,
+      operationId: `list${scope}PluginMarketplace`,
+      method: "POST",
+      path: `${base}/marketplace`,
+      action: "openclaw.plugin_releases.marketplace",
+      summary: "List plugins in an uploaded archive or public GitHub repository",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: ListPluginMarketplaceBody,
+        response: { 200: PluginMarketplaceResponse, ...uploadErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `preview${scope}PluginRelease`,
+      method: "POST",
+      path: `${base}/preview`,
+      action: "openclaw.plugin_releases.preview",
+      summary: "Preview an upload, public GitHub plugin or remote MCP URL",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: InspectPluginPackageBody,
+        response: { 200: PluginPackagePreviewResponse, ...uploadErrors },
+      },
+    },
+    {
+      ...target,
+      operationId: `publish${scope}PluginRelease`,
+      method: "POST",
+      path: base,
+      action: "openclaw.plugin_releases.publish",
+      summary: installation
+        ? "Publish a reviewed plugin release for every Namespace"
+        : "Publish a reviewed plugin release in this Namespace",
+      schema: {
+        querystring: EmptyQuery,
+        ...params,
+        body: PublishPluginPackageBody,
+        response: { 200: PluginPackagePreviewResponse, ...uploadErrors, 409: ErrorResponseRef },
+      },
+    },
+    {
+      ...target,
+      operationId: `unpublish${scope}PluginRelease`,
+      method: "DELETE",
+      path: `${base}/:digest`,
+      action: "openclaw.plugin_releases.unpublish",
+      summary: installation
+        ? "Unpublish an Installation plugin release"
+        : "Unpublish a Namespace plugin release",
+      schema: {
+        querystring: EmptyQuery,
+        params: Type.Object(
+          { ...(installation ? {} : NamespaceParams.properties), digest: pluginDigest },
+          { additionalProperties: false },
+        ),
+        response: { 204: Type.Null(), ...mutationErrors },
+      },
+    },
+  ] as const;
+}
+
 export const occApiRoutes = [
   {
     operationId: "chatWithAgent",
     method: "POST",
     path: "/agents/:agentId/chat",
     action: "openclaw.agents.chat",
-    iamAction: "operate",
+    iamAction: "interact",
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary: "Submit an Agent turn and receive native JSON or SSE",
@@ -479,6 +643,53 @@ export const occApiRoutes = [
   },
 
   {
+    operationId: "getInstallationSandboxNetworkPolicyCeiling",
+    method: "GET",
+    path: "/installation/sandbox-network-policy-ceiling",
+    action: "openclaw.installation.sandbox_network_policy_ceiling.get",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get the Installation network policy ceiling",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: { 200: InstallationSandboxNetworkPolicyCeilingResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "validateInstallationSandboxNetworkPolicyCeiling",
+    method: "POST",
+    path: "/installation/sandbox-network-policy-ceiling/validate",
+    action: "openclaw.installation.sandbox_network_policy_ceiling.validate",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Validate proposed Installation network policy ceiling rules",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: InstallationSandboxNetworkPolicyCeilingValidateBody,
+      response: { 200: ConfigurationValidationResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "updateInstallationSandboxNetworkPolicyCeiling",
+    method: "PUT",
+    path: "/installation/sandbox-network-policy-ceiling",
+    action: "openclaw.installation.sandbox_network_policy_ceiling.update",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Update the Installation network policy ceiling",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: InstallationSandboxNetworkPolicyCeilingUpdateBody,
+      response: { 200: InstallationSandboxNetworkPolicyCeilingResponse, ...createErrors },
+    },
+  },
+  {
     operationId: "bootstrapInstallation",
     method: "POST",
     path: "/installation/bootstrap",
@@ -527,7 +738,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Get this controller process's audit writer health",
+    summary: "Get this controller process's audit writer and cleanup health",
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
@@ -572,6 +783,26 @@ export const occApiRoutes = [
       response: {
         200: InstallationAuditRetentionPolicyResponse,
         ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "updateInstallationAuditRetentionPolicy",
+    method: "PUT",
+    path: "/installation/audit-retention-policy",
+    action: "audit.retention_policy.updated",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Set version-checked audit metadata retention",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: UpdateAuditMetadataRetentionSchema,
+      response: {
+        200: InstallationAuditRetentionPolicyResponse,
+        ...createErrors,
         501: ErrorResponseRef,
       },
     },
@@ -1091,6 +1322,23 @@ export const occApiRoutes = [
     },
   },
   {
+    operationId: "getAgentConfigurationSchema",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/configuration-schema",
+    action: "openclaw.agents.configuration_schema.read",
+    iamAction: "read",
+    resourceKind: "namespace",
+    authorizationTarget: "namespace",
+    summary:
+      "Get the configuration JSON Schema and display hints of the pinned OpenClaw runtime, which describe Agent Configuration values",
+    tags: ["Agents"],
+    schema: {
+      querystring: EmptyQuery,
+      params: NamespaceParams,
+      response: { 200: AgentConfigurationSchemaResponse, ...readErrors },
+    },
+  },
+  {
     operationId: "deleteNamespace",
     method: "DELETE",
     path: "/namespaces/:namespaceId",
@@ -1114,10 +1362,22 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "List exact Namespace IAM Roles",
+    summary: "List Namespace IAM Roles, optionally filtered by ID",
     tags: ["IAM"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          ids: Type.Optional(
+            Type.String({
+              description:
+                "Comma-separated Role IDs, each up to 200 characters. Missing IDs are omitted.",
+              maxLength: 4000,
+              pattern: "^[^,\\s\\u0000]{1,200}(,[^,\\s\\u0000]{1,200})*$",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: IAMRoleListResponse, ...readErrors },
     },
@@ -1179,10 +1439,22 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "List exact Namespace IAM AccessBindings",
+    summary: "List Namespace IAM AccessBindings, optionally filtered by resource kind and ID",
     tags: ["IAM"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          resourceKind: Type.Optional(NamespacePolicyResourceKindSchema),
+          resourceId: Type.Optional(
+            Type.String({
+              description: "Exact target ID. Supply both resourceKind and resourceId or neither.",
+              maxLength: 200,
+              pattern: "^[^\\s\\u0000]+$",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: IAMAccessBindingListResponse, ...readErrors },
     },
@@ -1431,10 +1703,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
-      body: Type.Union([
-        Type.Ref("RegisterTokenServiceSourceBody"),
-        Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
-      ]),
+      body: Type.Union(Object.keys(CredentialSourceRegistrationSchemas).map((id) => Type.Ref(id))),
       response: { 201: CredentialSourceResponseRef, ...createErrors, 501: ErrorResponseRef },
     },
   },
@@ -1495,7 +1764,8 @@ export const occApiRoutes = [
     iamAction: "update",
     resourceKind: "credential_source",
     authorizationTarget: "credential_source",
-    summary: "Renew an OAuth or GitHub App installation credential source",
+    summary:
+      "Renew an OAuth, Google workload identity or GitHub App installation credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,
@@ -1658,7 +1928,8 @@ export const occApiRoutes = [
     iamAction: "create",
     resourceKind: "agent",
     authorizationTarget: "namespace_collection",
-    summary: "List provider models for Agent creation without storing the supplied credential",
+    summary:
+      "List models for Agent creation using a saved provider and Credential Source or a supplied credential",
     tags: ["Agents"],
     schema: {
       querystring: EmptyQuery,
@@ -1667,7 +1938,6 @@ export const occApiRoutes = [
       response: {
         200: AgentModelListResponse,
         429: ErrorResponseRef,
-        501: ErrorResponseRef,
         ...createErrors,
       },
     },
@@ -1694,54 +1964,8 @@ export const occApiRoutes = [
       },
     },
   },
-  {
-    operationId: "previewPluginRelease",
-    method: "POST",
-    path: "/namespaces/:namespaceId/plugin-releases/preview",
-    action: "openclaw.plugin_releases.preview",
-    iamAction: "publish_plugins",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary: "Inspect the components of a plugin package or marketplace entry",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: InspectPluginPackageBody,
-      response: {
-        200: PluginPackagePreviewResponse,
-        413: ErrorResponseRef,
-        415: ErrorResponseRef,
-        422: ErrorResponseRef,
-        429: ErrorResponseRef,
-        501: ErrorResponseRef,
-        ...readErrors,
-      },
-    },
-  },
-  {
-    operationId: "publishPluginRelease",
-    method: "POST",
-    path: "/namespaces/:namespaceId/plugin-releases",
-    action: "openclaw.plugin_releases.publish",
-    iamAction: "publish_plugins",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary: "Publish a reviewed plugin release in this Namespace",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: PublishPluginPackageBody,
-      response: {
-        200: PluginPackagePreviewResponse,
-        422: ErrorResponseRef,
-        429: ErrorResponseRef,
-        501: ErrorResponseRef,
-        ...createErrors,
-      },
-    },
-  },
+  ...pluginReleaseRoutes("Installation"),
+  ...pluginReleaseRoutes(""),
   {
     operationId: "discoverAgentPlugins",
     method: "POST",
@@ -2117,12 +2341,14 @@ export const occApiRoutes = [
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary: "Preview Agent network policy admission without saving or applying",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). A successful preview returns explicit selectors and any request restrictions on protected ports.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
       querystring: EmptyQuery,
       body: SandboxPolicyValidateBody,
-      response: { 200: ConfigurationValidationResponse, ...createErrors },
+      response: { 200: SandboxPolicyValidateResponse, ...createErrors },
     },
   },
   {
@@ -2149,7 +2375,9 @@ export const occApiRoutes = [
     iamAction: "manage_policy",
     resourceKind: "agent",
     authorizationTarget: "agent",
-    summary: "Replace one Agent network policy additions",
+    summary: "Replace an Agent's network policy additions",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). Saving preserves the running policy until deployment or a successful live application.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
@@ -2168,6 +2396,8 @@ export const occApiRoutes = [
     authorizationTarget: "agent",
     summary:
       "Queue policy application to the running Agent revision, optionally replacing saved additions",
+    description:
+      "For a Sandbox that supports live application, omit binary in an addition to select every process in the Agent's sandbox (/**).",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
@@ -2623,6 +2853,7 @@ export const occApiRoutes = [
               description: "Match the original deployment choice. Omission means false.",
             }),
           ),
+          expectedPlatformDrivers: Type.Optional(Type.String({ maxLength: 4096 })),
           harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
         },
         { additionalProperties: false },

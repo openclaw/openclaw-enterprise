@@ -34,6 +34,7 @@ export interface LiveRepositorySelection extends Pick<
 > {
   readonly repository: string;
   readonly review: string;
+  readonly issueCreation: boolean;
 }
 
 /** An immutable projection for one operation. Each evaluator closes over the same policy. */

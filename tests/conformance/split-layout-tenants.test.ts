@@ -7,7 +7,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { PERMISSION_ACTIONS, RESOURCE_KINDS } from "../../packages/contracts/src/index.ts";
+import {
+  RESOURCE_KINDS,
+  SUPPORTED_PERMISSION_ACTIONS,
+} from "../../packages/contracts/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { listen } from "../helpers/listen.ts";
@@ -76,7 +79,7 @@ async function createFixture() {
     administratorName: "Split layout administrator",
     readerName: "Split layout reader",
     administratorPermissions: RESOURCE_KINDS.flatMap((resourceKind) =>
-      PERMISSION_ACTIONS.map((action) => ({ action, resourceKind })),
+      SUPPORTED_PERMISSION_ACTIONS[resourceKind].map((action) => ({ action, resourceKind })),
     ),
     // The restore exercises OCC draft admission and persistence. The fixture
     // represents a Compute installation that admits this proxy endpoint.
@@ -1456,7 +1459,7 @@ test("discard refuses a stale bundle or one missing workspace files, before dele
     displayName: "Local",
     namespaceId: seeded.namespace.id,
     mode: "static",
-    destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
+    destinations: [{ methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" }],
   });
   await assert.rejects(
     discard({ allowUnreadWorkspaceFiles: true }),

@@ -19,6 +19,8 @@ returns the saved `AgentRevision`. Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
 
+Set `platformDrivers` to select [Platform Drivers](drivers/platform.md) by ID. PATCH accepts this field alone.
+
 An Agent can select a [Gateway channel Network proxy](agents/network-proxy.md) for its next deployment.
 
 Responses include immutable `servicePrincipalId` for
@@ -46,11 +48,18 @@ for credential permissions and [authorization](authorization.md) for grants.
 Agent list/detail and revision detail GETs omit unreadable saved settings
 without defaults, keep readable metadata and siblings, and add
 `configurationReadError` with `code: "SAVED_CONFIGURATION_UNREADABLE"` and the
-affected `field`. Revision summaries have no error field: they preserve the recorded
-Harness identity, version and mode, omitting overrides or resolved configuration
-when those settings were not recorded. Opening such a revision returns the
-metadata-only detail response. Authorization and strict mutation/runtime validation
-are unchanged; query failures still fail requests. See the
+affected `field`. Authorization and validation for changes and execution still
+apply. Query failures still fail requests.
+
+The upgrade removes settings from retired `protected` revisions. It preserves
+revision IDs, version numbers, admission timestamps, Harness identity,
+audit records and IAM bindings. OCC cannot run a retired revision. Deploy a
+new version from the same Agent's draft.
+
+Revision summaries have no error field. They retain the recorded Harness
+identity, version and mode. They omit Harness overrides and resolved settings
+for retired execution or when the settings were never recorded. In both
+cases, the detail response contains only metadata and the error. See the
 [Console warning](../guides/console/agent-details.md#unreadable-saved-settings).
 
 ## Deployment status
@@ -199,8 +208,8 @@ private storage addresses.
 
 ## Plugin selections
 
-An Agent can own an optional `plugins` map keyed by qualified curated catalog ID,
-such as `google-calendar@openai-curated-remote`. Omission at creation enables no
+An Agent can own an optional `plugins` map keyed by Driver-qualified ID,
+such as `codex-plugin:linear@openai-curated-remote`. Omission at creation enables no
 plugins. PATCH omission preserves the saved plugin map, `{}` clears every desired
 plugin, and a nonempty map replaces the entire desired plugin set.
 
@@ -231,7 +240,7 @@ See [live file access](agents/workspace-files.md#live-file-access).
 
 ## HTTP chat
 
-Human sessions and service API keys with exact-Agent `operate` can submit turns
+Human sessions and non-Agent service API keys with exact-Agent `interact` can submit turns
 through `POST /agents/:agentId/chat` on Kubernetes Compute. See the
 [HTTP chat contract](agent-http-chat.md) for native JSON/SSE responses,
 conversation scope, availability and execution limits.
@@ -240,13 +249,15 @@ conversation scope, availability and execution limits.
 
 Authorized users can open the selected Agent gateway's native browser UI
 when the Installation enables [Agent native admin UI access](agent-native-admin.md).
-The availability route requires exact Agent `operate` for chat or `administer`
-for administration. `read` alone is insufficient. The Agent must be desired running, have a selected version,
+The availability route requires exact Agent `interact` for chat or `administer`
+for administration. `read` alone is insufficient. The Agent permissions API
+requires `read` and reports `interact`, `administer` and `operate` separately.
+These answers are advisory. OCC checks access again at launch. The Agent must be desired running, have a selected version,
 and expose a private gateway endpoint through the selected Compute Driver.
 
-A derived per-Agent browser host proxies to the private gateway route using the
-OCE session cookie under the shared cookie parent domain; OCC still authorizes
-the exact Agent ([session boundary](agent-native-admin.md#shared-session-boundary)).
+A per-Agent browser host proxies to the private gateway route. OCC checks the
+[session or host-only handle](agent-native-admin.md#shared-session-boundary)
+and the exact Agent.
 Native edits do not become Configuration changes or AgentRevision snapshots,
 and redeploy does not erase all gateway-local state
 ([drift](agent-native-admin.md#native-authority-and-drift)).
@@ -297,7 +308,7 @@ provisioning, and workspace writes return `409`. Repeated DELETE leaves queued
 or running work unchanged.
 
 The worker reauthorizes the caller, binds the saved identity to
-Compute, retires every version, and removes runtime credentials. It
+Compute, retires each executable version, and removes runtime credentials. It
 atomically deletes the Agent, its Agent revisions, service principal, API keys, and
 exact IAM bindings and restrictions. Kubernetes retirement waits for owned Pods
 and removes owned artifacts, including workspace data. Namespace Configurations
@@ -397,6 +408,8 @@ Credential Proxy delivers managed model credentials. Direct model delivery into 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14: Removed access to settings saved under the retired `protected` mode. (NOT_IN_SPEC)
 
 - 2026-11-18: On Kubernetes, a turn cut by stop, replacement or deletion does not resume; see [interrupted turns](agents/interrupted-turns.md). (finding 3347)
 

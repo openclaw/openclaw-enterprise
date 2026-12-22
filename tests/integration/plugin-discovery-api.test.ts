@@ -15,20 +15,16 @@ import {
   catalogEntry,
   createDiscoveryLogger,
   createFixture,
+  createSavedAgent,
   pluginDetails,
   remoteId,
 } from "./plugin-discovery-api-fixture.ts";
 import { honorsDisconnectsDuringIam } from "./plugin-discovery-api-disconnect-cases.ts";
 import {
   authorizesBeforeDriverSupport,
-  usesCuratedCatalogForApiKeyAgent,
   readsHostedCapabilitiesWithoutSecret,
 } from "./plugin-discovery-api-saved-agent-cases.ts";
-import {
-  usesEachHarnessCatalog,
-  savesCuratedSelectionsInRevision,
-  requiresHostedCredentialAndCuratedGrant,
-} from "./plugin-discovery-api-catalog-cases.ts";
+import { usesEachHarnessCatalog } from "./plugin-discovery-api-catalog-cases.ts";
 import { discoversTokenServiceAccountApps } from "./plugin-discovery-api-token-service-cases.ts";
 
 test(
@@ -53,7 +49,7 @@ test(
   preservesSafeFailures,
 );
 test(
-  "Plugin discovery reports unsupported selected Drivers without attempting runtime discovery",
+  "Plugin discovery accepts independently optional list and detail operations",
   reportsUnsupportedDriver,
 );
 test(
@@ -61,24 +57,12 @@ test(
   authorizesBeforeDriverSupport,
 );
 test(
-  "Saved Agent uses a credential-free curated catalog for an API-key Codex Agent",
-  usesCuratedCatalogForApiKeyAgent,
-);
-test(
   "Saved Agent hosted capabilities need Agent edit grants but no Secret access",
   readsHostedCapabilitiesWithoutSecret,
 );
 test(
-  "Mixed Installation targets each Harness catalog without a caller-selected credential",
+  "Mixed Installation requires a credential only for hosted Codex discovery",
   usesEachHarnessCatalog,
-);
-test(
-  "Curated discovery admits plugins with skills without provider I/O and saves selections in a revision",
-  savesCuratedSelectionsInRevision,
-);
-test(
-  "Hosted discovery requires a credential, and curated discovery still requires Agent-create authorization",
-  requiresHostedCredentialAndCuratedGrant,
 );
 test(
   "Hosted Codex Apps discovery uses the authorized TokenService account Source",
@@ -261,19 +245,19 @@ async function preservesSafeFailures(t: TestContext) {
 }
 
 async function reportsUnsupportedDriver(t: TestContext) {
-  const fixture = await createFixture(t, { supported: false });
-  for (const [suffix, body] of [
-    ["", {}],
-    ["/details", { pluginId: remoteId }],
-  ] as const) {
-    const unsupported = await fixture.request("POST", `${fixture.path}${suffix}`, {
-      body: { harnessId: "codex", ...body },
-    });
-    assert.equal(unsupported.status, 501);
-    assert.equal(
-      fixture.fixtureResponse(unsupported, 501, ErrorResponse, "unsupported").error.code,
-      "NOT_IMPLEMENTED",
-    );
+  for (const omit of ["discoverCatalog", "getCatalogPlugin"] as const) {
+    const fixture = await createFixture(t, { omit });
+    const saved = await createSavedAgent(fixture);
+    for (const path of [fixture.path, saved.path]) {
+      const body = path === fixture.path ? { harnessId: "codex" } : {};
+      const list = await fixture.request("POST", path, { body });
+      const details = await fixture.request("POST", `${path}/details`, {
+        body: { ...body, pluginId: remoteId },
+      });
+      const [supported, unsupported] =
+        omit === "discoverCatalog" ? [details, list] : [list, details];
+      assert.equal(supported.status, 200, JSON.stringify(supported.body));
+      assertApiError(unsupported, 501, "NOT_IMPLEMENTED");
+    }
   }
-  assert.deepEqual(fixture.calls, []);
 }
