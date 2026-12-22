@@ -4,7 +4,11 @@ import { selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
 import { directTestPlan } from "./direct-tests.ts";
 import smokeScenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
 import matrix from "./full-integration-lanes.json" with { type: "json" };
-import { fullEnd2EndLane, fullIntegrationJobs } from "./full-integration-plan.ts";
+import {
+  fullEnd2EndLane,
+  fullIntegrationJobs,
+  scheduledFullJobs,
+} from "./full-integration-plan.ts";
 import { fullIntegrationLanes } from "./full-integration-preflight.ts";
 import { planEvent } from "./qa-advisory.mjs";
 import { advisoryJobs } from "./qa-matrix-jobs.mjs";
@@ -16,6 +20,7 @@ import {
   startOrder,
 } from "./runner-inputs.ts";
 import { selectorConfigurations } from "./selector-configurations.ts";
+import { lanesCoveredByCiAndQuality } from "./suite-selection.ts";
 import suites from "./test-suites.json" with { type: "json" };
 import { ciLanes } from "./test-suites.ts";
 
@@ -151,13 +156,12 @@ function unique(rows: Row[]) {
 
 type Tiers = { mandatory: Row[]; quality: Row[]; full: Row[] };
 
-export function proposeTestTiers({ mandatory, quality, full }: Tiers) {
+export function automaticTestTiers({ mandatory, quality, full }: Tiers) {
   // Only mandatory lanes and the four independent k3d installations can
   // leave the Full schedule. Reject a partial match or a new overlap.
   const faster = unique([...mandatory, ...quality]);
   unique(full);
-  const duplicated = new Set([...ciLanes, "dev-up-k3d"]);
-  duplicated.delete("checks-baseline-2");
+  const duplicated = lanesCoveredByCiAndQuality(ciLanes);
   const remaining = full.filter((row) => {
     const keys = selections(row);
     const overlap = keys.filter((key) => faster.has(key));
@@ -187,12 +191,22 @@ export function previewTestTiers() {
   });
   const quality = advisoryRows(ordinary, "schedule");
   const all = fullIntegrationJobs(suites, matrix, "all");
-  const full = fullRows(hosted, all);
+  const qualification = fullRows(hosted, all);
   const upgrade = "openshell-populated-upgrade";
-  full.push(fixture(hosted, upgrade, upgrade));
-  const live = { mandatory, quality, full };
-
-  const proposed = proposeTestTiers(live);
+  const scheduledUpgrade = fixture(hosted, upgrade, upgrade);
+  // Independently expand both requests. Dropping a job by name is safe only
+  // when every one of its configurations is already covered in another tier.
+  const full = [...fullRows(hosted, scheduledFullJobs(suites, matrix)), scheduledUpgrade];
+  const expected = automaticTestTiers({
+    mandatory,
+    quality,
+    full: [...qualification, scheduledUpgrade],
+  });
+  assert.deepEqual(
+    full,
+    expected.full,
+    "Scheduled jobs must match the expanded test configurations",
+  );
   const focused = Object.fromEntries(
     fullIntegrationLanes
       .filter((lane) => lane !== "all")
@@ -221,10 +235,10 @@ export function previewTestTiers() {
   ];
   const fullCi = { jobs: mandatory.length + outsideGate.length, outsideGate };
   return {
-    live: { ...live, fullCi },
-    proposed: { ...proposed, fullCi },
+    live: { mandatory, quality, full, fullCi },
     explicit: {
       all,
+      qualification,
       // A coordinated release at this checkout. The trusted preflight
       // continues to read older lanes and groups from their own source.
       release: all,
@@ -263,7 +277,10 @@ if (import.meta.main) {
   const report = args.length
     ? {
         live: counts(preview.live),
-        proposed: counts(preview.proposed),
+        explicitFull: {
+          jobs: preview.explicit.qualification.length,
+          fileRuns: preview.explicit.qualification.flatMap((row) => row.files).length,
+        },
         direct: preview.direct.length,
         selectors: preview.selectors.length,
       }

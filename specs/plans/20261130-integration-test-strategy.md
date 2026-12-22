@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–16 and three follow-ups merged. PR 17 in progress. PRs 18–20 planned.
+- **Delivery status** PRs 1–17 and three follow-ups merged. PR 18 in progress. PRs 19–20 planned.
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -25,10 +25,10 @@ with the reason and required approval.
 | Quality | `qa-advisory` | Additional feature checks on `main` every six hours. |
 | Full Integration | `full-integ` | Heavy integration tests and journeys on `main` every 12 hours. |
 
-Today, [21 mandatory lanes](../rfcs/20261130-integration-test-strategy/merge.md#selection-tags) also run in Full Integration.
-Of [57 lanes](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes) after [#8785](https://github.com/openclaw/openclaw-enterprise/pull/8785),
-14 more had only `full-integ` and 22 had neither tag.
-Two OpenShell splits produced 37 jobs for 35 lanes and 34 callers.
+[Tags](../../docs/testing/scenario-taxonomy.md#read-the-selection-tags) determine which requests can select a lane.
+Compare configurations to assign each automatic run. Keep the complete
+`checks-baseline-2` fixture. A push uses its previous tip for the upgrade.
+A schedule uses the first parent.
 
 ## Scope
 
@@ -184,33 +184,33 @@ scenarios. [Advisory](../../scripts/ci/qa-advisory.mjs) selects 30 scenarios in 
   - [x] Merged at [8ef6c689d](https://github.com/openclaw/openclaw-enterprise/commit/8ef6c689d9a7aa3aefe39ccbb2b86ad8f48c9d49).
     Across two matched pairs, [Advisory](https://github.com/openclaw/openclaw-enterprise/actions/runs/50899777300)
     averaged 34 seconds longer and 4.07 fewer runner-minutes than [main](https://github.com/openclaw/openclaw-enterprise/actions/runs/50897927130).
-- [ ] **PR 17 — Assign every test and move direct callers.**
+- [x] **[PR 17](https://github.com/openclaw/openclaw-enterprise/pull/9007) — Assign tests and move direct callers.**
   - [x] Resolve generated cases, aliases and [direct callers](../../scripts/ci/direct-test-callers.json)
-    by implementation and configuration. Give each outcome one scenario and executor.
-    Run `console-secrets` once per configuration. Keep both `bootstrap/k3d` journeys distinct.
-  - [x] [Compare three plans](../../scripts/ci/preview-test-tiers.ts) without activating them.
-    Keep release, `all`, focused and label requests separate.
-    [Full Integration](../../tests/integration/qa-matrix-real.test.mjs) shares installations across presets.
-    [Advisory](../../scripts/ci/qa-advisory.mjs) isolates presets, credentials, Vault and Podman.
-  - [ ] Verify Smoke, demo, quickstart, sketches, image, staging and release tests
-    through their executors. Match triggers, permissions, selection, evidence,
-    failure consequences and cleanup. Keep interactive launchers local.
-    Run checks in approved environments with automatic cleanup.
+    by configuration. Run `console-secrets` once per configuration.
+    Keep both `bootstrap/k3d` journeys distinct and interactive commands local.
+  - [x] [CI](https://github.com/openclaw/openclaw-enterprise/actions/runs/50922787497)
+    matched 13,469 tests in 619 files and added one regression check.
+    All 21 jobs passed cleanup. Smoke matched 39 phases.
+    [Demo](https://github.com/openclaw/openclaw-enterprise/actions/runs/50922787629)
+    and [sketches](https://github.com/openclaw/openclaw-enterprise/actions/runs/50922787492) passed.
 - [ ] **PR 18 — Switch the three automatic tiers once.**
-  - Update [CI Impact](../../scripts/ci/impact.ts) and tag checks together.
-    Keep static checks and one `CI Required` result. Skip test lanes for allowlisted
-    docs-only PRs and verified forward docs-only pushes to `main`. Eligible test-only
-    PRs run affected lanes and required type checks. Otherwise run all mandatory lanes.
-    Keep Smoke and its publication rules in full CI.
-  - Run only each schedule's tier. Disable redundant triggers. [#8994](https://github.com/openclaw/openclaw-enterprise/pull/8994)
-    set the 12-hour interval. Remove the [unchanged commit exclusion](../../scripts/ci/full-integration-admission.ts)
-    before and after queuing. Keep stale-event, active-run, cooldown and approval checks.
-    Verify two eligible runs per schedule on unchanged `main`, outside `CI Required`.
-  - Before switching, match each approved request to its PR 17 selection,
-    including mandatory release cases. Rehearse an approved older release without
-    publishing. Preserve its selectors and fixtures. Require complete, fresh
-    results for the selected commit in one run and attempt. Never reuse CI
-    or scheduled results.
+  - [x] Match [PR 17's plan](../../scripts/ci/preview-test-tiers.ts).
+    Keep static checks, one `CI Required` and full-mode Smoke with its publication rules.
+    Skip test lanes for allowlisted docs-only PRs and verified forward docs-only pushes.
+    Eligible test-only PRs keep affected lanes and required type checks.
+    Other changes run all mandatory lanes.
+  - [x] Remove the optional Advisory push and both unchanged-commit exclusions.
+    Keep stale-event, active-run, cooldown and approval checks.
+    Quality runs 21 jobs including the four k3d installations.
+    Full runs 16 lanes and the separate populated upgrade.
+    Keep shared Full presets and isolated Advisory presets, Vault and Podman.
+  - [x] Preserve explicit requests, including all 37 lanes for current releases.
+    Require fresh results for one commit, run and attempt. CI and schedules cannot qualify releases.
+  - [ ] Verify quickstart, image, staging and release callers in approved environments.
+    Match triggers, permissions, evidence, failure consequences and cleanup.
+    Rehearse an older release without publishing. Preserve its selectors and fixtures.
+  - [ ] Meet the [verification criteria](#verification). Verify two eligible runs
+    per schedule on unchanged `main`, outside `CI Required`.
 - [ ] **PR 19 — Retire standalone Full Integration.** Transfer triggers, coverage and
   recovery without changing selection. Update trusted caller identities together.
   Preserve aggregation, promotion and protected release checks.
@@ -291,6 +291,8 @@ Verify manual Azure separately. Recheck changed selections after each refresh.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 15:56 PST — Record PR 17 and separate scheduled tests from release qualification. (authoring-run/f9175315-19c6-457f-8659-f9100c353403 - 91a0d43f5996d6fd1354369dfdde82ac0211a6a7)
 
 - 2026-12-21 15:01 PST — Record PR 16 and preview PR 17. (authoring-run/11e9601c-1fe0-4040-bd79-502e677f8b61 - 8ef6c689d9a7aa3aefe39ccbb2b86ad8f48c9d49)
 

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 
-import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
+import { fullIntegrationJobs, scheduledFullJobs } from "../../scripts/ci/full-integration-plan.ts";
 import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
 import { array, present, record, text } from "./full-integration-json-fixture.ts";
 
@@ -87,7 +87,11 @@ export function selectedJobOutputs(selection: string, historical = false) {
     suites.groups = { ...groups, full: groups.full.filter((lane) => lane !== "keycloak-oidc-k3d") };
   }
   const rows: unknown = read("../../scripts/ci/full-integration-lanes.json");
-  return { jobs: JSON.stringify(fullIntegrationJobs(suites, rows, selection, historical)) };
+  const jobs =
+    selection === "schedule"
+      ? scheduledFullJobs(suites, rows)
+      : fullIntegrationJobs(suites, rows, selection, historical);
+  return { jobs: JSON.stringify(jobs) };
 }
 
 export function jobStateProgram(workflow: string) {
@@ -104,6 +108,7 @@ export function workflowCondition(expression: unknown, context: Record<string, u
       .replace(/\.([a-z][a-z0-9]*-[a-z0-9-]+)/g, '["$1"]'),
     {
       cancelled: () => false,
+      fromJSON: JSON.parse,
       inputs: {},
       format: (template: string, value: string | number) => template.replace("{0}", String(value)),
       ...context,
