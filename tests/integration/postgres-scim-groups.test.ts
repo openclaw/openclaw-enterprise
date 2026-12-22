@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
+import { betterAuthIssuer } from "../../apps/controller/src/auth/configuration.ts";
+import { PostgresScimGroups } from "../../packages/occ/src/state/scim-groups.ts";
+import { PostgresScimUsers } from "../../packages/occ/src/state/scim-users.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -301,6 +304,58 @@ test(
     assert.equal(object((await request("/Users/" + first)).body).groups, undefined);
     await administer("groups/enable");
     assert.equal((await request("/ResourceTypes/Group")).status, 200);
+
+    await t.test("bulk additions after directory growth use bounded User lookups", async (t) => {
+      const { state } = fixture;
+      const installationId = installation.id;
+      const users = new PostgresScimUsers(state, betterAuthIssuer(installationId));
+      const groups = new PostgresScimGroups(state);
+      // Keep one backend and count only its User reads during replacement.
+      // The expanded directory stays uncommitted so autoanalyze cannot see it.
+      await state.transactReadCommitted(async (unit) => {
+        const query = (sql: string) => state.queryInTransaction(unit, sql);
+        await query("SAVEPOINT roster");
+        const context = { unit, installationId, sourceId, providerId, groupsEnabled: true };
+        const members: string[] = [];
+        const roster = {
+          profile: { schemas: [groupSchema], displayName: "Growing team" },
+          members,
+        };
+        async function enroll(total: number) {
+          while (members.length < total) {
+            const user = await users.create(context, userInput("growth-" + members.length));
+            members.push(user.id);
+          }
+        }
+        async function reads() {
+          const {
+            rows: [row],
+          } = await query(
+            `SELECT (seq_tup_read + coalesce(idx_tup_fetch, 0))::int AS visits
+              FROM pg_stat_xact_user_tables WHERE relid = 'occ.scim_users'::regclass`,
+          );
+          assert.ok(row && typeof row === "object" && "visits" in row);
+          assert.ok(typeof row.visits === "number");
+          return row.visits;
+        }
+        await enroll(8);
+        const team = await groups.create(context, roster);
+        await enroll(256);
+        const before = await reads();
+        const result = await groups.change(context, team.id, {
+          update: () => ({ next: roster, suppliedExternalId: undefined, removalWithoutId: false }),
+        });
+        const visits = (await reads()) - before;
+        assert.deepEqual(result?.members.map((m) => m.value).sort(), [...members].sort());
+        t.diagnostic(`${visits} directory User reads for ${members.length} members`);
+        // A provider scan per member reads about half the directory each time.
+        assert.ok(
+          visits > 0 && visits < members.length * 64,
+          `${members.length} members required ${visits} User reads`,
+        );
+        await query("ROLLBACK TO SAVEPOINT roster");
+      });
+    });
 
     await t.test(
       "directory membership governs access across group deletion and OIDC sign-ins",

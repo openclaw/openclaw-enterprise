@@ -219,6 +219,21 @@ If you need to withdraw an unexpected grant while you repair sync, use this proc
 4. For active users, [verify which requests OCE allows](scim-group-allowlist.md#verify-access-after-removal).
    Check both existing sessions and a fresh sign-in.
 
+### Recover from a Group update timeout
+
+After a `503`, read the Group and check the audit before retrying. A
+PostgreSQL statement timeout during the membership insert rolls back the
+whole update, including any removals.
+
+If the insert repeatedly times out after a large User import, check for
+lock waits. On older releases, a cached query can scan the provider’s
+Users for each new member. The database owner can refresh statistics
+for that lookup with `ANALYZE occ.scim_users;`.
+
+Retry the same update through the connector. Verify the roster and check
+that a removed member’s existing session has lost access granted only by
+that Group.
+
 ## Test a disposable staging Installation
 
 Run the [QA scenario](../../testing/ci/qa-advisory.md) only on a disposable Installation.

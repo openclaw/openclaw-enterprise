@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-18 08:54"
-last_updated_session: "authoring-run/c85aff30-ca0e-4fe6-a560-9f1f6c3cf83f"
+updated: "2026-12-22 15:08"
+last_updated_session: "authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5"
 ---
 
 # SCIM provisioning flow
@@ -163,6 +163,12 @@ PingFederate's `type: "value"` as a direct User reference. It checks any
 `packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
 with User deletion and requires current SCIM IDs from the same source.
 
+`replaceMembers` inserts only the new members. Before the insert, it
+runs `DISCARD PLANS` once. Without it, a foreign key check planned
+before a large User import can scan the provider's Users for each
+new member. PostgreSQL also replans other cached queries on that
+connection when it next uses them.
+
 With an allowlist, `PostgresScimGroups.create` checks the exact trimmed
 directory name and any required `externalId`. It reserves a fresh Installation
 Group in the same transaction and verifies the saved link before writing
@@ -267,6 +273,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-22 15:08: Trace User lookups during Group additions. (authoring-run/5e99f4a8-5944-47ef-8738-94b4537ab9f5 - 6244c46bf7b68eec2e2d46e357bf8cccb7ff42e1)
 - 2026-12-18 08:54: Trace which grant writes must finish before a Group can retire. (authoring-run/c85aff30-ca0e-4fe6-a560-9f1f6c3cf83f - 761111738a2aec87371fff92e900a514619108d8)
 - 2026-12-16 23:13: Trace optional withdrawals by Group ID and the checks that preserve the directory pin. (authoring-run/15e71ebe-f0b0-4f70-88df-9c9cb359cd43 - daf86abc3841a5a43673d1681a954d5366ed3de4)
 - 2026-12-16 00:36: Trace explicit directory IDs on pinned Group writes and reads. (authoring-run/08eeee1c-2697-4f1b-b4bb-40c1ac0178d7 - 9f3acc0b5e229b3c222a07662ec0fd5266e0cc49)

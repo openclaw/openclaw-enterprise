@@ -292,6 +292,7 @@ export class PostgresScimGroups {
     context: AuthorizedScimContext,
     groupId: string,
     input: ScimGroupInput,
+    previous: readonly ScimGroupMember[],
   ): Promise<{ added: number; removed: number }> {
     const members = [...new Set(input.members)].sort();
     if (members.length > scimGroupMemberLimit) {
@@ -316,12 +317,20 @@ export class PostgresScimGroups {
       }
     }
     const removed = await this.removeMembersExcept(context, groupId, members);
+    const existing = new Set(previous.map((member) => member.value));
+    const additions = members.filter((id) => !existing.has(id));
+    if (!additions.length) {
+      return { added: 0, removed };
+    }
+    // A foreign-key check planned against a small directory can scan the
+    // provider's Users for each new member after a bulk import.
+    await this.query(context, "DISCARD PLANS");
     const added = await this.query(
       context,
       `INSERT INTO occ.scim_group_memberships(installation_id,source_id,provider_id,group_id,user_id)
        SELECT $1,$2,$3,$4,member FROM unnest($5::text[]) member
        ON CONFLICT (group_id,user_id) DO NOTHING`,
-      [...this.key(context), groupId, members],
+      [...this.key(context), groupId, additions],
     );
     return { added: added.rowCount ?? 0, removed };
   }
@@ -419,7 +428,7 @@ export class PostgresScimGroups {
         "uniqueness",
       );
     }
-    const changed = await this.replaceMembers(context, id, input);
+    const changed = await this.replaceMembers(context, id, input, []);
     if (reserved) {
       await this.bindGroup?.(context.unit, reserved);
     }
@@ -543,7 +552,7 @@ export class PostgresScimGroups {
       await context.unit.installations.holdIAMConfiguration("exclusive");
       await this.checkReservedName(context, next.profile.displayName, id);
     }
-    const members = await this.replaceMembers(context, id, next);
+    const members = await this.replaceMembers(context, id, next, current.members);
     const profile = await this.query(
       context,
       `UPDATE occ.scim_groups SET external_id=$2,profile=$3::jsonb,updated_at=clock_timestamp()
