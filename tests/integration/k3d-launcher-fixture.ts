@@ -445,6 +445,7 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       // A clipboard failure must reach the launcher even when Bash runs the final pipeline step itself.
       BASHOPTS: clipboardFails ? "lastpipe" : process.env.BASHOPTS,
       DOCKER_HOST: "",
+      CONTAINER_HOST: "",
       OPENAI_API_KEY: apiKey,
       CODEX_ACCESS_TOKEN: "",
       OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE: "",
@@ -557,22 +558,18 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     assert.equal(recorded.harness, selectedHarness);
   }
   assert.equal(recorded.dockerHost, expectedDockerHost);
-  // The socket exports exist only for a Linux Podman engine selection; the
-  // Docker engine and macOS podman-machine must stay unchanged.
+  // Linux also exports DOCKER_SOCK. macOS exports CONTAINER_HOST so Podman
+  // uses the selected socket, and leaves DOCKER_SOCK unchanged.
   assert.equal(
     recorded.dockerSock,
     engine === "podman" && platform === "Linux" ? expectedDockerSock : "",
   );
-  assert.equal(
-    recorded.containerHost,
-    engine === "podman" && platform === "Linux" ? expectedDockerHost : "",
-  );
-  // A named Podman connection overrides CONTAINER_HOST, so a Linux Podman
-  // selection clears an inherited selector to keep every command on the
-  // pinned socket; other selections must not disturb it.
+  assert.equal(recorded.containerHost, engine === "podman" ? expectedDockerHost : "");
+  // A named Podman connection overrides CONTAINER_HOST. Podman selection
+  // clears it so the CLI uses the pinned socket. Docker leaves it unchanged.
   assert.equal(
     recorded.containerConnection,
-    engine === "podman" && platform === "Linux" ? "" : (inheritedConnection ?? ""),
+    engine === "podman" ? "" : (inheritedConnection ?? ""),
   );
   assert.equal(recorded.containerBin, join(bin, engine));
   assert.equal(recorded.composeProvider, engine === "podman" ? join(bin, "podman-compose") : "");
