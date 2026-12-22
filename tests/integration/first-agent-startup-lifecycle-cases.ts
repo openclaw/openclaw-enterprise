@@ -275,7 +275,7 @@ export function registerFirstAgentDeploymentCases({
                   const appServer = record(
                     record(record(record(record(values.plugins).entries).codex).config).appServer,
                   );
-                  appServer.sandbox = "danger-full-access";
+                  appServer.sandbox = "read-only";
                   appServer.approvalsReviewer = "user";
                 }
                 revision = {

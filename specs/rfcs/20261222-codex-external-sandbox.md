@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: kevinlin-openai
 ---
 
@@ -8,6 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-20261222-codex-external-sandbox
 - **Created:** 2026-12-22
+- **RFC PR:** [#9022](https://github.com/openclaw/openclaw-enterprise/pull/9022)
 - **Implementation plan:** [TASK-0060](../plans/0060-codex-external-sandbox.md)
 
 ## Summary
@@ -48,7 +49,9 @@ owns the external-isolation declaration. Kubernetes Compute projects
 `codexSandbox: "external"` as `OPENCLAW_CODEX_PROVIDER_SANDBOX=external` only on
 the matching Gateway. Reserve the variable for Compute and reject user overrides,
 unknown values, the legacy provider profile, native proxy conflicts and stricter
-per-request policy conflicts. A remote URL or Driver name conveys no authority.
+per-request policy conflicts. A remote URL or Driver name conveys no authority. With external selection, the
+resolved transport must be WebSocket and its URL must equal Compute's
+`APP_SERVER_URL`. The client cache includes the selection.
 
 Both Drivers configure `sandbox: "read-only"` and `approvalsReviewer: "user"`.
 Keep the effective approval policy and existing removal of the Codex network
@@ -64,6 +67,11 @@ side questions. For `thread/start`, `thread/resume` and `thread/fork`, request
 `read-only` without provider `permissions` or `default_permissions`. Verify the
 returned sandbox. Fresh setup must be `readOnly`; a loaded resume may already
 return the exact external policy. That response does not replace confirmation.
+Read requirements to drain pre-update notifications. For loaded external threads,
+confirm a read-only settings update first: pinned Codex suppresses notifications
+for unchanged settings. Then request and confirm external policy again.
+Resume must return the requested ID; fork must return a distinct ID and preserve
+the parent thread's confirmation.
 
 Subscribe before sending `thread/settings/update` with the returned thread ID,
 effective approval policy, reviewer, and
@@ -129,7 +137,9 @@ readiness prerequisite. No infrastructure simplifications are required.
 
 ## Delivery and verification
 
-Submit this RFC for human review before implementation, then follow
+This RFC was submitted before implementation. Controller selection and Gateway
+confirmation are implemented in PR #9022; real-provider qualification remains
+pending. Follow
 [TASK-0060](../plans/0060-codex-external-sandbox.md#verification). Ship matching
 controller and Gateway components. Each provider remains unqualified until its
 real checks pass. This task does not authorize a shared deployment or merge.

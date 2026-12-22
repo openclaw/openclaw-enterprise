@@ -129,6 +129,7 @@ These settings belong to the checkout's development stack. See
 for supported engines, images, and security restrictions.
 
 - `OCC_DEVELOPMENT_COMPUTE_DRIVER` — `kubernetes` (default) or `docker`; the Docker preview cannot deploy Agents.
+- `OPENCLAW_CODEX_PROVIDER_SANDBOX` — Compute-owned `external` selection on a dedicated Codex Gateway. User overrides are rejected; see [Sandbox transport](../drivers/sandbox.md#harness-transport).
 - `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` — `workspace-write` (default) or explicit `danger-full-access`; controls [workspace-write startup verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification), without changing Agent presets.
 - `OCC_DEVELOPMENT_SANDBOX_DRIVER` — `none` (default) or `openshell`; OpenShell requires Kubernetes Compute.
 - `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver. Kubernetes control plane requires Kubernetes Compute; Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.

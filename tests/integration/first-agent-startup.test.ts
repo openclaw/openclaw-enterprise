@@ -332,7 +332,7 @@ test("first-Agent recognizes the prior OpenShell PAT policy only on an identifie
   assert.equal(matches(prior, "rev_saved"), true, "read the saved or active prior revision");
   assert.equal(matches(prior, "rev_other"), false, "do not adopt another obsolete revision");
   assert.equal(matches(prior), false, "a new deployment cannot freeze the obsolete policy");
-  assert.equal(matches(values("danger-full-access")), true, "a new deployment uses current policy");
+  assert.equal(matches(values("read-only")), true, "a new deployment uses current policy");
   assert.equal(
     matches(values("workspace-write", "auto_review"), "rev_saved"),
     false,
@@ -358,15 +358,14 @@ test("first-Agent recognizes the prior OpenShell PAT policy only on an identifie
   // defaults (finding 2770). Only the identified prior revision gets them filled before comparing.
   // The defaults that apply here: this Configuration enables no channel, so admission fills no
   // session.dmScope (finding 3191).
-  const unfilled = values("danger-full-access", undefined, []);
+  const unfilled = values("read-only", undefined, []);
   const applicable = GATEWAY_SECURITY_DEFAULTS.filter(
-    (row) =>
-      JSON.stringify(values("danger-full-access", undefined, [row])) !== JSON.stringify(unfilled),
+    (row) => JSON.stringify(values("read-only", undefined, [row])) !== JSON.stringify(unfilled),
   );
   assert.ok(!applicable.some(({ path }) => path.join(".") === "session.dmScope"));
   for (let mask = 0; mask < 2 ** applicable.length - 1; mask += 1) {
     const filled = applicable.filter((_, index) => mask & (1 << index));
-    const snapshot = values("danger-full-access", undefined, filled);
+    const snapshot = values("read-only", undefined, filled);
     const missing = `without ${applicable
       .filter((row) => !filled.includes(row))
       .map(({ path }) => path.join("."))
@@ -379,12 +378,12 @@ test("first-Agent recognizes the prior OpenShell PAT policy only on an identifie
   for (const { path, explicit } of GATEWAY_SECURITY_DEFAULTS) {
     const [first, ...rest] = path;
     assert.ok(first !== undefined);
-    const snapshot = record(withSetting(values("danger-full-access"), [first, ...rest], explicit));
+    const snapshot = record(withSetting(values("read-only"), [first, ...rest], explicit));
     assert.equal(matches(snapshot, "rev_saved"), false, `an explicit ${path.join(".")}`);
   }
   assert.equal(
     matches({
-      ...values("danger-full-access"),
+      ...values("read-only"),
       messages: { queue: { allowCollaborativeSteering: false } },
     }),
     false,
@@ -428,7 +427,7 @@ test("first-Agent flags a prior OpenShell PAT revision and points at --replace-k
   assert.match(warning, /workspace-write/);
   assert.match(warning, /shell tools fail/);
   assert.match(warning, /--replace-key/);
-  assert.match(warning, /current sandbox mode \(danger-full-access/);
+  assert.match(warning, /current external sandbox policy/);
 });
 
 test("first-Agent admits dedicated Codex Control UI with OpenShell development state", async (t) => {

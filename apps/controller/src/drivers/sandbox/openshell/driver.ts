@@ -320,12 +320,12 @@ const OPENSHELL_HOME = `${OPENSHELL_RUNTIME_ROOT}/home`;
 const OPENSHELL_TEMPORARY = "/tmp";
 /**
  * OpenShell owns the filesystem, network and credential boundary. The Codex bridge selects
- * the explicit full-access profile, subject to native account policy, to avoid nesting a
+ * confirmed external policy, subject to native account policy, to avoid nesting a
  * bubblewrap sandbox. Keep human approval through the explicit user reviewer.
  * Recheck against the pinned OpenClaw config-options.ts on upgrades.
  */
 export const OPENSHELL_CODEX_APP_SERVER_POLICY = Object.freeze({
-  sandbox: "danger-full-access",
+  sandbox: "read-only",
   approvalsReviewer: "user",
 } as const);
 const OPENSHELL_DEFAULT_READ_ONLY_PATHS = Object.freeze([
@@ -2086,7 +2086,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       "OpenShell Sandbox Codex app-server config",
     );
     // OpenShell's egress policy is the network boundary. An enabled Codex network proxy wins
-    // over the full-access profile in the bridge and selects a restricted native profile, which
+    // over provider isolation in the bridge and selects a native profile, which
     // needs the nested namespaces OpenShell blocks, so shell turns fail. Drop it rather than
     // refuse it, like the sandbox pin: status reads rerun this hook on stored work.
     const { networkProxy: _networkProxy, ...openShellAppServer } = appServer;
@@ -2769,7 +2769,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     return Object.freeze({
       url: harnessWebSocketUrl(service.advertisedUrl),
       workspaceRoot: this.options.kubernetes.sandboxDataMount.mountPath,
-      codexPermissionProfile: ":danger-full-access",
+      codexSandbox: "external",
       ...(caBundle === undefined ? {} : { tls: Object.freeze({ caBundle }) }),
     });
   }

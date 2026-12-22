@@ -96,8 +96,11 @@ build with the container-agent feature.
 
 Managed Codex plugins require a ChatGPT workspace credential. The contained
 launcher can install a selected plugin on first boot. A model turn also requires
-the workspace to permit the Harness permission profile, `:danger-full-access`.
-End-to-end qualification with managed plugins is pending.
+the workspace to permit `external-sandbox`. The Gateway uses read-only thread
+setup and [confirms external policy](sandbox.md#harness-transport) before input.
+Box supplies isolation; Codex adds no filesystem protection.
+[Real-provider qualification](../../../specs/plans/0060-codex-external-sandbox.md#verification)
+and end-to-end qualification with managed plugins remain pending.
 
 ### Configure the sandbox without Credential Proxy
 

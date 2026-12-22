@@ -241,7 +241,8 @@
       "path": "tests/integration/sandbox-driver-codex-app-server.test.ts",
       "expectedTests": [
         "OpenShell pins the Codex sandbox and approval reviewer while preserving other app-server settings",
-        "OpenShell drops the Codex network proxy so it cannot replace full access"
+        "OpenShell drops the Codex network proxy so it cannot replace provider isolation",
+        "Kubernetes admits external Codex policy only from the Sandbox endpoint"
       ],
       "ownership": {
         "scenario": "drivers/sandbox/openshell/enforce-policy"

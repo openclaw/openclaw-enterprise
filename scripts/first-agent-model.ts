@@ -98,10 +98,10 @@ export function firstAgentPriorPatPolicy(
 
 export function firstAgentPriorPatPolicyWarning(revisionId: unknown): string {
   return (
-    `Warning: revision ${revisionId} predates OpenShell full access and keeps the Codex ` +
+    `Warning: revision ${revisionId} predates OpenShell external sandboxing and keeps the Codex ` +
     "workspace-write sandbox, which OpenShell blocks: the model answers, but shell tools fail. " +
     "Rerun with --replace-key to save the key again and deploy a new revision at the current " +
-    "sandbox mode (danger-full-access with user review)."
+    "external sandbox policy with user review."
   );
 }
 
@@ -148,7 +148,7 @@ function snapshotValuesMatch(
   const entries = fields(fields(expected.plugins).entries);
   const config = fields(fields(entries.codex).config);
   const appServer = fields(config.appServer);
-  appServer.sandbox = priorPatPolicy ? "workspace-write" : "danger-full-access";
+  appServer.sandbox = priorPatPolicy ? "workspace-write" : "read-only";
   appServer.approvalsReviewer = "user";
   return isDeepStrictEqual(values, expected);
 }

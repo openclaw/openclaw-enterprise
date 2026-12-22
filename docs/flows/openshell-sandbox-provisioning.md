@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-21
-last_updated_session: authoring-run/da403e2c-d24d-412b-b626-351570d250a0
+updated: 2026-12-22
+last_updated_session: 01a29b8a-24a5-75a3-a659-ea3eee0ede43
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -160,6 +160,8 @@ on the exact Harness exposure. After bearer-authenticated initialization, `confi
 denials fail preparation or activation with `RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE`.
 `worker.completed.failure` records fixed categories even when candidate stop defers.
 Missing/malformed replies stay `starting`; null means no managed policy.
+Readiness rejects restrictions that forbid read-only setup or user review. It
+does not require a full-access profile or establish external policy support.
 Requirements allow 1 MiB; other replies and notifications share 16 KiB. Each message and
 exchange caps at 1 MiB + 16 KiB. Within that cap, complete correlated usable requirements over
 1 MiB yield `RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE`.
@@ -183,7 +185,14 @@ On process-group `EPERM`, the supervisor signals the process directly.
 
 Compute verifies Namespace, Agent, ServicePrincipal and revision IDs.
 Codex `harnessEndpoint` sets `APP_SERVER_URL`, `OPENCLAW_REMOTE_WORKSPACE_ROOT`
-and `OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE`; owned k3d pins the provider host.
+and `OPENCLAW_CODEX_PROVIDER_SANDBOX=external`; owned k3d pins the provider host.
+The packaged `provider-sandbox.ts:CodexProviderSandbox` client guard in
+`deploy/runtime/openclaw-codex-provider-sandbox.patch` serializes settings changes
+and input admission. After read-only setup, it subscribes before sending the
+external policy update and verifies the matching settings notification. Loaded
+resume confirms read-only, then external policy, because Codex omits unchanged-settings notifications.
+Ordinary and side-question turns use the same guard. Disconnect or changed policy
+invalidates confirmation; timeout closes the connection before another attempt.
 `gatewayConfigurationDocument` maps `/home/node/workspace` to the Sandbox root
 without Harness storage mounts. `gatewayNativeHookRelayConfiguration` uses
 `harnessHome` and Compute-owned relay URL/auth. Egress permits only the provider
@@ -260,6 +269,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 02:27: Trace confirmed provider external policy before Codex input. (01a29b8a-24a5-75a3-a659-ea3eee0ede43 - 7dbf570c9)
 
 - 2026-12-21 12:21: Trace how the release keeps the Worker's Namespace write limit. (authoring-run/da403e2c-d24d-412b-b626-351570d250a0 - 4645e7a2bb420081dfd3c0fbc992e454529ec0aa)
 

@@ -13,10 +13,18 @@ export async function probeOpenShellPolicy(
   peerScript: typeof probeOpenShellPeer,
 ) {
   const assert: typeof import("node:assert/strict") = (await import("node:assert/strict")).default;
-  const resolveCodexAppServerRuntimeOptions = await loadConfig(load, read);
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const resolve = await loadConfig(load, read);
   const threadPermissions = await load("thread-requests", "codexThreadSandboxOrPermissions");
-  const buildTurnStartParams = await load("dynamic-tools", "buildTurnStartParams");
+  const startKey = await load("config-options", "codexAppServerStartOptionsKey");
+  const buildTurn = await load("dynamic-tools", "buildTurnStartParams");
   const startClient = await loadClient(load, read);
+  assert.equal(historicalCodex, false, "External sandbox requires matching current components");
+  const external = { type: "externalSandbox", networkAccess: "restricted" };
+  const providerEnv = {
+    OPENCLAW_CODEX_PROVIDER_SANDBOX: "external",
+    APP_SERVER_URL: "ws://127.0.0.1:1",
+  };
   const config = {
     agents: { defaults: { model: "codex/gpt-6-astra" } },
     models: {
@@ -29,158 +37,153 @@ export async function probeOpenShellPolicy(
       },
     },
   };
-  const profile = ":danger-full-access";
-  const providerEnv = { OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE: profile };
-  async function permissionFields(
-    appServer: Record<string, unknown>,
-    sandboxPolicy?: { type: "readOnly" },
-  ) {
-    const thread = threadPermissions(appServer);
-    const turn = read(
-      await buildTurnStartParams(
-        { prompt: "policy check", hostCapabilities: {}, config },
-        {
-          appServer,
-          sandboxPolicy,
-          cwd: "/tmp",
-          preserveNativeTurnSettings: true,
-        },
-      ),
+  const results = [];
+  for (const value of asList(parse(asText(process.argv[1])))) {
+    const { appServer, modelProvider } = read(value);
+    const options = (env: NodeJS.ProcessEnv, app = appServer) => ({
+      pluginConfig: { appServer: app },
+      modelProvider,
+      model: "gpt-6-astra",
+      config,
+      env,
+      requirementsToml: null,
+    });
+    const runtime = resolve(options(providerEnv));
+    assert.notEqual(
+      startKey(runtime.start),
+      startKey({ ...read(runtime.start), providerSandbox: undefined }),
+      "Changing provider selection must not reuse a native client",
     );
-    return [
-      thread,
-      turn.permissions ?? (turn.sandboxPolicy == null ? undefined : read(turn.sandboxPolicy).type),
-    ];
-  }
-  const results = await Promise.all(
-    asList(parse(asText(process.argv[1]))).map(async (value) => {
-      const { appServer, modelProvider } = read(value);
-      const resolve = (env: NodeJS.ProcessEnv) =>
-        resolveCodexAppServerRuntimeOptions({
-          pluginConfig: { appServer },
-          modelProvider,
-          model: "gpt-6-astra",
-          config,
-          env,
-          requirementsToml: null,
-        });
-      const runtime = resolve(providerEnv);
-      assert.deepEqual(await permissionFields(runtime), [{ permissions: profile }, profile]);
-      const local = resolve({});
-      assert.deepEqual(await permissionFields(local), [
-        { sandbox: "danger-full-access" },
-        "dangerFullAccess",
-      ]);
-      const restricted = { ...runtime, sandbox: "workspace-write" };
-      assert.deepEqual(await permissionFields(restricted), [
-        { sandbox: "workspace-write" },
-        "workspaceWrite",
-      ]);
-      const proxied = resolveCodexAppServerRuntimeOptions({
-        pluginConfig: {
-          appServer: {
-            ...read(appServer),
-            networkProxy: {
-              enabled: true,
-              baseProfile: "workspace",
-              mode: "limited",
-              domains: {},
-              unixSockets: {},
-            },
-          },
-        },
-        modelProvider,
-        model: "gpt-6-astra",
-        config,
-        env: providerEnv,
-        requirementsToml: null,
-      });
-      const { profileName } = read(proxied.networkProxy);
-      assert.ok(profileName);
-      assert.deepEqual(
-        await permissionFields(proxied),
-        historicalCodex ? [{}, undefined] : [{ permissions: profileName }, profileName],
+    assert.deepEqual(threadPermissions(runtime), { sandbox: "read-only" });
+    const turn = async (app: unknown, sandboxPolicy?: unknown) =>
+      read(
+        await buildTurn(
+          { prompt: "policy check", hostCapabilities: {}, config },
+          { appServer: app, sandboxPolicy, cwd: "/tmp", preserveNativeTurnSettings: true },
+        ),
       );
-      assert.equal((await permissionFields(runtime, { type: "readOnly" }))[1], "readOnly");
-      return { sandbox: runtime.sandbox, approvalsReviewer: runtime.approvalsReviewer };
-    }),
-  );
+    assert.deepEqual((await turn(runtime)).sandboxPolicy, external);
+    assert.equal((await turn(runtime)).permissions, undefined);
+    const native = resolve(options({}, { ...read(appServer), sandbox: "workspace-write" }));
+    assert.deepEqual(threadPermissions(native), { sandbox: "workspace-write" });
+    assert.equal(read((await turn(native)).sandboxPolicy).type, "workspaceWrite");
+    const proxy = {
+      ...read(appServer),
+      sandbox: "workspace-write",
+      networkProxy: {
+        enabled: true,
+        baseProfile: "workspace",
+        mode: "limited",
+        domains: {},
+        unixSockets: {},
+      },
+    };
+    const proxied = resolve(options({}, proxy));
+    const profile = read(proxied.networkProxy).profileName;
+    assert.ok(profile);
+    assert.deepEqual(threadPermissions(proxied), { permissions: profile });
+    assert.equal((await turn(proxied)).permissions, profile);
+    assert.throws(() => resolve(options(providerEnv, proxy)), /conflicts/);
+    assert.throws(
+      () => resolve(options(providerEnv, { ...read(appServer), transport: "stdio" })),
+      /Compute-owned WebSocket endpoint/,
+    );
+    assert.throws(
+      () => resolve(options(providerEnv, { ...read(appServer), url: "ws://127.0.0.1:2" })),
+      /Compute-owned WebSocket endpoint/,
+    );
+    assert.throws(
+      () => resolve(options({ OPENCLAW_CODEX_PROVIDER_SANDBOX: "unknown" })),
+      /Unsupported/,
+    );
+    assert.throws(
+      () => resolve(options({ OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE: ":danger-full-access" })),
+      /Legacy/,
+    );
+    await assert.rejects(turn(runtime, { type: "readOnly" }), /conflicts/);
+    results.push({ sandbox: runtime.sandbox, approvalsReviewer: runtime.approvalsReviewer });
+  }
 
-  // A real Codex can accept thread/start yet constrain its effective sandbox. The bundled
-  // Gateway client must surface that refusal before the caller can use the thread for a turn.
-  const client = await startClient({
+  const start = {
     transport: "stdio",
     commandSource: "config",
     command: "codex",
     args: ["app-server", "--listen", "stdio://"],
-  });
+  };
+  const request = {
+    cwd: "/tmp",
+    ephemeral: true,
+    sandbox: "read-only",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+  };
+  const native = await startClient(start);
+  let control: Record<string, unknown>;
+  let version: string;
   try {
-    await client.initialize();
-    const request = {
-      cwd: "/tmp",
-      ephemeral: true,
-      approvalPolicy: "on-request",
-      approvalsReviewer: "user",
-    };
-    const control = read(
-      await client.request("thread/start", { ...request, sandbox: "read-only" }),
-    );
+    await native.initialize();
+    version = asText(native.getServerVersion());
+    control = read(await native.request("thread/start", request));
     assert.equal(read(control.sandbox).type, "readOnly");
+    // Native named-profile checks still reject the managed read-only fallback.
+    for (const selection of [
+      { permissions: ":danger-full-access" },
+      { permissions: ":workspace" },
+      { config: { default_permissions: ":workspace" } },
+      { permissions: ":workspace", config: { default_permissions: ":workspace" } },
+      { permissions: ":workspace", config: { default_permissions: ":read-only" } },
+    ]) {
+      await assert.rejects(
+        native.request("thread/start", { ...request, ...selection }),
+        /Codex did not grant the requested (?:permission profile|:danger-full-access profile)/,
+      );
+    }
+  } finally {
+    await native.closeAndWait({ exitTimeoutMs: 2000, forceKillDelayMs: 500 });
+  }
+  // The mounted managed requirements permit read-only but deny external-sandbox.
+  // A real Codex must not be treated as confirmed merely because setup succeeds.
+  const denied = await startClient({ ...start, providerSandbox: "external" });
+  try {
+    await denied.initialize();
     await assert.rejects(
-      client.request("thread/start", { ...request, permissions: profile }),
-      (error) => {
-        const message =
-          "thread/start: Codex did not grant the requested :danger-full-access profile";
-        assert.ok(error instanceof Error);
-        assert.equal(
-          error.message,
-          historicalCodex
-            ? message
-            : message +
-                " (comparison=sandbox-readOnly). Check native permission requirements and runtime compatibility.",
-        );
-        return true;
-      },
+      denied.request("thread/start", request, { timeoutMs: 5000 }),
+      /Codex provider sandbox/,
     );
-    if (!historicalCodex) {
-      // Managed read-only requirements also refuse a workspace profile. Check the native
-      // response before exposing that silently substituted thread to the Gateway caller.
-      for (const [selection, source, selectors] of [
-        [{ permissions: ":workspace" }, "permissions", "single"],
-        [{ config: { default_permissions: ":workspace" } }, "configDefault", "single"],
-        [
-          { permissions: ":workspace", config: { default_permissions: ":workspace" } },
-          "permissions",
-          "both-equal",
-        ],
-        [
-          { permissions: ":workspace", config: { default_permissions: ":read-only" } },
-          "permissions",
-          "both-different",
-        ],
-      ] as const) {
-        await assert.rejects(
-          client.request("thread/start", { ...request, ...selection }),
-          (error) => {
-            // The real managed read-only response has activePermissionProfile: null.
-            // Exact text also excludes arbitrary profile values from the diagnostic.
-            assert.ok(error instanceof Error);
-            assert.equal(
-              error.message,
-              "thread/start: Codex did not grant the requested permission profile (requestSource=" +
-                source +
-                ", selectors=" +
-                selectors +
-                ", comparison=field-null). " +
-                "Ask your workspace administrator to verify profile availability and runtime compatibility before retrying.",
-            );
-            return true;
-          },
-        );
-      }
-      // Malformed-peer metadata coverage through the actual bundled client, not native
-      // Codex proof: preserve the real control response except for the omitted field.
-      const peerSource =
+    await assert.rejects(
+      denied.request("turn/start", {
+        threadId: read(control.thread).id,
+        input: [{ type: "text", text: "must not execute" }],
+        sandboxPolicy: external,
+      }),
+      /Codex provider sandbox|client is closed/,
+    );
+  } finally {
+    await denied.closeAndWait({ exitTimeoutMs: 2000, forceKillDelayMs: 500 });
+  }
+
+  // Controlled protocol peers test the actual packaged Gateway client, including
+  // wire ordering. They do not claim provider isolation or model execution.
+  const directory = mkdtempSync("/tmp/provider-policy-");
+  try {
+    for (const scenario of [
+      "accepted",
+      "loaded-resume",
+      "wrong-thread",
+      "missing",
+      "wrong-reviewer",
+      "wrong-network",
+      "stale",
+      "late",
+      "unsupported",
+      "disconnect",
+      "changed",
+      "override",
+      "wrong-resume-id",
+      "same-fork-id",
+    ]) {
+      const journal = directory + "/" + scenario;
+      const source =
         "(" +
         peerScript.toString() +
         ")(" +
@@ -190,113 +193,209 @@ export async function probeOpenShellPolicy(
         "," +
         asText.toString() +
         ");";
-      const { activePermissionProfile: _profile, ...withoutProfile } = control;
-      const startPeer = (result: unknown) =>
-        startClient({
-          transport: "stdio",
-          commandSource: "config",
-          command: process.execPath,
-          args: ["-e", peerSource, JSON.stringify(result), asText(client.getServerVersion())],
-        });
-      const peer = await startPeer(withoutProfile);
+      // Exercise the real startup path with Compute's process marker present.
+      // Its fallback transport defaults must not re-resolve an empty plugin policy.
+      const priorSelection = process.env.OPENCLAW_CODEX_PROVIDER_SANDBOX;
+      process.env.OPENCLAW_CODEX_PROVIDER_SANDBOX = "external";
+      const client = await startClient({
+        transport: "stdio",
+        commandSource: "config",
+        command: process.execPath,
+        args: ["-e", source, JSON.stringify(control), version, scenario, journal],
+        providerSandbox: "external",
+      }).finally(() => {
+        if (priorSelection === undefined) {
+          delete process.env.OPENCLAW_CODEX_PROVIDER_SANDBOX;
+        } else {
+          process.env.OPENCLAW_CODEX_PROVIDER_SANDBOX = priorSelection;
+        }
+      });
       try {
-        await peer.initialize();
-        await assert.rejects(
-          peer.request(
-            "thread/start",
-            { ...request, permissions: ":workspace" },
-            { timeoutMs: 5000 },
-          ),
-          (error) => {
-            assert.ok(error instanceof Error);
-            assert.equal(
-              error.message,
-              "thread/start: Codex did not grant the requested permission profile " +
-                "(requestSource=permissions, selectors=single, comparison=field-absent). " +
-                "Ask your workspace administrator to verify profile availability and runtime compatibility before retrying.",
-            );
-            return true;
-          },
-        );
-      } finally {
-        await peer.closeAndWait({ exitTimeoutMs: 2000, forceKillDelayMs: 500 });
-      }
-      // Protocol peers exercise the real client's guard, not native permission grants.
-      // Unknown peer values must never appear in diagnostics; valid grants still pass.
-      const { sandbox: _sandbox, ...withoutSandbox } = control;
-      for (const [result, comparison] of [
-        [null, "nonobject-result"],
-        [withoutSandbox, "field-absent"],
-        [{ ...control, sandbox: null }, "field-null"],
-        [{ ...control, sandbox: [] }, "field-not-object"],
-        [{ ...control, sandbox: {} }, "type-not-string"],
-        [{ ...control, sandbox: { type: "private-peer-value" } }, "type-unrecognized"],
-        [{ ...control, sandbox: { type: "workspaceWrite" } }, "sandbox-workspaceWrite"],
-        [{ ...control, sandbox: { type: "externalSandbox" } }, "sandbox-externalSandbox"],
-        [{ ...control, sandbox: { type: "dangerFullAccess" } }, null],
-      ] as const) {
-        const peer = await startPeer(result);
-        try {
-          await peer.initialize();
-          for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
-            const response = peer.request(
-              method,
-              { ...request, permissions: profile },
-              { timeoutMs: 5000 },
-            );
-            if (comparison === null) {
-              assert.deepEqual(await response, result);
-            } else {
-              await assert.rejects(response, (error) => {
-                assert.ok(error instanceof Error);
-                assert.equal(
-                  error.message,
-                  method +
-                    ": Codex did not grant the requested :danger-full-access profile (comparison=" +
-                    comparison +
-                    "). Check native permission requirements and runtime compatibility.",
-                );
-                return true;
+        await client.initialize();
+        const setup = client.request("thread/start", request, { timeoutMs: 500 });
+        if (
+          ![
+            "accepted",
+            "loaded-resume",
+            "changed",
+            "override",
+            "wrong-resume-id",
+            "same-fork-id",
+          ].includes(scenario)
+        ) {
+          await assert.rejects(setup, /Codex provider sandbox/);
+          await assert.rejects(
+            client.request("turn/start", {
+              threadId: "019b217e-1234-7000-8000-000000000001",
+              input: [{ type: "text", text: "must not execute" }],
+              sandboxPolicy: external,
+            }),
+            /Codex provider sandbox|client is closed/,
+          );
+        } else {
+          const started = read(await setup);
+          const threadId = read(started.thread).id;
+          if (scenario === "accepted" || scenario === "loaded-resume") {
+            const input = (id: unknown) =>
+              client.request("turn/start", {
+                threadId: id,
+                input: [{ type: "text", text: "protocol fixture input" }],
+                sandboxPolicy: external,
               });
+            await input(threadId);
+            const resumed = read(
+              await client.request("thread/resume", { ...request, threadId }, { timeoutMs: 1000 }),
+            );
+            assert.equal(read(resumed.thread).id, threadId);
+            await input(threadId);
+            const forked = read(
+              await client.request("thread/fork", { ...request, threadId }, { timeoutMs: 1000 }),
+            );
+            assert.notEqual(read(forked.thread).id, threadId);
+            await input(read(forked.thread).id);
+            // A side-question fork must leave the parent available on this connection.
+            await input(threadId);
+          } else if (scenario === "wrong-resume-id" || scenario === "same-fork-id") {
+            await assert.rejects(
+              client.request(
+                scenario === "wrong-resume-id" ? "thread/resume" : "thread/fork",
+                { ...request, threadId },
+                { timeoutMs: 1000 },
+              ),
+              /thread identity/,
+            );
+          } else {
+            if (scenario === "changed") {
+              // thread/read is a real read-only operation; the peer emits a policy change
+              // before replying so the next input must fail at the Gateway boundary.
+              await client.request("thread/read", { threadId });
             }
+            await assert.rejects(
+              client.request("turn/start", {
+                threadId,
+                input: [{ type: "text", text: "must not execute" }],
+                sandboxPolicy: scenario === "override" ? { type: "readOnly" } : external,
+              }),
+              /Codex provider sandbox/,
+            );
           }
-        } finally {
-          await peer.closeAndWait({ exitTimeoutMs: 2000, forceKillDelayMs: 500 });
+        }
+      } finally {
+        await client.closeAndWait({ exitTimeoutMs: 2000, forceKillDelayMs: 500 });
+      }
+      const messages = readFileSync(journal, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => read(parse(line)));
+      const turns = messages.filter((m) => m.method === "turn/start");
+      assert.equal(turns.length, ["accepted", "loaded-resume"].includes(scenario) ? 4 : 0);
+      for (const message of messages) {
+        const params = read(message.params);
+        assert.equal(params.permissions, undefined);
+        if (message.method === "turn/start") {
+          assert.deepEqual(params.sandboxPolicy, external);
+          assert.equal(params.approvalPolicy, "on-request");
+          assert.equal(params.approvalsReviewer, "user");
         }
       }
     }
   } finally {
-    client.close();
+    rmSync(directory, { recursive: true, force: true });
   }
   process.stdout.write(JSON.stringify(results));
 }
 
-// The peer preserves the native control response except for the fields each
-// test changes. It shares stdin/stdout framing with the packaged client.
 export function probeOpenShellPeer(
   parse: typeof parseJson,
   read: typeof record,
   asText: typeof text,
 ) {
   const { createInterface } = process.getBuiltinModule("node:readline");
-  const result = parse(asText(process.argv[1]));
+  const { appendFileSync } = process.getBuiltinModule("node:fs");
+  const control = read(parse(asText(process.argv[1])));
+  const scenario = process.argv[3];
+  const journal = asText(process.argv[4]);
+  let updated = false;
+  let threadNumber = 0;
+  const policy = { type: "externalSandbox", networkAccess: "restricted" };
+  const settings = (threadId: unknown, overrides = {}) => ({
+    method: "thread/settings/updated",
+    params: {
+      threadId,
+      threadSettings: {
+        sandboxPolicy: policy,
+        approvalPolicy: "on-request",
+        approvalsReviewer: "user",
+        ...overrides,
+      },
+    },
+  });
+  const send = (message: unknown) => process.stdout.write(JSON.stringify(message) + "\n");
   setTimeout(() => process.exit(1), 10000).unref();
   createInterface({ input: process.stdin }).on("line", (line) => {
     const request = read(parse(line));
     if (request.id === undefined) {
       return;
     }
-    if (
-      !["initialize", "thread/start", "thread/resume", "thread/fork"].includes(
-        asText(request.method),
-      )
-    ) {
+    appendFileSync(journal, JSON.stringify(request) + "\n");
+    const params = read(request.params);
+    const reply = (result: unknown) => send({ id: request.id, result });
+    if (request.method === "initialize") {
+      reply({ userAgent: "codex-cli/" + process.argv[2], codexHome: "/home/node/.codex" });
+    } else if (request.method === "configRequirements/read") {
+      reply({ requirements: null });
+    } else if (["thread/start", "thread/resume", "thread/fork"].includes(asText(request.method))) {
+      const newId = () => "019b217e-1234-7000-8000-" + String(++threadNumber).padStart(12, "0");
+      let id = request.method === "thread/resume" ? params.threadId : newId();
+      if (scenario === "wrong-resume-id" && request.method === "thread/resume") {
+        id = newId();
+      }
+      if (scenario === "same-fork-id" && request.method === "thread/fork") {
+        id = params.threadId;
+      }
+      reply({
+        ...control,
+        thread: { ...read(control.thread), id },
+        sandbox:
+          scenario === "loaded-resume" && updated && request.method === "thread/resume"
+            ? policy
+            : { type: "readOnly" },
+      });
+      // An unsolicited same-thread event before the update cannot authorize input.
+      send(settings(id));
+    } else if (request.method === "thread/settings/update") {
+      if (scenario === "unsupported") {
+        send({ id: request.id, error: { code: -32601, message: "private-peer-payload" } });
+        return;
+      }
+      if (scenario === "disconnect") {
+        process.exit(0);
+      }
+      reply({});
+      if (scenario === "missing" || scenario === "stale") {
+        return;
+      }
+      if (scenario === "late") {
+        setTimeout(() => send(settings(params.threadId)), 1000);
+        return;
+      }
+      let overrides: Record<string, unknown> = { sandboxPolicy: params.sandboxPolicy };
+      if (scenario === "wrong-reviewer") {
+        overrides = { approvalsReviewer: "auto_review" };
+      } else if (scenario === "wrong-network") {
+        overrides = { sandboxPolicy: { ...policy, networkAccess: "enabled" } };
+      }
+      send(settings(scenario === "wrong-thread" ? "unrelated-thread" : params.threadId, overrides));
+      updated = true;
+    } else if (request.method === "thread/read") {
+      send(settings(params.threadId, { approvalsReviewer: "auto_review" }));
+      // A later matching event without a pending update must not reinstate confirmation.
+      send(settings(params.threadId));
+      reply({ thread: { ...read(control.thread), id: params.threadId } });
+    } else if (request.method === "turn/start") {
+      reply({ turn: { id: "fixture-turn", status: "inProgress", items: [], error: null } });
+    } else {
       process.exit(1);
     }
-    const response =
-      request.method === "initialize"
-        ? { userAgent: "codex-cli/" + process.argv[2], codexHome: "/home/node/.codex" }
-        : result;
-    process.stdout.write(JSON.stringify({ id: request.id, result: response }) + "\n");
   });
 }

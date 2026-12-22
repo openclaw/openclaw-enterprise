@@ -97,7 +97,7 @@ test(
       throw new Error("Expected an OCC service-key response file.");
     }
 
-    async function request(path: string, body?: unknown) {
+    async function request(path: string, body?: unknown, method?: "PUT") {
       const url = new URL(path, origin);
       assert.equal(url.origin, origin.origin);
       // A one-use HTTP agent ignores the global proxy and does not follow redirects.
@@ -106,7 +106,7 @@ test(
           url,
           {
             agent: false,
-            method: body === undefined ? "GET" : "POST",
+            method: method ?? (body === undefined ? "GET" : "POST"),
             headers: { "x-api-key": key, "content-type": "application/json" },
             signal: AbortSignal.timeout(body === undefined ? 30_000 : 480_000),
           },
@@ -186,6 +186,38 @@ test(
     const nonce = `BOX_LAB_CHALLENGE_${randomBytes(12).toString("hex")}`;
     t.diagnostic(`Challenge SHA-256 ${createHash("sha256").update(nonce).digest("hex")}`);
     assert.ok((await chat(`Reply with exactly ${nonce}.`)) === nonce);
+    // Workspace-file reads use the supported OCC route and do not trust model prose.
+    // Preserve the existing file; the marker is an inert comment in this disposable Agent.
+    const filePath = `${path}/workspace/files/USER.md`;
+    const { data: beforeFile } = await request(filePath);
+    assert.equal(typeof beforeFile.content, "string");
+    const marker = `OCE_EXTERNAL_SANDBOX_${randomBytes(16).toString("hex")}`;
+    const markerLine = `<!-- ${marker} -->`;
+    const expectedFile = beforeFile.content + "\n" + markerLine + "\n";
+    t.after(async () => {
+      const { data: current } = await request(filePath);
+      if (current.content === beforeFile.content) {
+        return;
+      }
+      assert.equal(
+        current.content,
+        expectedFile,
+        "Workspace changed during proof; preserve it for inspection.",
+      );
+      await request(filePath, { content: beforeFile.content }, "PUT");
+    });
+    await chat(
+      `Use your shell tool to append one newline and the exact comment ${markerLine} to USER.md in your workspace. Preserve all existing contents. Report completion only after the shell succeeds.`,
+    );
+    const { data: afterFile } = await request(filePath);
+    assert.equal(afterFile.content, expectedFile);
+    // A separate chat also has to run a shell tool against the persisted provider workspace.
+    assert.equal(
+      await chat(
+        `Use your shell tool to read USER.md and report only the OCE_EXTERNAL_SANDBOX marker inside its final HTML comment.`,
+      ),
+      marker,
+    );
     if (!probe) {
       return;
     }

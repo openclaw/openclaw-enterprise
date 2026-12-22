@@ -4872,6 +4872,25 @@ export async function runPrivateModelTest(testContext) {
   assert.ok(privateModel);
   const connect = await createGatewayConnector(teardown.context, topology, controlUiOrigin);
   const stop = () => stopOpenShellTestAgent(topology, { agent, path: agentPath });
+  async function assertWorkspaceMarker(baseUrl, caller, pod = topology.harnessPod) {
+    const marker = await privateModel.assertToolRoundTrip(baseUrl, caller);
+    if (selectedHarness === "codex") {
+      // Read the provider workspace independently of the model's reported tool output.
+      const content = await kubectl(
+        "exec",
+        pod.metadata.name,
+        "--namespace",
+        topology.harnessNamespace,
+        "--container",
+        "agent",
+        "--",
+        "cat",
+        "/sandbox/oce/workspace/" + marker.name,
+      );
+      assert.equal(content.trim(), marker.content);
+    }
+    return marker;
+  }
   async function sendTurn(sessionKey = `agent:main:private-model-${randomUUID()}`, waitForDenial) {
     // Use an authenticated Gateway session so the Harness advertises its tools.
     const client = await connect();
@@ -4916,8 +4935,10 @@ export async function runPrivateModelTest(testContext) {
     return pending.data;
   }
 
-  await sendTurn();
-  await privateModel.assertToolRoundTrip(privateModel.ipUrl, "static");
+  const resumedSession = `agent:main:private-model-${randomUUID()}`;
+  await sendTurn(resumedSession);
+  const firstMarker = await assertWorkspaceMarker(privateModel.ipUrl, "static");
+  const firstHarnessUid = topology.harnessPod?.metadata.uid;
   await stop();
 
   // Both Harnesses use the same OpenShell proxy. Split the failure cases so each
@@ -4941,8 +4962,36 @@ export async function runPrivateModelTest(testContext) {
   const assertPlaceholder = (token) =>
     assertModelKeyIsPlaceholderOnly(topology.harnessNamespace, pod, token, "OPENAI_API_KEY");
   await assertPlaceholder(account.access);
-  await sendTurn();
-  await privateModel.assertToolRoundTrip(privateModel.serviceUrl, "access");
+  if (selectedHarness === "codex") {
+    assert.notEqual(
+      pod.metadata.uid,
+      firstHarnessUid,
+      "Stop and deploy must start a fresh Harness process.",
+    );
+    const retained = await kubectl(
+      "exec",
+      pod.metadata.name,
+      "--namespace",
+      topology.harnessNamespace,
+      "--container",
+      "agent",
+      "--",
+      "cat",
+      "/sandbox/oce/workspace/" + firstMarker.name,
+    );
+    assert.equal(
+      retained.trim(),
+      firstMarker.content,
+      "The provider must retain the shell-written workspace.",
+    );
+  }
+  await sendTurn(resumedSession);
+  const resumedMarker = await assertWorkspaceMarker(privateModel.serviceUrl, "access", pod);
+  assert.notEqual(
+    resumedMarker.name,
+    firstMarker.name,
+    "Resume must execute a fresh shell command.",
+  );
 
   // Wait for the proxy to install the renewed token in this exact running Sandbox.
   const {
@@ -4965,7 +5014,7 @@ export async function runPrivateModelTest(testContext) {
   await assertPlaceholder(account.renewed);
   const session = `agent:main:private-model-${randomUUID()}`;
   await sendTurn(session);
-  await privateModel.assertToolRoundTrip(privateModel.serviceUrl, "renewed");
+  await assertWorkspaceMarker(privateModel.serviceUrl, "renewed", pod);
 
   // Revoking access removes the Provider from the same live Harness.
   await withdraw();
