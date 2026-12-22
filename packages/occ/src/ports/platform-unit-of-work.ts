@@ -3,6 +3,7 @@ import type {
   AgentRepository,
   AgentRevisionRepository,
   SandboxPolicyRepository,
+  WorkspaceLiveWriteRepository,
   WorkspaceSetupRepository,
 } from "./agents.ts";
 import type { AuthenticationStateRepository } from "./authentication-states.ts";
@@ -50,6 +51,7 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly serviceAccounts: ServiceAccountRepository;
   readonly agents: AgentRepository;
   readonly workspaceSetups: WorkspaceSetupRepository;
+  readonly workspaceLiveWrites: WorkspaceLiveWriteRepository;
   readonly revisions: AgentRevisionRepository;
   readonly iamPolicy: Omit<IAMPolicyRepository, "listRoles" | "listAccessBindings"> &
     PlatformReadView["iamPolicy"];
@@ -202,6 +204,12 @@ export function bindPlatformUnitOfWork(
       ...platformReadMethods.workspaceSetups,
       "create",
       "complete",
+      "delete",
+    ]),
+    workspaceLiveWrites: bindRepository(repositories.workspaceLiveWrites, lifetime, [
+      ...platformReadMethods.workspaceLiveWrites,
+      "record",
+      "markVerified",
       "delete",
     ]),
     agents: bindRepository(repositories.agents, lifetime, [

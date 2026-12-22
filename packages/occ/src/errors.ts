@@ -1251,7 +1251,7 @@ export class SandboxRepositoryRecipientUnverifiedError extends SandboxRevisionUn
 }
 
 /**
- * A Sandbox Driver's private workspace setup refused the revision's workspace (the setup
+ * A Driver's private workspace setup refused the revision's workspace (the setup
  * runner's exit status 2): its files, setup record or runtime defaults disagree, so no retry
  * can change it. Compute reports it as a held `WORKSPACE_SETUP_REFUSED` runtime failure, which
  * fails the deployment at once, as for its own init container (finding 1708).

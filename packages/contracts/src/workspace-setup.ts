@@ -16,6 +16,40 @@ export interface WorkspaceSetup {
   readonly defaultsId?: string;
   readonly files?: InitialWorkspaceFiles;
   readonly completed: boolean;
+  /**
+   * Names of files this Agent received through the live workspace file API, carried by a
+   * verification-only delivery: no `files` and not `completed`. The delivery's initializer
+   * refuses a workspace missing a recorded file, so replaced storage surfaces as a startup
+   * refusal instead of silent stock reseed. Never carries file content.
+   */
+  readonly liveWrites?: readonly InitialWorkspaceFileName[];
+}
+
+/**
+ * The live API-written file names OCC records per Agent, without content. `id` stays stable so
+ * the delivery's completion marker keeps identifying the same Agent across deployments.
+ * `verifiedRevisionId` names the revision that was last activated with the verification
+ * delivery: its maintenance keeps that admitted launch shape, while revisions admitted before
+ * any recorded write keep their original no-setup shape.
+ */
+export interface WorkspaceLiveWrites {
+  readonly id: string;
+  readonly namespaceId: string;
+  readonly agentId: string;
+  readonly names: readonly InitialWorkspaceFileName[];
+  readonly verifiedRevisionId?: string;
+}
+
+/** Whether `setup` is a verification-only delivery for recorded live writes. */
+export function isLiveWriteVerification(
+  setup: Pick<WorkspaceSetup, "files" | "completed" | "liveWrites">,
+): boolean {
+  return (
+    setup.liveWrites !== undefined &&
+    setup.liveWrites.length > 0 &&
+    setup.files === undefined &&
+    !setup.completed
+  );
 }
 
 export function normalizeInitialWorkspaceFiles(value: unknown): InitialWorkspaceFiles | undefined {

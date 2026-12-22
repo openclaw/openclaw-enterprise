@@ -14,6 +14,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import type {
   WorkspaceSetupRepository,
+  WorkspaceLiveWriteRepository,
   SandboxPolicyRepository,
   AgentRepository,
   AgentRevisionRepository,
@@ -106,6 +107,8 @@ import type {
   ModelProvider,
   AccessBinding,
   Agent,
+  InitialWorkspaceFileName,
+  WorkspaceLiveWrites,
   WorkspaceSetup,
   AgentRevision,
   AuditEvent,
@@ -959,6 +962,7 @@ interface PlatformSnapshot {
   readonly predecessorReplacements: Map<string, Readonly<PredecessorReplacement>>;
   readonly sandboxPolicies: Map<string, Readonly<SandboxPolicy>>;
   readonly workspaceSetups: Map<string, Readonly<WorkspaceSetup>>;
+  readonly workspaceLiveWrites: Map<string, Readonly<WorkspaceLiveWrites>>;
   readonly revisions: Map<string, readonly Readonly<AgentRevision>[]>;
   readonly firstDeploymentDigests: Map<string, string>;
   readonly roles: Map<string, Readonly<Role>>;
@@ -1107,6 +1111,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     predecessorReplacements: copyStoredMap(snapshot.predecessorReplacements),
     sandboxPolicies: copyStoredMap(snapshot.sandboxPolicies),
     workspaceSetups: copyStoredMap(snapshot.workspaceSetups),
+    workspaceLiveWrites: copyStoredMap(snapshot.workspaceLiveWrites),
     // Revisions are copied on ingress/egress; writes replace frozen history arrays.
     // A separate Map isolates this snapshot's future writes without copying history.
     revisions: new Map(snapshot.revisions),
@@ -3492,7 +3497,8 @@ function repositories(
         !isNonEmptyString(setup.id) ||
         setup.id.length > 200 ||
         setup.completed ||
-        files === undefined
+        files === undefined ||
+        setup.liveWrites !== undefined
       ) {
         throw new ScopeViolationError("The workspace setup must begin with pending files.");
       }
@@ -3524,6 +3530,51 @@ function repositories(
     },
     delete: async (namespaceId, agentId) =>
       snapshot.workspaceSetups.delete(agentKey(namespaceId, agentId)),
+  };
+
+  const workspaceLiveWrites: WorkspaceLiveWriteRepository = {
+    find: async (namespaceId, agentId) => {
+      const recorded = snapshot.workspaceLiveWrites.get(agentKey(namespaceId, agentId));
+      return recorded === undefined ? undefined : immutableCopy(recorded);
+    },
+    record: async (namespaceId, agentId, name: InitialWorkspaceFileName) => {
+      const key = agentKey(namespaceId, agentId);
+      const existing = snapshot.workspaceLiveWrites.get(key);
+      if (existing === undefined) {
+        // Mirrors the stored repository's foreign key: the Agent row must exist. Its status
+        // is the caller's contract, as the stored table enforces no active-status trigger.
+        const owner = snapshot.agents.get(key);
+        if (owner === undefined) {
+          throw new ScopeViolationError("The live workspace write requires its exact Agent.");
+        }
+        const created = immutableCopy({
+          id: crypto.randomUUID(),
+          namespaceId,
+          agentId,
+          names: [name],
+        });
+        snapshot.workspaceLiveWrites.set(key, created);
+        return created;
+      }
+      if (existing.names.includes(name)) {
+        return existing;
+      }
+      const updated = immutableCopy({ ...existing, names: [...existing.names, name] });
+      snapshot.workspaceLiveWrites.set(key, updated);
+      return updated;
+    },
+    markVerified: async (namespaceId, agentId, revisionId) => {
+      const key = agentKey(namespaceId, agentId);
+      const existing = snapshot.workspaceLiveWrites.get(key);
+      if (existing === undefined) {
+        return undefined;
+      }
+      const updated = immutableCopy({ ...existing, verifiedRevisionId: revisionId });
+      snapshot.workspaceLiveWrites.set(key, updated);
+      return updated;
+    },
+    delete: async (namespaceId, agentId) =>
+      snapshot.workspaceLiveWrites.delete(agentKey(namespaceId, agentId)),
   };
 
   const agents: AgentRepository = {
@@ -4582,6 +4633,7 @@ function repositories(
     agents,
     sandboxPolicies,
     workspaceSetups,
+    workspaceLiveWrites,
     revisions,
     iamPolicy,
     repositorySessions,
@@ -4859,6 +4911,7 @@ function finalizeAgentDeletion(
   // The setup cascades with its Agent. Credential withdrawals already end with their revision
   // here (liveWithdrawal), as the database cascade does.
   snapshot.workspaceSetups.delete(key);
+  snapshot.workspaceLiveWrites.delete(key);
   for (const id of revisionIds) {
     snapshot.firstDeploymentDigests.delete(id);
   }
@@ -4946,6 +4999,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     predecessorReplacements: new Map(),
     sandboxPolicies: new Map(),
     workspaceSetups: new Map(),
+    workspaceLiveWrites: new Map(),
     revisions: new Map(),
     firstDeploymentDigests: new Map(),
     roles: new Map(),

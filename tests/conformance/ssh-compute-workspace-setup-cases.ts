@@ -133,3 +133,77 @@ test("SSH setup reads the main roster entry under any letter case, like Kubernet
     });
   }
 });
+
+test("SSH setup verifies recorded live writes without demanding the setup roster", async (t) => {
+  // The fixture has no runuser, so a stand-in records the workspace the helper chose.
+  const bin = await mkdtemp(join(tmpdir(), "occ-ssh-runuser-"));
+  const runuser = join(bin, "runuser");
+  await writeFile(
+    runuser,
+    `#!/bin/sh\nprintf '%s' "$OPENCLAW_WORKSPACE_DIR" > "$OCC_SSH_FIXTURE_STATE/setup-workspace"\n`,
+  );
+  await chmod(runuser, 0o755);
+  const previousPath = process.env.PATH;
+  t.after(async () => {
+    await rm(bin, { recursive: true, force: true });
+  });
+  const f = await fixture(t, {}, `${bin}:${previousPath}`);
+  assert.equal((await f.driver.ensureNamespace(tenant)).namespaceReady, true);
+  // A roster the setup contract refuses: the Agent never promised it, because it was
+  // created without initial files and only later recorded a live API write.
+  const first = revision(f.driver, 1, "agent-ssh-live", {
+    agents: { entries: { helper: {} } },
+  });
+  bind(f.driver, first);
+  const prepared = await f.driver.prepareRevision(first, {
+    harnessAuth: { method: "runtime" },
+    workspaceSetup: {
+      id: "live-ssh",
+      namespaceId: tenant.id,
+      agentId: first.agentId,
+      completed: false,
+      liveWrites: ["AGENTS.md"],
+    },
+  });
+  assert.equal(prepared.ready, true);
+  // The durable-storage anchor still applies: the verification delivery resolves the
+  // Agent's own workspace instead of refusing the unsupported roster.
+  assert.equal(
+    await readFile(join(f.state, "setup-workspace"), "utf8"),
+    join(f.agentDir(first), "state", "workspace"),
+  );
+  assert.equal((await readRecord(join(f.agentDir(first), "workspace-setup.json"))).completed, true);
+});
+
+test("SSH setup reports a refused verification delivery with the named workspace code", async (t) => {
+  // The fixture has no runuser; a stand-in plays the setup runner refusing with exit 2.
+  const bin = await mkdtemp(join(tmpdir(), "occ-ssh-runuser-"));
+  const runuser = join(bin, "runuser");
+  await writeFile(runuser, "#!/bin/sh\nexit 2\n");
+  await chmod(runuser, 0o755);
+  const previousPath = process.env.PATH;
+  t.after(async () => {
+    await rm(bin, { recursive: true, force: true });
+  });
+  const f = await fixture(t, {}, `${bin}:${previousPath}`);
+  assert.equal((await f.driver.ensureNamespace(tenant)).namespaceReady, true);
+  const first = revision(f.driver, 1, "agent-ssh-refused-live", {});
+  bind(f.driver, first);
+  const readiness = await f.driver.prepareRevision(first, {
+    harnessAuth: { method: "runtime" },
+    workspaceSetup: {
+      id: "live-ssh-refused",
+      namespaceId: tenant.id,
+      agentId: first.agentId,
+      completed: false,
+      liveWrites: ["AGENTS.md"],
+    },
+  });
+  // Every retry would refuse the same replaced workspace, so the deployment holds with the
+  // same named code the Kubernetes initializer reports instead of retrying as unavailable.
+  assert.equal(readiness.ready, false);
+  assert.equal(readiness.runtimeFailure?.code, "WORKSPACE_SETUP_REFUSED");
+  assert.equal(readiness.runtimeFailure?.check, "workspace-setup");
+  await missing(join(f.agentDir(first), "workspace-setup.json"));
+  await missing(join(f.state, "setup-workspace"));
+});

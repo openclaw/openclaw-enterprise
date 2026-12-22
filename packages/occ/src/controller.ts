@@ -66,6 +66,7 @@ import {
   type ConfigurationResult,
 } from "@openclaw-enterprise/contracts";
 import type {
+  InitialWorkspaceFileName,
   SandboxPolicy,
   SandboxFacet,
   SandboxNetworkGrant,
@@ -1344,6 +1345,22 @@ export class OpenClawController {
       agentId,
       "administer",
     );
+  }
+
+  /**
+   * Record that a live workspace file write delivered `name` to the exact Agent. The HTTP
+   * workspace file handler calls this only after it authorized the Agent operate action and
+   * the runtime confirmed the write; the record holds the file name, never its content, so a
+   * later initialization of replaced storage can refuse instead of silently reseeding stock.
+   */
+  async recordWorkspaceLiveWrite(
+    namespaceId: string,
+    agentId: string,
+    name: InitialWorkspaceFileName,
+  ): Promise<void> {
+    await this.composition.transactions.transact(async (state) => {
+      await state.workspaceLiveWrites.record(namespaceId, agentId, name);
+    });
   }
 
   async createNamespace(

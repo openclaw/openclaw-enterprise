@@ -5,6 +5,7 @@ import pg from "pg";
 import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createControllerWorker, type ControllerWorker } from "../../apps/controller/src/worker.ts";
+import { createRevisionCredentialResolver } from "../../apps/controller/src/worker/revision-inputs.ts";
 import {
   WORKSPACE_DEFAULTS_ID,
   type Agent,
@@ -233,5 +234,122 @@ test(
     assert.equal(preparations, 0);
     assert.equal(await fixture.activeRevision(agent), undefined);
     assert.deepEqual(await fixture.readSetup(agent), initial);
+  },
+);
+
+test(
+  "worker delivers a live-write verification setup to a dedicated Agent without initial files",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await setup(t);
+    const agent = await fixture.agent({});
+    assert.equal(await fixture.readSetup(agent), undefined);
+    const recorded = await fixture.state.transact((unit) =>
+      unit.workspaceLiveWrites.record(fixture.namespace.id, agent.id, "AGENTS.md"),
+    );
+    const revision = await fixture.deploy(agent);
+    const deliveries: (Readonly<WorkspaceSetup> | undefined)[] = [];
+    await fixture.start({
+      ...fixture.compute,
+      supportsWorkspaceSetup: true,
+      activationOrder: "beforeCommit",
+      async preflight() {},
+      async prepareRevision(candidate, context) {
+        deliveries.push(structuredClone(context?.workspaceSetup));
+        return fixture.compute.prepareRevision(candidate);
+      },
+      async activateRevision() {},
+    });
+    await fixture.work(revision);
+    const verification = deliveries[0];
+    assert.ok(verification);
+    assert.equal(verification.namespaceId, fixture.namespace.id);
+    assert.equal(verification.agentId, agent.id);
+    assert.equal(verification.id, recorded.id);
+    assert.equal(verification.completed, false);
+    assert.equal(verification.files, undefined);
+    assert.deepEqual(verification.liveWrites, ["AGENTS.md"]);
+    // No workspace setup record exists to complete, so every deployment redelivers the same
+    // verification identity: its completion marker stays valid across revisions.
+    const replacement = await fixture.deploy(agent);
+    await fixture.work(replacement);
+    assert.deepEqual(deliveries.at(-1), verification);
+    assert.equal(await fixture.readSetup(agent), undefined);
+  },
+);
+
+test(
+  "live-write verification reaches new deployments but never the active revision's maintenance",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await setup(t);
+    const agent = await fixture.agent({});
+    const revision = await fixture.deploy(agent);
+    const deliveries: (Readonly<WorkspaceSetup> | undefined)[] = [];
+    await fixture.start({
+      ...fixture.compute,
+      supportsWorkspaceSetup: true,
+      activationOrder: "beforeCommit",
+      async preflight() {},
+      async prepareRevision(candidate, context) {
+        deliveries.push(structuredClone(context?.workspaceSetup));
+        return fixture.compute.prepareRevision(candidate);
+      },
+      async activateRevision() {},
+    });
+    await fixture.work(revision);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0], undefined);
+
+    // An ordinary save records a live write while the revision is already active.
+    await fixture.state.transact((unit) =>
+      unit.workspaceLiveWrites.record(fixture.namespace.id, agent.id, "AGENTS.md"),
+    );
+
+    // The resolver seam: a reconcile of the ACTIVE revision must not resolve a workspace
+    // setup. The deployment above admitted the revision with no setup (deliveries[0]), so
+    // the maintenance context keeps that exact launch-affecting shape and a running provider
+    // workload still matches its desired-workload comparison on every repair pass.
+    const resolver = createRevisionCredentialResolver({
+      state: fixture.state,
+      compute: { ...fixture.compute, supportsWorkspaceSetup: true },
+      credentialDeliveryRef: undefined,
+      currentTokenServiceInstanceId: () => undefined,
+    });
+    const maintenance = await resolver(revision, "reconcile");
+    assert.ok("context" in maintenance);
+    assert.equal(maintenance.context.workspaceSetup, undefined);
+    const withdrawal = await resolver(revision, "withdraw");
+    assert.ok("context" in withdrawal);
+    assert.equal(withdrawal.context.workspaceSetup, undefined);
+
+    // A NEW deployment after the recorded write carries the verification payload.
+    const replacement = await fixture.deploy(agent);
+    const candidate = await resolver(replacement, "reconcile");
+    assert.ok("context" in candidate);
+    assert.equal(candidate.context.workspaceSetup?.agentId, agent.id);
+    assert.equal(candidate.context.workspaceSetup?.files, undefined);
+    assert.deepEqual(candidate.context.workspaceSetup?.liveWrites, ["AGENTS.md"]);
+    await fixture.work(replacement);
+    const verification = deliveries.at(-1);
+    assert.ok(verification);
+    assert.deepEqual(verification.liveWrites, ["AGENTS.md"]);
+
+    // Activation anchors the replacement's admitted shape in the same transaction as the
+    // active pointer: both are observed together or the revision stays a candidate that
+    // keeps synthesizing the delivery, so a commit failure cannot strand maintenance.
+    const { anchored, activeRevisionId } = await fixture.state.read(async (view) => ({
+      anchored: await view.workspaceLiveWrites.find(fixture.namespace.id, agent.id),
+      activeRevisionId: (await view.agents.findAgent(fixture.namespace.id, agent.id))
+        ?.activeRevisionId,
+    }));
+    assert.equal(anchored?.verifiedRevisionId, replacement.id);
+    assert.equal(activeRevisionId, replacement.id);
+    const replacementMaintenance = await resolver(replacement, "reconcile");
+    assert.ok("context" in replacementMaintenance);
+    assert.equal(replacementMaintenance.context.workspaceSetup?.liveWrites?.[0], "AGENTS.md");
+    const predecessorMaintenance = await resolver(revision, "reconcile");
+    assert.ok("context" in predecessorMaintenance);
+    assert.equal(predecessorMaintenance.context.workspaceSetup, undefined);
   },
 );

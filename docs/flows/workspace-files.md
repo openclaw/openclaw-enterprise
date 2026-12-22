@@ -31,21 +31,21 @@ The [routing contract](../reference/gateway-routing.md) defines credentials, hos
 ```mermaid
 graph TD
   subgraph Initial["Creation and first deployment"]
-    S["Create Agent with initial files"] --> T["Authorize and stage exact-Agent input"]
+    S["Create Agent with files"] --> T["Stage exact-Agent input"]
     T --> U["Separate deploy request"]
-    U --> V["Initialize through Compute or selected Sandbox"]
+    U --> V["Initialize via Compute or Sandbox"]
     V --> W{"Setup complete?"}
     W -->|no| X["Block execution; retain pending input"]
-    W -->|yes| Y["Start runtime; activate Agent revision"]
-    Y --> Z["Clear staged bytes; retain completion metadata"]
+    W -->|yes| Y["Activate Agent revision"]
+    Y --> Z["Clear bytes; keep completion metadata"]
   end
   A["GET or PUT Agent workspace file"] --> B["OCC authenticates and validates request"]
-  B --> C["Authorize exact Agent and resolve selected version"]
+  B --> C["Authorize Agent and resolve version"]
   C --> D["Compute derives private Agent URL"]
   D --> E["OCC reads service key and opens WSS"]
   E --> F{"Envoy authenticates OCC?"}
-  F -->|no| G["503 dependency unavailable"]
-  F -->|yes| H["Overwrite identity and real IP; route to Agent Service"]
+  F -->|no| G["503"]
+  F -->|yes| H["Rewrite identity and IP; route to Agent Service"]
   H --> I["Native gateway authorizes service identity"]
   I --> J["Native file get or set"]
   J --> K{"Result"}
@@ -114,7 +114,14 @@ The runner repeats seeding, verifies the exact bytes, and writes
 
 Matching markers skip replay; incomplete writes revalidate. After recorded
 completion, missing/mismatched markers block startup, preserving edits.
-Kubernetes initializer logs can include allowlisted codes such as `EROFS`.
+A dedicated Agent with recorded live API writes and no initial files gets a
+verification-only delivery (`apps/controller/src/worker/revision-inputs.ts`):
+recorded names, no bytes, no roster rule, with setup-capable Compute, only for
+a candidate, or the anchored revision activated with it: the delivery changes
+the launch command, so maintenance keeps each shape. Its runner
+refuses when a markerless workspace misses a recorded file — replaced storage —
+then seeds and marks like a pending setup. Initializer logs can include
+codes like `EROFS`.
 Temporary-directory cleanup preserves an earlier setup error.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:safeRuntimeFailureObservation`
@@ -158,6 +165,8 @@ Both session requests undergo [browser checks](../reference/agents/workspace-fil
 OCC resolves the selected AgentRevision before Compute endpoint resolution. After that grant, an
 Agent with no running version (stopped, never deployed, or still activating)
 gets `409 RESOURCE_CONFLICT` naming the Agent and the next step.
+A confirmed write records its file name — never content — for the next
+initialization.
 
 The [live file contract](../reference/agents.md#live-file-access) defines names, `PUT` bodies and size limits.
 The deadline and disconnect signal cover admission and native access.
@@ -199,7 +208,8 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
   deletion (mode `0700`, nonroot initializer).
 - Kubernetes runs `setup --baseline`. When bootstrap is enabled, non-interactive
-  setup seeds missing files with temporary state before either child starts.
+  setup seeds missing files before either child starts, unless a private or
+  verification delivery owns initialization.
   `admitRevision` selects this step for new OpenShell Codex revisions without
   private setup. Retries preserve stored commands. Failure blocks startup.
   Stop waits for setup. Under `tini`, Codex uses the managed PATH and node
@@ -324,7 +334,7 @@ OCC restart. Root-CA replacement follows the
 [trust rotation requirements](../reference/gateway-routing.md#tls-and-certificate-lifecycle).
 
 Writes audit only the Agent resource, authorization action, outcome, reason
-when present, and file name. If a dispatched write has an unknown outcome,
+when present, and file name, recorded for verification. If a dispatched write has an unknown outcome,
 OCC returns `503 UNKNOWN_OUTCOME`, attempts the corresponding audit, and never
 replays it. Cleanup closes the native client.
 
@@ -333,6 +343,8 @@ replays it. Cleanup closes the native client.
 - Check revision/work status, Driver support, native release/defaults
   identity and durable workspace placement. Missing initialized storage needs
   operator recovery, not creation payload replay or completion-marker deletion.
+  A `WORKSPACE_SETUP_REFUSED` deployment with recorded live writes
+  means restore storage or recreate the Agent.
 - For stale `workspaceDefaultsId` (`409 RESOURCE_CONFLICT`), reload and resubmit
   the Console form. Verify the active revision and live content after deployment.
 - First use, retry, and redeploy require
@@ -360,7 +372,6 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
-- 2026-12-09 22:00: Compare setup files byte for byte. (authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f - d7937fcee7e6b48fa4df56f792268e79c3415ed2)
 - 2026-12-09 18:06: Explain OpenShell Codex seeding. (authoring-run/5855801a-8664-435d-9b8a-8b840c39113f - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 - 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)
 - 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)
@@ -385,17 +396,6 @@ replays it. Cleanup closes the native client.
 
 - 2026-11-04 09:51: Refresh file-delivered setup without restarting Codex or resetting node identity. (authoring-run/c90ec001-aeb3-4f1d-b60c-04e78883528c - b927adfdaef17693496f076bfedf36afe0fccf7d)
 
-- 2026-10-27 07:45: Resolve omitted Configuration IDs before checking Agent update topology. (Codex/01a16ff3-354f-7873-a064-92d0ff2bcf0f - 46f6f41f4763335da2512d5127e7082987df77f8)
-- 2026-10-26 22:29: Point workspace setup to the version and template digest it checks. (authoring-run/f4c463b0-af6d-4850-a166-c663a7e78c64 - 855eeed7cb66c8f85b0ad9672d561bf0a825e621)
-
-- 2026-10-26: An Agent with no running version answers `409` instead of `503`. (fix-dogfood-r51)
-
-- 2026-10-23 13:17: Describe direct Harness inputs. (authoring-run/2c3f5532-2023-4496-954f-df02d9be44c1 - bd4948208)
-
-- 2026-10-14: Merge current contracts with native provisioning and retained-workspace preparation. (Codex/01a13654-be66-7741-b54f-f8ae80f2d496)
-
-- 2026-10-13 09:37: Reconcile current admission and lifecycle behavior with external OAuth custody in the accompanying merge. (authoring-run/fd902939-ed58-4508-8d33-95a863d966af - e8d39978d801e7a5a8ac7242f32035f426da94e1)
-
-- 2026-10-12 22:30: Initial workspace files in a Sandbox are refused at save with a `409`. (fix-1144-1145b - 8aa391300)
+- 2026-12-20: Verify live writes at initialization. (fix-8887)
 
 [Agent workspace files documentation history](workspace-files/history.md) preserves the older dated entries.

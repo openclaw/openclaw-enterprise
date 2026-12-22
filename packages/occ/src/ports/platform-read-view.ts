@@ -1,6 +1,10 @@
 import type { AgentProvisioningReadRepository } from "./agent-provisioning.ts";
 import type { AgentReadRepository, AgentRevisionReadRepository } from "./agent-reads.ts";
-import type { SandboxPolicyReadRepository, WorkspaceSetupReadRepository } from "./agents.ts";
+import type {
+  SandboxPolicyReadRepository,
+  WorkspaceLiveWriteReadRepository,
+  WorkspaceSetupReadRepository,
+} from "./agents.ts";
 import type { AuthenticationStateReadRepository } from "./authentication-states.ts";
 import type { ConfigurationReadRepository } from "./configurations.ts";
 import type { ConnectionTemplateReadRepository } from "./connection-templates.ts";
@@ -55,6 +59,7 @@ export interface PlatformReadView {
   readonly serviceAccounts: ServiceAccountReadRepository;
   readonly agents: AgentReadRepository;
   readonly workspaceSetups: WorkspaceSetupReadRepository;
+  readonly workspaceLiveWrites: WorkspaceLiveWriteReadRepository;
   readonly revisions: AgentRevisionReadRepository;
   readonly iamPolicy: PlatformIAMPolicyReadRepository;
   readonly repositorySessions: RepositorySessionReadRepository;
@@ -110,6 +115,7 @@ export const platformReadMethods = deepFreeze({
     "findServiceAccountBackendBinding",
   ],
   workspaceSetups: ["find"],
+  workspaceLiveWrites: ["find"],
   agents: [
     "platformState",
     "findPredecessorReplacement",
@@ -189,6 +195,7 @@ export function createPlatformReadView(
     credentialSources: bind(repositories.credentialSources, methods.credentialSources),
     serviceAccounts: bind(repositories.serviceAccounts, methods.serviceAccounts),
     workspaceSetups: bind(repositories.workspaceSetups, methods.workspaceSetups),
+    workspaceLiveWrites: bind(repositories.workspaceLiveWrites, methods.workspaceLiveWrites),
     agents: Object.freeze({
       ...bind(repositories.agents, methods.agents),
       ...(typeof repositories.agents.hasDeletedAgent === "function"

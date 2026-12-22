@@ -1940,6 +1940,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preWorkspaceLiveWrites"],
+      [162, "preVerifiedRevision"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4004,6 +4006,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preWorkspaceLiveWrites"],
+      [162, "preVerifiedRevision"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -7067,6 +7071,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preWorkspaceLiveWrites"],
+      [162, "preVerifiedRevision"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7322,6 +7328,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preWorkspaceLiveWrites"],
+      [162, "preVerifiedRevision"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8180,6 +8188,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preWorkspaceLiveWrites"],
+      [162, "preVerifiedRevision"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8260,6 +8270,12 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                // Abort 0165 at its first statement, before the anchor column exists, so
+                // the whole migration, grant included, rolls back.
+                [162, "ALTER TABLE"],
+                // Abort 0164's table creation so the whole migration, grants included,
+                // rolls back.
+                [161, "CREATE TABLE"],
                 [160, "GRANT"],
                 [159, "CREATE FUNCTION"],
                 [157, "ALTER TABLE"],

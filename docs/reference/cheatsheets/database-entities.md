@@ -31,7 +31,7 @@ Stores the Installation's versioned [network policy ceiling](../sandbox-policies
 
 ### `namespaces`
 
-Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes namespace they use.
+Tracks platform Namespaces, lifecycle status, and any adopted Kubernetes namespace.
 
 - `id`
 - `name`
@@ -78,8 +78,8 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 
 ### `sandbox_policies`
 
-Stores one Agent-owned desired network policy with versioned application evidence.
-See [per-Agent policies](../sandbox-policies.md).
+Stores one Agent-owned desired network policy with versioned application
+evidence ([per-Agent policies](../sandbox-policies.md)).
 
 - `id`
 - `namespace_id`
@@ -89,12 +89,12 @@ See [per-Agent policies](../sandbox-policies.md).
 
 ### `plugin_releases`
 
-Retains an immutable [imported plugin release](../agent-plugins.md#current-support). A null `namespace_id` denotes the Installation. Each scope stores one `document` per `digest` and the original `actor_id`. Clearing `published` hides the entry while preserving files pinned by existing revisions.
+Retains an immutable [imported plugin release](../agent-plugins.md#current-support). A null `namespace_id` denotes the Installation. Each scope stores one `document` per `digest` and the original `actor_id`. Clearing `published` hides the entry; pinned files remain.
 
 ### `agent_revisions`
 
 Stores numbered, immutable Agent revisions. [Retired protected revisions](../agents.md#unreadable-saved-settings) retain metadata only.
-For new revisions, `admitted_spec` records the selected Sources and any
+New revisions' `admitted_spec` records the selected Sources and any
 [staged credential deployment](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `id`
@@ -109,17 +109,17 @@ For new revisions, `admitted_spec` records the selected Sources and any
 - `network_proxy_credential_source_id`, `network_proxy_token_service_instance_id`
 - `network_proxy_admission`: immutable Compute admission for the selected endpoint.
 - `first_deployment_digest`: nullable SHA-256 intent digest, permitted only on revision 1;
-  binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
-  Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
+  binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple,
+  and normalized Harness overrides. Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
   metadata, separate from `admitted_spec` and public revision responses.
 - `admitted_spec` (current revisions include optional `harness.modelProviderId`, requested `harness.overrides` and resolved `harness.configuration`)
 - `admitted_at`
 
 ### `workspace_setups`
 
-Holds private initial workspace input for one exact Namespace and Agent. Activation
-completion clears `files`; setup identity and completion metadata remain until
-Agent deletion. See the [workspace setup flow](../../flows/workspace-files.md).
+Holds private initial workspace input for one Namespace and Agent; activation
+clears `files`, keeping identity and completion metadata until Agent deletion.
+See the [workspace setup flow](../../flows/workspace-files.md).
 
 - `id`
 - `namespace_id`
@@ -128,9 +128,20 @@ Agent deletion. See the [workspace setup flow](../../flows/workspace-files.md).
 - `files`
 - `completed`
 
+### `workspace_live_writes`
+
+Records live API workspace write names, never content.
+`verified_revision_id` anchors its verified revision. See [workspace setup](../../flows/workspace-files.md).
+
+- `id`
+- `namespace_id`
+- `agent_id`
+- `names`
+- `verified_revision_id`
+
 ### `configurations`
 
-Stores each Agent Configuration’s current generation and Credential Source bindings. The Configuration Driver stores the settings.
+Stores each Agent Configuration’s current generation and Credential Source bindings; the Configuration Driver holds the settings.
 
 - `id`
 - `namespace_id`
@@ -151,7 +162,7 @@ Stores reusable Agent launch templates and variable definitions within one Names
 
 ### `authentication_states`
 
-Stores OCC's transient [browser OAuth connection attempts](../../flows/connection-templates.md#3-authorize-the-account-in-the-browser) and [device login](../../flows/credential-source-lifecycle.md#device-authorization-and-configuration). The `kind` determines the required fields and lifecycle. Human sign-in attempts use `human_authentication_attempts` instead.
+Stores OCC's transient [browser OAuth connection attempts](../../flows/connection-templates.md#3-authorize-the-account-in-the-browser) and [device login](../../flows/credential-source-lifecycle.md#device-authorization-and-configuration); `kind` determines the required fields and lifecycle. Human sign-in uses `human_authentication_attempts`.
 
 - Common: `kind`, `id`, `namespace_id`, `actor_id`, `expires_at`, `binding` (immutable workflow data)
 - `oauth_connection`: `connection_template_id`, `connection_template_version`, `created_at`; `binding` holds browser, PKCE, selected scopes, redirect, and issuer data. The immutable Template version identifies the OAuth client. No Source exists yet.
@@ -186,7 +197,7 @@ Lists the Installation Connection Templates that each Model Provider accepts.
 
 ### `static_key_template_versions`
 
-Stores each immutable Static or Google workload identity Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
+Stores each immutable Static or Google workload identity Template version: exact HTTP method, host, port, and path or subtree per allowed destination.
 
 - `template_id`, `version`, `destinations`, `created_at`
 
@@ -204,7 +215,7 @@ Stores the OAuth grant settings, approved HTTPS destinations and any MCP metadat
 
 ### `oauth_clients`
 
-Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and the private receipt.
+Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and private receipt.
 
 - `id`, `kind`, `namespace_id`, `display_name`, `issuer`, `client_id`
 - `token_endpoint_auth_method`, `allowed_token_urls`

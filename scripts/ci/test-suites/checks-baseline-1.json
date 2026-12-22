@@ -758,6 +758,7 @@
           "generated: tests/conformance/kubernetes-compute.test.mjs :: `${embedded ? \"embedded\" : \"dedicated\"} upgrade prepares a successor while a pre-profile Gateway serves`": "installation/upgrade",
           "embedded redeploy repairs a never-served unready Gateway while workspace setup is pending": "agent/recover",
           "Kubernetes refuses initial workspace files for a Sandbox without an initializer before the path rule": "agent/edit-workspace",
+          "Kubernetes delivers recorded live-write names as a verification-only setup payload": "agent/edit-workspace",
           "Kubernetes embedded setup uses a Main roster entry's workspace": "agent/edit-workspace",
           "Gateway tool policy is checked at Configuration save and at Agent admission for every topology": "drivers/configuration/apply",
           "an active revision whose workspace node lost file-transfer to plugins.enabled false keeps its maintenance passes": "agent/edit-workspace",

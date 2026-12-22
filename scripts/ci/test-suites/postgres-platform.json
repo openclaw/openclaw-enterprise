@@ -951,7 +951,9 @@
       "path": "tests/integration/workspace-setup-worker.test.ts",
       "expectedTests": [
         "worker retains exact-Agent workspace input through activation failure and purges it only after success",
-        "worker rejects unsupported workspace setup before Compute preparation and retains pending files"
+        "worker rejects unsupported workspace setup before Compute preparation and retains pending files",
+        "worker delivers a live-write verification setup to a dedicated Agent without initial files",
+        "live-write verification reaches new deployments but never the active revision's maintenance"
       ],
       "ownership": {
         "scenario": "agent/edit-workspace"

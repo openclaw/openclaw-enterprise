@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from "node:child_process";
 import {
   mkdirSync,
@@ -14,6 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import {
+  ADMITTED_WORKSPACE_SETUP_RUNTIME,
   WORKSPACE_SETUP_REFUSED_EXIT_STATUS,
   WORKSPACE_SETUP_RUNTIME,
   workspaceSetupVerifier,
@@ -117,6 +119,20 @@ function passed(result: SpawnSyncReturns<string>) {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { completed: true, id: identity.id });
 }
+
+test("the admitted completion variant stays byte-identical to its frozen admission bytes", () => {
+  // Kubernetes embeds these bytes in repository-scoped runtime comparisons, so saved
+  // planned-runtime:v2/v3 records must keep matching them across upgrades; existing
+  // setup-bearing managed Sandboxes also run this completion command as-is. The digest
+  // pins the upstream variant byte for byte. Only the initialization variants accept the
+  // live-write verification fields, which never reach a completion verifier.
+  assert.equal(
+    createHash("sha256").update(ADMITTED_WORKSPACE_SETUP_RUNTIME).digest("hex"),
+    "1422ce1c295d169d59dd827bc05b6553ef57663924b0e8e66dbbdc96f4d12252",
+  );
+  assert.equal(ADMITTED_WORKSPACE_SETUP_RUNTIME.includes("liveWrites"), false);
+  assert.equal(WORKSPACE_SETUP_RUNTIME.includes("liveWrites"), true);
+});
 
 test("workspace setup fails closed for invalid delivery, lost completed workspace, and symlink escape", (t) => {
   const f = fixture(t);
@@ -232,6 +248,33 @@ test("workspace completion verification uses the Sandbox runtime path and retain
   failed(f.execute(verify, "", { OPENCLAW_WORKSPACE_DIR: sandboxWorkspace }), 1);
   rmSync(join(sandboxWorkspace, ".oce-workspace-setup.json"));
   failed(f.execute(verify, "", { OPENCLAW_WORKSPACE_DIR: sandboxWorkspace }), 1);
+});
+
+test("workspace setup refuses replaced storage missing a recorded live write", (t) => {
+  const f = fixture(t);
+  // A verification delivery carries only recorded names: never submitted files, completion,
+  // unknown names, an empty list, or duplicates.
+  for (const setup of [
+    { ...identity, completed: false, files: { "USER.md": "profile" }, liveWrites: ["USER.md"] },
+    { ...identity, completed: true, liveWrites: ["USER.md"] },
+    { ...identity, completed: false, liveWrites: ["NOTES.md"] },
+    { ...identity, completed: false, liveWrites: [] },
+    { ...identity, completed: false, liveWrites: ["USER.md", "USER.md"] },
+  ]) {
+    failed(f.run(setup));
+  }
+  // A workspace without its marker and without the file OCC watched being written there is
+  // replaced storage. Refuse before seeding, so nothing recreates stock files over the loss.
+  failed(f.run({ ...identity, completed: false, liveWrites: ["USER.md"] }));
+  assert.equal(existsSync(f.workspace), false);
+  // A matching marker means intact storage: an in-place deletion of the recorded file does
+  // not refuse, and no seeding replays while the marker survives.
+  mkdirSync(f.workspace, { mode: 0o700 });
+  writeFileSync(join(f.workspace, ".oce-workspace-setup.json"), JSON.stringify(identity), {
+    mode: 0o600,
+  });
+  passed(f.run({ ...identity, completed: false, liveWrites: ["USER.md"] }));
+  assert.equal(existsSync(join(f.workspace, "USER.md")), false);
 });
 
 test("workspace setup preserves edits when retrying a marked workspace with older defaults", (t) => {
@@ -353,6 +396,47 @@ test(
     failed(f.run({ ...identity, completed: false, files: { "USER.md": "\uFFFD" } }));
     assert.deepEqual(readFileSync(profile), damaged);
     assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), false);
+  },
+);
+
+test(
+  "native workspace setup keeps a recorded live write and refuses the storage that lost it",
+  native,
+  (t) => {
+    const f = fixture(t);
+    const setup = { ...identity, completed: false, liveWrites: ["USER.md"] };
+    mkdirSync(f.workspace, { mode: 0o700 });
+    writeFileSync(join(f.workspace, "USER.md"), "live API edit", { mode: 0o600 });
+    // Intact storage: initialization seeds stock files, keeps the recorded live write, and
+    // records the marker that later starts verify.
+    passed(f.run(setup));
+    assert.equal(readFileSync(join(f.workspace, "USER.md"), "utf8"), "live API edit");
+    assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), true);
+    // Replaced storage loses the marker and the recorded file together: the next
+    // initialization refuses instead of recreating stock files over the loss.
+    rmSync(f.workspace, { recursive: true, force: true });
+    failed(f.run(setup));
+    assert.equal(existsSync(f.workspace), false);
+  },
+);
+
+test(
+  "native live-write verification leaves oversized unrelated native files alone",
+  native,
+  (t) => {
+    const f = fixture(t);
+    const setup = { ...identity, completed: false, liveWrites: ["USER.md"] };
+    mkdirSync(f.workspace, { mode: 0o700 });
+    // The pinned runtime permits native files up to 2 MiB. A verification delivery writes
+    // no submitted files, so it must not impose the initial-submission size limit on an
+    // unrelated file the running Agent legitimately grew.
+    const oversized = "s".repeat(40_960);
+    writeFileSync(join(f.workspace, "SOUL.md"), oversized, { mode: 0o600 });
+    writeFileSync(join(f.workspace, "USER.md"), "recorded live write", { mode: 0o600 });
+    passed(f.run(setup));
+    assert.equal(readFileSync(join(f.workspace, "SOUL.md"), "utf8"), oversized);
+    assert.equal(readFileSync(join(f.workspace, "USER.md"), "utf8"), "recorded live write");
+    assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), true);
   },
 );
 

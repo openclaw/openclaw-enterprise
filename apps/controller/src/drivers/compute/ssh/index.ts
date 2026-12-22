@@ -32,6 +32,7 @@ import {
   gatewayPasswordRequirement,
   generatedGatewayPasswordReference,
   keyedSettingPath,
+  SandboxWorkspaceSetupRefusedError,
 } from "@openclaw-enterprise/occ";
 import {
   asRecord,
@@ -707,13 +708,33 @@ export class SshComputeDriver implements ComputeDriver {
     assertExecutionReleaseAllowed(revision);
     this.lifecycleStarted = true;
     this.validateWorkloadRevision(revision, context);
-    const result = await this.revisionOperation("prepare-revision", revision, undefined, context);
-    return {
-      namespaceId: revision.namespaceId,
-      agentId: revision.agentId,
-      revisionId: revision.id,
-      ready: result.ready === true,
-    };
+    try {
+      const result = await this.revisionOperation("prepare-revision", revision, undefined, context);
+      return {
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+        ready: result.ready === true,
+      };
+    } catch (error) {
+      if (!(error instanceof SandboxWorkspaceSetupRefusedError)) {
+        throw error;
+      }
+      // Every retry would refuse the same workspace, so hold the deployment with the
+      // named code the Kubernetes initializer reports (finding 1708).
+      return {
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+        ready: false,
+        runtimeFailure: {
+          component: revision.harness.mode === "embedded" ? "gateway" : "agent",
+          check: "workspace-setup",
+          code: "WORKSPACE_SETUP_REFUSED",
+          checkedAt: new Date().toISOString(),
+        },
+      };
+    }
   }
 
   async activateRevision(revision: AgentRevision, context?: ComputeRevisionContext): Promise<void> {
@@ -931,6 +952,9 @@ export class SshComputeDriver implements ComputeDriver {
       }
       if (value?.failure === "configuration") {
         throw new ConfigurationFailure("SSH helper rejected host or revision configuration.");
+      }
+      if (value?.failure === "workspace-setup-refused") {
+        throw new SandboxWorkspaceSetupRefusedError("SSH workspace setup refused.");
       }
       throw new Error("SSH host operation failed or timed out.");
     }

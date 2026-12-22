@@ -89,15 +89,24 @@ enough for 16 KiB written entirely in six-byte JSON escapes.
 Success returns `200`. A successful `PUT` reports `size` in UTF-8 bytes and
 records the Agent, file name, and outcome in the audit log.
 
-| Error                        | Meaning                                              |
-| ---------------------------- | ---------------------------------------------------- |
-| `400 INVALID_REQUEST`        | Invalid file name or content.                        |
-| `404 NOT_FOUND`              | The requested Agent or file was not found.           |
-| `409 AGENT_DELETING`         | The Agent is being deleted.                          |
-| `409 RESOURCE_CONFLICT`      | The Agent is stopping, or has no running version.    |
-| `413 PAYLOAD_TOO_LARGE`      | The request body exceeds 97 KiB.                     |
-| `503 DEPENDENCY_UNAVAILABLE` | Workspace access is unavailable.                     |
-| `503 UNKNOWN_OUTCOME`        | OCC could not confirm the write or its audit record. |
+Each confirmed write also records the file name in OCC state, never its
+content. The next workspace initialization of a dedicated Agent verifies these
+names: when replaced storage has lost a recorded file, initialization refuses
+(`WORKSPACE_SETUP_REFUSED`) instead of silently recreating stock files. The
+refusal holds the Agent unstarted, so recovery is restoring the storage (or its
+backup) or recreating the Agent; a write cannot reach the workspace while the
+refusal holds. Agents with initial files already carry this protection through
+their completion marker.
+
+| Error                        | Meaning                                                |
+| ---------------------------- | ------------------------------------------------------ |
+| `400 INVALID_REQUEST`        | Invalid file name or content.                          |
+| `404 NOT_FOUND`              | The requested Agent or file was not found.             |
+| `409 AGENT_DELETING`         | The Agent is being deleted.                            |
+| `409 RESOURCE_CONFLICT`      | The Agent is stopping, or has no running version.      |
+| `413 PAYLOAD_TOO_LARGE`      | The request body exceeds 97 KiB.                       |
+| `503 DEPENDENCY_UNAVAILABLE` | Workspace access is unavailable.                       |
+| `503 UNKNOWN_OUTCOME`        | OCC could not confirm the write or persist its record. |
 
 After `UNKNOWN_OUTCOME`, read the current file before deciding whether to submit
 another write.

@@ -302,6 +302,20 @@ test("Agent workspace file routes read and replace fixed files through the selec
     content: `content from ${second.agent.id}\n`,
   });
 
+  // A read records nothing for either Agent: only a successful write records the file name.
+  assert.equal(
+    await fixture.controller.transact((unit) =>
+      unit.workspaceLiveWrites.find(namespace.id, second.agent.id),
+    ),
+    undefined,
+  );
+  assert.equal(
+    await fixture.controller.transact((unit) =>
+      unit.workspaceLiveWrites.find(namespace.id, first.agent.id),
+    ),
+    undefined,
+  );
+
   const write = await put(
     fixture.app,
     `/namespaces/${namespace.id}/agents/${second.agent.id}/workspace/files/SOUL.md`,
@@ -310,21 +324,55 @@ test("Agent workspace file routes read and replace fixed files through the selec
   assert.equal(write.response.status, 200);
   assert.deepEqual(write.payload.data, { name: "SOUL.md", size: 9 });
 
+  // The write recorded the file name for its exact Agent, and never the content, so a later
+  // initialization can refuse replaced storage instead of silently reseeding stock files.
+  const rewrite = await put(
+    fixture.app,
+    `/namespaces/${namespace.id}/agents/${second.agent.id}/workspace/files/USER.md`,
+    { content: "user note\n" },
+  );
+  assert.equal(rewrite.response.status, 200);
+  const recorded = await fixture.controller.transact((unit) =>
+    unit.workspaceLiveWrites.find(namespace.id, second.agent.id),
+  );
+  assert.ok(recorded);
+  assert.equal(recorded.namespaceId, namespace.id);
+  assert.equal(recorded.agentId, second.agent.id);
+  assert.deepEqual([...recorded.names].sort(), ["SOUL.md", "USER.md"]);
+  assert.equal(JSON.stringify(recorded).includes("new soul"), false);
+  assert.equal(JSON.stringify(recorded).includes("user note"), false);
+  assert.equal(
+    await fixture.controller.transact((unit) =>
+      unit.workspaceLiveWrites.find(namespace.id, first.agent.id),
+    ),
+    undefined,
+  );
+
   assert.equal(reads.length, 1);
   assert.ok(reads[0]);
   assert.ok(second.revision);
   assert.equal(reads[0].revision.id, second.revision.id);
   assert.equal(reads[0].revision.agentId, second.agent.id);
   assert.equal(reads[0].filename, "USER.md");
-  assert.equal(writes.length, 1);
+  assert.equal(writes.length, 2);
   assert.ok(writes[0]);
   assert.equal(writes[0].revision.id, second.revision.id);
   assert.equal(writes[0].revision.agentId, second.agent.id);
   assert.equal(writes[0].filename, "SOUL.md");
   assert.equal(writes[0].content, "new soul\n");
+  assert.equal(writes[1]?.filename, "USER.md");
+  assert.equal(writes[1]?.content, "user note\n");
   assert.notEqual(reads[0].revision.agentId, first.agent.id);
 
   const audits = fileAudits(fixture);
+  const auditedWrite = (workspaceFileName: string) => ({
+    action: "openclaw.agents.workspace.files.write",
+    outcome: "success",
+    reasonCode: undefined,
+    resource: { kind: "agent", id: second.agent.id, namespaceId: namespace.id },
+    authorizationAction: "operate",
+    workspaceFileName,
+  });
   assert.deepEqual(
     audits.map(({ action, outcome, reasonCode, resource, authorization, details }) => ({
       action,
@@ -334,16 +382,7 @@ test("Agent workspace file routes read and replace fixed files through the selec
       authorizationAction: authorization?.action,
       workspaceFileName: details?.workspaceFileName,
     })),
-    [
-      {
-        action: "openclaw.agents.workspace.files.write",
-        outcome: "success",
-        reasonCode: undefined,
-        resource: { kind: "agent", id: second.agent.id, namespaceId: namespace.id },
-        authorizationAction: "operate",
-        workspaceFileName: "SOUL.md",
-      },
-    ],
+    [auditedWrite("SOUL.md"), auditedWrite("USER.md")],
   );
   assert.equal(JSON.stringify(audits).includes("content from"), false);
   assert.equal(JSON.stringify(audits).includes("new soul"), false);
@@ -954,6 +993,39 @@ test("Agent workspace file unknown outcomes stay bounded when audit persistence 
   assert.equal(writes[0]?.content, "sent once\n");
   // Error responses must not echo operator-supplied file contents.
   assert.equal(JSON.stringify(result.payload).includes("sent once"), false);
+});
+
+test("A workspace file write that cannot record its name reports unavailable after its audit", async (context) => {
+  const fixture = await createFixture({
+    workspaceFilesAccess: {
+      async read() {
+        throw new Error("not used");
+      },
+      async write() {
+        return { status: "ok", file: { name: "USER.md", size: 9 } };
+      },
+    },
+  });
+  const namespace = await createNamespace(fixture, "Record failure tenant");
+  const { agent } = await createAgent(fixture, namespace, "Record failure Agent");
+  replaceForCase(context, fixture.controller, "recordWorkspaceLiveWrite", async () => {
+    throw new Error("recording is unavailable");
+  });
+  const result = await put(
+    fixture.app,
+    `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`,
+    { content: "written\n" },
+  );
+  // The write reached the runtime and its audit persisted; only the name record failed,
+  // so the request reports the dependency as unavailable and a retry records idempotently.
+  assert.equal(result.response.status, 503);
+  assert.equal(errorOf(result).code, "DEPENDENCY_UNAVAILABLE");
+  assert.equal(JSON.stringify(result.payload).includes("written"), false);
+  const audits = fileAudits(fixture).filter((event) => event.resource.id === agent.id);
+  assert.deepEqual(
+    audits.map((event) => [event.action, event.outcome, event.reasonCode]),
+    [["openclaw.agents.workspace.files.write", "success", undefined]],
+  );
 });
 
 test("Agent workspace file requests are bounded before and during provider access", async (context) => {

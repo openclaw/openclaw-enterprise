@@ -2160,13 +2160,14 @@ export class PostgresPlatformState implements PlatformStateStore {
       lockNamespace: namespaces.lockNamespace,
     });
 
-    const { agents, sandboxPolicies, workspaceSetups } = postgresAgentRepositories(client, {
-      requireInitialized: () => this.requireInitialized(context),
-      lockNamespace: namespaces.lockNamespace,
-      findConfiguration: configurations.findConfiguration,
-      serviceAccounts,
-      credentialSources,
-    });
+    const { agents, sandboxPolicies, workspaceSetups, workspaceLiveWrites } =
+      postgresAgentRepositories(client, {
+        requireInitialized: () => this.requireInitialized(context),
+        lockNamespace: namespaces.lockNamespace,
+        findConfiguration: configurations.findConfiguration,
+        serviceAccounts,
+        credentialSources,
+      });
 
     const revisions = postgresRevisions(client, {
       requireInitialized: () => this.requireInitialized(context),
@@ -2200,6 +2201,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       agents,
       sandboxPolicies,
       workspaceSetups,
+      workspaceLiveWrites,
       revisions,
       iamPolicy,
       repositorySessions: postgresRepositorySessions(client, (observation) =>
