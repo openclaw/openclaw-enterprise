@@ -90,7 +90,6 @@ import type {
   PluginDeploymentWarning,
   PluginDriver,
   ComputeReadiness,
-  GitIdentityRequest,
   RepositoryPolicyDriver,
   ResourceRef,
   NativeRepositorySender,
@@ -295,6 +294,7 @@ export interface ControllerWorkerOptions {
   readonly repositoryGitMaterial?: (
     revisionId: string,
   ) => Promise<PreparedRepositoryGitMaterialState>;
+  readonly resolvePreparedGitIdentity?: ResolveGitCommitIdentity;
   /** The selected native prepared Git owner observes terminal custody for the exact sessions. */
   readonly observeNativeRepositoryWithdrawal?: (
     revision: Readonly<AgentRevision>,
@@ -302,6 +302,7 @@ export interface ControllerWorkerOptions {
   ) => Promise<"disposed" | "pending" | "unsafe">;
 }
 
+type ResolveGitCommitIdentity = NonNullable<ComputeRevisionContext["resolveGitCommitIdentity"]>;
 type Observation = NamespaceEnsureResult | NamespaceDeleteResult;
 type Outcome = "success" | "pending" | "retry" | "permanent";
 
@@ -1612,6 +1613,7 @@ export class ControllerWorker {
   private readonly emit: (event: Readonly<Record<string, unknown>>) => void;
   private readonly onHealthy: (() => Promise<void>) | undefined;
   private readonly onProgress: (() => Promise<void>) | undefined;
+  private readonly resolvePreparedGitIdentity: ResolveGitCommitIdentity | undefined;
   private readonly repositoryGitMaterial: ControllerWorkerOptions["repositoryGitMaterial"];
   private readonly observeNativeRepositoryWithdrawal: ControllerWorkerOptions["observeNativeRepositoryWithdrawal"];
   private readonly abort = new AbortController();
@@ -1802,6 +1804,7 @@ export class ControllerWorker {
     this.healthClock = options.healthClock ?? (() => performance.now());
     this.onProgress = options.onProgress;
     this.repositoryGitMaterial = options.repositoryGitMaterial;
+    this.resolvePreparedGitIdentity = options.resolvePreparedGitIdentity;
     this.observeNativeRepositoryWithdrawal = options.observeNativeRepositoryWithdrawal;
     this.repositoryPolicy = drivers?.repositoryPolicy;
     this.repositoryAdmission = drivers?.repositoryAdmission;
@@ -2852,7 +2855,10 @@ export class ControllerWorker {
     const authorized = await this.withClaimHeartbeat(claim, (signal) =>
       this.authorizedCredentialDeployment(claim, revision, signal, verifyMembership),
     );
-    return { sourceIds: new Set(authorized.sources.keys()), gitSource: authorized.gitSource };
+    return {
+      sourceIds: new Set(authorized.sources.keys()),
+      resolveGitCommitIdentity: authorized.resolveGitCommitIdentity,
+    };
   }
 
   private async prepareRevision(
@@ -3319,30 +3325,20 @@ export class ControllerWorker {
   private async resolveLaunchIdentity(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
-    source: GitIdentityRequest["source"],
+    resolve: ResolveGitCommitIdentity,
     sourceIds: ReadonlySet<string> | undefined,
     signal: AbortSignal,
   ) {
-    const policy = this.repositoryAdmission?.policy ?? this.repositoryPolicy;
-    const resolve = policy?.resolveGitCommitIdentity?.bind(policy);
-    if (!resolve || !revision.repositoryCredentials) {
-      return undefined;
-    }
     signal.throwIfAborted();
     if (sourceIds) {
       await this.withStagedHandoffFence(claim, revision, false, sourceIds, async () => {}, signal);
     } else {
       await this.assertRepositoryAuthority(claim, revision);
     }
-    const request = {
-      namespaceId: revision.namespaceId,
-      bindings: revision.repositoryCredentials.bindings,
-      source,
-    };
     // Bound the entire optional lookup, including signing and provider requests.
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
     try {
-      return await raceAbortSignal(deadline, () => resolve(request, deadline));
+      return await raceAbortSignal(deadline, () => resolve(deadline));
     } catch {
       signal.throwIfAborted();
       this.emit({
@@ -3367,13 +3363,13 @@ export class ControllerWorker {
     let prepared = context;
     let preparedSourceIds: ReadonlySet<string> | undefined;
     if (revision.repositoryCredentials !== undefined) {
-      let source: GitIdentityRequest["source"] | undefined;
+      let resolve: ResolveGitCommitIdentity | undefined;
       if (revision.credentialDeployment !== undefined) {
         // This recipient never opens a repository session. It must independently satisfy
         // the current Repo, issuer, Source, IAM and frozen native policy checks first.
         const authority = await this.assertCurrentRepositoryAuthority(claim, revision);
         preparedSourceIds = authority?.sourceIds;
-        source = authority?.gitSource;
+        resolve = authority?.resolveGitCommitIdentity;
       } else {
         const repositoryCredentials = await this.repositoryCredentials.prepare(claim, revision);
         prepared = {
@@ -3384,17 +3380,17 @@ export class ControllerWorker {
         };
         await this.assertRepositoryAuthority(claim, revision);
         this.repositoryCredentials.validate(revision);
-        const backendId = this.repositoryAdmission?.backendId;
-        if (backendId) {
-          source = { kind: "prepared", backendId };
+        const { bindings } = revision.repositoryCredentials;
+        if (bindings.length && bindings.every(({ profile }) => profile === "git-write")) {
+          resolve = this.resolvePreparedGitIdentity;
         }
       }
-      if (source && !context.existingHarnessOnly) {
+      if (resolve && !context.existingHarnessOnly) {
         // Compute knows whether it must launch a new process or reuse a running one.
         prepared = {
           ...prepared,
           resolveGitCommitIdentity: (signal) =>
-            this.resolveLaunchIdentity(claim, revision, source, preparedSourceIds, signal),
+            this.resolveLaunchIdentity(claim, revision, resolve, preparedSourceIds, signal),
         };
       }
     }
@@ -8158,7 +8154,7 @@ export class ControllerWorker {
     }
     const bindings = policy.bindings.filter(({ sourceRef }) => sources.has(sourceRef.id));
     const repositoryBinding = bindings.find(({ consumer }) => consumer.kind === "repository");
-    let gitSource: GitIdentityRequest["source"] | undefined;
+    let resolveGitCommitIdentity: ResolveGitCommitIdentity | undefined;
     if (repositoryBinding) {
       const repository = revision.repositoryCredentials;
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
@@ -8260,11 +8256,10 @@ export class ControllerWorker {
       }
       if (source.type === "github-app-installation") {
         await owner.assertCurrentGitHubAppSourceScope(source);
-        gitSource = {
-          kind: "client",
-          credentialClientId: source.credentialClientId,
-          installationId: source.scope.installationId,
-        };
+        const access = source.scope.permissions.contents;
+        if (access === "read" || access === "write") {
+          resolveGitCommitIdentity = (signal) => owner.resolveGitCommitIdentity(source, signal);
+        }
       }
       const repositoryInput = {
         namespaceId: revision.namespaceId,
@@ -8291,7 +8286,7 @@ export class ControllerWorker {
       }
     }
     signal.throwIfAborted();
-    return { namespace, owner, instanceId, sources, bindings, gitSource };
+    return { namespace, owner, instanceId, sources, bindings, resolveGitCommitIdentity };
   }
 
   private async configureCredentialDeployment(

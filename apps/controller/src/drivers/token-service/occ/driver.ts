@@ -60,6 +60,7 @@ import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
 } from "../codex-device-authorization.ts";
+import { resolveGitHubBotIdentity } from "../../repo/github/commit-identity.ts";
 import {
   createGitHubAppSourceIssuer,
   GitHubTokenRefusedError,
@@ -449,10 +450,14 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (client.kind !== "github-app") {
       throw new ScopeViolationError("This Client cannot sign an App JWT.");
     }
+    return this.signAppAssertion(client.appId, this.clientSecretRef(client), signal);
+  }
+
+  private signAppAssertion(appId: string, ref: PrivateSecretRef, signal: AbortSignal) {
     return withComputeAbortSignal(signal, () =>
-      this.store.withValue(this.clientSecretRef(client), async (key) => {
+      this.store.withValue(ref, async (key) => {
         signal.throwIfAborted();
-        return this.githubAppIssuer.sign(client.appId, key);
+        return this.githubAppIssuer.sign(appId, key);
       }),
     );
   }
@@ -542,18 +547,33 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     return this.clientSecretRef(client);
   }
 
-  /** Validate effective Source authority without reading credential material. */
-  async assertCurrentGitHubAppSourceScope(
-    source: Readonly<GitHubAppInstallationCredentialSource>,
-  ): Promise<void> {
-    await this.state.read(async (view) => {
+  private currentGitHubAppKey(source: Readonly<GitHubAppInstallationCredentialSource>) {
+    return this.state.read(async (view) => {
       await requireCurrentGitHubScope(view, this.githubApp, source, this.tokenServiceInstanceId);
-      this.approvedKey(
-        await view.credentialClients.find(source.credentialClientId),
-        source.namespaceId,
-        source.scope,
-      );
+      const client = await view.credentialClients.find(source.credentialClientId);
+      return {
+        ref: this.approvedKey(client, source.namespaceId, source.scope),
+        origin: client?.githubOrigin,
+      };
     });
+  }
+
+  /** Validate effective Source authority without reading credential material. */
+  async assertCurrentGitHubAppSourceScope(source: Readonly<GitHubAppInstallationCredentialSource>) {
+    await this.currentGitHubAppKey(source);
+  }
+
+  async resolveGitCommitIdentity(
+    source: Readonly<GitHubAppInstallationCredentialSource>,
+    signal: AbortSignal,
+  ) {
+    const { ref, origin } = await this.currentGitHubAppKey(source);
+    signal.throwIfAborted();
+    if (origin !== undefined && origin !== this.githubAppIssuer.origin) {
+      throw new ResourceStateConflictError("The GitHub App origin changed.");
+    }
+    const jwt = await this.signAppAssertion(source.scope.appId, ref, signal);
+    return resolveGitHubBotIdentity(this.githubAppIssuer, source.scope.appId, jwt, signal);
   }
 
   private async createGitHubAppSource(

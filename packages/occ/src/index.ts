@@ -294,7 +294,6 @@ export {
   GitHubRepositoryDiscoveryError,
 } from "./ports/github-app.ts";
 export { effectiveGitHubGrant } from "./github-discovery.ts";
-export { clientRegistration } from "./credential-client-instance.ts";
 export type {
   LiveRepositoryPolicy,
   LiveRepositorySelection,

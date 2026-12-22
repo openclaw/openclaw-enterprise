@@ -63,6 +63,9 @@ revision, native policy, model turn and scoped GitHub access with stock Git.
    and repositories. See the [manifest](../../scripts/ci/test-suites/openshell-token-service-git-agent.json)
    for exact input names.
 
+Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_EXPECTED_BOT_EMAIL` to the App bot’s
+noreply address to verify exact attribution.
+
 The Contributor and Reader use separate Write and Read tokens. After the
 Contributor pushes, the Reader attempts a fast-forward push. The test checks
 the OpenShell denial and remote ref. It withdraws managed Git from the Reader

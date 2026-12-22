@@ -258,9 +258,9 @@ protected sessions. TokenService handles Source-backed Git.
 ### 4. Deliver and retain one complete runtime generation
 
 `apps/controller/src/worker.ts:ControllerWorker.resolveLaunchIdentity`
-rechecks access on launch. The [Repository Driver](../../apps/controller/src/drivers/repo/github/commit-identity.ts)
-verifies the App and bot. [Shared startup](../../apps/controller/src/drivers/compute/runtime-startup.ts)
-sets [Git defaults](../reference/repository-credentials.md#git-commit-identity) independently of credentials.
+rechecks access. The credential owner signs the App JWT. The [Repository Driver](../../apps/controller/src/drivers/repo/github/commit-identity.ts)
+verifies both identities. [Startup](../../apps/controller/src/drivers/compute/runtime-startup.ts)
+sets [Git defaults](../reference/repository-credentials.md#git-commit-identity).
 
 `apps/controller/src/drivers/compute/kubernetes/repository-material.ts:repositoryMaterialSpec`
 validates version bindings and hashes sorted reference/session pairs.
@@ -420,7 +420,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-22 14:35: Trace Git identity at launch. (authoring-run/e464c02c2ef70c6f - f5692feb0fe21ba3200a05c6e70836dd7b7de64e)
+- 2026-12-22 14:54: Trace owner-bound Git lookup. (authoring-run/e464c02c2ef70c6f - 49f00fbabbd9e3d4fc4129d6aa497c3d56e42bd2)
 - 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
 
 [Earlier changes](agent-repository-credentials/history.md)

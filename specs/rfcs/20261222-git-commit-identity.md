@@ -14,8 +14,8 @@ author: kevinlin-openai
 
 ## Summary
 
-When the Worker prepares a fresh Agent runtime, it asks the Repository
-Driver for the verified GitHub App bot name and email. Shared startup
+For a fresh Agent runtime, the Worker asks the selected credential owner
+to resolve the verified GitHub App bot name and email. Shared startup
 sets these as the default Git author and committer for **every checkout
 in that Agent**, including forks, unrelated clones and local repositories
 with no remote. Local Git settings still take precedence.
@@ -78,14 +78,15 @@ config:
 ---
 flowchart TB
   Worker["<b>Worker</b><br/>Check repository authority"] -.->|provide callback| Launch["<b>Compute or Sandbox</b><br/>Prepare new workload"]
-  Launch -.->|invoke Worker callback| Repo["<b>Repository Driver</b><br/>Verify App and bot"]
+  Launch -.->|invoke Worker callback| Owner["<b>Credential owner</b><br/>Check signing authority and sign"]
+  Owner -.->|App assertion| Repo["<b>Repository Driver</b><br/>Verify App and bot"]
   Repo -.->|return name and email| Launch
   Launch -.->|launch inputs| Start["<b>Shared startup</b><br/>Set Git defaults"]
   Start -.->|one identity| Git["<b>Agent's Git</b><br/>All checkouts"]
 
   classDef owner fill:#eef4fa,stroke:#8294a8,color:#26364a
   classDef runtime fill:#edf6ef,stroke:#829d87,color:#264331
-  class Worker,Repo,Launch owner
+  class Worker,Owner,Repo,Launch owner
   class Start,Git runtime
 ```
 
@@ -100,15 +101,19 @@ leave Git unchanged. Current admission requires a single credential owner.
 If a future Driver allows conflicting Apps, warn and omit the default.
 Binding order must never choose the bot.
 
-The [GitHub Repository Driver](../../apps/controller/src/drivers/repo/github/policy.ts)
-uses the credential owner selected for that launch.
+The Worker binds the lookup to the credential owner it already authorized.
 
-- For a GitHub App Source, use the selected Client through its existing
-  [issuer](../../apps/controller/src/connections/github-app-issuer.ts).
-  This applies to new and existing Clients, including reused Sources.
+- For a GitHub App Source, the selected [OCC](../../apps/controller/src/drivers/token-service/occ/driver.ts)
+  or [OpenShell](../../apps/controller/src/drivers/token-service/openshell/github-app.ts)
+  TokenService rechecks the Source, Client, installation endpoint and issuer
+  before signing. This works with existing Clients and reused Sources.
 - For [prepared Git](../../docs/reference/repository-credentials/prepared-native-git.md),
-  use the [Worker's signer](../../apps/controller/src/drivers/repo/github/access/material.ts)
-  for the authorized Backend. Keep session creation and recovery unchanged.
+  the [prepared owner](../../apps/controller/src/backends/repository-credentials/prepared-git-owner.ts)
+  signs for its configured App. Session creation and recovery stay unchanged.
+
+Both paths use the same [Repository Driver verifier](../../apps/controller/src/drivers/repo/github/commit-identity.ts).
+The Worker passes only a callback to Compute. It never asks the repository
+policy to select an App a second time.
 
 ### Verify the App and bot
 
@@ -140,7 +145,7 @@ still block launch.
 ### Launch and restart behavior
 
 Compute or the Sandbox calls the Worker only when preparing a new launch.
-The Worker rechecks authority before the Driver asks the owner to sign.
+The Worker rechecks authority before the credential owner signs.
 The callback stays in the control plane. Only its result reaches startup.
 A fresh launch resolves again, even for the same Agent revision. It can
 pick up a bot rename or recover from an earlier lookup failure. A container
@@ -201,35 +206,16 @@ configuration. No migration, backfill or stored identity cache is required.
 
 ### Driver contracts
 
-Add an optional operation to the [Repository Driver](../../packages/contracts/src/drivers/repo/index.ts).
-The Worker supplies the existing authorized bindings and credential owner.
-The Driver returns one pair of values or `undefined` for an ineligible
-selection. The Worker handles lookup failures as described above.
+The Worker supplies one optional callback after authorization. The callback
+captures the selected Source and its owner, or the prepared Git owner.
+The Worker handles optional lookup failures. The Repository policy
+interface stays unchanged.
 
 ```ts
 type GitCommitIdentity = {
   readonly name: string;
   readonly email: string;
 };
-
-type GitIdentityRequest = {
-  readonly namespaceId: string;
-  readonly bindings: readonly AdmittedRepositoryBinding[];
-  readonly source:
-    | {
-        readonly kind: "client";
-        readonly credentialClientId: string;
-        readonly installationId: string;
-      }
-    | { readonly kind: "prepared"; readonly backendId: string };
-};
-
-interface RepositoryPolicyDriver {
-  resolveGitCommitIdentity?(
-    input: GitIdentityRequest,
-    signal: AbortSignal,
-  ): Promise<GitCommitIdentity | undefined>;
-}
 
 interface ComputeRevisionContext {
   resolveGitCommitIdentity?(signal: AbortSignal): Promise<GitCommitIdentity | undefined>;
@@ -243,12 +229,13 @@ interface SandboxHarnessContext {
 These are additions to the existing interfaces. [Compute](../../packages/contracts/src/drivers/compute/index.ts)
 forwards the same callback to the [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts)
 when it hosts Git. The Agent receives no repository list for attribution.
-A future GitLab Driver could return the same pair without changing startup.
+A future GitLab integration could return the same pair without changing startup.
 
 ## Simplifications
 
-One Agent-wide default removes URL matching, conditional includes and
-per-checkout setup. Changing remotes has no effect on attribution. A local
+Binding the callback to the owner removes separate policy registration and
+Client selection for attribution. One Agent-wide default removes URL matching,
+conditional includes and per-checkout setup. Changing remotes has no effect on attribution. A local
 commit in an unrelated project can carry the bot name and email. Users can
 set a different identity in that checkout. Resolving during launch keeps
 the signing key with its owner and avoids a separate admission-time lookup.
@@ -290,6 +277,7 @@ on each installed runtime before rollout.
 
 ## Changelog
 
+- 2026-12-22 14:54 — Bound the launch callback to the selected credential owner. Removed the second policy lookup. (authoring-run/e464c02c2ef70c6f - 49f00fbabbd9e3d4fc4129d6aa497c3d56e42bd2)
 - 2026-12-22 14:40 — Recorded the implementation and its verification limits. (authoring-run/e464c02c2ef70c6f - bb7302065ca34eaaadb32312e184b66715d4c0c0)
 - 2026-12-22 14:36 — Specified the Worker callback and launch-time authorization check. (authoring-run/e464c02c2ef70c6f - f5692feb0fe21ba3200a05c6e70836dd7b7de64e)
 - 2026-12-22 14:16 — Moved identity resolution to runtime launch and selected one default for all Agent checkouts. Removed the migration and remote matching. (authoring-run/e464c02c2ef70c6f - 807e303c6a021e7f08022bc3b80d17068788cd17)

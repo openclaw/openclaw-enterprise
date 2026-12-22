@@ -85,7 +85,12 @@ function refusedRead(url: string) {
 
 // A new local repository has no approved remote. Inspect the commit itself
 // so a configured name with an environment override cannot pass the proof.
-const commitIdentity = `
+function commitIdentityScript() {
+  const expected = process.env[`${selection}_EXPECTED_BOT_EMAIL`];
+  if (expected !== undefined) {
+    assert.match(expected, /^[1-9][0-9]*\+[a-z0-9-]+\[bot\]@users\.noreply\.github\.com$/);
+  }
+  return `
 (
   directory=$(mktemp -d)
   trap 'rm -rf "$directory"' EXIT
@@ -98,6 +103,7 @@ const commitIdentity = `
   id=$(printf '%s' "$email" | cut -d+ -f1)
   printf '%s\\n' "$id" | grep -Eq '^[1-9][0-9]*$'
   test "$email" = "$id+$name@users.noreply.github.com"
+  ${expected ? `test "$email" = '${expected}'` : ""}
   test "$(git log -1 --format='%cn <%ce>')" = "$name <$email>"
   git config --local user.name Override
   git config --local user.email override@example.invalid
@@ -105,6 +111,7 @@ const commitIdentity = `
   test "$(git log -1 --format='%an %ae %cn %ce')" = 'Override override@example.invalid Override override@example.invalid'
 )
 `;
+}
 
 function publicReadScript(repository: string) {
   // Deepening through the other URL spelling must transfer a parent commit.
@@ -1032,6 +1039,7 @@ export async function verifyNativeGitAgent(
   }
   const scripts = gitReadScripts(url, `https://github.com/${deniedName}.git`, publicRepository);
   if (proof === "git") {
+    const commitIdentity = commitIdentityScript();
     scripts.reader = commitIdentity + scripts.reader;
     scripts.contributor = commitIdentity + scripts.contributor;
   }
@@ -1157,6 +1165,7 @@ export async function verifyNativeGitAgent(
     200,
   );
   assert.ok(writer.type === "github-app-installation");
+  assert.equal(writer.clientId, clientId);
   assert.equal(writer.scope.permissions.contents, "write");
   assert.deepEqual(writer.scope.repositories, gitSource.scope.repositories);
   const writerProvider = openShellProjectedCredentialProviderName(

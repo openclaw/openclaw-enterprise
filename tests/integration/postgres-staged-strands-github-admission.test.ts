@@ -52,6 +52,7 @@ import {
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
+import { stockGitConfig } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import {
   boxWorkspaceProgram,
   managedBoxSelection,
@@ -296,14 +297,24 @@ for (const [name, scenario] of boxGitCases) {
 // Execute the Worker's actual Box startup prelude with stock Git in place of
 // the Codex payload. This proves the generated launch inputs, not a live Box.
 async function assertGitIdentity(t: TestContext, workload: string, unavailable: boolean) {
-  const { command, environment } = JSON.parse(workload);
+  const { command, environment, managedGitRepositories } = JSON.parse(workload);
   assert.deepEqual(command.slice(0, 2), ["node", "-e"]);
   const directory = await temporaryDirectory(t, "box-identity-");
+  // With or without a bot, the Box launcher must keep its header scoped to the approved repository.
+  const phantom = `strands_box_${"0".repeat(64)}`;
+  const header = `Authorization: Basic ${Buffer.from(`x-access-token:${phantom}`).toString("base64")}`;
+  const config = join(directory, "gitconfig");
+  await writeFile(config, stockGitConfig(phantom, managedGitRepositories));
   const probe = `
-    const git = (...args) => require("node:child_process").execFileSync("git", args, { encoding: "utf8" });
+    const assert = require("node:assert/strict");
+    const { execFileSync, spawnSync } = require("node:child_process");
+    const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
     git("init", "-q");
+    const match = ["config", "--get-urlmatch", "http.extraHeader"];
+    assert.equal(git(...match, "https://github.com/${fixtureRepository}.git/").trim(), ${JSON.stringify(header)});
+    assert.equal(spawnSync("git", [...match, "https://github.com/fixture/fork.git/"]).status, 1);
     if (${unavailable}) {
-      require("node:assert/strict").doesNotMatch(git("config", "--list"), /^user\\.(name|email)=/m);
+      assert.doesNotMatch(git("config", "--list"), /^user\\.(name|email)=/m);
     } else {
       git("commit", "--allow-empty", "-qm", "identity");
       process.stdout.write(git("log", "-1", "--format=%an <%ae>|%cn <%ce>"));
@@ -319,6 +330,7 @@ async function assertGitIdentity(t: TestContext, workload: string, unavailable: 
         TMPDIR: directory,
         PATH: process.env.PATH,
         GIT_CONFIG_SYSTEM: "/dev/null",
+        GIT_CONFIG_GLOBAL: config,
         OCE_GIT_COMMIT_IDENTITY: environment.OCE_GIT_COMMIT_IDENTITY,
       },
       timeout: 10_000,

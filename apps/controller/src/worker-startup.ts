@@ -275,9 +275,6 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         report: (code, context, severity = "error") =>
           emitOccLogEvent(logger, { event: `worker.${severity}`, code, ...context }),
       });
-      drivers.repositoryAdmission?.policy.bindPreparedIdentity(
-        preparedRepositoryGit.resolveGitCommitIdentity,
-      );
     }
     let metrics: ReturnType<typeof createOccMetrics> | undefined;
     if (metricsSettings !== undefined) {
@@ -310,6 +307,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         ? {}
         : {
             repositoryGitMaterial: preparedRepositoryGit.revisionMaterial,
+            resolvePreparedGitIdentity: preparedRepositoryGit.resolveGitCommitIdentity,
             observeNativeRepositoryWithdrawal: preparedRepositoryGit.observeNativeWithdrawal,
           }),
       ...(readinessPath === undefined

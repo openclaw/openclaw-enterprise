@@ -149,25 +149,8 @@ export interface GitCommitIdentity {
   readonly email: string;
 }
 
-export interface GitIdentityRequest {
-  readonly namespaceId: string;
-  readonly bindings: readonly AdmittedRepositoryBinding[];
-  readonly source:
-    | {
-        readonly kind: "client";
-        readonly credentialClientId: string;
-        readonly installationId: string;
-      }
-    | { readonly kind: "prepared"; readonly backendId: string };
-}
-
 export interface RepositoryPolicyDriver extends Driver {
   readonly capability: "repo";
-  /** Resolve one verified bot for the authorized launch. Omit for ineligible grants. */
-  resolveGitCommitIdentity?(
-    input: GitIdentityRequest,
-    signal: AbortSignal,
-  ): Promise<GitCommitIdentity | undefined>;
   listOptions(input: { readonly namespaceId: string }): Promise<RepositoryOptions>;
   standingApprovalScope?(input: {
     readonly namespaceId: string;

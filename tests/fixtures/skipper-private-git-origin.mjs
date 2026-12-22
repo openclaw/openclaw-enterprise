@@ -275,6 +275,10 @@ export async function startSkipperPrivateGitOrigin({
           : []),
       ],
     });
+    function authenticatedApp(authorization) {
+      authority.verifyAppJwt(authorization);
+      return { id: Number(fixtureAppId), slug: "skipper-fixture" };
+    }
     const reviewHead = approvalRef.slice("refs/heads/".length);
     const pullRoute = "/repos/" + repository + "/pulls";
     let pullRequest;
@@ -569,18 +573,23 @@ export async function startSkipperPrivateGitOrigin({
           reply(404);
           return;
         }
-        if (request.url === "/app" && request.method === "GET") {
+        if (request.method === "GET" && url.pathname === "/app" && !url.search) {
           endpoint = "app";
+          let app;
           try {
-            authority.verifyAppJwt(request.headers.authorization);
+            app = authenticatedApp(request.headers.authorization);
           } catch {
             reply(401);
             return;
           }
-          reply(200, { id: Number(fixtureAppId), slug: "skipper-fixture" });
+          reply(200, app);
           return;
         }
-        if (request.url === "/users/skipper-fixture%5Bbot%5D" && request.method === "GET") {
+        if (
+          request.method === "GET" &&
+          url.pathname === "/users/skipper-fixture%5Bbot%5D" &&
+          !url.search
+        ) {
           endpoint = "bot";
           if (request.headers.authorization !== undefined) {
             reply(403);
