@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-17
-last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
+updated: 2026-12-22
+last_updated_session: authoring-run/257c9ace-033c-4dd8-8727-eff9656e4924
 ---
 
 # Controller Worker Flow
@@ -165,6 +165,10 @@ the [stop boundary](../reference/agents/planned-replacement.md) governs native a
 and maintenance. Neither redeploy after explicit Stop nor a new replacement mode
 reopens a stopped predecessor. Retargeting refunds the old claim. Superseded inactive
 versions stop with `SUPERSEDED_STOP_YIELDED`; deploy again to recover.
+
+With a newer version active, deployment and maintenance Work of a replaced version with
+staged repository credentials ends as `REVISION_SUPERSEDED` and queues runtime retirement
+before the newest-version authority check.
 
 Agent-stop work rechecks current exact-Agent `operate`; superseded desired state
 completes without shutdown.
@@ -432,9 +436,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-22 19:55: Supersede replaced repository Work. (authoring-run/257c9ace-033c-4dd8-8727-eff9656e4924 - a99c96be5b6a06ac15eedae6bf2d0a72a10ac9c9)
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
-
-- 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.
