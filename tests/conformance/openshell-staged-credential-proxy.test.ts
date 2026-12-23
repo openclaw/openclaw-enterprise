@@ -3113,6 +3113,199 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   assert.equal(f.state.updates.length, 0);
 });
 
+test("staged OpenShell Proxy rechecks readiness when a credential renewal lands during the check", async (t) => {
+  const f = await fixture(t);
+  await f.configure();
+  const evidence = f.observeServing();
+  const status = () => f.proxy.getDeploymentStatus(f.context, configuration);
+  const refused = { state: "failed", code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" };
+  assert.deepEqual(await status(), { state: "ready" });
+
+  const provider = f.state.provider!;
+  const config = f.state.config!;
+  const admission = record(f.sandbox.status.configuration_admission);
+  // OpenShell updates a Provider in place: the ID stays and the resource version advances.
+  const renewProvider = () => {
+    provider.metadata.resource_version = String(BigInt(provider.metadata.resource_version) + 1n);
+    provider.config = { oce_source_version: `renewed-${provider.metadata.resource_version}` };
+  };
+  // An update of any attached Provider gives the Sandbox a new Provider environment revision.
+  const publishEnvironment = () => {
+    config.provider_env_revision = String(BigInt(String(config.provider_env_revision)) + 1n);
+  };
+  // The supervisor installs that environment, and OBSERVE then names the current snapshot.
+  const installEnvironment = () => {
+    const revision = String(config.provider_env_revision);
+    admission.provider_env_revision = revision;
+    evidence.desired.provider_env_revision = revision;
+    evidence.desired.provider_resource_version = provider.metadata.resource_version;
+    evidence.observed.provider_env_revision = revision;
+  };
+
+  // Each case is one renewal by the control plane while this check runs. The Agent's
+  // credentials are valid before and after it, so the check must run again, not refuse.
+
+  // The renewal completes after the configuration read. OBSERVE names the newer snapshot.
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    installEnvironment();
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // Another Provider of the same Sandbox is renewed. This Provider keeps its version.
+  f.state.onNextProviderStatus = () => {
+    publishEnvironment();
+    installEnvironment();
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The renewal lands inside the status request. OpenShell recorded the OBSERVE receipt for
+  // the old snapshot, finds a newer one when it evaluates the receipt, and reports SUPERSEDED.
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_SUPERSEDED";
+    f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_DESIRED_STATE_CHANGED";
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  installEnvironment();
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+  Reflect.deleteProperty(f.state.providerStatus!, "reason");
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The renewal of another Provider lands while OpenShell records the OBSERVE receipt. The
+  // receipt has no consistent snapshot, so OpenShell reports FAILED with withheld credentials.
+  f.state.onNextProviderStatus = () => {
+    publishEnvironment();
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_FAILED";
+    f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_CREDENTIALS_WITHHELD";
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  installEnvironment();
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+  Reflect.deleteProperty(f.state.providerStatus!, "reason");
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The renewal lands after a READY report for the old snapshot, before the last Provider read.
+  f.state.onNextProviderStatus = renewProvider;
+  assert.deepEqual(await status(), { state: "pending" });
+  publishEnvironment();
+  installEnvironment();
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // A FAILED report for the snapshot read after it is about the current snapshot, so the
+  // check refuses it. Here the supervisor loaded the renewed credential and could not install it.
+  const failInstallation = (state: string, reason: string) => {
+    installEnvironment();
+    f.state.providerStatus!.state = state;
+    f.state.providerStatus!.reason = reason;
+    Object.assign(evidence.observed, { reason, credentials_installed: false });
+  };
+  const recoverInstallation = () => {
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+    Reflect.deleteProperty(f.state.providerStatus!, "reason");
+    Reflect.deleteProperty(evidence.observed, "reason");
+    evidence.observed.credentials_installed = true;
+  };
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_FAILED",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED",
+    );
+  };
+  assert.deepEqual(await status(), refused);
+  assert.deepEqual(await status(), refused);
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+  // WITHHELD on the new snapshot can clear when a refresh completes. The check runs again,
+  // and refuses it when nothing changed in between.
+  f.state.onNextProviderStatus = () => {
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_WITHHELD",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_EXPIRED",
+    );
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  assert.deepEqual(await status(), refused);
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+  // A failure that names another configuration revision is not about the new snapshot.
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_FAILED",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED",
+    );
+    evidence.desired.config_revision = String(BigInt(String(config.config_revision)) - 1n);
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  evidence.desired.config_revision = String(config.config_revision);
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+  // A failure that names an older version of this Provider is not about the new snapshot.
+  // OpenShell does not pair that version with the new environment: the mix isolates the check.
+  f.state.onNextProviderStatus = () => {
+    const version = provider.metadata.resource_version;
+    renewProvider();
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_FAILED",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED",
+    );
+    evidence.desired.provider_resource_version = version;
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  installEnvironment();
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // A Provider replaced under the same name is not a renewal. It has another ID, and the
+  // check refuses it even when the Provider environment changed with it.
+  const id = provider.metadata.id;
+  f.state.onNextProviderStatus = () => {
+    provider.metadata.id = `${id}-replaced`;
+    renewProvider();
+    publishEnvironment();
+  };
+  assert.deepEqual(await status(), refused);
+  provider.metadata.id = id;
+  installEnvironment();
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // Without a change to the Provider or the Sandbox configuration, a report for another
+  // snapshot is not a renewal in progress. It stays a refusal on every check.
+  const current = { ...evidence.desired };
+  evidence.desired.provider_resource_version = String(
+    BigInt(provider.metadata.resource_version) + 1n,
+  );
+  assert.deepEqual(await status(), refused);
+  assert.deepEqual(await status(), refused);
+  Object.assign(evidence.desired, current);
+  const staleEnvironment = String(BigInt(String(config.provider_env_revision)) + 1n);
+  evidence.desired.provider_env_revision = staleEnvironment;
+  evidence.observed.provider_env_revision = staleEnvironment;
+  assert.deepEqual(await status(), refused);
+  Object.assign(evidence.desired, current);
+  evidence.observed.provider_env_revision = current.provider_env_revision;
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_SUPERSEDED";
+  f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_DESIRED_STATE_CHANGED";
+  assert.deepEqual(await status(), refused);
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+  Reflect.deleteProperty(f.state.providerStatus!, "reason");
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The status check only reads. The control plane's own renewal path writes the Provider.
+  assert.equal(f.resolutions(), 1);
+  assert.equal(f.state.updates.length, 0);
+});
+
 test("model-only readiness checks public Git access after Provider expansion", async (t) => {
   const f = await fixture(t);
   const defaults = { [PUBLIC_GIT_READ_RULE_NAME]: publicGitReadRule() };

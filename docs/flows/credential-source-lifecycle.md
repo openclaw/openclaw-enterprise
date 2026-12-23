@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-19"
-last_updated_session: "authoring-run/9b5bc6e9-7d69-4fc1-a195-5e526bf415c8"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/605ac3c0-7dbf-4da3-b2df-2ad84ade45cc"
 ---
 
 # Credential source lifecycle flow
@@ -162,7 +162,7 @@ On OpenShell, admission grants every Sandbox process [three OAuth](../reference/
 
 Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. Proxy checks the full Git policy, allowing name-only rules for approved attached Providers. Policy request IDs combine Agent revision and Sandbox resource version.
 
-[OpenShell Proxy](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts) checks loaded policy and supervisor acceptance. If a ready Provider identifies another process, `getDeploymentStatus` rereads the Sandbox. A confirmed restart defers activation until recheck or [timeout](../reference/agents/deployment.md#pending-deployment-progress). Persistent mismatches fail deployment.
+[OpenShell Proxy](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts) checks loaded policy and supervisor acceptance. If a ready Provider identifies another process, `getDeploymentStatus` rereads the Sandbox. A confirmed restart defers activation until recheck or [timeout](../reference/agents/deployment.md#pending-deployment-progress). A credential renewal can change a Provider or the Sandbox's Provider environment during the check. If the report or a second Provider read does not match, `getDeploymentStatus` reads the Sandbox configuration again. If the same Provider has a new resource version, or the Provider environment revision changed, the status is pending. A failure that OpenShell reports for the new Provider environment still fails deployment. Persistent mismatches fail deployment.
 
 ### 4. Activate and stop the Agent
 
@@ -298,6 +298,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-22 14:06: Recheck readiness after a credential renewal. (authoring-run/605ac3c0-7dbf-4da3-b2df-2ad84ade45cc - 56b6ac8f7983951cd49f33872ed01d34618385f6)
 - 2026-12-19 01:10: Describe signing key verification. (authoring-run/9b5bc6e9-7d69-4fc1-a195-5e526bf415c8 - 44ff54c46712b3cc24c8433443273515e0aa49f0)
 - 2026-12-18 23:55: Trace enrollment and refresh status. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
 - 2026-12-18 23:26: Trace Google API and Plugin credentials. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
