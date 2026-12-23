@@ -14,6 +14,10 @@ Choose storage for the Harness separately from Gateway storage:
 | OpenShell                   | Set `server.workspaceStorageClass` in OpenShell Helm values. If unset, Kubernetes uses the cluster default. The installation template takes `OPENSHELL_WORKSPACE_STORAGE_CLASS`.                                           | Check the provider-created Harness Pod in its OpenShell-managed namespace. OCE does not forward `runtime.nodeSelector` to OpenShell. |
 | Ordinary Kubernetes Compute | Compute creates a `40Gi` ReadWriteOnce workspace claim without an explicit StorageClass, so Kubernetes uses the cluster default. Support the configured Pod identity. Review other workloads before changing that default. | Check the Compute-owned Harness Pod, including `runtime.nodeSelector` and any cluster admission changes.                             |
 
+For dynamically provisioned ordinary Compute workspaces, configure a default
+StorageClass that supports the workspace claim. Without a default, a classless
+claim needs a matching pre-provisioned PV; otherwise it remains Pending.
+
 See [OpenShell configuration](../../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution),
 [Compute placement](../../reference/drivers/kubernetes-compute/configuration.md#runtime)
 and the [Harness storage contract](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
@@ -44,14 +48,26 @@ its volume references. With OpenShell, inspect the provider-managed namespace,
 not just the OCE tenant namespace. Use authorized read access to Pods, events,
 PVCs, PVs, StorageClasses and nodes. Keep diagnostic output in protected records.
 
-Set `CONTEXT`, `NS`, `POD`, `PVC` and `STORAGE_CLASS` to those verified names:
+Set `CONTEXT`, `NS`, `POD` and `PVC` to those verified names. Inspect the claim
+settings and events before looking up its StorageClass:
 
 ```bash
 kubectl --context "$CONTEXT" -n "$NS" describe pod "$POD"
 kubectl --context "$CONTEXT" -n "$NS" describe pvc "$PVC"
-kubectl --context "$CONTEXT" get storageclass "$STORAGE_CLASS" -o yaml
+kubectl --context "$CONTEXT" -n "$NS" get pvc "$PVC" -o yaml
 kubectl --context "$CONTEXT" get nodes -L oce-role,topology.kubernetes.io/zone,topology.ebs.csi.aws.com/zone
 ```
+
+If `spec.storageClassName` contains a nonempty name, set `STORAGE_CLASS` to that
+name and inspect the class:
+
+```bash
+kubectl --context "$CONTEXT" get storageclass "$STORAGE_CLASS" -o yaml
+```
+
+If the field is absent or empty, skip that lookup. Check whether a compatible
+default class exists or the claim requires a matching classless PV. An explicit
+empty string disables default-class assignment.
 
 If the claim has `spec.volumeName`, set `PV` to that name and inspect its
 [`spec.nodeAffinity`](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#node-affinity):
@@ -66,11 +82,12 @@ workspace has more than one.
 
 | Observation                                                                 | Meaning and next check                                                                                                                                                                                                   |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| PVC Pending, no StorageClass or bound PV                                    | Check PVC events, the cluster default StorageClass and matching classless PVs before diagnosing topology.                                                                                                                |
 | PVC Pending, no bound PV, events say it is waiting for a first consumer     | This can be expected with `WaitForFirstConsumer`. Confirm that the provider created a consuming Pod. Inspect its scheduling events, placement constraints, and storage-driver provisioning events if it remains Pending. |
 | PVC Bound, Pod unschedulable, events report a volume node-affinity conflict | Binding succeeded, but the PV's topology and eligible Harness nodes may not overlap. For example, a PV in zone A cannot serve a Harness restricted to zone B. Compare the actual affinity rules and node labels.         |
 | Pod assigned to a node, volume attach or mount fails                        | Check storage-driver events, attachment status, permissions and previous writers. A Bound claim alone does not prove attachment or a usable filesystem.                                                                  |
 
-`WORKLOAD_UNSCHEDULABLE` reports an observed scheduling failure; it does not
+`REVISION_UNSCHEDULABLE` reports an observed scheduling failure; it does not
 identify a storage cause by itself. Provider preparation may require inspection
 through the provider's own diagnostics. An absent OCE reason does not establish
 that the Harness Pod can schedule.
@@ -94,9 +111,10 @@ volume whose writer may still run.
 After repairing storage, check [deployment status](../../reference/agents.md#deployment-status).
 A revision already marked `failed`, for example with
 `CONVERGENCE_DEADLINE_EXCEEDED`, does not resume. [Deploy a new version](../topics/agent-revisions.md)
-and retain the required Harness provider overrides. If either revision uses
-Credential Proxy for model delivery, complete [Stop](../../reference/agents/deployment.md#stop-and-resume)
-before deploying its replacement.
+and retain the required Harness provider overrides. If the Agent still has a
+selected revision, follow the [managed-credential replacement guidance](../topics/agent-revisions.md#update-and-deploy)
+to determine whether Stop is required. A failed first deployment with no selected
+revision does not require Stop for credential replacement.
 
 Once deployment succeeds, confirm that the intended Pod schedules and mounts the expected
 workspace, then [verify a model response](../operate/model-verification.md) and
