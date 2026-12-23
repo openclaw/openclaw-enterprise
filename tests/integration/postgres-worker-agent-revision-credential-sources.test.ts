@@ -3074,6 +3074,67 @@ cases.revisionTest(
 );
 
 cases.revisionTest(
+  "the Worker maintains a staged dedicated OpenClaw revision without a Compute interval and activates the Harness that Compute reports prepared",
+  async (fixture, context) => {
+    const sandboxId = randomUUID();
+    let activations = 0;
+    const { controller, owner, namespaceId, actorId, currentAgent } =
+      await stagedCredentialScenario(
+        fixture,
+        context,
+        // Issue 8240: Compute supplies no maintenance interval, as on Kubernetes. This Compute
+        // always reports "prepared", as Kubernetes does for the idle supervisor of a restarted
+        // runtime; the Compute conformance cases cover that detection.
+        (compute) => ({
+          ...compute,
+          async prepareRevision(revision, revisionContext) {
+            assert.ok(revisionContext?.configureCredentialDeployment);
+            await revisionContext.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId: revision.namespaceId,
+                  agentId: revision.agentId,
+                  revisionId: revision.id,
+                  sandboxId,
+                },
+                configurationId: revision.configurationId,
+              },
+              context.signal,
+            );
+            return compute.prepareRevision(revision, revisionContext);
+          },
+          async activateRevision() {
+            activations += 1;
+          },
+        }),
+      );
+    assert.equal(fixture.compute.maintenanceIntervalMs, undefined);
+    const revision = await controller.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+    const deployed = activations;
+    const maintenance = (await fixture.advanceMaintenance(revision)).rows[0];
+    assert.ok(maintenance, "a staged dedicated OpenClaw revision schedules its own maintenance");
+    await fixture.work(
+      { id: revision.id, idempotencyKey: maintenance.idempotency_key },
+      "succeeded",
+    );
+    assert.equal(activations, deployed + 1, "the pass activates the prepared Harness again");
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+    const next = (await fixture.advanceMaintenance(revision)).rows[0];
+    assert.ok(next, "the maintenance chain continues");
+    assert.notEqual(next.idempotency_key, maintenance.idempotency_key);
+  },
+);
+
+cases.revisionTest(
   "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy",
   async (fixture, context) => {
     const sandboxId = randomUUID();

@@ -3253,6 +3253,42 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   }
   assert.equal((await browserRequest()).endpoint, driver.getGatewayBrowserEndpoint(revision));
 
+  // Issue 8240: the provider restarted the runtime, so the supervisor idles again and the
+  // enrolled node stays away. The next pass prepares the retained Sandbox once more, and
+  // activation launches the Harness; the revision serves when the node is back.
+  const launchPreparations = () => events.filter((event) => event === "prepare-launch").length;
+  const applications = () => events.filter((event) => event === "apply-network").length;
+  const preparedBeforeRestart = launchPreparations();
+  const appliedBeforeRestart = applications();
+  // A node that is only away while its Harness runs: preparation finds the Harness active.
+  state.connected = false;
+  assert.equal((await prepare()).preparedForCredentialActivation, true);
+  assert.equal(launchPreparations(), preparedBeforeRestart);
+  // A live edit replaced the deployed policy: the pass waits and never writes the snapshot back.
+  started = false;
+  networkMatches = false;
+  const edited = await prepare();
+  assert.equal(edited.ready, false);
+  assert.equal(edited.preparedForCredentialActivation, undefined);
+  assert.equal(applications(), appliedBeforeRestart, "an enrolled revision keeps its live policy");
+  assert.equal(launchPreparations(), preparedBeforeRestart);
+  networkMatches = true;
+  const restarted = await prepare();
+  assert.equal(restarted.ready, false);
+  assert.equal(restarted.preparedForCredentialActivation, true);
+  assert.equal(restarted.pendingReason, "CREDENTIAL_ACTIVATION_PENDING");
+  assert.equal(launchPreparations(), preparedBeforeRestart + 1);
+  assert.equal(started, false, "only activation may launch the restarted Harness");
+  assert.equal(events.filter((event) => event === "provision-idle").length, 1);
+  await assert.rejects(driver.activateRevision(revision, context), {
+    code: "WORKSPACE_NODE_PENDING",
+  });
+  assert.equal(started, true);
+  state.connected = true;
+  await driver.activateRevision(revision, context);
+  assert.equal((await prepare()).ready, true);
+  assert.equal(launchPreparations(), preparedBeforeRestart + 1, "a connected node is serving");
+
   // Stop removes the Harness before its target-bound Proxy deployment. A real Proxy failure
   // retains only the target ID so a later ordinary Stop can retry the removal.
   const targetName = driver.credentialDeploymentTargetName(revision);
