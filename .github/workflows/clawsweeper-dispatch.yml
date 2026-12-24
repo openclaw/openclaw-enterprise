@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    if: ${{ github.repository == 'openclaw/openclaw-enterprise' && github.event.repository.visibility == 'public' && !(endsWith(github.actor, '[bot]') && (github.event.action == 'labeled' || github.event.action == 'unlabeled')) }}
+    if: ${{ github.repository == 'openclaw/openclaw-enterprise' && github.event.repository.visibility == 'public' && (github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == github.event.repository.default_branch) && !(endsWith(github.actor, '[bot]') && (github.event.action == 'labeled' || github.event.action == 'unlabeled')) }}
     env:
       SUPERSEDES_IN_PROGRESS: ${{ (github.event.action == 'edited' || github.event.action == 'synchronize' || github.event.action == 'ready_for_review') && 'true' || 'false' }}
     steps:
