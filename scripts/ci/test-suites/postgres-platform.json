@@ -571,7 +571,8 @@
         "Namespace FOR NO KEY UPDATE avoids FK enqueue stalls and deletion lock upgrades while preserving mutual exclusion and FOR SHARE conflict",
         "PostgresWorkQueue.recoverStale with stagedRetirementDriver uses FOR NO KEY UPDATE on occ.namespaces without stalling FK writes",
         "repository session attempt insert under lockNamespace() neither waits for nor blocks a concurrent Namespace child insert",
-        "Agent deletion finalization neither waits for nor blocks a concurrent Namespace child insert"
+        "Agent deletion finalization neither waits for nor blocks a concurrent Namespace child insert",
+        "Deploying different Agents in one Namespace does not rebuild unchanged IAM policy under the lock"
       ],
       "ownership": {
         "scenario": "storage/commit-transaction"

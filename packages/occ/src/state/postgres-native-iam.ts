@@ -24,6 +24,7 @@ import {
 import {
   decodeQueryRows,
   decodeRows,
+  jsonObject,
   optionalText,
   text,
   type PostgresRow,
@@ -51,7 +52,13 @@ export interface NativeIAMReadContext {
   readonly client: PostgresQueryClient;
   readonly readOnly: boolean;
   readonly statements: number;
-  nativeIAM: { readonly state: PersistedNativeIAMState; readonly statement: number } | undefined;
+  nativeIAM:
+    | {
+        readonly state: PersistedNativeIAMState;
+        readonly statement: number;
+        readonly serialized: string | undefined;
+      }
+    | undefined;
 }
 
 export async function readNativeIAMState(
@@ -67,44 +74,49 @@ export async function readNativeIAMState(
     throw new ScopeViolationError("IAM state belongs to another Installation.");
   }
 
-  // Read the policy once per unit of work, not once per decision. A READ ONLY REPEATABLE
-  // READ unit sees one snapshot and writes nothing, so its policy cannot change. Any other
-  // unit reuses the policy only while no statement has been issued since it was read, so
-  // its own IAM writes (and anything else it does) are always seen. A commit by another
-  // unit, even one nested in this unit's callback, is not a statement here: back-to-back
-  // decisions do not see it, as if it had committed just after them. Nothing outlives the
-  // unit: a new unit always reads again.
+  // A read-only unit has one snapshot. A writer must read again after any intervening
+  // statement, including a lock wait or its own changes to policy.
   const cached = context.nativeIAM;
   if (cached !== undefined && (context.readOnly || cached.statement === context.statements)) {
     return cached.state;
   }
 
-  // One statement gives the borrowed READ COMMITTED unit one policy snapshot.
-  const pending = context.client.query(`SELECT
-      COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
+  // Return all six ordered collections as JSON text in one statement. Compare the complete
+  // result before parsing so an unchanged policy needs no second decode, freeze or IAM index.
+  const pending = context.client.query(`SELECT row_to_json(policy)::text AS policy FROM (SELECT
+      COALESCE((SELECT json_agg(v ORDER BY id) FROM
         (SELECT id, namespace_id, agent_id, kind, issuer, subject FROM occ.iam_identities) v),
-        '[]'::jsonb) AS identities,
-      COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
+        '[]'::json) AS identities,
+      COALESCE((SELECT json_agg(v ORDER BY id) FROM
         (SELECT id, namespace_id, name, permissions FROM occ.iam_roles) v),
-        '[]'::jsonb) AS roles,
-      COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
+        '[]'::json) AS roles,
+      COALESCE((SELECT json_agg(v ORDER BY id) FROM
         (SELECT id, namespace_id, name FROM occ.iam_groups) v),
-        '[]'::jsonb) AS groups,
-      COALESCE((SELECT jsonb_agg(v ORDER BY group_id, principal_id) FROM
+        '[]'::json) AS groups,
+      COALESCE((SELECT json_agg(v ORDER BY group_id, principal_id) FROM
         (SELECT namespace_id, group_id, principal_id FROM occ.iam_group_memberships) v),
-        '[]'::jsonb) AS memberships,
-      COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
+        '[]'::json) AS memberships,
+      COALESCE((SELECT json_agg(v ORDER BY id) FROM
         (SELECT id, namespace_id, identity_subject_id, group_subject_id, role_id,
           resource_kind, resource_id FROM occ.iam_access_bindings) v),
-        '[]'::jsonb) AS bindings,
-      COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
+        '[]'::json) AS bindings,
+      COALESCE((SELECT json_agg(v ORDER BY id) FROM
         (SELECT id, namespace_id, action, resource_kind, resource_id, effect
-          FROM occ.iam_restrictions) v), '[]'::jsonb) AS restrictions`);
+          FROM occ.iam_restrictions) v), '[]'::json) AS restrictions
+    ) AS policy`);
   // The query counted itself when it was issued; a later statement makes this policy stale.
   const statement = context.statements;
-  const [snapshot] = decodeQueryRows(await pending);
+  const serialized = decodeQueryRows(await pending)[0]?.policy;
+  if (typeof serialized !== "string") {
+    throw new PersistedStateInvalidError("Persisted IAM collections are invalid.");
+  }
+  if (cached?.serialized === serialized) {
+    context.nativeIAM = { ...cached, statement };
+    return cached.state;
+  }
+  const snapshot = jsonObject(serialized);
   const collection = (key: keyof PersistedNativeIAMState): PostgresRow[] => {
-    const value = snapshot?.[key];
+    const value = snapshot[key];
     if (!Array.isArray(value)) {
       throw new PersistedStateInvalidError("Persisted IAM collections are invalid.");
     }
@@ -210,7 +222,11 @@ export async function readNativeIAMState(
   // come back already frozen all the way down). An immutable snapshot also lets the IAM
   // Driver validate and index it once per unit.
   const policy = freezeSnapshot(state);
-  context.nativeIAM = { state: policy, statement };
+  context.nativeIAM = {
+    state: policy,
+    statement,
+    serialized: context.readOnly ? undefined : serialized,
+  };
   return policy;
 }
 
