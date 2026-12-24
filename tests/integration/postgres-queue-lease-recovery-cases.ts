@@ -421,7 +421,7 @@ export function registerQueueLeaseRecoveryCases() {
     "claimable work waiting matches what a worker could claim now",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context, { maxAttempts: 5 });
+      const { pool, queue, PostgresWorkQueue } = await dependencies(context, { maxAttempts: 5 });
       const { namespaceId, agents } = await createResources(pool, 3);
       const [first, second, third] = agents;
       assert.ok(first && second && third);
@@ -460,18 +460,17 @@ export function registerQueueLeaseRecoveryCases() {
         ),
       );
       assert.equal(await queue.claimableWorkWaiting(), false);
-      await makeWorkDue(pool, `${prefix}:second`);
-      assert.equal(await queue.claimableWorkWaiting(), true);
-
-      // A concurrent transaction may hold the only otherwise claimable row.
       const blocker = await pool.connect();
       try {
         await blocker.query<never>("BEGIN");
-        const locked = await blocker.query<{ idempotency_key: string }>(
-          "SELECT idempotency_key FROM occ.controller_work WHERE idempotency_key = $1 FOR UPDATE",
-          [`${prefix}:second`],
-        );
-        assert.equal(locked.rowCount, 1);
+        const concurrent = new PostgresWorkQueue(blocker, { maxAttempts: 5 });
+        // Both checks must see work that became due after this transaction began.
+        assert.equal(await concurrent.claimableWorkWaiting(), false);
+        await makeWorkDue(pool, `${prefix}:second`);
+        assert.equal(await concurrent.claimableWorkWaiting(), true);
+        assert.equal((await concurrent.claim())?.idempotencyKey, `${prefix}:second`);
+
+        // The claim is uncommitted. Other workers still see a queued but locked row.
         assert.equal(await queue.claim(), undefined);
         assert.equal(await queue.claimableWorkWaiting(), false);
 

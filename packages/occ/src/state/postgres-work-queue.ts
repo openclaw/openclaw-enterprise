@@ -2358,8 +2358,9 @@ export class PostgresWorkQueue {
 
   // Queued Work a worker may claim now; `maxAttempts` names the bound parameter.
   private claimablePredicate(maxAttempts: string): string {
+    // One cutoff per statement lets the ready index skip future work, even in a long transaction.
     return `work.state = 'queued'
-               AND work.available_at <= clock_timestamp()
+               AND work.available_at <= statement_timestamp()
                AND (work.attempt_count < ${maxAttempts}::integer OR ${durableCleanupSql("work")})
                ${this.namespaceFilter("work")}
                AND NOT EXISTS (
