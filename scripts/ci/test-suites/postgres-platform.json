@@ -853,6 +853,7 @@
         "a stopping worker returns the new attempt for repository cleanup below the cap",
         "a worker that loses its claim during Compute cannot publish Namespace status, lifecycle audit, or completion",
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
+        "queued heartbeats do not extend a claim after the worker stops Compute on lease loss",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
         "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first"
       ],
@@ -864,6 +865,7 @@
           "a stopping worker returns the new attempt for repository cleanup below the cap": "drivers/repo/manage-session",
           "a worker that loses its claim during Compute cannot publish Namespace status, lifecycle audit, or completion": "installation/create-namespace",
           "a worker whose lease renewal answers after the lease drops the claim before its Compute effect": "installation/create-namespace",
+          "queued heartbeats do not extend a claim after the worker stops Compute on lease loss": "installation/create-namespace",
           "a stale worker whose held renewal succeeds after a takeover starts no Compute effect": "installation/create-namespace",
           "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first": "installation/create-namespace",
           "a worker whose lease renewal is never answered stops its Compute effect once the lease runs out": "installation/create-namespace",
