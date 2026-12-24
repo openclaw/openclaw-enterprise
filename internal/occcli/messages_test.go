@@ -506,7 +506,7 @@ func testUnreadableCreation(t *testing.T, path string, successStatus int, args [
 		{"truncated 408", http.StatusRequestTimeout, io.ErrUnexpectedEOF, ": unexpected EOF"},
 		{"truncated 503", http.StatusServiceUnavailable, io.ErrUnexpectedEOF, ": unexpected EOF"},
 		{"503 with invalid gzip checksum", http.StatusServiceUnavailable, gzip.ErrChecksum, ": gzip: invalid checksum"},
-		{"503 with invalid gzip header", http.StatusServiceUnavailable, gzip.ErrHeader, ""},
+		{"503 with invalid gzip header", http.StatusServiceUnavailable, gzip.ErrHeader, ": gzip: invalid header"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Even valid JSON is not a usable diagnostic if the body read fails.

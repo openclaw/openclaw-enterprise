@@ -1,12 +1,15 @@
 package occclient
 
 import (
+	"compress/flate"
 	"compress/gzip"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -408,20 +411,36 @@ func (err *UnconfirmedMutationError) Unwrap() []error {
 	return []error{err.response}
 }
 
+// Only render known causes. Wrapped errors can include server-provided text.
+func creationReadDetail(err error) string {
+	var corrupt flate.CorruptInputError
+	var networkError net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return ": context deadline exceeded"
+	case errors.Is(err, context.Canceled):
+		return ": context canceled"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return ": unexpected EOF"
+	case errors.Is(err, gzip.ErrHeader):
+		return ": gzip: invalid header"
+	case errors.Is(err, gzip.ErrChecksum):
+		return ": gzip: invalid checksum"
+	case errors.As(err, &corrupt):
+		return ": corrupt compressed data"
+	case errors.As(err, &networkError) && networkError.Timeout():
+		return ": read timed out"
+	default:
+		return ""
+	}
+}
+
 func (err *UnconfirmedMutationError) Error() string {
 	var message string
 	if err.readErr != nil && !err.creation {
 		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
 	} else if err.readErr != nil {
-		// Never print the wrapped error: it can include server-provided text.
-		var detail string
-		switch {
-		case errors.Is(err.readErr, io.ErrUnexpectedEOF):
-			detail = ": unexpected EOF"
-		case errors.Is(err.readErr, gzip.ErrChecksum):
-			detail = ": gzip: invalid checksum"
-		}
-		message = fmt.Sprintf("Could not read the OCC response (HTTP %d)%s.", err.response.Status, detail)
+		message = fmt.Sprintf("Could not read the OCC response (HTTP %d)%s.", err.response.Status, creationReadDetail(err.readErr))
 	} else {
 		display := *err.response
 		display.RetryAfter = 0
