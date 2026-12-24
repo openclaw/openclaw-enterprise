@@ -644,6 +644,44 @@ test("metrics preserves release error precedence when query and release both fai
   client.removeAllListeners();
 });
 
+test("worker scrapes expose a baseline before the first retry or failure", async (t) => {
+  const worker = createOccMetrics("worker", async () => ({
+    agents: { draft: 0, deploying: 0, running: 0, stopping: 0, stopped: 0, failed: 0 },
+    pending: 0,
+    oldestPendingAgeSeconds: 0,
+  }));
+  const listener = await startMetricsListener(worker, { host: "127.0.0.1", port: 0 });
+  t.after(() => listener.close());
+  const url = `${listener.url}/metrics`;
+  const initial = await scrape(url);
+  assert.equal(initial.status, 200);
+
+  // A first sample of 1 followed by another 1 hides the only failure from rate().
+  const counter = "occ_reconciliation_attempts_total";
+  const observations = [
+    ["agent_stop", "retry"],
+    ["namespace_delete", "permanent"],
+    ["agent_revision", "claim_lost"],
+    ["agent_repository_cleanup", "error"],
+  ] as const;
+  for (const [work_kind, outcome] of observations) {
+    assert.equal(sample(initial.body, counter, { service: "worker", work_kind, outcome }), 0);
+    worker.observeWork(work_kind, outcome, 0.1);
+  }
+  const updated = await scrape(url);
+  assert.equal(updated.status, 200);
+  for (const [work_kind, outcome] of observations) {
+    assert.equal(sample(updated.body, counter, { service: "worker", work_kind, outcome }), 1);
+  }
+  // Only the dashboard's four failure outcomes start at zero for the nine work kinds.
+  for (const { body } of [initial, updated]) {
+    const series = body.split("\n").filter((line) => line.startsWith(`${counter}{`));
+    assert.equal(series.length, 36);
+    assert.ok(series.every((line) => /outcome="(?:retry|permanent|claim_lost|error)"/.test(line)));
+  }
+  assert.ok(!(await createOccMetrics("api").exposition()).includes(counter));
+});
+
 test("API metrics expose bounded chat interruption counters and omit them from worker registries", async () => {
   const api = createOccMetrics("api");
   const worker = createOccMetrics("worker", async () => ({

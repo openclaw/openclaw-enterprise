@@ -2120,7 +2120,11 @@ test(
       exposition,
       /occ_reconciliation_attempts_total\{[^}]*work_kind="agent_delete"[^}]*outcome="success"[^}]*\} 1/,
     );
-    assert.doesNotMatch(exposition, /work_kind="namespace_ensure"[^}]*outcome="error"/);
+    // Error counters start at zero so the first failure is visible to rate queries.
+    assert.match(
+      exposition,
+      /occ_reconciliation_attempts_total\{[^}]*work_kind="namespace_ensure"[^}]*outcome="error"[^}]*\} 0(?:\n|$)/,
+    );
 
     const [survivingAgent, survivingRevision, survivingConfiguration] = await fixture.state.read(
       async (view) =>

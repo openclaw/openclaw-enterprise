@@ -72,8 +72,13 @@ Work kinds are `namespace_ensure`, `namespace_delete`, `agent_provisioning`,
 and runtime retirement use `agent_repository_cleanup`, including retained work
 after Agent deletion. These passes do not record deployment or stop completion
 durations. Outcomes are
-`success|pending|retry|permanent|claim_lost|error`. Pending convergence, retries,
-maintenance, and superseded work may generate multiple passes per deployment.
+`success|pending|retry|permanent|claim_lost|error`. For each work kind, the
+`retry`, `permanent`, `claim_lost`, and `error` counters start at zero. A successful
+scrape before the first failure lets `rate()` include that failure. Events
+before the first scrape can still go uncounted in rates.
+
+Pending convergence, retries, maintenance, and superseded work may generate
+multiple passes per deployment.
 Durations exclude queue wait and time between passes. Idle polling and stale
 recovery without a claimed processing pass are excluded. Process death can lose
 observations; these counters are not durable audit evidence.
@@ -159,19 +164,17 @@ registry (`reason` in
 `upstream_truncated`).
 
 In one worker registry with a successful six-state snapshot, application metrics
-expose exactly `54 + 14K + P` series. `K` is the number of observed work kinds;
-`P` is the number of distinct observed `(work_kind, outcome)` pairs. The fixed
-54 comprises 46 operation-duration series (two initialized operations, each with
-20 finite buckets, `+Inf`, count, and sum) and eight gauges (six lifecycle states,
-pending work, and oldest pending age). Each observed work kind adds 14
-pass-duration series: 11 finite buckets, `+Inf`, count, and sum. Each observed
-kind/outcome pair adds one counter series.
+expose `90 + 14K + P` series. The fixed 90 include 36 retry and failure counters
+(nine work kinds with four outcomes each), 46 operation-duration series (two
+operations with 20 finite buckets, `+Inf`, count, and sum each), and eight gauges
+(six lifecycle states, pending work, and oldest pending age).
 
-With `K <= 9` and `P <= 6K`, use 234 application series per worker registry as a
-conservative label-domain budget. This budget does not imply that every kind can
-produce all six outcomes or that 234 is a reachable maximum. For example, one
-success per kind exposes `54 + 14 × 9 + 9 = 189` application series, without
-process collectors.
+`K` counts observed work kinds. Each adds 14 pass-duration series (11 finite
+buckets, `+Inf`, count, and sum). `P` counts distinct observed
+`(work_kind, outcome)` pairs for `success` and `pending` only.
+With `K <= 9` and `P <= 2K`, budget up to 234 application series per worker,
+excluding process collectors. Some outcomes may never occur for a given kind.
+One success per kind exposes `90 + 14 × 9 + 9 = 225` application series.
 
 Process collectors add at most 53 series per process. Do not preallocate the route/status Cartesian product.
 
