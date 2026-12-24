@@ -596,6 +596,27 @@ func (app *application) serviceAccountCommand() *cobra.Command {
 	return command
 }
 
+// Agent counts written as digits are decimal even when padded with zeros.
+// Keep pflag's base detection for explicit prefixes and digit separators.
+type countValue int
+
+var decimalCountPattern = regexp.MustCompile(`^[+-]?[0-9]+$`)
+
+func (value *countValue) String() string { return strconv.Itoa(int(*value)) }
+func (value *countValue) Type() string   { return "int" }
+func (value *countValue) Set(text string) error {
+	base := 0
+	if decimalCountPattern.MatchString(text) {
+		base = 10
+	}
+	parsed, err := strconv.ParseInt(text, base, 0)
+	if err != nil {
+		return errors.New("must be an integer")
+	}
+	*value = countValue(parsed)
+	return nil
+}
+
 func (app *application) agentCommand() *cobra.Command {
 	command := commandGroup("agent", "Manage Agents in the selected Namespace")
 
@@ -910,7 +931,7 @@ func (app *application) agentCommand() *cobra.Command {
 			return nil
 		},
 	}
-	revisions.Flags().IntVar(&revisionLimit, "limit", 0, "revisions per page, 1 to 100 (default 50)")
+	revisions.Flags().Var((*countValue)(&revisionLimit), "limit", "revisions per page, 1 to 100 (default 50)")
 	revisions.Flags().StringVar(&revisionCursor, "cursor", "", "continue from the cursor a previous page printed")
 	deploymentStatus := &cobra.Command{
 		Use:   "deployment-status AGENT_ID [DEPLOYMENT_ID]",
