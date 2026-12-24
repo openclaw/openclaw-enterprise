@@ -1302,6 +1302,34 @@ test(
           memberships: synced.memberships.filter((row) => row.group_id !== authorsId),
         });
 
+        await scenario.test("User deactivation after rejected Group writes", async () => {
+          const desk = "Help Desk";
+          const grant = { ...authorsGrant, group: { scim: desk } };
+          await restart([...allowed, desk], [authorsGrant, grant]);
+
+          const leaver = await createUser("departing-author");
+          const roster = groupInput(desk, [first, leaver]);
+          const helpDesk = group(await request("/Groups", "POST", roster), 201);
+          const session = await signIn("departing-author-external", leaver);
+
+          // A connector can retry a deletion whose reply it missed, then try
+          // to reuse the retired name or push a Group outside the allowlist.
+          assert.equal((await request(authorsPath, "DELETE")).status, 404);
+          assert.equal((await create("Authors", "new-source")).status, 409);
+          assert.equal((await create("Unlisted")).status, 403);
+          assert.equal(await readNamespace(session), 200);
+          assert.equal(await readNamespace(firstSession), 200);
+
+          const deactivate = patch([{ op: "replace", path: "active", value: false }]);
+          const response = await request("/Users/" + leaver, "PATCH", deactivate);
+          assert.equal(response.status, 200);
+          assert.equal(await readNamespace(session), 401);
+          assert.equal(await readNamespace(firstSession), 200);
+
+          assert.equal((await request("/Groups/" + helpDesk.id, "DELETE")).status, 204);
+          assert.equal(await readNamespace(firstSession), 403);
+        });
+
         // Removing the grant leaves the detached Group intact and unavailable for adoption.
         await restart(allowed, []);
         assert.equal(await readNamespace(), 403);

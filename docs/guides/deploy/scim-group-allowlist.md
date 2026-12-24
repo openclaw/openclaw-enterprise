@@ -1,7 +1,7 @@
 # Limit which Groups a SCIM directory can manage
 
 Use the allowlist to choose which Groups your [SCIM directory](scim-users.md)
-can create, change or delete. User provisioning continues.
+can create, change or delete.
 **Removing a Group from the list leaves its memberships and grants in place.**
 Revoke unwanted access before you remove the name.
 
@@ -159,6 +159,35 @@ If SCIM previously adopted a local Group, DELETE returns it to local
 management. Its local bindings remain, and an OIDC rule can grant
 membership again at sign-in. To withdraw that access too,
 [retire the mapping](./oidc-operations.md#retire-a-group-mapping).
+
+### If PingFederate stops sending updates
+
+Check PingFederate's `provisioner.log` for `DuplicateKeyException`.
+With SCIM Provisioner 1.9.0.1, User deactivations can stop reaching
+OCE if PingFederate misses the reply to a Group deletion and LDAP
+reuses that distinguished name with a new `entryUUID`.
+
+Check each pending deactivation in OCE. If a leaver is still active, confirm
+that the source account is disabled or removed. Match the OCE User's ID
+and `externalId` to the original provisioning record. With a valid SCIM
+credential, send this body to `PATCH /Users/{id}` as `application/scim+json`.
+
+```json
+{
+  "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+  "Operations": [{ "op": "replace", "path": "active", "value": false }]
+}
+```
+
+Confirm that `GET /Users/{id}` returns `active: false`.
+
+If OCE first synced the deleted Group under the allowlist, its name
+stays reserved. Choose a distinct approved name for the replacement
+and review its grants. Before renaming an LDAP Group, check which
+other applications select it by name.
+
+Check each pending membership removal against the directory. Verify
+that the next change from PingFederate reaches OCE.
 
 ## Rename or remove an approved Group
 
