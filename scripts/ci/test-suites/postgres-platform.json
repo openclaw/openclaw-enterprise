@@ -289,6 +289,8 @@
           "terminal revision work stores safe outcome data and plugin warnings": "agent/deploy",
           "terminal metadata is allowlisted and retry exhaustion preserves a safe reason": "agent/deploy",
           "claimable work waiting matches what a worker could claim now": "storage/commit-transaction",
+          "a lower attempt limit keeps a queued refused candidate stop retryable": "agent/deploy",
+          "a lower attempt limit keeps an expired refused candidate stop retryable": "agent/deploy",
           "exhausted claimed recovery fails provisioning Namespaces atomically with work and audit": "installation/create-namespace",
           "exhausted queued recovery fails provisioning Namespaces atomically with work and audit": "installation/create-namespace",
           "exhausted claimed recovery preserves ready and deleting Namespaces": "installation/remove-namespace",
