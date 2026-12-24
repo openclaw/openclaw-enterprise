@@ -467,6 +467,9 @@
         "cases": {
           "Docker preflight identifies request timeout and caller cancellation without losing retry": "installation/initialize",
           "Docker Compute rejects an unbounded API response before its request deadline": "agent/deploy",
+          "Docker keeps a starting container when the wall clock jumps forward": "agent/deploy",
+          "Docker waits for workspace setup when the wall clock jumps forward": "agent/edit-workspace",
+          "Docker leaves running workspace setup pending when the wall clock jumps backward": "agent/edit-workspace",
           "Docker Agent readiness handles interrupted status responses immediately": "agent/deploy",
           "Docker namespace delete treats a network that vanished before DELETE as removed": "installation/remove-namespace",
           "embedded recovery requires the observed container incarnation and its original state mounts": "agent/recover",

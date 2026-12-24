@@ -143,18 +143,20 @@ same workspace volume is mounted at both `/home/node/.openclaw/workspace` and
 refer to the same files. Initial setup accepts either path; other workspace
 locations and disabled native bootstrap are rejected.
 
-A separate setup container runs native initialization and writes the supplied
-files and completion marker before execution starts. Later startup checks the
-marker without replaying the original text. Missing initialized storage blocks
-startup. Native setup holds the OpenClaw state lock on the state volume.
-Preparation never stops a running setup container, because a killed setup
-leaves its lock. A setup still running after 120 seconds keeps the deployment
-pending within its convergence deadline. A failed Docker request while setup
-starts or during that wait fails that attempt; if setup is still running, the
-next attempt reports the deployment pending. Once setup exits, the next attempt
-removes the container and continues. Stop, container replacement, and
-redeployment retain both volumes; Agent or Namespace
-deletion removes them after the owned runtimes are removed.
+Before execution, a setup container runs native initialization and writes the
+files and completion marker. Later starts check the marker without replaying
+the files. Missing initialized storage blocks startup.
+
+Setup and container readiness have separate 120-second waits. The Driver checks
+elapsed time before each poll. System clock changes do not shorten or extend
+either wait. At setup timeout, preparation returns unready. The Driver leaves
+setup running because killing it can leave the OpenClaw state lock on the state
+volume. A failed start or inspect request fails the attempt. A retry leaves a
+running setup pending within the convergence deadline. If setup has exited,
+the retry removes the container and continues.
+
+Stop, container replacement, and redeployment retain both volumes. Agent or
+Namespace deletion removes them after the owned runtimes are removed.
 These Driver-created volumes are separate from Compose's control-plane volumes
 and are not removed by `compose down --volumes`.
 
