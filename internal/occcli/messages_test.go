@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -258,9 +259,9 @@ func TestOrdinaryDeployHTTPFailure(t *testing.T) {
 		{502, "Bad Gateway", 67 * time.Second, "HTTP 502", false},
 		{503, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + unknown + `"}}`, 67 * time.Second, "HTTP 503): DEPENDENCY_UNAVAILABLE: " + unknown, false},
 		{429, `{"error":{"code":"RATE_LIMITED","message":"Too many requests."}}`, 67 * time.Second, "HTTP 429): RATE_LIMITED: Too many requests.", false},
-		{502, failure, 67 * time.Second, "HTTP 502", true},
-		{408, failure, 0, "HTTP 408", true},
-		{202, revision, 67 * time.Second, "HTTP 202", true},
+		{502, failure, 67 * time.Second, "Could not read the OCC response (HTTP 502).", true},
+		{408, failure, 0, "Could not read the OCC response (HTTP 408).", true},
+		{202, revision, 67 * time.Second, "Could not read the OCC response (HTTP 202).", true},
 	} {
 		name := http.StatusText(test.status)
 		if test.badChecksum {
@@ -498,12 +499,14 @@ func testUnreadableCreation(t *testing.T, path string, successStatus int, args [
 		name   string
 		status int
 		cause  error
+		detail string
 	}{
-		{"truncated success", successStatus, io.ErrUnexpectedEOF},
-		{"success with invalid gzip checksum", successStatus, gzip.ErrChecksum},
-		{"truncated 408", http.StatusRequestTimeout, io.ErrUnexpectedEOF},
-		{"truncated 503", http.StatusServiceUnavailable, io.ErrUnexpectedEOF},
-		{"503 with invalid gzip checksum", http.StatusServiceUnavailable, gzip.ErrChecksum},
+		{"truncated success", successStatus, io.ErrUnexpectedEOF, ": unexpected EOF"},
+		{"success with invalid gzip checksum", successStatus, gzip.ErrChecksum, ": gzip: invalid checksum"},
+		{"truncated 408", http.StatusRequestTimeout, io.ErrUnexpectedEOF, ": unexpected EOF"},
+		{"truncated 503", http.StatusServiceUnavailable, io.ErrUnexpectedEOF, ": unexpected EOF"},
+		{"503 with invalid gzip checksum", http.StatusServiceUnavailable, gzip.ErrChecksum, ": gzip: invalid checksum"},
+		{"503 with invalid gzip header", http.StatusServiceUnavailable, gzip.ErrHeader, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Even valid JSON is not a usable diagnostic if the body read fails.
@@ -523,7 +526,7 @@ func testUnreadableCreation(t *testing.T, path string, successStatus int, args [
 				w.Header().Set("Retry-After", "7")
 				w.Header().Set("X-Request-ID", id)
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				if test.cause == gzip.ErrChecksum {
+				if test.cause == gzip.ErrChecksum || test.cause == gzip.ErrHeader {
 					w.Header().Set("Content-Encoding", "gzip")
 				} else {
 					w.Header().Set("Content-Length", "512")
@@ -536,6 +539,10 @@ func testUnreadableCreation(t *testing.T, path string, successStatus int, args [
 				t.Fatalf("requests = %d, stdout = %q, want one POST and no output", calls.Load(), out)
 			}
 			assertMutationDelay(t, err, test.status)
+			want := fmt.Sprintf("Could not read the OCC response (HTTP %d)%s.\nThe server reported a Retry-After delay of 7s.", test.status, test.detail)
+			if got := err.Error(); got != want {
+				t.Errorf("diagnostic = %q, want %q", got, want)
+			}
 			var unconfirmed *occclient.UnconfirmedMutationError
 			if !errors.Is(err, test.cause) || !errors.As(err, &unconfirmed) || unconfirmed.RequestID != "" {
 				t.Errorf("want an unconfirmed result wrapping %v without an audit ID, got %v", test.cause, err)

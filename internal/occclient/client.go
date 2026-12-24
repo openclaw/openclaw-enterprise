@@ -1,10 +1,12 @@
 package occclient
 
 import (
+	"compress/gzip"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -357,6 +359,7 @@ type UnconfirmedMutationError struct {
 	RequestID string
 	response  *APIError
 	readErr   error
+	creation  bool
 }
 
 func uncertainMutationResponse(status int, readErr error) bool {
@@ -367,7 +370,7 @@ func (client *Client) postCreation(segments []string, body any) (any, error) {
 	status, header, responseBody, err := client.execute(http.MethodPost, segments, body)
 	// A proxy can forward the POST and send the status and delay before the body read fails.
 	if uncertainMutationResponse(status, err) {
-		return nil, &UnconfirmedMutationError{response: client.apiError(status, header, responseBody), readErr: err}
+		return nil, &UnconfirmedMutationError{response: client.apiError(status, header, responseBody), readErr: err, creation: true}
 	}
 	return client.handleResponse(status, header, responseBody, err)
 }
@@ -408,7 +411,15 @@ func (err *UnconfirmedMutationError) Unwrap() []error {
 func (err *UnconfirmedMutationError) Error() string {
 	var message string
 	if err.readErr != nil {
-		message = fmt.Sprintf("Could not read the OCC response (HTTP %d).", err.response.Status)
+		// Never print the wrapped error: it can include server-provided text.
+		var detail string
+		switch {
+		case err.creation && errors.Is(err.readErr, io.ErrUnexpectedEOF):
+			detail = ": unexpected EOF"
+		case err.creation && errors.Is(err.readErr, gzip.ErrChecksum):
+			detail = ": gzip: invalid checksum"
+		}
+		message = fmt.Sprintf("Could not read the OCC response (HTTP %d)%s.", err.response.Status, detail)
 	} else {
 		display := *err.response
 		display.RetryAfter = 0
