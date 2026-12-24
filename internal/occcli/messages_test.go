@@ -226,6 +226,37 @@ func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 	}
 }
 
+func TestOrdinaryDeployKeepsAcceptedRevisionWhenOutputFails(t *testing.T) {
+	const request = "POST /namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
+	const accepted = `raw:202 {"data":{
+		"id":"` + testRevision2ID + `","namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `",
+		"revision":2,"configurationId":"cfg_55555555-5555-4555-8555-555555555555",
+		"configurationKind":"agent","configurationGeneration":1,"configuration":{},
+		"development":true,"gatewayManagedMode":false,"backendId":null,
+		"harness":{"id":"openclaw","version":"fixture","mode":"embedded","overrides":{},"configuration":{}},
+		"harnessAuth":{"method":"runtime"},"compute":{"id":"kubernetes","implementation":"kubernetes"},
+		"createdAt":"2026-11-06T00:00:00.000Z"
+	},"meta":{"requestId":"req_test"}}`
+	fake := &fakeOCC{responses: map[string]string{request: accepted}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
+	full := errors.New("disk full")
+	command := New(&handoffFailingWriter{remaining: 8, err: full}, io.Discard)
+	command.SetArgs([]string{"--url", server.URL, "--service-key-file", keyFile, "--namespace", testNamespaceID,
+		"agent", "deploy", testAgentID, "--development", "-o", "json"})
+	err := command.Execute()
+	const check = "occ --namespace " + testNamespaceID + " agent deployment-status " + testAgentID + " " + testRevision2ID
+	if !errors.Is(err, full) || !strings.Contains(err.Error(), "OCC accepted") || !strings.Contains(err.Error(), check) {
+		t.Fatalf("error = %v, want write failure and accepted revision lookup %q", err, check)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if !slices.Equal(fake.requested, []string{request}) {
+		t.Fatalf("requests = %v, want only %q", fake.requested, request)
+	}
+}
+
 func TestOrdinaryDeployLostResponseAdvisesCheckingRevisions(t *testing.T) {
 	path := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
 	notices := runOCCWithDroppedReply(t, path, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)

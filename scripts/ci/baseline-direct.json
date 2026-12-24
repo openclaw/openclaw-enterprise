@@ -180,6 +180,7 @@
       "TestMissingCommandsPointAtWhatOCCOffers": "cli/use-command",
       "TestEmptyListsSayTheyAreFilteredByReadAccess": "drivers/iam/grant-access",
       "TestDeployNamesANewRevisionTheDeployerCannotRead": "agent/deploy",
+      "TestOrdinaryDeployKeepsAcceptedRevisionWhenOutputFails": "agent/deploy",
       "TestOrdinaryDeployLostResponseAdvisesCheckingRevisions": "agent/deploy",
       "TestOrdinaryDeployHTTPFailure": "agent/deploy",
       "TestOrdinaryDeployAuditLookup": "observability/trace-audit",
