@@ -16,11 +16,12 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { inflateRawSync } from "node:zlib";
+import { requestFailure } from "../../apps/controller/src/http/errors.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { ANY_EXECUTABLE, admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
 import {
@@ -44,7 +45,11 @@ import {
   SandboxWorkspaceSetupRefusedError,
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
-import { RevisionGatewayConfigurationError } from "../../apps/controller/src/drivers/compute/configuration-failure.ts";
+import {
+  ConfigurationFailure,
+  RevisionGatewayConfigurationError,
+} from "../../apps/controller/src/drivers/compute/configuration-failure.ts";
+import { prepareComputeRevision } from "../../packages/occ/src/deployment-revision.ts";
 import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import {
   OwnershipFailure,
@@ -560,6 +565,8 @@ function dedicatedFirstDeployFixture({
   executionClusterCa,
   gatewayRuntimeAudit,
   gatewayRuntimeAuditTarget,
+  gatewayTracing,
+  lookupGatewayExtension,
   revision: revisionOverrides = {},
 } = {}) {
   const { state, nodeEnrollment } = createDedicatedDeployEnrollmentFixture(clock);
@@ -607,6 +614,8 @@ function dedicatedFirstDeployFixture({
       ...(openShellGit === undefined ? {} : { openShellGit }),
       credentialDeliveryRegistration,
       nodeEnrollment,
+      gatewayTracing,
+      lookupGatewayExtension,
       ...(gatewayRuntimeAudit === undefined
         ? {}
         : {
@@ -739,6 +748,310 @@ test(
   "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit",
   checkGatewaySnapshotSize,
 );
+
+test("dedicated Gateway pins inline Platform modules through admission, projection and repair", async (t) => {
+  const source = 'export default function register(api) { api.logger.info("café") }\n';
+  const sha256 = digest(source, 64);
+  const extensions = ["report-a", "report-b"].map((id) => ({ id, sha256 }));
+  const id = "reports";
+  const manifest = { version: 1, destinations: [], gateway: { extensions } };
+  const registration = { id, manifestPath: "/etc/oce/platform/reports.yaml" };
+  const input = { id, registration, implementation: "kubernetes-manifest-v1", manifest };
+  let installed = source;
+  const tracing = {
+    sampleRate: 0.25,
+    receiver: {
+      namespace: "telemetry",
+      service: "collector",
+      port: 4318,
+      podLabels: { app: "collector" },
+    },
+  };
+  const reserved = ["slack", "google-gemini-cli", "minimax-portal", "minimax-portal-auth"];
+  const lookupGatewayExtension = (registrationId, extensionId, hash) =>
+    [id, "another"].includes(registrationId) &&
+    (reserved.includes(extensionId) || extensions.some((e) => e.id === extensionId)) &&
+    hash === sha256
+      ? installed
+      : undefined;
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayTracing: { ...tracing, ca: "test-collector-ca" },
+    lookupGatewayExtension,
+  });
+  const { driver, gateway, gatewayName } = fixture;
+  const platform = await driver.admitPlatform(tenant.id, [input]);
+  const configuration = {
+    ...fixture.revision.configuration,
+    gateway: {
+      auth: {
+        ...fixture.revision.configuration.gateway.auth,
+        password: { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_PASSWORD" },
+      },
+    },
+    messages: { responsePrefix: "" },
+  };
+  const revision = { ...fixture.revision, configuration, platform };
+  const context = {
+    ...authContext(revision),
+    platform: [{ registrationId: id, manifest }],
+    async authorizePlatform() {},
+  };
+  const preflight = () => driver.admitPlatform(tenant.id, platform, revision);
+  const prepare = () => driver.prepareRevision(revision, context);
+  driver.validatePlatform(revision);
+  driver.admitRevision(revision);
+  assert.throws(
+    () => driver.validatePlatform({ ...revision, gatewayManagedMode: false }),
+    /gatewayManagedMode/,
+  );
+  assert.throws(
+    () => driver.validatePlatform({ ...revision, configuration: fixture.revision.configuration }),
+    /gateway.auth.password/,
+  );
+  // OpenClaw merges aliases into their canonical entry. Adding an enabled
+  // alias must not override a disabled plugin or shadow an implicit one.
+  for (const plugin of reserved) {
+    const shadow = await driver.admitPlatform(tenant.id, [
+      {
+        ...input,
+        manifest: { ...manifest, gateway: { extensions: [{ id: plugin, sha256 }] } },
+      },
+    ]);
+    const plugins = { entries: { google: { enabled: false }, minimax: { enabled: false } } };
+    const candidate = {
+      ...revision,
+      configuration: { ...configuration, plugins },
+      platform: shadow,
+    };
+    assert.throws(
+      () => driver.validatePlatform(candidate),
+      /conflicts with the Gateway plugin configuration/,
+    );
+  }
+  const other = {
+    ...input,
+    id: "another",
+    registration: { id: "another", manifestPath: "/etc/oce/platform/another.yaml" },
+  };
+  const duplicate = await driver.admitPlatform(tenant.id, [other]);
+  assert.throws(
+    () => driver.validatePlatform({ ...revision, platform: [...platform, ...duplicate] }),
+    ConfigurationFailure,
+  );
+  for (const plugins of [
+    { deny: [" REPORT-A "] },
+    { entries: { "report-a": { enabled: false } } },
+    { load: { paths: ["/runtime-state/extensions/report-a"] } },
+    // The manifest inside "reporting" can still declare the ID "report-a".
+    { load: { paths: ["/opt/trusted/reporting"] } },
+  ]) {
+    assert.throws(
+      () => driver.validatePlatform({ ...revision, configuration: { ...configuration, plugins } }),
+      ConfigurationFailure,
+    );
+  }
+  // An Installation can require a bundled plugin that the Agent denies.
+  // Refuse the conflict on both sides of the deployment queue before handoff.
+  const deniedTrace = {
+    ...revision,
+    configuration: { ...configuration, plugins: { deny: ["diagnostics-otel"] } },
+  };
+  const traceRemedy =
+    "Installation tracing requires the diagnostics-otel Gateway plugin. Enable plugins, enable diagnostics-otel and remove it from plugins.deny.";
+  assert.throws(
+    () => driver.admitRevision(deniedTrace),
+    (error) => {
+      assert.ok(error instanceof ConfigurationHarnessError);
+      const response = requestFailure(error);
+      assert.equal(response.status, 400);
+      assert.equal(response.code, "INVALID_REQUEST");
+      assert.equal(response.message, traceRemedy);
+      return true;
+    },
+  );
+  await assert.rejects(driver.admitPlatform(tenant.id, platform, deniedTrace), {
+    message: traceRemedy,
+  });
+  for (const plugins of [
+    { deny: [" DIAGNOSTICS-OTEL "] },
+    { entries: { "diagnostics-otel": { enabled: false } } },
+  ]) {
+    const disabled = { ...revision, configuration: { ...configuration, plugins } };
+    assert.throws(() => driver.admitRevision(disabled), { message: traceRemedy });
+    await assert.rejects(driver.admitPlatform(tenant.id, platform, disabled), {
+      message: traceRemedy,
+    });
+  }
+  // Ordinary revisions still report this conflict during preparation.
+  const ordinary = { ...deniedTrace, platform: [] };
+  driver.admitRevision(ordinary);
+  await assert.rejects(driver.prepareRevision(ordinary, authContext(ordinary)), {
+    message: traceRemedy,
+  });
+  // Other rendering errors can include submitted field names. Keep those private.
+  const auth = { ...configuration.gateway.auth, "private-field": "invalid" };
+  assert.throws(
+    () =>
+      driver.admitRevision({ ...revision, configuration: { ...configuration, gateway: { auth } } }),
+    {
+      name: "ConfigurationHarnessError",
+      message: "Cannot render the Gateway extension configuration.",
+    },
+  );
+  // A Worker with stale or missing source must refuse handoff before writing a Deployment.
+  for (const missingOrStale of [source.trimEnd(), undefined]) {
+    installed = missingOrStale;
+    await assert.rejects(preflight(), ConfigurationFailure);
+  }
+  assert.equal(gateway.templates.length, 0);
+  installed = source;
+  assert.deepEqual(await preflight(), platform);
+  await prepare();
+  const pod = gateway.read("Deployment", gatewayName).spec.template.spec;
+  const config = pod.volumes.find(({ name }) => name === "openclaw-configuration").configMap;
+  const snapshot = gateway.read("ConfigMap", config.name);
+  const key = "extension-" + sha256;
+  assert.equal(snapshot.immutable, true);
+  assert.equal(snapshot.data[key], source);
+  assert.deepEqual(JSON.parse(snapshot.data["trace-settings.json"]), tracing);
+  assert.equal(snapshot.data["trace-ca.pem"], "test-collector-ca");
+  assert.equal(
+    JSON.parse(snapshot.data["openclaw.json"]).diagnostics.otel.tracesEndpoint,
+    "https://collector.telemetry.svc:4318/v1/traces",
+  );
+  assert.ok(!snapshot.data["openclaw.json"].includes("café"));
+  assert.ok(!config.items.some((item) => item.key === key));
+  const harness = fixture.read("Deployment", fixture.agentName).spec.template.spec;
+  assert.ok(!harness.volumes.some((volume) => volume.configMap?.name === config.name));
+  assert.ok(!JSON.stringify([pod, harness, revision]).includes("café"));
+
+  // Tracing and modules share the same budget. Two IDs share one UTF-8 source.
+  const remaining = Object.values(snapshot.data).reduce(
+    (bytes, value) => bytes - Buffer.byteLength(value),
+    1_048_576,
+  );
+  const replacement = (length) => ({
+    ...revision,
+    id: "revision-routed-2",
+    revision: 2,
+    configuration: { ...configuration, messages: { responsePrefix: "x".repeat(length) } },
+  });
+  const exact = replacement(remaining);
+  const oversized = replacement(remaining + 1);
+  driver.admitRevision(exact);
+  assert.throws(() => driver.admitRevision(oversized), /Gateway ConfigMap exceeds 1 MiB/);
+
+  // A Worker can enable tracing after the API queued a replacement without it.
+  // Its preflight must size the full projection before stopping the serving revision.
+  const untraced = dedicatedFirstDeployFixture({ lookupGatewayExtension });
+  const queued = prepareComputeRevision(untraced.driver, oversized);
+  assert.deepEqual(await driver.admitPlatform(tenant.id, platform, exact), platform);
+  await assert.rejects(
+    driver.admitPlatform(tenant.id, platform, queued),
+    /Gateway ConfigMap exceeds 1 MiB/,
+  );
+  await checkExtensionStaging(t, pod, snapshot, extensions, source);
+
+  // An older rendering fit before Compute added the default LAN binding.
+  // Repair must use its stored trace settings and source, even on a different Worker.
+  installed = source + "// changed\n";
+  const previous = JSON.parse(snapshot.data["openclaw.json"]);
+  delete previous.gateway.bind;
+  previous.messages = oversized.configuration.messages;
+  const retained = { ...snapshot.data, "openclaw.json": JSON.stringify(previous) };
+  const prior = { ...revision, configuration: oversized.configuration };
+  untraced.gateway.save({ ...snapshot, data: retained });
+  assert.deepEqual(await untraced.driver.admitPlatform(tenant.id, platform, prior), platform);
+  await untraced.driver.prepareRevision(prior, context);
+  assert.deepEqual(untraced.gateway.read("ConfigMap", config.name).data, retained);
+  const repaired = untraced.gateway.read("Deployment", gatewayName).spec.template;
+  assert.equal(repaired.metadata.labels["openclaw.dev/trace-export"], "enabled");
+
+  const unexpectedKey = "extension-" + digest(installed, 64);
+  for (const data of [
+    { ...retained, [key]: installed },
+    { ...retained, [unexpectedKey]: installed },
+    { "openclaw.json": retained["openclaw.json"] },
+  ]) {
+    gateway.save({ ...snapshot, data });
+    await assert.rejects(preflight(), ConfigurationFailure);
+  }
+  // Only matching installed bytes can rebuild a missing revision snapshot.
+  assert.ok(gateway.objects.delete(gateway.key("ConfigMap", config.name)));
+  await assert.rejects(preflight(), ConfigurationFailure);
+  installed = source;
+  assert.deepEqual(await preflight(), platform);
+  await prepare();
+  assert.deepEqual(gateway.read("ConfigMap", config.name).data, snapshot.data);
+});
+
+async function checkExtensionStaging(t, pod, snapshot, extensions, source) {
+  const init = pod.initContainers.find(({ name }) => name === "prepare-private-state");
+  const gateway = pod.containers.find(({ name }) => name === "gateway");
+  const mount = gateway.volumeMounts.find(
+    ({ mountPath }) => mountPath === "/runtime-state/extensions",
+  );
+  assert.equal(mount.subPath, "extensions");
+  assert.equal(mount.readOnly, true);
+  const projection = init.volumeMounts.find(({ mountPath }) => mountPath === "/runtime-extensions");
+  assert.equal(projection.readOnly, true);
+  assert.ok(!gateway.volumeMounts.some(({ name }) => name === projection.name));
+  const config = pod.volumes.find(({ name }) => name === projection.name).configMap;
+  assert.equal(config.name, snapshot.metadata.name);
+  assert.deepEqual(
+    config.items.map(({ key }) => key),
+    ["extension-" + extensions[0].sha256],
+  );
+
+  // Run the generated init program with its mounts rooted in a disposable directory.
+  const root = await temporaryDirectory(t, "oce-gateway-extensions-");
+  let script = inflateRawSync(Buffer.from(init.args.slice(1).join(""), "base64")).toString("utf8");
+  for (const { mountPath } of init.volumeMounts) {
+    const local = join(root, mountPath);
+    await mkdir(local, { recursive: true });
+    script = script.replaceAll(mountPath, local);
+  }
+  const projected = join(root, projection.mountPath, config.items[0].path);
+  await writeFile(projected, snapshot.data[config.items[0].key]);
+  const run = () =>
+    spawnSync(
+      process.execPath,
+      ["--permission", "--allow-fs-read=" + root, "--allow-fs-write=" + root, "-e", script],
+      { encoding: "utf8" },
+    );
+  const path = join(root, mount.mountPath);
+  const retained = join(root, "/runtime-state/home/retained");
+  await mkdir(join(root, "/runtime-state/home"), { recursive: true });
+  await writeFile(retained, "untouched");
+  await mkdir(join(path, "stale"), { recursive: true });
+  const staged = run();
+  assert.equal(staged.status, 0, staged.stderr);
+  assert.equal(await readFile(retained, "utf8"), "untouched");
+  await assert.rejects(stat(join(path, "stale")), { code: "ENOENT" });
+  const mode = async (file) => (await stat(file)).mode & 0o777;
+  assert.equal(await mode(path), 0o700);
+  for (const { id } of extensions) {
+    const dir = join(path, id);
+    const module = join(dir, "index.mjs");
+    const manifest = join(dir, "openclaw.plugin.json");
+    assert.equal(await mode(dir), 0o700);
+    assert.equal(await mode(module), 0o400);
+    assert.equal(await mode(manifest), 0o400);
+    assert.equal(await readFile(module, "utf8"), source);
+    assert.partialDeepStrictEqual(JSON.parse(await readFile(manifest, "utf8")), {
+      id,
+      activation: { onStartup: true },
+      configSchema: { type: "object", additionalProperties: false },
+    });
+  }
+  // A retry can rebuild from the same bytes. Reject even a removed final newline.
+  const retry = run();
+  assert.equal(retry.status, 0, retry.stderr);
+  await writeFile(projected, source.trimEnd());
+  const mismatch = run();
+  assert.equal(mismatch.status, 1, mismatch.stderr);
+  assert.match(mismatch.stderr, /extension digest mismatch/i);
+}
 
 test("an audited Gateway keeps its exact immutable document from before conversation capture", async (t) => {
   const fixture = dedicatedFirstDeployFixture({
@@ -5879,7 +6192,7 @@ test("channel Gateways route only provider traffic through the process-wide chan
       state: "reserved",
     },
   });
-  const render = (driver, providers) =>
+  const render = (driver, providers, gatewayTracing) =>
     Object.fromEntries(
       driver
         .deployment({
@@ -5893,6 +6206,7 @@ test("channel Gateways route only provider traffic through the process-wide chan
           loggingLevel: "info",
           configuration: driver.gatewayConfiguration(routedRevision(driver), undefined, namespace),
           enabledChannels: routing(providers),
+          gatewayTracing,
         })
         .spec.template.spec.containers[0].env.map(({ name, value }) => [name, value]),
     );
@@ -5923,6 +6237,13 @@ test("channel Gateways route only provider traffic through the process-wide chan
     // Every channel Gateway gets the same proxy environment, whatever its providers.
     assert.deepEqual(render(driver, ["slack"]), env);
     assert.equal(env.HTTP_PROXY, undefined);
+    if (executionCluster === undefined) {
+      const authority = "trace-collector.telemetry.svc:4318";
+      const traced = render(driver, ["msteams", "slack"], { authority, hasPrivateCa: true });
+      assert.equal(traced.HTTPS_PROXY, env.HTTPS_PROXY);
+      assert.deepEqual(traced.NO_PROXY.split(","), [...bypass, authority]);
+      assert.equal(traced.no_proxy, traced.NO_PROXY);
+    }
   }
 });
 

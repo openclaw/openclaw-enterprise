@@ -843,7 +843,7 @@ export function renderCreateAgent(
         { className: "state-panel" },
         element("h2", {}, "Creating Agents is not available"),
         unavailable === notReady?.note
-          ? namespaceNote(notReady)
+          ? namespaceNote(context, notReady)
           : element("p", { role: "status" }, unavailable),
       ),
     );
@@ -958,8 +958,12 @@ function createNamespaceState(context: CreateAgentContext) {
 
 // A Namespace that is not ready keeps its note on the start page and the form, so the first
 // sign is never a refused credential save or submit (findings 1895, 1990).
-function namespaceNote(notReady: { note: string }) {
-  return statusBlock("warning", null, notReady.note, [], { role: "status" });
+function namespaceNote(context: CreateAgentContext, notReady: { note: string }) {
+  const provisioning = !context.namespaceMissing && context.namespace?.status === "provisioning";
+  const message = provisioning
+    ? element("span", { className: "progress-label" }, notReady.note)
+    : notReady.note;
+  return statusBlock("warning", null, message, [], { role: "status" });
 }
 
 // Takes the not-ready note's place on an open form once its Namespace is ready (finding 2024).
@@ -984,7 +988,7 @@ function renderAgentForm(
   let proxyFieldsForControls: ReturnType<typeof createNetworkProxyFields> | null = null;
   // A recheck replaces it once the Namespace becomes ready (finding 2012).
   let notReady = createNamespaceState(context);
-  let notReadyNote = notReady ? namespaceNote(notReady) : null;
+  let notReadyNote = notReady ? namespaceNote(context, notReady) : null;
   const agent: NonNullable<PresetLaunchSettings["agent"]> & { harnessAuth?: unknown } =
     rendered.agent ?? {};
   const workspaceFileNames = Object.keys(WORKSPACE_DEFAULTS);
@@ -3562,7 +3566,7 @@ function renderAgentForm(
       notReady = next;
       // Swap the note in place and keep its height, so the field being edited below it does not
       // jump mid-edit (finding 2024). A ready Namespace says so where the warning was.
-      const replacement = next ? namespaceNote(next) : namespaceReadyNote();
+      const replacement = next ? namespaceNote(context, next) : namespaceReadyNote();
       if (notReadyNote) {
         replacement.style.minHeight = `${notReadyNote.getBoundingClientRect().height}px`;
         // A new width reflows the form anyway; the reserved space would then only stay empty.
@@ -3712,7 +3716,7 @@ function renderAgentForm(
     }
     nativeAdmin.disabled ||= Boolean(savedConfiguration) || !nativeAdminAvailable;
     let nativeAdminHint =
-      "Open this Agent in the browser after deployment. Agent operate permission allows chat; Agent administer permission also allows native administration.";
+      "Open this Agent in the browser after deployment. Agent interact permission allows chat; Agent administer permission also allows native administration.";
     if (!capabilityDiscoveryDone) {
       nativeAdminHint = "Browser chat availability depends on installation capabilities.";
     } else if (!nativeAdminAvailable) {
@@ -4618,6 +4622,7 @@ function renderAgentForm(
     outcomeUnknown = false;
     updateControls();
     feedback.textContent = "";
+    savedStatus.classList.add("progress-label");
     let mutationStarted = false;
     let refusedInConfiguration = false;
     try {
@@ -4774,6 +4779,7 @@ function renderAgentForm(
         keepDraftAfterRefusal();
       }
     } finally {
+      savedStatus.classList.remove("progress-label");
       if (context.isCurrent()) {
         pending = false;
         updateControls();

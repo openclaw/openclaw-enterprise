@@ -1,3 +1,4 @@
+import { metadataPaths, metadataAllowed, metadataDenied } from "../fixtures/github-metadata.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { managedBoxSelection, selection as boxSelection } from "../fixtures/strands-box.ts";
 import { openShellAdmissionSandbox } from "../integration/sandbox-driver-installation-fixture.ts";
@@ -34,6 +35,7 @@ import {
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   resolveGitHubRepositoryBinding,
+  requireGitHubApp,
   validateGitHubRepositoryRegistry,
   type GitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -3111,6 +3113,199 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   assert.equal(f.state.updates.length, 0);
 });
 
+test("staged OpenShell Proxy rechecks readiness when a credential renewal lands during the check", async (t) => {
+  const f = await fixture(t);
+  await f.configure();
+  const evidence = f.observeServing();
+  const status = () => f.proxy.getDeploymentStatus(f.context, configuration);
+  const refused = { state: "failed", code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" };
+  assert.deepEqual(await status(), { state: "ready" });
+
+  const provider = f.state.provider!;
+  const config = f.state.config!;
+  const admission = record(f.sandbox.status.configuration_admission);
+  // OpenShell updates a Provider in place: the ID stays and the resource version advances.
+  const renewProvider = () => {
+    provider.metadata.resource_version = String(BigInt(provider.metadata.resource_version) + 1n);
+    provider.config = { oce_source_version: `renewed-${provider.metadata.resource_version}` };
+  };
+  // An update of any attached Provider gives the Sandbox a new Provider environment revision.
+  const publishEnvironment = () => {
+    config.provider_env_revision = String(BigInt(String(config.provider_env_revision)) + 1n);
+  };
+  // The supervisor installs that environment, and OBSERVE then names the current snapshot.
+  const installEnvironment = () => {
+    const revision = String(config.provider_env_revision);
+    admission.provider_env_revision = revision;
+    evidence.desired.provider_env_revision = revision;
+    evidence.desired.provider_resource_version = provider.metadata.resource_version;
+    evidence.observed.provider_env_revision = revision;
+  };
+
+  // Each case is one renewal by the control plane while this check runs. The Agent's
+  // credentials are valid before and after it, so the check must run again, not refuse.
+
+  // The renewal completes after the configuration read. OBSERVE names the newer snapshot.
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    installEnvironment();
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // Another Provider of the same Sandbox is renewed. This Provider keeps its version.
+  f.state.onNextProviderStatus = () => {
+    publishEnvironment();
+    installEnvironment();
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The renewal lands inside the status request. OpenShell recorded the OBSERVE receipt for
+  // the old snapshot, finds a newer one when it evaluates the receipt, and reports SUPERSEDED.
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_SUPERSEDED";
+    f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_DESIRED_STATE_CHANGED";
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  installEnvironment();
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+  Reflect.deleteProperty(f.state.providerStatus!, "reason");
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The renewal of another Provider lands while OpenShell records the OBSERVE receipt. The
+  // receipt has no consistent snapshot, so OpenShell reports FAILED with withheld credentials.
+  f.state.onNextProviderStatus = () => {
+    publishEnvironment();
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_FAILED";
+    f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_CREDENTIALS_WITHHELD";
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  installEnvironment();
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+  Reflect.deleteProperty(f.state.providerStatus!, "reason");
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The renewal lands after a READY report for the old snapshot, before the last Provider read.
+  f.state.onNextProviderStatus = renewProvider;
+  assert.deepEqual(await status(), { state: "pending" });
+  publishEnvironment();
+  installEnvironment();
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // A FAILED report for the snapshot read after it is about the current snapshot, so the
+  // check refuses it. Here the supervisor loaded the renewed credential and could not install it.
+  const failInstallation = (state: string, reason: string) => {
+    installEnvironment();
+    f.state.providerStatus!.state = state;
+    f.state.providerStatus!.reason = reason;
+    Object.assign(evidence.observed, { reason, credentials_installed: false });
+  };
+  const recoverInstallation = () => {
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+    Reflect.deleteProperty(f.state.providerStatus!, "reason");
+    Reflect.deleteProperty(evidence.observed, "reason");
+    evidence.observed.credentials_installed = true;
+  };
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_FAILED",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED",
+    );
+  };
+  assert.deepEqual(await status(), refused);
+  assert.deepEqual(await status(), refused);
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+  // WITHHELD on the new snapshot can clear when a refresh completes. The check runs again,
+  // and refuses it when nothing changed in between.
+  f.state.onNextProviderStatus = () => {
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_WITHHELD",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_EXPIRED",
+    );
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  assert.deepEqual(await status(), refused);
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+  // A failure that names another configuration revision is not about the new snapshot.
+  f.state.onNextProviderStatus = () => {
+    renewProvider();
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_FAILED",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED",
+    );
+    evidence.desired.config_revision = String(BigInt(String(config.config_revision)) - 1n);
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  evidence.desired.config_revision = String(config.config_revision);
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+  // A failure that names an older version of this Provider is not about the new snapshot.
+  // OpenShell does not pair that version with the new environment: the mix isolates the check.
+  f.state.onNextProviderStatus = () => {
+    const version = provider.metadata.resource_version;
+    renewProvider();
+    publishEnvironment();
+    failInstallation(
+      "PROVIDER_READINESS_STATE_FAILED",
+      "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED",
+    );
+    evidence.desired.provider_resource_version = version;
+  };
+  assert.deepEqual(await status(), { state: "pending" });
+  installEnvironment();
+  recoverInstallation();
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // A Provider replaced under the same name is not a renewal. It has another ID, and the
+  // check refuses it even when the Provider environment changed with it.
+  const id = provider.metadata.id;
+  f.state.onNextProviderStatus = () => {
+    provider.metadata.id = `${id}-replaced`;
+    renewProvider();
+    publishEnvironment();
+  };
+  assert.deepEqual(await status(), refused);
+  provider.metadata.id = id;
+  installEnvironment();
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // Without a change to the Provider or the Sandbox configuration, a report for another
+  // snapshot is not a renewal in progress. It stays a refusal on every check.
+  const current = { ...evidence.desired };
+  evidence.desired.provider_resource_version = String(
+    BigInt(provider.metadata.resource_version) + 1n,
+  );
+  assert.deepEqual(await status(), refused);
+  assert.deepEqual(await status(), refused);
+  Object.assign(evidence.desired, current);
+  const staleEnvironment = String(BigInt(String(config.provider_env_revision)) + 1n);
+  evidence.desired.provider_env_revision = staleEnvironment;
+  evidence.observed.provider_env_revision = staleEnvironment;
+  assert.deepEqual(await status(), refused);
+  Object.assign(evidence.desired, current);
+  evidence.observed.provider_env_revision = current.provider_env_revision;
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_SUPERSEDED";
+  f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_DESIRED_STATE_CHANGED";
+  assert.deepEqual(await status(), refused);
+  f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+  Reflect.deleteProperty(f.state.providerStatus!, "reason");
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // The status check only reads. The control plane's own renewal path writes the Provider.
+  assert.equal(f.resolutions(), 1);
+  assert.equal(f.state.updates.length, 0);
+});
+
 test("model-only readiness checks public Git access after Provider expansion", async (t) => {
   const f = await fixture(t);
   const defaults = { [PUBLIC_GIT_READ_RULE_NAME]: publicGitReadRule() };
@@ -4062,6 +4257,16 @@ test("OpenShell repository narrowing and re-check keep retained Write revisions 
     );
   }
 });
+
+function authenticatedMetadata(repository: string) {
+  return metadataPaths(repository).map((path) => ({
+    binary: ANY_EXECUTABLE,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path },
+    presentation: { header: "authorization" },
+  }));
+}
 
 function repositoryDefaults(publicReads: boolean) {
   return {
@@ -5348,8 +5553,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     type: "github-app-installation",
     credentialClientId: clientId,
     scope: {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
+      ...requireGitHubApp(registry),
       repositories,
       permissions: sourcePermissions,
     },
@@ -5445,9 +5649,9 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     ceiling,
   });
   assert.ok(admittedSuperset);
-  assert.equal(
-    admittedSuperset.credentialRequests.some(({ host }) => host === "api.github.com"),
-    false,
+  assert.deepEqual(
+    admittedSuperset.credentialRequests.filter(({ host }) => host === "api.github.com"),
+    authenticatedMetadata("fixture/second"),
   );
   assert.deepEqual(
     restrictRepositoryPullRequestCreation(
@@ -7939,9 +8143,9 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(withoutActions);
   assert.equal(withoutActions.deploymentNetworkGrants, undefined);
-  assert.equal(
-    withoutActions.credentialRequests.some(({ host }) => host === "api.github.com"),
-    false,
+  assert.deepEqual(
+    withoutActions.credentialRequests.filter(({ host }) => host === "api.github.com"),
+    authenticatedMetadata("acme/app"),
   );
 
   // With actions: read, all 2 hosts are admitted by default (without sandboxNetworkPolicyCeiling).
@@ -7967,8 +8171,9 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   const actionsApiRequests = withActions.credentialRequests.filter(
     ({ host }) => host === "api.github.com",
   );
+  assert.deepEqual(actionsApiRequests.slice(0, 27), authenticatedMetadata("acme/app"));
   assert.deepEqual(
-    actionsApiRequests.map(({ binary, requestPolicy }) => ({ binary, requestPolicy })),
+    actionsApiRequests.slice(27).map(({ binary, requestPolicy }) => ({ binary, requestPolicy })),
     ["runs", "jobs", "artifacts"].map((resource) => ({
       binary: "/usr/local/bin/gh",
       requestPolicy: {
@@ -8027,7 +8232,12 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
       selected.some(
         ({ repository, apiLimits }) => repository === "acme/app" && apiLimits?.default !== "none",
       )
-        ? ["runs", "jobs", "artifacts"].map((resource) => `/repos/acme/app/actions/${resource}/**`)
+        ? [
+            ...metadataPaths("acme/app"),
+            ...["runs", "jobs", "artifacts"].map(
+              (resource) => `/repos/acme/app/actions/${resource}/**`,
+            ),
+          ]
         : [],
       "only the same verified repository permitted by Namespace and Agent receives API credentials",
     );
@@ -8180,7 +8390,10 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
       });
       assert.ok(optOut);
       assert.equal(optOut.deploymentNetworkGrants, undefined);
-      assert.ok(optOut.credentialRequests.every(({ host }) => host === "github.com"));
+      assert.deepEqual(
+        optOut.credentialRequests.filter(({ host }) => host === "api.github.com"),
+        authenticatedMetadata("acme/app"),
+      );
       assert.deepEqual(
         optOut.publicRepositoryMetadataRequests,
         admitted.publicRepositoryMetadataRequests,
@@ -8211,7 +8424,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
         assert.equal(current.deploymentNetworkGrants?.length ?? 0, count);
         assert.equal(
           current.credentialRequests.filter(({ host }) => host === "api.github.com").length,
-          count === 0 ? 0 : 3,
+          count === 0 ? 0 : 30,
         );
       }
     },
@@ -8228,9 +8441,9 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(optedOut);
   assert.equal(optedOut.deploymentNetworkGrants, undefined);
-  assert.equal(
-    optedOut.credentialRequests.some(({ host }) => host === "api.github.com"),
-    false,
+  assert.deepEqual(
+    optedOut.credentialRequests.filter(({ host }) => host === "api.github.com"),
+    authenticatedMetadata("acme/app"),
   );
 
   // Saved-revision recovery (enforceAdmissionOptOut: false) preserves frozen download hosts while
@@ -8258,9 +8471,9 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(revokedActionsRecovery);
   assert.equal(revokedActionsRecovery.deploymentNetworkGrants, undefined);
-  assert.equal(
-    revokedActionsRecovery.credentialRequests.some(({ host }) => host === "api.github.com"),
-    false,
+  assert.deepEqual(
+    revokedActionsRecovery.credentialRequests.filter(({ host }) => host === "api.github.com"),
+    authenticatedMetadata("acme/app"),
   );
 
   // OpenShell compiles all 2 hosts into ONE grouped oce-staged-http-* rule (GET-only + HEAD deny, omitted tls, no credential_binding).
@@ -8275,7 +8488,6 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     networkAccessPolicy: {
       allowed: [
         request,
-        ...withActions.publicRepositoryMetadataRequests,
         ...withActions.credentialRequests.map(injectionRequestMatch),
         ...sandboxDeploymentNetworkRequests(withActions.deploymentNetworkGrants!),
       ],
@@ -8323,7 +8535,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     false,
   );
   const compiled = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, false);
-  assert.equal(compiled.publicRoutes.length, 3);
+  assert.equal(compiled.publicRoutes.length, 2);
 
   const deployedPolicies = openShellRepositoryDeploymentPolicy(
     repoRevision,
@@ -8696,7 +8908,7 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
       bindings: [binding],
       ceiling,
     });
-    assert.ok(prepared, scenario.name);
+    assert.ok(prepared && "scope" in prepared, scenario.name);
     assert.deepEqual(prepared.scope.permissions, scenario.expectedTokenPerms, scenario.name);
 
     const source = makeSource(prepared.scope.permissions);
@@ -8729,7 +8941,10 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
         requestPolicy?.type === "http" ? requestPolicy.method : "",
         requestPolicy?.path,
       ]),
-      scenario.expectedPaths.map((path) => [ANY_EXECUTABLE, "GET", path]),
+      [
+        ...(scenario.namespaceApiLimits?.default === "none" ? [] : metadataPaths("acme/app")),
+        ...scenario.expectedPaths,
+      ].map((path) => [ANY_EXECUTABLE, "GET", path]),
       scenario.name,
     );
     assert.deepEqual(boxApi, osApi, scenario.name);
@@ -8791,7 +9006,6 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
           requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
         },
         ...admitted.credentialRequests.map(injectionRequestMatch),
-        ...admitted.publicRepositoryMetadataRequests,
       ],
     },
     bindings: [
@@ -9067,6 +9281,7 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
   for (const sandbox of [openShellSandbox, strandsSandbox]) {
     const caller = ANY_EXECUTABLE;
     assert.deepEqual(apiRoutes(admit(uniform, sandbox)), [
+      ...routes(caller, "GET", metadataPaths("acme/app")),
       `${caller} POST /repos/acme/app/pulls`,
       ...writes(caller, "pulls"),
       `${caller} POST /repos/acme/app/issues`,
@@ -9075,16 +9290,19 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
     ]);
     // A Read repository on the token withholds both subtrees; pull request creation stays.
     assert.deepEqual(apiRoutes(admit(mixed, sandbox)), [
+      ...routes(caller, "GET", metadataPaths("acme/app", "acme/docs")),
       `${caller} POST /repos/acme/app/pulls`,
       ...reads(caller, ["1001", "1002"], ["acme/app", "acme/docs"]),
     ]);
     // Issue routes also change pull requests: without pull request creation, issue creation only.
     assert.deepEqual(apiRoutes(admit(uniform, sandbox, issuesOnly)), [
+      ...routes(caller, "GET", metadataPaths("acme/app")),
       `${caller} POST /repos/acme/app/issues`,
       ...reads(caller, ["1001"], ["acme/app"]),
     ]);
-    // A configured registry admits no reads, so no subtree beside pull request creation.
+    // Metadata alone does not grant a write subtree beside pull request creation.
     assert.deepEqual(apiRoutes(admit(uniform, sandbox, pullsOnly, configured)), [
+      ...routes(caller, "GET", metadataPaths("acme/app")),
       `${caller} POST /repos/acme/app/pulls`,
     ]);
   }
@@ -9106,11 +9324,7 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
       },
       proxyDriverId: openShellSandbox.id,
       networkAccessPolicy: {
-        allowed: [
-          modelRequest,
-          ...repositoryRequests.map(injectionRequestMatch),
-          ...admit(grants, openShellSandbox).publicRepositoryMetadataRequests,
-        ],
+        allowed: [modelRequest, ...repositoryRequests.map(injectionRequestMatch)],
       },
       bindings: [
         {
@@ -9213,6 +9427,22 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
 
   // The exact creation route and its write subtree both yield the creation rule; it renders once.
   const uniformRequests = [...admit(uniform, openShellSandbox).credentialRequests];
+  const metadataOnly = uniformRequests.filter(
+    ({ host, requestPolicy }) =>
+      host === "github.com" || metadataPaths("acme/app").includes(requestPolicy?.path ?? ""),
+  );
+  expectCases(render(uniform, metadataOnly).endpoints, metadataAllowed, metadataDenied);
+  // A revision with only the original authenticated GET must not acquire new reads.
+  expectCases(
+    render(
+      uniform,
+      metadataOnly.filter(
+        (r) => r.host === "github.com" || r.requestPolicy?.path === "/repos/acme/app",
+      ),
+    ).endpoints,
+    metadataAllowed.slice(0, 1),
+    metadataAllowed.slice(1),
+  );
   const uniformRendered = render(uniform, uniformRequests);
   expectCases(uniformRendered.endpoints, UNIFORM_WRITE_ADMITTED, UNIFORM_WRITE_REFUSED);
   const pullsExact = uniformRendered.narrowed.find(

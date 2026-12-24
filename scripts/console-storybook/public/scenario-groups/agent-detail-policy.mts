@@ -434,7 +434,7 @@ export function createAgentDetailPolicyOutcomes({
     ["policyApplied", "applied", "Confirmed running policy"],
     ["policyRetryApplication", "failed", "Inspect then retry unconfirmed application"],
   ] satisfies [id: string, outcome: PolicyOutcome | undefined, name: string][];
-  const outcomes = variants.map(
+  const outcomes: PolicyEntry[] = variants.map(
     ([id, outcome, name]) =>
       [
         id,
@@ -454,6 +454,21 @@ export function createAgentDetailPolicyOutcomes({
         } satisfies AgentDetailPolicyScenario,
       ] satisfies PolicyEntry,
   );
+  outcomes.push([
+    "policyDenialsHistory",
+    {
+      ...disabled,
+      name: "Limited denial history",
+      policyDenialCount: 0,
+      policySuggestions: [{ ...policySuggestions[0]!, observations: 3 }],
+      description: "A suggested rule has three observations even though the log shows no denials.",
+      steps: [
+        "Check that Limited denial history appears below Denials with a count of zero.",
+        "Choose View suggestions. The suggested rule shows Observed 3 times.",
+        "Choose Refresh denials. The warning stays visible and the count stays at zero.",
+      ],
+    },
+  ]);
   const policyDenialsDisabled = {
     ...disabled,
     policyRuleCount: 10,

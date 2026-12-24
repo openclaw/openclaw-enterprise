@@ -408,8 +408,7 @@ test(
             OCC_TEST_OPENSHELL_HARNESS: "codex",
           };
           delete env.NODE_TEST_CONTEXT;
-          const title =
-            "The Agent Gateway uses approved Platform contributions with a managed OpenShell Harness";
+          const title = selectors["platform-driver-openshell"].aliasCase;
           const { stdout } = await promisify(execFile)(
             process.execPath,
             [

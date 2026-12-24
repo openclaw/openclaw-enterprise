@@ -1427,7 +1427,10 @@ export const createAgentProvisioningScenarios = {
     actions: [...provisionableForm, click("Create Agent")],
     description:
       "The provisioning request is held, so Create Agent stays disabled and busy: it sets aria-busy and shows the progress pointer (finding 1961).",
-    steps: ["Hover Create Agent: the pointer is progress, not not-allowed."],
+    steps: [
+      "Check the spinner beside Submitting provisioning request… while the Create Agent button is busy.",
+      "After the request times out, check that the spinner disappears and the form shows recovery instructions.",
+    ],
     gap: "The real client gives up after 15 seconds and reports an unknown outcome, which ends the busy state; reset the story to replay it. Other controls' requests disable Create without marking it busy; the browser tests cover that, not this story.",
   },
   createDeploymentNamedWait: {

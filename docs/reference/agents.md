@@ -240,7 +240,7 @@ See [live file access](agents/workspace-files.md#live-file-access).
 
 ## HTTP chat
 
-Human sessions and service API keys with exact-Agent `operate` can submit turns
+Human sessions and non-Agent service API keys with exact-Agent `interact` can submit turns
 through `POST /agents/:agentId/chat` on Kubernetes Compute. See the
 [HTTP chat contract](agent-http-chat.md) for native JSON/SSE responses,
 conversation scope, availability and execution limits.
@@ -249,13 +249,15 @@ conversation scope, availability and execution limits.
 
 Authorized users can open the selected Agent gateway's native browser UI
 when the Installation enables [Agent native admin UI access](agent-native-admin.md).
-The availability route requires exact Agent `operate` for chat or `administer`
-for administration. `read` alone is insufficient. The Agent must be desired running, have a selected version,
+The availability route requires exact Agent `interact` for chat or `administer`
+for administration. `read` alone is insufficient. The Agent permissions API
+requires `read` and reports `interact`, `administer` and `operate` separately.
+These answers are advisory. OCC checks access again at launch. The Agent must be desired running, have a selected version,
 and expose a private gateway endpoint through the selected Compute Driver.
 
-A derived per-Agent browser host proxies to the private gateway route using the
-OCE session cookie under the shared cookie parent domain; OCC still authorizes
-the exact Agent ([session boundary](agent-native-admin.md#shared-session-boundary)).
+A per-Agent browser host proxies to the private gateway route. OCC checks the
+[session or host-only handle](agent-native-admin.md#shared-session-boundary)
+and the exact Agent.
 Native edits do not become Configuration changes or AgentRevision snapshots,
 and redeploy does not erase all gateway-local state
 ([drift](agent-native-admin.md#native-authority-and-drift)).

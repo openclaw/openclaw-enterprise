@@ -15,6 +15,24 @@ on:
         required: true
         type: choice
         options: [local-k3d, standalone-k3s]
+  workflow_call:
+    inputs:
+      request:
+        description: Use full-integ for the installed Skipper test.
+        type: string
+        required: true
+      lane:
+        description: Full Integration selection (all or skipper-prepared-git-installed).
+        type: string
+        required: true
+      patch_base:
+        description: Approved parent commit of the Release OCE version bump.
+        type: string
+        default: ""
+      source_sha:
+        description: Reviewed source commit for Release OCE. Empty for Full Integration.
+        type: string
+        required: true
 
 permissions: {}
 
@@ -22,14 +40,16 @@ jobs:
   select:
     name: Validate the End2End request
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
-       (github.event.label.name == 'e2e-first-agent-api' || github.event.label.name == 'e2e-first-agent-console') &&
-       github.run_attempt == '1' &&
-       github.repository == 'openclaw/openclaw-enterprise' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
-       github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
+      !inputs.request &&
+      github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/end2end.yml@{0}', github.ref) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+        (github.event.label.name == 'e2e-first-agent-api' || github.event.label.name == 'e2e-first-agent-console') &&
+        github.run_attempt == '1' &&
+        github.repository == 'openclaw/openclaw-enterprise' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+        github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -302,3 +322,170 @@ jobs:
           CLEANUP: ${{ steps.cleanup.outcome }}
           REGISTRY: ${{ steps.registry.outcome }}
         run: node scripts/ci/end2end/first-agent-result.ts
+
+  # A reusable call retains its caller's dispatch inputs. Read that payload
+  # separately from the inputs declared for this workflow's own dispatch.
+  skipper-prepared-git-installed:
+    name: Installed Skipper private Git and live withdrawal
+    concurrency:
+      group: full-integration-skipper-prepared-git-installed-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
+    if: >-
+      !cancelled() && inputs.request == 'full-integ' && github.repository == 'openclaw/openclaw-enterprise' &&
+      github.run_attempt == '1' &&
+      ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' &&
+        ((github.workflow == 'QA Matrix Requests' &&
+          github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@refs/heads/main' &&
+          inputs.source_sha == '' && !inputs.patch_base &&
+          ((github.event_name == 'schedule' && github.event.schedule == '7 3,15 * * *' && inputs.lane == 'all') ||
+           (github.event_name == 'workflow_dispatch' && inputs.lane == fromJSON(toJSON(github.event.inputs)).lane &&
+            !fromJSON(toJSON(github.event.inputs)).test_file && !fromJSON(toJSON(github.event.inputs)).paths &&
+            (inputs.lane == 'all' || inputs.lane == 'skipper-prepared-git-installed')))) ||
+         (github.workflow == 'Release OCE' &&
+          github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' &&
+          github.event_name == 'workflow_dispatch' && github.ref_protected && github.workflow_sha == github.sha &&
+          inputs.lane == 'all' && inputs.source_sha != '' && fromJSON(toJSON(github.event.inputs)).images_only != 'true' &&
+          ((inputs.source_sha == fromJSON(toJSON(github.event.inputs)).source_sha && !fromJSON(toJSON(github.event.inputs)).recovery_run_id &&
+            fromJSON(toJSON(github.event.inputs)).bump_patch != 'true' && !inputs.patch_base) ||
+           (fromJSON(toJSON(github.event.inputs)).publish == 'true' && inputs.patch_base != '' &&
+            (fromJSON(toJSON(github.event.inputs)).bump_patch == 'true' || fromJSON(toJSON(github.event.inputs)).recovery_run_id != '')))))) ||
+       (github.workflow == 'QA Matrix Requests' && github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+        github.event.label.name == 'full-integ' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' &&
+        !github.event.pull_request.draft && github.event.pull_request.user.type == 'User' &&
+        github.event.sender.type == 'User' &&
+        github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+        github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/qa-advisory.yml@{0}', github.ref) &&
+        github.workflow_sha == github.sha && inputs.source_sha == '' && !inputs.patch_base && inputs.lane == 'all'))
+    env:
+      CI: "1"
+      OCC_CI_FULL_INTEGRATION: "true"
+      RELEASE_PATCH_BASE: ${{ inputs.patch_base }}
+      NODE_VERSION: "24.22.1"
+    # The First Agent Smoke runner supports the packaged Codex sandbox and k3d policy.
+    # Only synthetic, job-local model and private Git credentials enter this installation.
+    runs-on: ubuntu-22.04
+    # Image builds and the installed proof share this job budget.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select the approved release checkout
+        if: inputs.source_sha != ''
+        uses: ./.github/actions/select-integration-source
+        with:
+          source-sha: ${{ inputs.source_sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/setup-pnpm-store-cache
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache-mode: restore
+      - run: pnpm install --frozen-lockfile
+      - name: Set up CI tools
+        run: bash scripts/ci/setup-tools.sh k3d
+      # Pull Docker Hub images through mirror.gcr.io without the runner's
+      # Docker Hub sign-in (finding 973). This restarts the Engine, so it runs
+      # before Buildx starts its builder container.
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci/docker-hub-mirror.sh setup
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          # The builder container pulls base images itself, not through the engine.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Enable Kubernetes bridge packet filtering
+        run: |
+          if [[ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
+            sudo modprobe br_netfilter
+          fi
+          sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
+      - name: Build OCC CLI
+        run: go build -trimpath -o bin/occ ./cmd/occ
+      - name: Expose image cache credentials
+        id: image-cache
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const token = process.env.ACTIONS_RUNTIME_TOKEN;
+            const url = process.env.ACTIONS_RESULTS_URL;
+            if (!token || !url) {
+              throw new Error('GitHub Actions cache credentials are unavailable');
+            }
+            core.setSecret(token);
+            core.setOutput('token', token);
+            core.setOutput('url', url);
+      - name: Build checkout images
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.image-cache.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.image-cache.outputs.url }}
+        run: node scripts/ci/first-agent-smoke.ts prepared-git-images
+      - name: Record independent checkout image selection
+        timeout-minutes: 1
+        run: node scripts/ci/first-agent-smoke.ts release-selection "$RUNNER_TEMP/skipper-release-selection.json"
+      - name: Prove native private Git and withdrawal on the same installed Agent
+        id: installed-skipper-proof
+        env:
+          OCC_DEVELOPMENT_K3S_IMAGE: docker.io/rancher/k3s:v1.35.9-k3s1@sha256:ec9868c6a38d4e8c1869832fb5fd1eb8473c39794a0b44d2b952e7ba911951bc
+        run: |
+          host=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+          OCC_DEVELOPMENT_PREPARED_GIT_HOST_IP="$host" \
+            node scripts/qualification/skipper-private-git-fixture.mjs --team-review -- node scripts/ci/skipper-prepared-git-installed.mjs
+          echo 'Private Git origin, synthetic issuer and credential inputs removed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record sanitized installed Skipper failure
+        id: installed-skipper-failure
+        if: ${{ !cancelled() && steps.installed-skipper-proof.outcome == 'failure' }}
+        env:
+          SKIPPER_PROOF_OUTCOME: ${{ steps.installed-skipper-proof.outcome }}
+          SKIPPER_STAGE: ${{ steps.installed-skipper-proof.outputs.skipper_stage }}
+          SKIPPER_STARTUP_STAGE: ${{ steps.installed-skipper-proof.outputs.skipper_startup_stage }}
+          SKIPPER_TEST_OPERATION: ${{ steps.installed-skipper-proof.outputs.skipper_test_operation }}
+          SKIPPER_GATEWAY_EXEC_EXIT_CODE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_exit_code }}
+          SKIPPER_GATEWAY_EXEC_SIGNAL: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_signal }}
+          SKIPPER_GATEWAY_EXEC_CODE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_code }}
+          SKIPPER_GATEWAY_EXEC_HELPER_ENTERED: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_exec_helper_entered }}
+          SKIPPER_GATEWAY_CHAT_PHASE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_chat_phase }}
+          SKIPPER_HTTP_STATUS: ${{ steps.installed-skipper-proof.outputs.skipper_http_status }}
+          SKIPPER_GATEWAY_CATEGORY: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_category }}
+          SKIPPER_GATEWAY_FETCH_ELAPSED_MS: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_fetch_elapsed_ms }}
+          SKIPPER_GATEWAY_TRANSPORT_CAUSE: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_transport_cause }}
+          SKIPPER_GATEWAY_LISTENER: ${{ steps.installed-skipper-proof.outputs.skipper_gateway_listener }}
+          SKIPPER_RUNTIME_SIGNAL: ${{ steps.installed-skipper-proof.outputs.skipper_runtime_signal }}
+          SKIPPER_MODEL_FIXTURE_SELECTED_TERMINAL_SUCCESS: ${{ steps.installed-skipper-proof.outputs.skipper_model_fixture_selected_terminal_success }}
+          SKIPPER_MODEL_REQUEST_OBSERVATION: ${{ steps.installed-skipper-proof.outputs.skipper_model_request_observation }}
+          SKIPPER_LAST_TEST_CHECKPOINT: ${{ steps.installed-skipper-proof.outputs.skipper_last_test_checkpoint }}
+          SKIPPER_INSTALLED_CLEANUP: ${{ steps.installed-skipper-proof.outputs.skipper_installed_cleanup }}
+        run: node scripts/ci/skipper-failure-receipt.ts "$RUNNER_TEMP/skipper-installed-failure.json"
+      - name: Upload sanitized installed Skipper failure
+        if: ${{ !cancelled() && steps.installed-skipper-failure.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: attempt-${{ github.run_attempt }}-full-failure-skipper-prepared-git-installed
+          path: ${{ runner.temp }}/skipper-installed-failure.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Qualify installed Skipper image selection
+        timeout-minutes: 1
+        run: node scripts/ci/run-tests.ts aggregate skipper-prepared-git-installed --release-selection "$RUNNER_TEMP/skipper-release-selection.json" --results-dir "$RUNNER_TEMP/results"
+      # The runner writes only verified test metadata here, after checking proof and cleanup.
+      - name: Upload selected test and cleanup outcome
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: full-results-skipper-prepared-git-installed
+          path: ${{ runner.temp }}/results/skipper-prepared-git-installed.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7

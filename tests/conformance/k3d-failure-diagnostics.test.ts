@@ -9,6 +9,7 @@ import {
   gatewayServes,
   observeRetriedGateway,
   probeChannelConnect,
+  queuedGatewayWait,
 } from "../helpers/channel-egress-probe.ts";
 import { setEnvironment } from "../helpers/environment.ts";
 import {
@@ -158,6 +159,29 @@ function fakeKubectl({
   };
   return { kubectl, calls };
 }
+
+test("the queued Gateway keeps its deployment time across separate scheduled retries", () => {
+  // The listener becomes available first. A later Gateway replacement can
+  // require another queue wait before the same revision completes activation.
+  const retry = queuedGatewayWait(0);
+  assert.equal(retry.expired(0, 248_000), false);
+  assert.equal(retry.expired(120_000, 248_000), false);
+  assert.equal(retry.expired(248_000, null), false);
+  assert.equal(retry.expired(275_000, 508_000), false);
+  assert.equal(retry.expired(488_000, 508_000), false);
+  assert.equal(retry.expired(508_000, null), false);
+
+  // Repeated polls grant no extra time. A new retry cannot erase time that
+  // the worker already spent outside the queue.
+  assert.equal(retry.expired(721_000, 750_000), true);
+  assert.equal(queuedGatewayWait(0).expired(240_000, null), true);
+
+  const stalled = queuedGatewayWait(0);
+  assert.equal(stalled.expired(0, 300_000), false);
+  assert.equal(stalled.expired(300_000, 600_000), false);
+  assert.equal(stalled.expired(600_000, 900_000), false);
+  assert.equal(stalled.expired(840_000, 900_000), true);
+});
 
 test("the retried Gateway must converge to one Ready Pod on the expected binding", () => {
   const pod = (uid: string, ready: boolean, deleting = false) => ({

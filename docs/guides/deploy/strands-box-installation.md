@@ -1,7 +1,8 @@
 # Install OCE with Strands Box on EKS
 
-Use the `stock-box` profile, standard Helm chart and dedicated key for one
-empty managed tenant on fresh EKS 1.36. For OpenShell, see [EKS setup](eks-openshell-setup.md).
+On fresh EKS 1.36, install [managed stock Box](installation-profiles.md#choose-a-profile)
+for one empty managed tenant.
+For OpenShell, see [EKS setup](eks-openshell-setup.md).
 
 Rehearse [guard loss and writer controls](../integrations/build-strands-box-companion.md#verify-eks-admission-through-maintenance),
 a saved Agent with synthetic credentials and recovery to Restricted in isolation.
@@ -59,22 +60,30 @@ Never trace or print protected files.
 In [site JSON](installation-profiles.md), set `channels.managedEgress` to
 `false`. Keep the [cluster exclusions](../../reference/drivers/kubernetes-compute/configuration.md#network)
 in `channels.excludedCidrs`. Omit `codex`, `repository`, `publicGithubRead`,
-`runtime.codexSeccompProfile` and `runtime.modelProvider` fields. Set
-`runtime.nodeSelector` to `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
+`runtime.codexSeccompProfile` and `runtime.modelProvider`. The
+`runtime.nodeSelector` requires `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
 (`arm64` or `amd64`) and a `node-restriction.kubernetes.io/` pool key outside
 the RuntimeClass selector (reusing a selector key can block the wrong-pool probe
-before policy evaluation). Place Gateways separately. Add `stockBox`.
+before policy evaluation). Place Gateways separately.
 
 ```json
 {
+  "sandboxNetworkPolicyDefaults": [],
   "stockBox": {
     "phase": "bootstrap",
+    "credentialDelivery": "managed",
     "companionImage": "registry.example.org/oce/box@sha256:<digest>",
     "policyVersion": "v1.36",
     "bootstrapNamespace": "stock-box-unused-<unique-name>"
   }
 }
 ```
+
+Omission enables [public Git](../../reference/repository-credentials/public-git-reads.md#select-the-default); `[]` disables defaults.
+
+Unsupported Agents need [manual deletion](../../reference/agents.md#deletion),
+including revisions and workspace data. Use
+[managed OpenAI inference](../../reference/drivers/strands-box.md#use-a-managed-openai-source).
 
 Verify the bootstrap target is absent. Never create or register it.
 Require `ok: true`.
@@ -171,9 +180,9 @@ if [[ "$binding" == bind ]]; then
 fi
 ```
 
-Refresh `current-secret.json`. Verify exact binding, unchanged UID and bytes
-now and after drain. Use the refreshed resourceVersion. In `bind-request.json`,
-include exactly these fields. Paths are relative to this request.
+Refresh `current-secret.json`. Match binding, UID and bytes now and
+after drain. Use its resourceVersion. Match site `controlPlane.controllerImage`
+to live Helm `images.controller`. Paths are relative to `bind-request.json`.
 
 ```json
 {
@@ -394,10 +403,9 @@ OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.ts 
   < "$OCC_INPUT_DIRECTORY/admission-input/approved-deployment.json" > "$results"
 ```
 
-Require exit zero and final approval (missing, malformed or repeated `Audit-ID`
-values fail the run; keep partial output for diagnosis only). Match each case's
-ID and HTTP status to one trusted `ResponseComplete` event per server as above,
-counting only the named denial and audit-confirmed primary failures.
+Require exit zero, final approval and all 40 managed cases. Reject partial output. Match each unique
+`Audit-ID` and HTTP status to one trusted `ResponseComplete` per server as
+above. Count only named denials with audit-confirmed primary failures.
 
 Compare inventories before and after. Qualify template writers, UPDATE, status,
 ephemeral containers, resize and bindings under actual identities. After each
@@ -407,23 +415,20 @@ Restricted on the same UID under both guards.
 
 ## 5. Create the successor and upgrade twice
 
-Recheck step 4's release, fence, guards, tenant pins, predecessor bytes/UID/RV,
-unused successor name and database identity/schema. Protect both Secret names
-against replacement, create once, and verify UID, immutability, type, full data
-and Installation ID.
+Recheck step 4’s release, fence, guards, tenant pins, predecessor bytes/UID/RV,
+unused successor name and database identity/schema. Protect both Secret names against
+replacement. Create once. Verify UID, immutability, type, full data and Installation ID.
 
 ```bash
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
-  --namespace "$CONTROL_NAMESPACE" create --dry-run=server \
-  -f "$OCC_INPUT_DIRECTORY/bind-prepared/successor-secret.json" -o name
-# Recheck all pins before the create-only request.
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
-  --namespace "$CONTROL_NAMESPACE" create \
-  -f "$OCC_INPUT_DIRECTORY/bind-prepared/successor-secret.json" -o name
+create=(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" --namespace "$CONTROL_NAMESPACE"
+  create -f "$OCC_INPUT_DIRECTORY/bind-prepared/successor-secret.json" -o name)
+"${create[@]}" --dry-run=server || exit 1
+# Recheck all pins.
+"${create[@]}"
 ```
 
-Each upgrade reruns initialization. Save the previous hook receipt, intended
-revision and fresh attempt ID first.
+Upgrades rerun initialization. Save the previous hook receipt, intended
+revision and fresh attempt ID.
 Do not use `--atomic`, `--force`, `--install`, `--no-hooks` or automatic rollback.
 
 ```bash
@@ -433,30 +438,32 @@ helm upgrade "$RELEASE" deploy/helm/openclaw-enterprise \
   --values "$OCC_INPUT_DIRECTORY/bind-prepared/api-values.json" --wait --timeout 10m
 ```
 
-Verify the completed hook, database identity, ready API with successor mounted,
+Verify hook completion, database identity, ready API mounting the successor
 and successor Worker ReplicaSet at zero by owner UID. Exclude predecessor Pods
-and old writers. To abandon this completed stage, follow step 6.
-The Worker can claim work immediately. Recheck the fence, guards, queues,
-leases and producers before permitting it.
+and old writers. Abandon via step 6. Recheck fence, guards, queues, leases,
+producers and saved overrides (without `--all`). Workers can claim immediately.
 
 ```bash
-helm upgrade "$RELEASE" deploy/helm/openclaw-enterprise \
-  --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT" \
-  --namespace "$CONTROL_NAMESPACE" \
-  --values "$OCC_INPUT_DIRECTORY/bind-prepared/worker-values.json" --wait --timeout 10m
+set -o pipefail
+helm get values "${RELEASE:?}" --kubeconfig "${KUBECONFIG_FILE:?}" --kube-context "${CONTEXT:?}" \
+  --namespace "${CONTROL_NAMESPACE:?}" -o json |
+  jq -se --slurpfile expected "${OCC_INPUT_DIRECTORY:?}/bind-prepared/api-values.json" \
+    'length==1 and (.[0]|type=="object") and .==$expected' >/dev/null || exit 1
+helm upgrade "${RELEASE:?}" deploy/helm/openclaw-enterprise \
+  --kubeconfig "${KUBECONFIG_FILE:?}" --kube-context "${CONTEXT:?}" --namespace "${CONTROL_NAMESPACE:?}" \
+  --values "${OCC_INPUT_DIRECTORY:?}/bind-prepared/worker-values.json" --wait --timeout 10m
 ```
 
-Verify the new hook and Worker Pod, mounted bytes, Installation ID, release
-revision, unchanged rights, Configuration and Secrets isolation, and bound
-Compute's no-Namespace-apply behavior.
+Verify the hook, Worker Pod, mounted bytes, Installation ID, revision, unchanged rights,
+Configuration and Secrets isolation, and no Namespace Apply by bound Compute.
 
-After binding, [save the upgrade baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
+[Save the upgrade baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
 
 Keep enrollment and credential delivery closed. For [qualification](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#acceptance-criteria),
-obtain separate approval for one isolated synthetic Agent, invented
-credential and controlled TLS Responses origin. Verify readiness, both chat
+obtain separate approval for one isolated synthetic Agent, its model Source
+grant and a controlled TLS Responses origin. Verify readiness, both chat
 histories, nested masks, UID mapping, arbitrary-child isolation, route refusals,
-Stop/removal and cleanup. Close the exception. Git, managed model grants, real
+Stop/removal and cleanup. Close the exception. Git, two-Agent delivery, real
 provider credentials and production need separate acceptance.
 
 ## 6. Retire or recover
@@ -476,11 +483,11 @@ all three Restricted modes at `v1.36`, blocks return to Baseline, and verifies
 [native Restricted enforcement](../integrations/build-strands-box-companion.md#verify-restored-enforcement)
 on every server **before unbinding**.
 
-In a fresh private `OCC_INPUT_DIRECTORY`, copy the original bootstrap
-`stock-bootstrap.json`. Set `OLD` to the bound Secret name. Repeat step 3’s capture
-and match step 5’s UID/bytes. In `unbind-request.json`, specify
-`direction: "unbind"`, unchanged tenant pins, fresh predecessor details
-and an unused successor name.
+Copy `stock-bootstrap.json` into a fresh private `OCC_INPUT_DIRECTORY`.
+After a verified controller upgrade, update only the copy’s `controlPlane.controllerImage`.
+Set `OLD` to the bound Secret. Repeat step 3’s capture, checking step 5’s UID/bytes.
+Use `direction: "unbind"`, unchanged tenant pins, fresh predecessor details
+and an unused successor name in `unbind-request.json`.
 
 ```bash
 node scripts/prepare-stock-box-transition.ts \

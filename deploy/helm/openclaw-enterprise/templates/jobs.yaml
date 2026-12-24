@@ -73,6 +73,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- with .Values.tracing.caConfigMap }}
+        - name: trace-ca
+          configMap:
+            name: {{ . | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
         # The installation-check container reads what API startup reads from these.
         {{- with $.Values.installation.platformManifestConfigMap }}
         - name: platform-manifests
@@ -141,9 +148,11 @@ spec:
           env:
             - name: NODE_ENV
               value: production
-            - name: OCC_CONFIG_PATH
-              value: /etc/openclaw/installation/installation.yaml
-            {{- include "openclaw.listenerEnv" . | trim | nindent 12 }}
+            {{- with .Values.tracing.caConfigMap }}
+            - name: OCC_TRACE_CA_CONFIG_MAP
+              value: {{ . | quote }}
+            {{- end }}
+            {{- include "openclaw.startupEnv" . | trim | nindent 12 }}
             {{- if (default dict .Values.gatewayRouting.public).domains }}
             {{- include "openclaw.browserOriginEnv" . | trim | nindent 12 }}
             {{- end }}
@@ -156,6 +165,11 @@ spec:
               value: /etc/openclaw/console-theme
             {{- end }}
           volumeMounts:
+            {{- if .Values.tracing.caConfigMap }}
+            - name: trace-ca
+              mountPath: /etc/openclaw/trace-ca
+              readOnly: true
+            {{- end }}
             {{- if $.Values.installation.platformManifestConfigMap }}
             - name: platform-manifests
               mountPath: /etc/oce/platform

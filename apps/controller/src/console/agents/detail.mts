@@ -200,6 +200,7 @@ const unconfirmedPermissions: Permissions = {
   update: false,
   deploy: false,
   operate: false,
+  interact: false,
   delete: false,
   administer: false,
   configurationUpdate: false,
@@ -1895,6 +1896,8 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
+  const tabsFrame = element("div", { className: "agent-tabs-frame" });
+  tabsFrame.append(tabs);
   function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
     if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
@@ -2032,10 +2035,15 @@ export async function renderAgentDetail(
       "data-more-after",
       tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
     );
+    tabsFrame.toggleAttribute("data-more-before", tabs.scrollLeft > 0);
+    tabsFrame.toggleAttribute(
+      "data-more-after",
+      tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
+    );
   };
   tabs.addEventListener("scroll", fadeTabEdges, { passive: true });
   versionSummary.append(detailHeading);
-  detailPane.append(tabs, tabNotice, deploymentPanels, content);
+  detailPane.append(tabsFrame, tabNotice, deploymentPanels, content);
   if (selected !== "draft") {
     detailPane.append(pageDisclosure);
   }
@@ -2044,10 +2052,10 @@ export async function renderAgentDetail(
     path,
     () =>
       latestPermissionsRead.then((permissions) => {
-        if (permissions?.administer === true || permissions?.operate === true) {
+        if (permissions?.administer === true || permissions?.interact === true) {
           return true;
         }
-        if (permissions?.administer === false && permissions?.operate === false) {
+        if (permissions?.administer === false && permissions?.interact === false) {
           return false;
         }
         return undefined;
@@ -2775,10 +2783,12 @@ export async function renderAgentDetail(
     const unavailable = snapshotUnavailable();
     const permissions = callerPermissions;
     nativeAdmin.updatePresentation();
-    const accessLabel =
-      permissions?.operate || permissions?.administer || permissions?.delete
-        ? "Operator access"
-        : "View access";
+    let accessLabel = "View access";
+    if (permissions?.operate || permissions?.administer || permissions?.delete) {
+      accessLabel = "Operator access";
+    } else if (permissions?.interact) {
+      accessLabel = "Chat access";
+    }
     setText(accessBadge, accessLabel);
     setHidden(accessBadge, !limited);
 
@@ -3564,6 +3574,12 @@ export async function renderAgentDetail(
     if (latestDeploymentValue.dataset.outcome !== outcome) {
       latestDeploymentValue.dataset.outcome = outcome;
     }
+    latestDeploymentValue
+      .querySelector(":scope > .badge")
+      ?.classList.toggle(
+        "progress-label",
+        !latestDeploymentUnavailable && deploymentPending(outcome),
+      );
     // The accepted version may be the current one too (embedded activation selects it at once);
     // the page then says it once.
     const currentIsAccepted = acceptedHidden && currentRevisionId === acceptedId;
@@ -5151,7 +5167,7 @@ export async function renderAgentDetail(
         // One status for the whole request, shown only if it outlasts 250 ms; it takes focus
         // from the disabled button so a keyboard reader is not dropped to the page (finding 1619).
         deployStatus.replaceChildren(
-          element("span", { className: "delayed-status" }, "Deploying…"),
+          element("span", { className: "delayed-status progress-label" }, "Deploying…"),
         );
         focusSaveOutcome(draftActions, [], deployStatus);
         let submitted = false;

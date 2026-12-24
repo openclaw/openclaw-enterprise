@@ -54,6 +54,7 @@ import {
 } from "./controller-resource-values.ts";
 import { AgentRuntimeObservations } from "./agent-runtime-observations.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
+import { createAgentSystemPromptOperations } from "./agent-system-prompt-operations.ts";
 import { createModelProviderOperations } from "./model-provider-operations.ts";
 import { createPluginReleases } from "./plugin-releases.ts";
 import { deviceAuthorizationCipher } from "./device-authorization.ts";
@@ -181,6 +182,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
   ) => ModelCredentialPreset | undefined;
   /** Bundled composition verifies finite Git Source coverage against the current Repo registry. */
   readonly repositoryCredentialAdmission?: StagedRepositoryCredentialAdmission;
+  readonly registeredRepositorySource?: (namespaceId: string, sourceId: string) => boolean;
   /** Qualify the exact selected native recipient without extending a Driver contract. */
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
@@ -449,6 +451,7 @@ function createAgentTeardownOperations(
 
 function createCredentialServices({
   liveRepositoryPolicy,
+  registeredRepositorySource,
   installationId,
   stateAndAuthority: { transactions, authority, iamPolicy, resourceValues },
   drivers,
@@ -458,6 +461,7 @@ function createCredentialServices({
   deviceCipher,
 }: {
   installationId: string;
+  registeredRepositorySource: ControllerOptions["registeredRepositorySource"];
   liveRepositoryPolicy: () =>
     import("./live-repository-policy.ts").LoadRepositoryPolicy | undefined;
   stateAndAuthority: ReturnType<typeof createStateAndAuthority>;
@@ -515,6 +519,7 @@ function createCredentialServices({
     clock: resourceValues.now,
     selectedTokenServiceDriver: () => publicController.selectedDriver("token_service"),
     pluginDrivers: () => drivers.enabledPluginDrivers(),
+    registeredRepositorySource,
     retireDelivery: async (namespace, source, signal) => {
       if (!drivers.hasSelection("credential_proxy")) {
         return;
@@ -640,6 +645,7 @@ export function createControllerComposition(
     : undefined;
   const credentials = createCredentialServices({
     liveRepositoryPolicy: () => repositoryPolicy.livePolicy(),
+    registeredRepositorySource: options.registeredRepositorySource,
     installationId: admittedInstallation.id,
     stateAndAuthority,
     drivers,
@@ -1119,6 +1125,12 @@ export function createControllerComposition(
     getInstallationDeploymentInventory,
     iamPolicy,
     installationCapabilityQueries,
+    agentSystemPrompts: createAgentSystemPromptOperations({
+      installationId: admittedInstallation.id,
+      authority,
+      transactions,
+      timestamp: resourceValues.timestamp,
+    }),
     modelProviders: createModelProviderOperations({
       installationId: admittedInstallation.id,
       authority,

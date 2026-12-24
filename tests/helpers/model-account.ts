@@ -45,6 +45,7 @@ export async function modelAccount(
       displayName: "Research sign-in",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer: issuer.issuer,
         authorizationUrl: issuer.authorizationUrl,

@@ -11,7 +11,7 @@ import {
   writeSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { TextDecoder } from "node:util";
+import { isDeepStrictEqual, TextDecoder } from "node:util";
 
 // A BOM in a Git path is filename data, not an encoding marker.
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -234,18 +234,42 @@ function suiteIndex(commit: string) {
     }
     lanes.set(name, `scripts/ci/test-suites/${match[1]}`);
   }
-  const ci = property(index.groups, "ci");
-  if (!Array.isArray(ci)) {
+  // CI runs this policy alone from the trusted base. Read only its tag data
+  // and fall back to full CI if a partial or malformed index could hide a lane.
+  const tags = index.runTags;
+  if (index.groups !== undefined || !isObject(tags) || Object.keys(tags).length !== lanes.size) {
     throw new InspectionError("suite index has an unexpected shape", "manifest_unavailable");
   }
-  const names: unknown[] = ci;
+  // A narrow run skips the workflow's full matrix check. Keep the OpenShell
+  // caller and its private models together even for an unrelated test edit.
   if (
-    !names.every((name): name is string => typeof name === "string" && lanes.has(name)) ||
-    !names.includes(fallbackLane)
+    lanes.has("openshell-private-model") &&
+    (!isDeepStrictEqual(tags.openshell, ["full-integ"]) ||
+      !isDeepStrictEqual(tags["openshell-private-model"], ["full-integ"]))
   ) {
-    throw new InspectionError("suite index has an unexpected shape", "manifest_unavailable");
+    throw new InspectionError("invalid OpenShell lane tags", "manifest_unavailable");
   }
-  return { lanes, ci: new Set(names) };
+  const ci = new Set<string>();
+  for (const [lane, values] of Object.entries(tags)) {
+    if (!lanes.has(lane) || !Array.isArray(values)) {
+      throw new InspectionError("invalid lane tags", "manifest_unavailable");
+    }
+    if (values.length === 0 || (values.length === 1 && values[0] === "full-integ")) {
+      continue;
+    }
+    if (
+      values.length !== 2 ||
+      values[0] !== "require-on-every-merge" ||
+      values[1] !== "full-integ"
+    ) {
+      throw new InspectionError("invalid lane tags", "manifest_unavailable");
+    }
+    ci.add(lane);
+  }
+  if (!ci.has(fallbackLane)) {
+    throw new InspectionError("missing CI fallback lane", "manifest_unavailable");
+  }
+  return { lanes, ci };
 }
 
 function isLaneFile(file: unknown): file is LaneFile {

@@ -25,8 +25,8 @@ Retry only after confirming the original request ended without creating a Namesp
 
 The Worker creates a separate Kubernetes namespace labeled
 `openclaw.dev/namespace=$NAMESPACE_ID`. As soon as that namespace exists, record
-its name and grant the tenant RoleBindings below before waiting for the OCC
-Namespace to report `ready`.
+its name. If automatic tenant RoleBindings are inactive, grant the bindings below
+before waiting for the OCC Namespace to report `ready`.
 
 ```bash
 TENANT_NAMESPACE="$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
@@ -36,6 +36,76 @@ TENANT_NAMESPACE="$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT"
 
 If discovery finds no backing namespace, check the Worker logs. Repeat the
 lookup after the Worker creates it.
+
+### Enable automatic tenant RoleBindings
+
+For a single-cluster Helm installation with Gateway routing, a Kubernetes
+administrator can enable automatic preparation of Worker-managed Namespaces.
+Use Kubernetes 1.35 or later with ValidatingAdmissionPolicy enabled. In the
+installation's Helm values, set:
+
+```yaml
+tenantRoleBindings:
+  enabled: true
+```
+
+Before enabling this on an existing installation, sign in as an OCC
+Installation administrator and compare `occ namespace list` with
+`kubectl get namespaces -l app.kubernetes.io/managed-by=openclaw-enterprise -o yaml`.
+Read this release's `openclaw-enterprise.io/gateway` label value from the private
+Gateway's HTTPS listener namespace selector. Verify that each matching managed
+backing namespace belongs to the indicated OCC Namespace. Its
+`openclaw.dev/namespace` label and `openclaw.dev/namespace-id` annotation must
+agree. Resolve any unmatched or stale markers before enabling the add-on.
+
+Apply the Helm values. Set `RELEASE` and `CONTROL_PLANE_NAMESPACE` from the
+release. Use the backing `TENANT_NAMESPACE` found above, then check admission:
+
+```bash
+control_kubectl() {
+  kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" "$@"
+}
+BINDING_ROLE="$RELEASE-openclaw-tenant-bindings"
+control_kubectl -n "$CONTROL_PLANE_NAMESPACE" create rolebinding \
+  "$BINDING_ROLE-admission-probe" --clusterrole="$RELEASE-openclaw-tenant-api" \
+  --serviceaccount="$CONTROL_PLANE_NAMESPACE:openclaw-enterprise-api" --dry-run=server
+control_kubectl label namespace "$TENANT_NAMESPACE" \
+  app.kubernetes.io/managed-by=admission-check --overwrite --dry-run=server
+```
+
+The first command must report `Tenant bindings require an active managed Namespace`.
+The second must report `Only the OCC Worker can change managed Namespace identity markers`.
+Wait and retry if a policy has yet to take effect. Confirm both denials on each
+serving API server before activating the CronJob:
+
+```bash
+control_kubectl create clusterrolebinding "$BINDING_ROLE" --clusterrole="$BINDING_ROLE" \
+  --serviceaccount="$CONTROL_PLANE_NAMESPACE:openclaw-enterprise-tenant-bindings"
+```
+
+The CronJob checks [eligible namespaces](../../reference/security.md#automatic-tenant-rolebindings)
+each minute. If a Namespace stays **Provisioning**, check the latest Job logs or
+start a Job:
+
+```bash
+control_kubectl -n "$CONTROL_PLANE_NAMESPACE" create job tenant-bindings-check \
+  --from=cronjob/openclaw-enterprise-tenant-bindings
+```
+
+Read the Job logs when its Pod starts.
+
+Before disabling the add-on, rolling back to a release without it, or uninstalling,
+revoke the grant with `control_kubectl delete clusterrolebinding "$BINDING_ROLE"`.
+Helm retains both admission policies and their policy bindings during these
+operations. After revocation, delete the retained guards if you are removing the
+add-on:
+
+```bash
+control_kubectl delete validatingadmissionpolicybinding "$BINDING_ROLE" "$BINDING_ROLE-markers"
+control_kubectl delete validatingadmissionpolicy "$BINDING_ROLE" "$BINDING_ROLE-markers"
+```
+
+Existing tenant RoleBindings remain in place.
 
 ### Grant tenant RoleBindings
 

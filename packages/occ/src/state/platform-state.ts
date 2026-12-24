@@ -6,6 +6,8 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   type PluginCatalogRelease,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -36,7 +38,11 @@ import type {
   CredentialSourceRepository,
 } from "../ports/credential-sources.ts";
 import type { ModelProviderRepository } from "../ports/model-providers.ts";
-import type { InstallationRepository } from "../ports/installations.ts";
+import type {
+  InstallationAgentSystemPrompt,
+  InstallationRepository,
+} from "../ports/installations.ts";
+import { MAX_PROMPT_ADDITION_BYTES, MAX_PROMPT_TEMPLATE_BYTES } from "../agent-system-prompt.ts";
 import {
   publicNamespaceShape,
   type NamespaceRepository,
@@ -511,7 +517,11 @@ export function credentialSourcesMatch(
   const expectedBindings = new Map<string, string>();
   const expectedSources = new Set(explicit);
   const repositoryAccess = owner.repositoryAccess;
-  if (repositoryAccess?.githubAppClientId && repositoryAccess.repositories.length > 0) {
+  if (
+    repositoryAccess?.repositories.length &&
+    (repositoryAccess.githubAppClientId ||
+      repositoryAccess.repositories.some(({ access }) => access !== undefined))
+  ) {
     const binding = revision.credentialDeployment?.bindings.find(
       ({ consumer }) => consumer.kind === "repository",
     );
@@ -522,7 +532,8 @@ export function credentialSourcesMatch(
       !revision.credentialSources?.some(
         (source) =>
           source.sourceId === binding.sourceRef.id &&
-          source.sourceType === "github-app-installation",
+          source.sourceType ===
+            (repositoryAccess.githubAppClientId ? "github-app-installation" : "static"),
       )
     ) {
       return false;
@@ -800,6 +811,18 @@ export function revisionCredentialSnapshotIssue(revision: RevisionCredentialSnap
 }
 
 function assertAdmittedAgentRevision(revision: AgentRevision): void {
+  const prompt = revision.systemPrompt;
+  if (
+    prompt !== undefined &&
+    (typeof prompt !== "object" ||
+      prompt === null ||
+      Object.keys(prompt).length !== 1 ||
+      typeof prompt.addition !== "string" ||
+      prompt.addition.includes("\0") ||
+      Buffer.byteLength(prompt.addition) > MAX_PROMPT_ADDITION_BYTES)
+  ) {
+    throw new ScopeViolationError("The AgentRevision system prompt is invalid.");
+  }
   const credentialIssue = revisionCredentialSnapshotIssue(revision);
   if (credentialIssue === "execution") {
     throw new ScopeViolationError("The AgentRevision credential delivery is inconsistent.");
@@ -913,6 +936,7 @@ function storedClient({
 }
 
 interface PlatformSnapshot {
+  agentSystemPrompt: Readonly<InstallationAgentSystemPrompt> | undefined;
   ceiling: Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined;
   installation: Readonly<Installation> | undefined;
   tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
@@ -1074,6 +1098,7 @@ function copyStoredMap<K, V>(source: ReadonlyMap<K, V>): Map<K, Readonly<V>> {
 
 function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
   return {
+    agentSystemPrompt: snapshot.agentSystemPrompt,
     ceiling: snapshot.ceiling,
     installation:
       snapshot.installation === undefined ? undefined : storedCopy(snapshot.installation),
@@ -1374,6 +1399,21 @@ function repositories(
       snapshot.audit.find(
         (event) => event.kind === "bootstrap" && event.resource.kind === "installation",
       )?.actorId,
+    getAgentSystemPrompt: async () => snapshot.agentSystemPrompt,
+    saveAgentSystemPrompt: async (prompt) => {
+      assertInitialized(snapshot);
+      if (
+        snapshot.installation!.id !== prompt.installationId ||
+        (prompt.template !== null &&
+          (typeof prompt.template !== "string" ||
+            prompt.template.includes("\0") ||
+            Buffer.byteLength(prompt.template) > MAX_PROMPT_TEMPLATE_BYTES))
+      ) {
+        throw new ScopeViolationError("Invalid Installation Agent system prompt.");
+      }
+      snapshot.agentSystemPrompt = immutableCopy(prompt);
+      return snapshot.agentSystemPrompt;
+    },
     getSandboxNetworkPolicyCeiling: async () =>
       snapshot.ceiling === undefined ? undefined : immutableCopy(snapshot.ceiling),
     holdSandboxNetworkPolicyCeiling: async () => undefined,
@@ -1453,6 +1493,7 @@ function repositories(
     holdAuthenticationSession: async () => false,
     // One in-process State applies each unit of work alone; there is nothing to serialize with.
     holdIAMConfiguration: async () => undefined,
+    consumeAgentInteractCheck: async () => false,
     holdCredentialProxyAdmission: async () => undefined,
   };
 
@@ -1778,14 +1819,14 @@ function repositories(
   ) => {
     validateConnectionTemplateDestinations(version);
     if (
-      version.mode === "oauth" &&
+      isAuthorizationCodeTemplate(version) &&
       version.oauthMetadata.configured &&
       !version.oauthMetadata.useSharedCallback
     ) {
       const path = connectionCallbackPath(version.oauthMetadata);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
-          existing.mode === "oauth" &&
+          isAuthorizationCodeTemplate(existing) &&
           existing.oauthMetadata.configured &&
           connectionCallbackPath(existing.oauthMetadata) === path &&
           (existing.oauthMetadata.issuer !== version.oauthMetadata.issuer ||
@@ -1798,7 +1839,11 @@ function repositories(
         }
       }
     }
-    if (version.templateId !== template.id || version.mode !== template.current.mode) {
+    if (
+      version.templateId !== template.id ||
+      version.mode !== template.current.mode ||
+      isJwtBearerTemplate(version) !== isJwtBearerTemplate(template.current)
+    ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
       );
@@ -2181,7 +2226,7 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || found.mode !== "oauth" ? undefined : immutableCopy(found);
+      return found && isAuthorizationCodeTemplate(found) ? immutableCopy(found) : undefined;
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2262,7 +2307,7 @@ function repositories(
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
       !version ||
-      version.mode !== "oauth" ||
+      !isAuthorizationCodeTemplate(version) ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2682,6 +2727,15 @@ function repositories(
   };
 
   const credentialSources: CredentialSourceRepository = {
+    // Native repository delivery requires its PostgreSQL copy record.
+    repositoryTokenCopyCanWrite: async () => false,
+    listInactiveRepositoryTokenCopies: async () => [],
+    findRepositoryTokenCopy: async () => undefined,
+    beginRepositoryTokenWrite: async () => false,
+    settleRepositoryTokenWrite: async () => false,
+    confirmRepositoryTokenCopy: async () => false,
+    deferRepositoryTokenRetirement: async () => {},
+    retireRepositoryTokenCopy: async () => false,
     requestOAuthRevocation: async (namespaceId, sourceId, principalId) => {
       const key = agentKey(namespaceId, sourceId);
       const source = snapshot.credentialSources.get(key);
@@ -2961,7 +3015,7 @@ function repositories(
           const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
             !version ||
-            version.mode !== "oauth" ||
+            !isAuthorizationCodeTemplate(version) ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||
@@ -4437,6 +4491,9 @@ function repositories(
     },
   };
 
+  const listOperations = async () =>
+    Object.freeze(snapshot.operations.map((operation) => immutableCopy(operation)));
+
   const repositorySessions = memoryRepositorySessions(
     snapshot.repositoryStandingExecutions,
     snapshot.repositoryStandingApprovals,
@@ -4666,8 +4723,9 @@ function repositories(
         }
         snapshot.operations.push(immutableCopy(operation));
       },
-      list: async () =>
-        Object.freeze(snapshot.operations.map((operation) => immutableCopy(operation))),
+      list: listOperations,
+      // Recorded work never finishes here, so no operation is settled.
+      listUnsettledOperations: listOperations,
       // The in-memory operation log has no executing or terminal work records.
       retryFailedAgentDeletion: async () => false,
       retryFailedNamespaceDeletion: async () => false,
@@ -4896,6 +4954,7 @@ function finalizeAgentDeletion(
 /** Process-local, single-writer state. No restart or multi-process durability. */
 export class InMemoryPlatformState implements PlatformStateStore {
   private snapshot: PlatformSnapshot = {
+    agentSystemPrompt: undefined,
     ceiling: undefined,
     installation: undefined,
     tokenServiceInstance: undefined,

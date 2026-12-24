@@ -67,7 +67,9 @@ const Parameters = Type.Record(
   Type.String({ maxLength: 1024 }),
   { maxProperties: 32 },
 );
+const authorizationCode = Type.Literal("authorization_code");
 const fields = {
+  grantType: authorizationCode,
   scopes: Scopes,
   authorizationParameters: Type.Optional(Parameters),
 };
@@ -95,6 +97,7 @@ const serverScopes = {
   scopes: Type.Array(OAuthScope, { minItems: 1, uniqueItems: true }),
 };
 const sharedMcp = {
+  grantType: authorizationCode,
   setup: Type.Literal("mcp_discovery"),
   issuer: HttpsUrl,
   authorizationParameters: Type.Optional(Parameters),
@@ -108,11 +111,24 @@ const sharedMcp = {
 const expectedVersion = Type.Integer({ minimum: 1 });
 const create = { displayName: DisplayName, namespaceId: Type.Optional(NamespaceId) };
 const rename = { displayName: Type.Optional(DisplayName) };
+const jwtBearer = Type.Object(
+  {
+    grantType: Type.Literal("jwt_bearer"),
+    setup: Type.Literal("manual"),
+    tokenUrl: HttpsUrl,
+    audience: Type.String({ minLength: 1, pattern: "\\S" }),
+    subjectMode: Type.Union([Type.Literal("client"), Type.Literal("omit")]),
+    scopePlacement: Type.Union([Type.Literal("form"), Type.Literal("jwt")]),
+    scopes: Type.Array(OAuthScope, { uniqueItems: true }),
+  },
+  { ...strict, title: "JWT Bearer" },
+);
 const manualTemplate = {
   mode: Type.Literal("oauth"),
   oauthMetadata: Type.Object({ ...fields, ...manual }, strict),
   destinations: Type.Array(ConnectionEndpointSchema, { minItems: 1 }),
 };
+const signingTemplate = { ...manualTemplate, oauthMetadata: jwtBearer };
 const singleServer = {
   mode: Type.Literal("oauth"),
   oauthMetadata: Type.Object({ ...fields, ...mcp }, strict),
@@ -127,6 +143,7 @@ export const CreateConnectionTemplateBody = Type.Union([
     { ...strict, title: "Static key or Google workload identity" },
   ),
   Type.Object({ ...create, ...manualTemplate }, { ...strict, title: "Manual OAuth" }),
+  Type.Object({ ...create, ...signingTemplate }, { ...strict, title: "JWT Bearer" }),
   Type.Object({ ...create, ...singleServer }, { ...strict, title: "OAuth via MCP discovery" }),
   Type.Object(
     { ...create, ...sharedServers },
@@ -142,6 +159,10 @@ export const UpdateConnectionTemplateBody = Type.Union([
   Type.Object(
     { ...rename, ...manualTemplate, expectedVersion: Type.Optional(expectedVersion) },
     { ...strict, title: "Manual OAuth" },
+  ),
+  Type.Object(
+    { ...rename, ...signingTemplate, expectedVersion: Type.Optional(expectedVersion) },
+    { ...strict, title: "JWT Bearer" },
   ),
   Type.Object(
     { ...rename, ...singleServer, expectedVersion: Type.Optional(expectedVersion) },
@@ -189,6 +210,7 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
     mode: Type.Literal("oauth"),
     oauthMetadata: Type.Object(
       {
+        grantType: authorizationCode,
         setup: Type.Union([Type.Literal("manual"), Type.Literal("mcp_discovery")]),
         issuer: HttpsUrl,
         authorizationUrl: HttpsUrl,
@@ -230,6 +252,10 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
   },
   { $id: "OAuthConnectionTemplateVersion", title: "OAuth connection template version", ...strict },
 );
+export const JwtBearerConnectionTemplateVersionSchema = Type.Object(
+  { ...OAuthConnectionTemplateVersionSchema.properties, oauthMetadata: jwtBearer },
+  { ...strict, $id: "JwtBearerConnectionTemplateVersion", title: "JWT Bearer template version" },
+);
 export const ExplicitMethodsConnectionTemplateVersionSchema = Type.Object(
   {
     ...explicitTemplate,
@@ -249,6 +275,7 @@ export const ConnectionTemplateSchema = Type.Object(
     id: ConnectionTemplateId,
     current: Type.Union([
       Type.Ref("OAuthConnectionTemplateVersion"),
+      Type.Ref("JwtBearerConnectionTemplateVersion"),
       Type.Ref("ExplicitMethodsConnectionTemplateVersion"),
     ]),
     createdAt: Type.String(),

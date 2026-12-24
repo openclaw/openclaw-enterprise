@@ -1149,6 +1149,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
           description:
             "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
         }),
+        interact: Type.Boolean({
+          description:
+            "Whether the caller has Agent interact for native and HTTP chat. Credentials, runtime state and later checks still apply. Agent administer separately permits native administration.",
+        }),
         operate: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows Agent operate (used for Stop) now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
@@ -1495,6 +1499,24 @@ export const RepositoryOptionSchema = Type.Object(
 
 export const InstallationResponse = Type.Object(
   { data: InstallationSchema, meta: Meta },
+  { additionalProperties: false },
+);
+
+const AgentSystemPromptTemplate = Type.Union([Type.String(), Type.Null()], {
+  description:
+    "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes.",
+});
+
+export const InstallationAgentSystemPromptUpdateBody = Type.Object(
+  { template: AgentSystemPromptTemplate },
+  { additionalProperties: false },
+);
+
+export const InstallationAgentSystemPromptResponse = Type.Object(
+  {
+    data: Type.Object({ template: Type.String() }, { additionalProperties: false }),
+    meta: Meta,
+  },
   { additionalProperties: false },
 );
 

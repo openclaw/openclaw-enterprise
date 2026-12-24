@@ -43,6 +43,7 @@ export interface McpAuthorizationMetadata {
 
 /** How an administrator configures OAuth, independent of where an Agent can use it. */
 export interface OAuthTemplateMetadata {
+  readonly grantType: "authorization_code";
   readonly setup: "manual" | "mcp_discovery";
   readonly issuer: string;
   readonly authorizationUrl: string;
@@ -85,8 +86,38 @@ export interface OAuthTemplateSettings extends TemplateBase {
   readonly oauthMetadata: OAuthTemplateMetadata;
 }
 
+export interface JwtBearerTemplateMetadata {
+  readonly grantType: "jwt_bearer";
+  readonly setup: "manual";
+  readonly tokenUrl: string;
+  readonly scopes: readonly string[];
+  readonly audience: string;
+  readonly subjectMode: "client" | "omit";
+  readonly scopePlacement: "form" | "jwt";
+}
+
+export interface JwtBearerTemplateSettings extends TemplateBase {
+  readonly mode: "oauth";
+  readonly oauthMetadata: JwtBearerTemplateMetadata;
+}
+
 export type ConnectionTemplateSettings =
-  StaticTemplateSettings | GcpWorkloadIdentityTemplateSettings | OAuthTemplateSettings;
+  | StaticTemplateSettings
+  | GcpWorkloadIdentityTemplateSettings
+  | OAuthTemplateSettings
+  | JwtBearerTemplateSettings;
+
+export function isAuthorizationCodeTemplate(
+  template: ConnectionTemplateSettings,
+): template is OAuthTemplateSettings {
+  return template.mode === "oauth" && template.oauthMetadata.grantType === "authorization_code";
+}
+
+export function isJwtBearerTemplate(
+  template: ConnectionTemplateSettings,
+): template is JwtBearerTemplateSettings {
+  return template.mode === "oauth" && template.oauthMetadata.grantType === "jwt_bearer";
+}
 
 interface VersionFields {
   readonly templateId: string;
@@ -95,6 +126,7 @@ interface VersionFields {
 }
 
 export type ConnectionTemplateVersion = ConnectionTemplateSettings & VersionFields;
+export type JwtBearerConnectionTemplateVersion = JwtBearerTemplateSettings & VersionFields;
 export type OAuthConnectionTemplateVersion = OAuthTemplateSettings & VersionFields;
 
 /** Names and availability belong to the Template; credentials refer to versioned settings. */
@@ -429,10 +461,26 @@ export function connectionValuesChanged(
 }
 
 function oauthSettingsChanged(
-  current: OAuthTemplateMetadata,
-  next: OAuthTemplateMetadata,
+  current: OAuthTemplateMetadata | JwtBearerTemplateMetadata,
+  next: OAuthTemplateMetadata | JwtBearerTemplateMetadata,
 ): boolean {
+  if (
+    current.tokenUrl !== next.tokenUrl ||
+    current.scopes.length !== next.scopes.length ||
+    current.scopes.some((scope, index) => scope !== next.scopes[index])
+  ) {
+    return true;
+  }
+  if (current.grantType === "jwt_bearer") {
+    return (
+      next.grantType !== "jwt_bearer" ||
+      current.audience !== next.audience ||
+      current.subjectMode !== next.subjectMode ||
+      current.scopePlacement !== next.scopePlacement
+    );
+  }
   return (
+    next.grantType !== "authorization_code" ||
     current.setup !== next.setup ||
     current.mcpServers?.length !== next.mcpServers?.length ||
     current.mcpServers?.some((row, i) => {
@@ -449,14 +497,11 @@ function oauthSettingsChanged(
     current.mcp?.resource !== next.mcp?.resource ||
     current.issuer !== next.issuer ||
     current.authorizationUrl !== next.authorizationUrl ||
-    current.tokenUrl !== next.tokenUrl ||
     current.revocationUrl !== next.revocationUrl ||
     current.configured !== next.configured ||
     current.useSharedCallback !== next.useSharedCallback ||
     current.observed?.tokenEndpointAuthMethods?.join(",") !==
       next.observed?.tokenEndpointAuthMethods?.join(",") ||
-    current.scopes.length !== next.scopes.length ||
-    current.scopes.some((scope, index) => scope !== next.scopes[index]) ||
     !sameParameters(current.authorizationParameters, next.authorizationParameters)
   );
 }

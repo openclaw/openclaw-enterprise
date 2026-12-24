@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
-import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  kubernetesNamespaceName,
+  type StockKubernetesNamespace,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
@@ -197,6 +200,7 @@ export async function stockDeploymentCandidate(
   issuer?: {
     instanceId: string;
     registerSource: (namespace: Context["namespace"]) => Promise<string>;
+    stockNamespace?: StockKubernetesNamespace;
   },
   identity?: RevisionIdentity,
 ) {
@@ -215,6 +219,7 @@ export async function stockDeploymentCandidate(
     ...managedBoxSelection,
     id: driverId,
     sandboxNetworkPolicyDefaults: [],
+    stockNamespace: issuer?.stockNamespace,
   });
   const route = {
     host: "api.openai.com",
@@ -272,6 +277,7 @@ export async function stagedStockFixture(
   issuer?: {
     instanceId: string;
     registerSource: (namespace: Context["namespace"]) => Promise<string>;
+    stockNamespace?: StockKubernetesNamespace;
   },
   identity?: RevisionIdentity,
 ) {

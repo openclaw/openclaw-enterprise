@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
-updated: "2026-12-19"
-last_updated_session: "authoring-run/3c8e9d26-3eea-44f1-a67e-0baefcc0804f"
+updated: "2026-12-25"
+last_updated_session: "authoring-run/fa158057-973e-4e31-84d9-07ea2b620517"
 ---
 
 # Namespace IAM Policy Flow
@@ -43,9 +43,10 @@ graph TD
   D --> H["API returns policy metadata"]
   G -->|COMMIT validates held session| H
   G -->|held session expired| X
-  M["Startup applies the iam configuration"] --> P["IAM Driver writes configured Roles, Groups, and Group bindings"]
+  M["Startup checks configured policy"] -->|accepted| P["IAM Driver writes Roles, Groups and bindings"]
+  M -->|migration mismatch| MH["Roll back and stop startup"]
   N["Caller creates a resource in an existing Namespace or deploys an Agent"] --> AC["OCC authorizes the exact operation under the Namespace lock"]
-  AC --> O["OCC writes the Owner binding or missing Agent operate grants"]
+  AC --> O["OCC writes the Owner binding<br/>or missing Source grants"]
   P --> Q["Commit policy before delivering audit events"]
   O --> Q
 ```
@@ -139,15 +140,12 @@ transaction after commit, rollback, or an unknown outcome, without obtaining a
 new client. Phases 2 and 3 describe write ordering. Human HTTP writes use
 `holdAuthenticationSession` in the original PostgreSQL unit.
 
-`packages/occ/src/state/postgres-native-iam.ts:readNativeIAMState` reads all six
-policy collections in one statement. A read-only REPEATABLE READ transaction
-uses one snapshot. A writer reads again after any intervening statement, so
-the deployment check after `lockNamespace` sees committed revocations and the
-transaction sees its own writes. Only if the complete JSON text matches does
-OCC reuse the previous immutable snapshot in that transaction. PostgreSQL
-still sends the full policy. The native Driver validates and indexes each
-new snapshot once. Back-to-back decisions that share a snapshot do not see
-intervening commits.
+`readNativeIAMState` reads six ordered collections together. Read-only REPEATABLE
+READ transactions share one snapshot across decisions. Writers reread the
+full policy after intervening statements, including `lockNamespace`, to see
+committed revocations and their own writes. Within a transaction, identical
+JSON lets OCC reuse the immutable snapshot and its validated indexes. Decisions
+sharing a snapshot miss intervening commits.
 
 `packages/occ/src/agent-drafts.ts:updateAgent` rechecks Agent `update` after the Namespace lock. IAM writes share this lock. If a withdrawal commits first and leaves no Agent update grant, save returns `403` and preserves the draft.
 
@@ -190,11 +188,13 @@ selected account, session, and policy writers join the same protocol.
 See [Default users](../reference/authorization/default-users.md).
 
 - **Configured policy.** At startup and after bootstrap, `applyIAMConfiguration`
-  takes the exclusive IAM lock. `configuredPolicy` derives `role_config_`,
-  `group_config_`, and `binding_config_` rows from `iam`. The Driver compares
-  them with `listConfiguredPolicy`. It creates missing rows, updates Roles and
-  removes unlisted rows unless a binding still uses a Role. `createNamespace`
-  fills gaps for its Namespace. `auditConfiguredPolicy` records each change.
+  holds the exclusive IAM lock. `configuredPolicy` derives Roles, Groups and
+  bindings from `iam`. If `consumeAgentInteractCheck` clears
+  `installation.agent_interact_pending`, these rows must match the migrated
+  `listConfiguredPolicy` result. A mismatch rolls back the transaction, including
+  the flag. Later startups can remove `interact` independently. The Driver creates
+  missing rows, updates Roles and removes unlisted rows unless still bound.
+  `createNamespace` fills gaps. `auditConfiguredPolicy` records changes.
 - **Membership.** The `createAuthAccount` route adds
   `controller.defaultUserGroupIds` to the account seed and its audit event as
   `groupIds`. `insertNativeIAMPrincipal` takes the IAM configuration lock shared
@@ -227,8 +227,8 @@ See [Default users](../reference/authorization/default-users.md).
   `createServiceAccount` call `bindCreator` in the insert transaction.
   With `ownerRole`, Driver support for `createOwnerBinding`, and no `authorize`
   override, `createOCCBinding` writes `binding_owner_<resource-id>`.
-  `auditBinding` records `reason: "creator"`. Namespace ownership precedes
-  and authorizes default Preset creation.
+  The Role determines chat access. `auditBinding` records `reason: "creator"`.
+  Namespace ownership authorizes default Preset creation.
 - **Guided provisioning.** `apps/controller/src/worker.ts` passes Installation IAM settings.
   In `packages/occ/src/agent-provisioning-worker.ts`, `processAgentProvisioningConfiguration`
   calls `bindCreator` for the requester's Agent and Configuration. `auditAgentOperateGrant`
@@ -258,7 +258,7 @@ See [Default users](../reference/authorization/default-users.md).
 - `node --test tests/integration/postgres-namespace-iam-policy.test.ts` checks
   pending writes, rollback, audit delivery and deletion order.
   `tests/integration/postgres-namespace-locking.test.ts` checks policy reuse
-  when two deployments wait for the same Namespace.
+  across concurrent deployments in one Namespace.
 - `node --test tests/conformance/postgres-transaction-unknown-commit.test.ts`
   checks that an unknown commit does not wait for a later rollback query.
 - The production bootstrap Sharing case in
@@ -291,7 +291,9 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-25 01:56: Clarify snapshot reuse. (authoring-run/fa158057-973e-4e31-84d9-07ea2b620517 - c362e40d597bfa5555921080876cd15df008cd92)
 - 2026-12-19 07:23: Trace policy reads and snapshot reuse during deployment. (authoring-run/3c8e9d26-3eea-44f1-a67e-0baefcc0804f - 786f7fd0fe2ed1f7f4b6933d59f3d0c75d15317e)
+- 2026-12-16 15:07: Trace the first startup check and Owner chat grants. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-14 18:49: Trace provisioning grant audits. (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 2045b64290ef1b771bd5530ed88b718d414086b0)
 - 2026-12-14 23:41: Trace filtered AccessBinding and Role lists. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
 - 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)

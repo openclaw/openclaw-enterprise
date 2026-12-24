@@ -116,6 +116,7 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
         displayName: "External account",
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "manual",
           issuer,
           authorizationUrl: `${issuer}/authorize`,

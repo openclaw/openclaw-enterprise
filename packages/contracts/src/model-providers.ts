@@ -1,6 +1,7 @@
 import {
   ConnectionTemplateValidationError,
   isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
   type ConnectionEndpoint,
   type ConnectionTemplateSettings,
 } from "./connection-templates.ts";
@@ -134,7 +135,7 @@ export function modelProviderRequestApproved(
   return (
     (template.mode === "static" ||
       template.mode === "gcp-workload-identity" ||
-      (template.mode === "oauth" &&
+      (isAuthorizationCodeTemplate(template) &&
         template.oauthMetadata.setup === "manual" &&
         template.oauthMetadata.configured)) &&
     template.destinations.some((row) => row.methods?.includes(request.method) && matches(row))

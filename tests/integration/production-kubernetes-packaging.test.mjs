@@ -84,6 +84,86 @@ import {
 
 const execute = promisify(execFile);
 
+test("automatic tenant bindings are opt-in and limit bind authority to the chart roles", async () => {
+  // Even outside Kubernetes, invalid endpoint settings must fail before the
+  // script tries to load the projected credentials or open a connection.
+  const reconcilerScript = fileURLToPath(
+    new URL(
+      "../../deploy/helm/openclaw-enterprise/files/reconcile-tenant-bindings.mjs",
+      import.meta.url,
+    ),
+  );
+  for (const invalid of [
+    { KUBERNETES_SERVICE_HOST: "", KUBERNETES_SERVICE_PORT_HTTPS: "443" },
+    { KUBERNETES_SERVICE_HOST: "https://example.invalid/", KUBERNETES_SERVICE_PORT_HTTPS: "443" },
+    { KUBERNETES_SERVICE_HOST: "10.43.0.1", KUBERNETES_SERVICE_PORT_HTTPS: "65536" },
+  ]) {
+    await assert.rejects(
+      execute(process.execPath, [reconcilerScript], { env: { ...process.env, ...invalid } }),
+      /Invalid in-cluster Kubernetes API endpoint/,
+    );
+  }
+  const component = "openclaw-enterprise-tenant-bindings";
+  const defaults = await resources((await renderProductionChart()).stdout);
+  assert.equal(findResource(defaults, "CronJob", component), undefined);
+  const rendered = await resources(
+    (
+      await renderProductionChart(
+        { ...gatewayRoutingValues, "tenantRoleBindings.enabled": true },
+        { release: "demo", namespace: "tenant-system" },
+      )
+    ).stdout,
+  );
+  const role = findResource(rendered, "ClusterRole", "demo-openclaw-tenant-bindings");
+  assert.ok(role);
+  assert.deepEqual(role.rules, [
+    { apiGroups: [""], resources: ["namespaces"], verbs: ["list"] },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["rolebindings"],
+      verbs: ["create", "patch"],
+    },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["rolebindings"],
+      resourceNames: [
+        "openclaw-enterprise-api-secrets",
+        "openclaw-enterprise-api-configuration",
+        "openclaw-enterprise-worker",
+      ],
+      verbs: ["get"],
+    },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["clusterroles"],
+      resourceNames: [
+        "demo-openclaw-tenant-api",
+        "demo-openclaw-tenant-configuration",
+        "demo-openclaw-tenant-worker",
+      ],
+      verbs: ["bind"],
+    },
+  ]);
+  // Helm must leave the grant to the administrator and preserve both guards on rollback.
+  assert.equal(findResource(rendered, "ClusterRoleBinding", role.metadata.name), undefined);
+  for (const kind of ["ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"]) {
+    for (const name of [role.metadata.name, role.metadata.name + "-markers"]) {
+      const guard = findResource(rendered, kind, name);
+      assert.equal(guard?.metadata.annotations?.["helm.sh/resource-policy"], "keep");
+    }
+  }
+  const cron = findResource(rendered, "CronJob", component);
+  assert.equal(cron.spec.jobTemplate.spec.template.spec.serviceAccountName, component);
+  const network = findResource(rendered, "NetworkPolicy", component);
+  assert.deepEqual(network.spec.egress, [
+    { to: [{ ipBlock: { cidr: "10.43.0.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ]);
+  await assert.rejects(
+    renderProductionChart({ "tenantRoleBindings.enabled": true }),
+    /tenantRoleBindings.enabled requires single-cluster managed Namespaces with gatewayRouting.enabled/,
+  );
+});
+
 test("Only the API Pod receives Google workload identity for a configured provider", async () => {
   const provider =
     "projects/123456/locations/global/workloadIdentityPools/production/providers/kubernetes";
@@ -932,6 +1012,7 @@ test(
 test("production settings coexist in fresh and upgrade chart renders", tooling, async () => {
   const settings = {
     ...agentNativeAdminValues,
+    "agentNativeAdmin.gitCoauthor": "true",
     "installation.attemptId": "eac2f079-cff2-4488-8e2e-3322df9b0bd6",
     "installation.upgradeAttemptId": "df44c039-3515-4d0e-b2eb-759e177f1ff5",
     ...repositoryCredentialValues,
@@ -994,6 +1075,10 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       api.env.find(({ name }) => name === "OCC_AGENT_NATIVE_ADMIN_ENABLED"),
       { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "true" },
     );
+    assert.deepEqual(
+      api.env.find(({ name }) => name === "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED"),
+      { name: "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED", value: "true" },
+    );
     const workerPod = deploymentPodSpec(objects, "worker");
     assert.equal(workerPod.enableServiceLinks, false);
     const broker = workerPod.containers.find(({ name }) => name === "repository-credentials");
@@ -1032,8 +1117,21 @@ test("Installation checksum rolls only its consumers", tooling, async () => {
     ...channelEgressValues,
     "controlPlane.installationChecksum": checksum,
   });
+  const check = findResource(
+    after,
+    "Job",
+    "oce-initialization",
+  ).spec.template.spec.initContainers.find(({ name }) => name === "installation-check");
+  assert.equal(check.env.find(({ name }) => name === "OCC_INSTALLATION_CHECKSUM")?.value, checksum);
   for (const component of ["api", "worker"]) {
     const deployment = findResource(after, "Deployment", `openclaw-enterprise-${component}`);
+    const controller = deployment.spec.template.spec.containers.find(
+      ({ name }) => name === component,
+    );
+    assert.equal(
+      controller.env.find(({ name }) => name === "OCC_INSTALLATION_CHECKSUM")?.value,
+      checksum,
+    );
     assert.equal(
       deployment.spec.template.metadata.annotations["openclaw.dev/installation-checksum"],
       checksum,
@@ -3831,6 +3929,52 @@ test(
     assert.ok(!sealed.some(({ kind }) => kind === "Job"), "do not bootstrap a sealed installation");
   },
 );
+
+test("Helm limits Worker Namespace writes to the selected tenant", tooling, async () => {
+  const tenant = "oce-0123456789abcde";
+  const workerRules = async (overrides, options) =>
+    (await renderObjects(overrides, options)).find(
+      ({ kind, metadata }) =>
+        kind === "ClusterRole" && metadata.name.endsWith("-openclaw-namespace-worker"),
+    ).rules;
+  // An upgrade must render the same limit, or Helm restores cluster-wide writes.
+  for (const isUpgrade of [false, true]) {
+    assert.deepEqual(
+      await workerRules({ "namespaceWorker.tenantNamespace": tenant }, { isUpgrade }),
+      [
+        { apiGroups: [""], resources: ["namespaces"], verbs: ["get", "list"] },
+        {
+          apiGroups: [""],
+          resources: ["namespaces"],
+          resourceNames: [tenant],
+          verbs: ["patch", "delete"],
+        },
+        { nonResourceURLs: ["/version"], verbs: ["get"] },
+      ],
+    );
+  }
+  assert.deepEqual((await workerRules())[0].verbs, ["get", "list", "create", "patch", "delete"]);
+  // A name outside the OCE tenant format could grant writes to a platform Namespace.
+  for (const name of ["kube-system", "oce-0123456789ABCDE", "oce-0123456789abcdef"]) {
+    await assert.rejects(render({ "namespaceWorker.tenantNamespace": name }), /tenantNamespace/);
+  }
+  // Neither mode leaves a tenant Namespace for this role to write: a preprovisioned
+  // Namespace is read-only, and an execution cluster holds the tenants while this
+  // role creates gateway Namespaces that the tenant name can never match.
+  for (const mode of [
+    {
+      ...gatewayRoutingValues,
+      "preprovisionedNamespace.namespaceId": "ns_fixture",
+      "preprovisionedNamespace.uid": "11111111-2222-3333-4444-555555555555",
+    },
+    executionClusterValues,
+  ]) {
+    await assert.rejects(
+      render({ ...mode, "namespaceWorker.tenantNamespace": tenant }),
+      /namespaceWorker.tenantNamespace requires a single-cluster installation without preprovisionedNamespace/,
+    );
+  }
+});
 
 test("the repository registry mounts independently from broker custody", tooling, async () => {
   const registry = "repository-registry-v1";

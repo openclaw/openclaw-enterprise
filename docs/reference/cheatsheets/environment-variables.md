@@ -1,11 +1,9 @@
 # Environment variables cheat sheet
 
-Find supported environment variables for the CLI, controller, worker, bootstrap,
-and local development. The controller reads its process environment; it does
-not load `.env` automatically. See [Settings](../settings.md) for configuration
-precedence and [Testing](../../testing/README.md) for test-only variables.
-Variables generated internally for Agent containers or development tooling are
-not listed unless they are also documented settings.
+The controller reads its process environment and does not load `.env` automatically.
+See [Settings](../settings.md) for configuration precedence and
+[Testing](../../testing/README.md) for test-only variables. This list omits
+undocumented variables generated for Agent containers and development tools.
 
 ## CLI
 
@@ -38,7 +36,8 @@ console uses the current origin and has no separate environment settings.
 - `OCC_PORT` — API listener port; no process default.
 - `OCC_CONSOLE_THEME_DIRECTORY` — Host directory consumed by the [Compose theme override](../../guides/deploy/console-theme.md#podman-or-docker-compose); not read by the API.
 - `OCC_CONSOLE_THEME_DIR` — Optional absolute directory for the API's public [console theme bundle](../console/theming.md); applied at startup.
-- `OCC_CONFIG_PATH` — Absolute path to trusted Installation YAML; required in production and shared with the worker.
+- `OCC_CONFIG_PATH` — Absolute path to trusted Installation YAML. Required in production.
+- `OCC_INSTALLATION_CHECKSUM` — Optional lowercase SHA-256 hex digest of the [exact startup file](../configuration.md#installation-startup-configuration). Helm uses `controlPlane.installationChecksum`.
 - `OCC_AUTH_SECRET` — Signs sessions and provides key material for device-login handles and challenges. Production requires a high-entropy secret. Development has a local-only fallback.
 - `OCC_AUTH_BASE_URL` — Authentication, cookie, and exact development browser origin; required in production; default in development: `http://127.0.0.1:3000`.
 - `OCC_AUTH_RECOVERY_USER_ID` — Existing local password administrator protected for recovery when Google or OIDC sign-in is enabled.
@@ -66,6 +65,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT` — Require a committed record for each authorized Agent audit page or content read. API only. Defaults to `false`. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` — `shared-cookie` (default) or guarded OIDC `host-only-exchange`; see [native access](../agent-native-admin.md#host-only-session-exchange).
 - `OCC_AGENT_NATIVE_ADMIN_DOMAIN` — Agent hostname suffix; required for shared browser sessions even when native access is disabled.
+- `OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED` — Adds verified OCE account details to each new Agent created with browser access; default: `false`. Set by the chart's `agentNativeAdmin.gitCoauthor`.
 - `OCC_GATEWAY_API_KEY_PATH` — API/worker absolute path to the private gateway service-key file for operator RPCs and dedicated node enrollment.
 - `OCC_CHART_SECRET_STORE` — Helm sets this to `false` when it skips the [private Kubernetes store](../drivers/kubernetes-secret.md#tokenservice-private-custody). OCC rejects the Kubernetes Secret Driver in that case.
 - `OCC_INSTALLATION_SECRET_NAMESPACE` — Private namespace for the Kubernetes Secret Driver. Helm sets the name for the API and Worker when it provisions the store. Outside Helm, provision a dedicated namespace (default `oce-installation-secrets`) and grant the controller access to its Secrets.
@@ -110,7 +110,7 @@ and [development defaults](../settings/development.md#required-development-contr
 
 ## Worker
 
-The worker shares `NODE_ENV`, `OCC_DATABASE_URL`, and `OCC_CONFIG_PATH` with
+The worker shares `NODE_ENV`, `OCC_DATABASE_URL`, `OCC_CONFIG_PATH` and `OCC_INSTALLATION_CHECKSUM` with
 the API. It does not use API listener or session-authentication settings. See
 [worker settings](../settings/operations.md#controller-worker-environment).
 
@@ -198,12 +198,14 @@ credential on the controller.
 
 ## Observability
 
-The application log level is the Installation YAML setting `logging.level`;
-there is no controller environment override. The variables below configure the
-Collector or local Docker log forwarding. See [Observability](../../guides/observability.md).
+Set `logging.level` in Installation YAML. See [Observability](../../guides/observability.md) and [Agent tracing](../../guides/observability/agent-tracing.md).
 
 - `OCC_METRICS_ENABLED`, `OCC_METRICS_HOST`, `OCC_METRICS_PORT` — Private API/worker metrics; the production Helm chart enables Pod-IP port 9464 by default. See [Metrics](../metrics.md).
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` — Collector export endpoint; required by the logging Compose override.
+- `OCC_TRACE_CA_CONFIG_MAP` — Helm-mounted ConfigMap name for the receiver CA.
+- `OCE_TRACE_TLS_CERT`, `OCE_TRACE_TLS_KEY` — Receiver TLS certificate and key paths.
+- `OCE_TRACE_GATEWAY_NAMESPACE` — Gateway Pod watch namespace. An empty string selects all namespaces.
+- `OCE_TRACE_BACKEND_ENDPOINT` — Trace backend OTLP HTTP base URL.
 - `OTEL_COLLECTOR_PORT` — Local Collector Fluent Forward port; default: `24224`.
 - `OTEL_COLLECTOR_METRICS_PORT` — Local Collector metrics port; default: `8888`.
 - `OCC_DOCKER_LOGGING_ADDRESS` — Docker Compute log destination; local override default: `127.0.0.1:24224`.

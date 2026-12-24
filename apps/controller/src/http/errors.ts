@@ -994,11 +994,34 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
   if (error instanceof TokenServiceSourceInputError) {
+    if (error.reason === "repository_token_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply a supported GitHub fine-grained personal access token.",
+        [{ path: "/secret", code: "INVALID_VALUE" }],
+      );
+    }
+    if (error.reason === "repository_source_unsupported") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "GitHub repository token Sources require OCC TokenService.",
+        [{ path: "/config/provider_preset", code: "INVALID_VALUE" }],
+      );
+    }
     if (error.reason === "client_secret_invalid") {
       return failure(
         400,
         "INVALID_REQUEST",
         "Supply a nonempty Client secret or signing key of at most 8,192 UTF-8 bytes.",
+      );
+    }
+    if (error.reason === "jwt_bearer_unsupported") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "OpenShell TokenService requires the token URL as audience, at least one scope in the JWT, no key ID and no surrounding whitespace in the issuer or subject.",
       );
     }
     if (error.reason === "client_endpoints_invalid") {

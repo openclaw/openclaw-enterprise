@@ -70,7 +70,14 @@ const pool = new Pool({ connectionString: databaseUrl });
 const state = new PostgresPlatformState(pool);
 const installation = await state.loadInstallation();
 assert.ok(installation, "The selected image must load the bootstrapped Installation.");
-const configuredIAM = process.env.OCC_TEST_CONTROLLER_IAM === "1";
+const configuredIAM = process.env.OCC_TEST_CONTROLLER_IAM;
+const policy = defaultUsersIAM();
+if (configuredIAM === "legacy") {
+  // This fixture is mounted from the candidate checkout even in the old image.
+  for (const role of policy.roles) {
+    role.permissions = role.permissions.filter((permission) => permission !== "agent:interact");
+  }
+}
 const writesConnection = process.env.OCC_TEST_CONTROLLER_ROLE === "candidate" && !configuredIAM;
 const baseURL = process.env.OCC_AUTH_BASE_URL;
 const agentDomain = process.env.OCC_AGENT_NATIVE_ADMIN_DOMAIN;
@@ -130,7 +137,7 @@ const controller = new OpenClawController(installation, {
   ...(configuredIAM
     ? {
         iamConfiguration: controllerIAMConfiguration({
-          ...defaultUsersIAM(),
+          ...policy,
           roleBindings: [
             {
               group: "default-user",
@@ -143,6 +150,9 @@ const controller = new OpenClawController(installation, {
     : {}),
   ...(writesConnection ? { oauthIssuer: await fixtureIssuer() } : {}),
 });
+// As in production API startup, initialize the ceiling before starting a worker.
+// Older images predate the Installation network policy.
+await controller.initializeSandboxNetworkPolicyCeiling?.();
 const iamDriver = new NativeIAMDriver(state, { id: "compatibility-iam" });
 controller.registerDriver(iamDriver);
 controller.selectDriver("iam", iamDriver.id);
@@ -324,9 +334,13 @@ try {
       // Use the selected image's contract, including releases before OAuth metadata was nested.
       const createTemplate = occApiRoutes.find((r) => r.operationId === "createConnectionTemplate");
       assert.ok(createTemplate);
-      const nested = createTemplate.schema.body.anyOf.some((c) =>
-        Object.hasOwn(c.properties, "oauthMetadata"),
+      const manual = createTemplate.schema.body.anyOf.find(
+        (c) =>
+          "oauthMetadata" in c.properties &&
+          "authorizationUrl" in c.properties.oauthMetadata.properties,
       );
+      const nested =
+        manual && "oauthMetadata" in manual.properties && manual.properties.oauthMetadata;
       const fields = {
         issuer,
         authorizationUrl: issuer + "/authorize",
@@ -341,7 +355,14 @@ try {
           namespaceId: input.namespaceId,
           displayName: "Compatibility",
           ...(nested
-            ? { mode: "oauth", oauthMetadata: { setup: "manual", ...fields } }
+            ? {
+                mode: "oauth",
+                oauthMetadata: {
+                  setup: "manual",
+                  ...fields,
+                  ...("grantType" in nested.properties && { grantType: "authorization_code" }),
+                },
+              }
             : { mode: "manual", ...fields }),
           destinations: [{ host: "api.example.test", port: 443, path: "/" }],
         },

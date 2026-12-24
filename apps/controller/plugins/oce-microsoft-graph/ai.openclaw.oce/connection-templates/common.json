@@ -10,6 +10,7 @@
   ],
   "mode": "oauth",
   "oauthMetadata": {
+    "grantType": "authorization_code",
     "setup": "manual",
     "issuer": "https://login.microsoftonline.com/common/v2.0",
     "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",

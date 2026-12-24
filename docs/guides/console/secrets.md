@@ -79,6 +79,7 @@ to isolate access.
      "displayName": "Team operations",
      "mode": "oauth",
      "oauthMetadata": {
+       "grantType": "authorization_code",
        "setup": "mcp_discovery",
        "issuer": "https://identity.example.com",
        "mcpServers": [

@@ -1,14 +1,10 @@
 # Credential sources
 
 TokenService maintains each Namespace’s Sources for static credentials, OAuth
-grants, Google workload identity and GitHub installation tokens. A Source can reference a Connection
-Template. For applications with a registered Client, the Source references
-that Client for renewal. The Client’s private credential stays out of Agents.
+grants, Google workload identity and GitHub installation tokens. Sources can reference
+a Template and a Client. Agents never receive the Client’s private credential.
 
-The Source API controls access and returns metadata. Credential-free reads
-use Sandbox network access. The
-[protected metadata Source](credential-sources/protected-repository-metadata.md)
-is retired.
+The API returns metadata only. Credential-free reads use Sandbox network access, not the retired [protected metadata Source](credential-sources/protected-repository-metadata.md).
 
 [Runtime Secret placement](drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials)
 covers Channel and Gateway Secret delivery. [Configuration secret bindings](configuration/secrets.md#secret-bindings) can also deliver a ready static Source to a dedicated Kubernetes Gateway independently of any Proxy binding. Use OCC TokenService or [OpenShell TokenService](drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
@@ -27,9 +23,7 @@ covers Channel and Gateway Secret delivery. [Configuration secret bindings](conf
 3. OCC saves each binding and its approved requests in the Agent revision. Each request names the header chosen by the integration. The Sandbox enforces the network policy, and Credential Proxy injects credentials only for permitted requests. The Harness uses placeholders.
 4. TokenService commits credential replacements. With OCC custody, Proxy updates existing delivery copies. With OpenShell custody, it checks the updated authoritative Provider. A failed delivery can be retried.
 
-See [Credential Design 1.0](../../specs/rfcs/20261124-credential-design-1-0/index.md)
-for the design and [Source lifecycle](../flows/credential-source-lifecycle.md)
-for implementation details.
+See [Credential Design 1.0](../../specs/rfcs/20261124-credential-design-1-0/index.md) and [Source lifecycle](../flows/credential-source-lifecycle.md).
 
 ## Implementation status
 

@@ -416,6 +416,21 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 157 && completedCount > 157) {
     return "preGcpWorkloadIdentity";
   }
+  if (count === 158 && completedCount > 158) {
+    return "preJwtBearerTemplates";
+  }
+  if (count === 159 && completedCount > 159) {
+    return "preRepositoryTokenSources";
+  }
+  if (count === 160 && completedCount > 160) {
+    return "preAgentInteract";
+  }
+  if (count === 161 && completedCount > 161) {
+    return "preAgentSystemPrompt";
+  }
+  if (count === 162 && completedCount > 162) {
+    return "preRepositoryMetadataReads";
+  }
   if (count === completedCount) {
     return "completed";
   }
@@ -822,7 +837,7 @@ async function checkMigration0120(client, installedCount, targetCount) {
 
 /**
  * @param {Pick<import("pg").Pool, "connect">} pool
- * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined; reportCleanup?: (line: string) => void }} [options]
+ * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined; reportCleanup?: (line: string) => void; reportAgentInteract?: (pending: boolean) => void }} [options]
  */
 export async function migrateWithHistory(
   pool,
@@ -832,6 +847,7 @@ export async function migrateWithHistory(
     requireCurrent = false,
     installationId,
     reportCleanup,
+    reportAgentInteract,
   } = {},
 ) {
   if (installationId !== undefined && !installationIdPattern?.test(installationId)) {
@@ -1003,6 +1019,22 @@ export async function migrateWithHistory(
             "Remove Namespace Secret references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion.",
         });
       }
+      const interact = manifest.entries.findIndex(({ tag }) => tag === "0163_agent_interact");
+      const pending = installedCount > 0 && installedCount <= interact;
+      // Only inspect post-0131 policy here. Earlier histories still admit Secret
+      // permissions, which 0131 removes before the same guard runs on apply.
+      if (pending && installedCount > secrets) {
+        const guard = migrations[interact]?.sql[1];
+        if (!guard) {
+          refuse("the pending Agent chat permission migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_AGENT_INTERACT_INVALID",
+          message:
+            "Agent chat access cannot be preserved. Review invalid, duplicate or oversized IAM Role permissions and any agent:interact grant without agent:operate on the installed release before retrying.",
+        });
+      }
+      reportAgentInteract?.(pending);
     }
     if (!checkOnly) {
       if (history === "completed") {

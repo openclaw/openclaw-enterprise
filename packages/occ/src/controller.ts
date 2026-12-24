@@ -134,6 +134,7 @@ import type { ClaimedWork } from "./controller-work.ts";
 import { type AgentRevisionListPage, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
 import type {
   AuthorizedAgentDeployment,
+  DeploymentAudit,
   DeployAgentInput,
   FirstDeploymentIntent,
 } from "./deployment-authorization.ts";
@@ -1842,6 +1843,18 @@ export class OpenClawController {
     return this.composition.setupDiscovery.discoverConfigurations(principalId, context);
   }
 
+  async getInstallationAgentSystemPrompt(principalId: string) {
+    return this.composition.agentSystemPrompts.get(principalId);
+  }
+
+  async updateInstallationAgentSystemPrompt(
+    principalId: string,
+    template: string | null,
+    requestId?: string,
+  ) {
+    return this.composition.agentSystemPrompts.update(principalId, template, requestId);
+  }
+
   async initializeSandboxNetworkPolicyCeiling(actorId?: string) {
     return this.composition.sandboxPolicyOperations.initializeSandboxNetworkPolicyCeiling(actorId);
   }
@@ -2135,7 +2148,7 @@ export class OpenClawController {
     input: DeployAgentInput,
     intent: FirstDeploymentIntent,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<FirstDeploymentReceipt>> {
     return this.composition.deploymentRequests.deployAgentFirst(
       principalId,
@@ -2158,7 +2171,7 @@ export class OpenClawController {
     principalId: string,
     input: DeployAgentInput,
     resolveHarness: HarnessResolver,
-    auditEvent?: (result: Readonly<AuthorizedAgentDeployment>) => AuditEvent,
+    auditEvent?: DeploymentAudit,
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     return this.composition.deploymentRequests.deployAgentWithAuthorization(
       principalId,

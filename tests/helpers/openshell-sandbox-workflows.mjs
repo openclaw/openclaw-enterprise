@@ -1336,12 +1336,13 @@ async function prepareProductionInstallation(
   const logWorkerEvent = createOpenShellWorkerLogEmitter(
     createOccLogger({ component: "openshell-test-worker", destination: "stderr" }),
   );
-  const startWorker = async (diagnosticWorkerDrivers) => {
+  const startWorker = async (diagnosticWorkerDrivers, convergenceTimeoutMs) => {
     workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
     worker = createControllerWorker({
       mode: "production",
       pool: workerPool,
       drivers: diagnosticWorkerDrivers,
+      convergenceTimeoutMs,
       githubAppIssuerOptions,
       pollIntervalMs: 50,
       leaseDurationMs: 60_000,
@@ -1363,10 +1364,10 @@ async function prepareProductionInstallation(
     worker = undefined;
     workerPool = undefined;
   };
-  const resumeWorker = async () => {
+  const resumeWorker = async (convergenceTimeoutMs) => {
     // A new worker owns a new composition, including its process-local token registrations.
     const { diagnosticWorkerDrivers } = await loadWorkerDrivers();
-    await startWorker(diagnosticWorkerDrivers);
+    await startWorker(diagnosticWorkerDrivers, convergenceTimeoutMs);
   };
   await startWorker(initialWorkerDrivers.diagnosticWorkerDrivers);
 
@@ -5915,7 +5916,38 @@ export async function deployPlatformOpenShell(context, platform) {
     platform,
   });
   await requestGatewayTurns(context, topology, "codex");
-  return topology;
+  return {
+    ...topology,
+    async stopAndDetach(afterStop) {
+      const { agent, agentPath, gatewayPlacement, harnessNamespace } = topology;
+      await stopOpenShellTestAgent(topology, { path: agentPath, agent });
+      const snapshot = topology.gatewayPod.spec.volumes.find(
+        (volume) => volume.name === "openclaw-configuration",
+      ).configMap.name;
+      await waitFor("retirement of the extension and its snapshot", async () => {
+        const pod = await fixture.maybeResource(
+          "pod",
+          topology.gatewayPod.metadata.name,
+          gatewayPlacement,
+        );
+        const copy = await fixture.maybeResource("configmap", snapshot, gatewayPlacement);
+        return (!pod && !copy) || undefined;
+      });
+      await afterStop();
+
+      const detached = await topology.request("PATCH", agentPath, { platformDrivers: [] });
+      assert.equal(detached.status, 200, JSON.stringify(detached.error));
+      const replacement = await redeployOpenShellReplacement(topology, false, (response) =>
+        waitForReplacementActivation(topology, response, context),
+      );
+      assert.deepEqual(replacement.data.platformDrivers, []);
+      const harness = await waitForManagedHarnessPod(harnessNamespace, replacement.data);
+      assert.notEqual(harness.metadata.uid, topology.harnessPod.metadata.uid);
+      const gateway = await resource("pod", await currentGatewayPod(topology), gatewayPlacement);
+      assert.equal(gateway.metadata.labels["openclaw.dev/revision"], replacement.data.id);
+      return { gateway, harness };
+    },
+  };
 }
 
 export function registerProviderLifecycleTest(workflow) {

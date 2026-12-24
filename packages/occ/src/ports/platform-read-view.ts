@@ -66,6 +66,7 @@ export const platformReadMethods = deepFreeze({
   sandboxPolicies: ["find"],
   operations: [
     "list",
+    "listUnsettledOperations",
     "findWork",
     "findWorkByKeys",
     "findWorkAttempt",
@@ -76,6 +77,7 @@ export const platformReadMethods = deepFreeze({
     "findInstallation",
     "getInstallation",
     "getBootstrapActor",
+    "getAgentSystemPrompt",
     "getSandboxNetworkPolicyCeiling",
   ],
   modelProviders: ["findModelProvider", "listModelProviders"],
@@ -93,6 +95,9 @@ export const platformReadMethods = deepFreeze({
   oauthCredentials: ["findTokenCustody", "listDueAccessTokenSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
   credentialSources: [
+    "repositoryTokenCopyCanWrite",
+    "listInactiveRepositoryTokenCopies",
+    "findRepositoryTokenCopy",
     "findCredentialSource",
     "listCredentialSources",
     "scanReadyTokenServiceSourceIds",

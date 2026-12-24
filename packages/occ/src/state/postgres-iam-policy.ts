@@ -8,7 +8,7 @@ import type {
 import {
   CONFIGURED_IAM_ID_PREFIXES,
   isConfiguredRoleId,
-  PERMISSION_ACTIONS as PLATFORM_PERMISSION_ACTIONS,
+  isKnownPermissionAction,
   RESOURCE_KINDS as PLATFORM_RESOURCE_KINDS,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -28,7 +28,6 @@ import {
 import { decodeQueryRows, optionalText, text, type PostgresRow } from "./postgres-row-helpers.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
-export const PERMISSION_ACTIONS = new Set<string>(PLATFORM_PERMISSION_ACTIONS);
 export const RESOURCE_KINDS = new Set<string>(PLATFORM_RESOURCE_KINDS);
 
 /** The advisory lock that serializes writes of durable authority with the `iam` configuration. */
@@ -45,7 +44,7 @@ export function restrictionFromRow(row: PostgresRow): Readonly<Restriction> {
   const resourceKind = text(row, "resource_kind");
   const resourceId = optionalText(row, "resource_id");
   if (
-    !PERMISSION_ACTIONS.has(action) ||
+    !isKnownPermissionAction(action, resourceKind) ||
     !RESOURCE_KINDS.has(resourceKind) ||
     text(row, "effect") !== "deny"
   ) {
@@ -54,7 +53,7 @@ export function restrictionFromRow(row: PostgresRow): Readonly<Restriction> {
   return immutableCopy({
     id: text(row, "id"),
     ...(namespaceId === undefined ? {} : { namespaceId }),
-    action: action as Restriction["action"],
+    action,
     resourceKind: resourceKind as Restriction["resourceKind"],
     ...(resourceId === undefined ? {} : { resourceId }),
     effect: "deny" as const,
@@ -72,7 +71,7 @@ export function permissions(value: unknown): readonly Permission[] {
         permission === null ||
         typeof permission !== "object" ||
         typeof permission.action !== "string" ||
-        !PERMISSION_ACTIONS.has(permission.action) ||
+        !isKnownPermissionAction(permission.action, permission.resourceKind) ||
         typeof permission.resourceKind !== "string" ||
         !RESOURCE_KINDS.has(permission.resourceKind)
       ) {

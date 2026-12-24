@@ -26,9 +26,10 @@ export type {
   CreateConnectionTemplateInput,
   UpdateConnectionTemplateInput,
 } from "@openclaw-enterprise/contracts";
-export type {
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
+export {
+  parseJwtBearerSigningKey,
+  type CreateCredentialClientInput,
+  type RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
@@ -39,6 +40,7 @@ export {
   parseOAuthGrantedScopes,
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
+  postOAuthGrant,
 } from "./oauth-token-endpoint.ts";
 export {
   PostgresScimUsers,
@@ -299,6 +301,7 @@ export type {
 } from "./live-repository-policy.ts";
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+export type { RepositoryTokenCopyRef } from "./ports/credential-sources.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
 export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
 export { imageReferenceProblem } from "./image-reference.ts";

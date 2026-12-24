@@ -15,7 +15,7 @@ const material = { ...SecretValue, writeOnly: true, description: "Opaque credent
 const managedConfig = {
   ...CredentialSourceConfig,
   description:
-    "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+    "Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries.",
 };
 
 export const RegisterTokenServiceSourceBody = Type.Object(

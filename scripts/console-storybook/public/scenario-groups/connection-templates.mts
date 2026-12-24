@@ -18,6 +18,21 @@ const discoverMcp = [
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
+  credentialsJwtBearer: {
+    group: "Pages/Credentials",
+    name: "OAuth JWT Bearer",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "empty",
+    actions: [...openTemplate, { selector: "#connection-template-grant", value: "jwt_bearer" }],
+    description:
+      "Configure a JWT Bearer grant without browser sign-in. The Google preset is optional.",
+    steps: [
+      "Choose Use Google service account settings. Check that Token URL and Audience match, Subject is omitted and scopes go in the JWT.",
+      "For Vertex AI, choose Installation-wide, enter the cloud-platform scope and select POST for the chat completions path.",
+      "Save, then edit the Template. Replace the endpoint and claim settings with another issuer’s values.",
+    ],
+    gap: "Simulated Template storage. No account is enrolled and no token is requested.",
+  },
   credentialsEditWorkspaceServers: {
     group: "Pages/Credentials",
     name: "Edit Google Workspace servers and scopes",
@@ -50,6 +65,7 @@ export const connectionTemplateScenarios = {
             displayName: "Team operations",
             mode: "oauth",
             oauthMetadata: {
+              grantType: "authorization_code",
               setup: "mcp_discovery",
               issuer: "https://identity.example.com",
               mcpServers: [
@@ -103,6 +119,7 @@ export const connectionTemplateScenarios = {
             displayName: "Reports",
             mode: "oauth",
             oauthMetadata: {
+              grantType: "authorization_code",
               setup: "manual",
               issuer: "https://identity.example.com",
               authorizationUrl: "https://identity.example.com/authorize",
@@ -290,7 +307,7 @@ export const connectionTemplateScenarios = {
       "Simulated discovery. Use an inert text file with a .pem extension. Never supply a real key.",
     steps: [
       "Enter 12345 and choose the sample file. Verify the App and select only acme. Check the suspended account and exact token URL.",
-      "Register the Client for Engineering. Open acme/site, choose Read and save. Leave payroll unassigned.",
+      "Register the Client for Engineering. Open acme/site and check that Write is selected. Choose Read, save and reopen the repository. Check that Read stays selected. Leave payroll unassigned.",
     ],
   },
   credentialsDiscoverEmpty: {
@@ -337,7 +354,11 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "Engineering has an older Write grant on acme/site without PR writes. Check its description, then add Operations and compare Read and Write.",
+      "Engineering has an older Write grant on acme/site without PR writes. Add Operations and check that Write includes PR writes for Operations only.",
+    steps: [
+      "Save without changing Write. Reopen acme/site and compare the two descriptions.",
+      "Change Operations to Read, save and reopen acme/site. Check that Operations keeps Read and Engineering keeps Write without PR writes.",
+    ],
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",

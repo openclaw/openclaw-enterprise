@@ -410,6 +410,7 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
         version: 1,
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "manual",
           issuer: issuer.issuer,
           authorizationUrl: `${issuer.issuer}/authorize`,
@@ -573,6 +574,7 @@ test("RenewableAccessTokens bounds non-cooperative Box renewalAuthorizer, fences
         version: 1,
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "manual",
           issuer: issuer.issuer,
           authorizationUrl: `${issuer.issuer}/authorize`,
@@ -701,6 +703,8 @@ test("RenewableAccessTokens bounds non-cooperative Box renewalAuthorizer, fences
       namespace: k8sNamespace,
       labels: { "openclaw.dev/managed": "true" },
       client: k8sClient,
+      isStockNamespace: false,
+      verifyNamespace: async () => {},
     }),
     renewalPod: async (_ns: string, copy: { metadata?: { name?: string } }) =>
       copy.metadata?.name === "box-a" ? podA : podB,

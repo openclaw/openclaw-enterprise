@@ -106,6 +106,7 @@ import {
   StockKubernetesNamespace,
   type KubernetesComputeDriverOptions,
 } from "../drivers/compute/kubernetes/index.ts";
+import type { GatewayTraceSettings } from "../drivers/compute/kubernetes/gateway-tracing.ts";
 import {
   StrandsBoxSandboxDriver,
   type StrandsBoxOptions,
@@ -157,11 +158,16 @@ import { loadInstallationPresets, type ShadowedDefaultPreset } from "./installat
 
 export { loadOperationalLoggingConfiguration } from "./startup-file.ts";
 
+interface InstallationObservability {
+  readonly url?: string;
+  readonly tracing?: GatewayTraceSettings & { readonly caConfigMap?: string };
+}
+
 export interface StartupConfigurationSnapshot {
   readonly configuration?: ConfigurationRecord;
   readonly configurationPath?: string;
   readonly logging: LoggingConfiguration;
-  readonly observability?: { readonly url: string };
+  readonly observability?: InstallationObservability;
 }
 
 export interface SelectedDriverConfiguration<T = ConfigurationRecord> {
@@ -184,7 +190,7 @@ export interface InstallationStartupConfiguration {
   readonly occ: { readonly cluster: string };
   readonly logging: LoggingConfiguration;
   readonly presets?: { readonly includeDefaults: boolean; readonly files?: readonly string[] };
-  readonly observability?: { readonly url: string };
+  readonly observability?: InstallationObservability;
   /** Declares a runtime image built with native worker support; see configuration reference. */
   readonly runtime?: { readonly nativeWorkerSupport: NativeWorkerSupport };
   readonly backend: readonly BackendDefinition[];
@@ -267,6 +273,7 @@ export function installationControllerOptions(
   | "agentModelGrant"
   | "modelCredentialPreset"
   | "repositoryCredentialAdmission"
+  | "registeredRepositorySource"
   | "stagedRepositoryCeiling"
   | "prepareStagedRepositorySource"
   | "resolveStagedRepositoryBinding"
@@ -294,6 +301,12 @@ export function installationControllerOptions(
       return admitGitHubRepositoryCredentials(repositoryRegistry, input);
     },
     ...(repositoryRegistry && {
+      registeredRepositorySource: (namespaceId, sourceId) =>
+        repositoryRegistry.repositories.some(({ namespaces }) =>
+          namespaces.some(
+            (policy) => policy.namespaceId === namespaceId && policy.credentialSource === sourceId,
+          ),
+        ),
       stagedRepositoryCeiling: (input) => githubRepositorySourceCeiling(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
         prepareGitHubRepositorySource(repositoryRegistry, input),
@@ -680,13 +693,68 @@ function runtimeConfiguration(
   return Object.freeze({ nativeWorkerSupport: "custom-image" });
 }
 
-function observabilityConfiguration(value: unknown): { readonly url: string } | undefined {
+function traceConfiguration(value: unknown): InstallationObservability["tracing"] {
+  if (value === undefined) {
+    return undefined;
+  }
+  const path = "observability.tracing";
+  const configuration = object(value, path);
+  closed(configuration, ["enabled", "sampleRate", "receiver"], path);
+  if (configuration.enabled === false) {
+    return undefined;
+  }
+  if (configuration.enabled !== true) {
+    throw new Error(`${path}.enabled must be a boolean.`);
+  }
+  const sampleRate = configuration.sampleRate;
+  if (
+    typeof sampleRate !== "number" ||
+    !Number.isFinite(sampleRate) ||
+    sampleRate < 0 ||
+    sampleRate > 1
+  ) {
+    throw new Error(`${path}.sampleRate must be a number from 0 to 1.`);
+  }
+  const receiverPath = `${path}.receiver`;
+  const receiver = object(configuration.receiver, receiverPath);
+  closed(receiver, ["namespace", "service", "port", "podLabels", "caConfigMap"], receiverPath);
+  const namespace = nonempty(receiver.namespace, `${receiverPath}.namespace`);
+  const service = nonempty(receiver.service, `${receiverPath}.service`);
+  const port = receiver.port;
+  if (typeof port !== "number" || !Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${receiverPath}.port must be an integer from 1 to 65535.`);
+  }
+  const labels = Object.entries(object(receiver.podLabels, `${receiverPath}.podLabels`));
+  if (labels.length === 0 || labels.some(([, label]) => typeof label !== "string")) {
+    throw new Error(`${receiverPath}.podLabels must contain a nonempty map of string labels.`);
+  }
+  const podLabels = Object.fromEntries(labels as [string, string][]);
+  const caConfigMap =
+    receiver.caConfigMap === undefined
+      ? undefined
+      : nonempty(receiver.caConfigMap, `${receiverPath}.caConfigMap`);
+  return {
+    sampleRate,
+    receiver: { namespace, service, port, podLabels },
+    ...(caConfigMap === undefined ? {} : { caConfigMap }),
+  };
+}
+
+function observabilityConfiguration(value: unknown): InstallationObservability | undefined {
   if (value === undefined) {
     return undefined;
   }
   const configuration = object(value, "observability");
-  closed(configuration, ["url"], "observability");
-  const raw = nonempty(configuration.url, "observability.url");
+  closed(configuration, ["url", "tracing"], "observability");
+  const tracing = traceConfiguration(configuration.tracing);
+  return Object.freeze({
+    ...(configuration.url === undefined ? {} : { url: observabilityUrl(configuration.url) }),
+    ...(tracing === undefined ? {} : { tracing }),
+  });
+}
+
+function observabilityUrl(value: unknown): string {
+  const raw = nonempty(value, "observability.url");
   let url: URL;
   try {
     url = new URL(raw);
@@ -717,7 +785,7 @@ function observabilityConfiguration(value: unknown): { readonly url: string } | 
       "observability.url must not contain a tab or newline, or a backslash before the query; the URL parser drops or rewrites them into a different host.",
     );
   }
-  return Object.freeze({ url: url.href });
+  return url.href;
 }
 
 function installationRepositoryConfiguration(input: unknown) {
@@ -990,15 +1058,11 @@ function resolveStockKubernetesNamespace(input: {
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
   readonly launcher: StrandsBoxOptions["kubernetes"]["stockLauncher"];
-  readonly managedBox: boolean;
   readonly environment: NodeJS.ProcessEnv;
 }): StockKubernetesNamespace | undefined {
   const { compute, configured, secret, launcher, environment } = input;
   if (compute.stockTenantAdmission === undefined) {
     return undefined;
-  }
-  if (input.managedBox) {
-    throw new Error("Stock tenant admission requires a dedicated key without Credential Proxy.");
   }
   const stockNamespace = input.kubernetesCompute
     ? StockKubernetesNamespace.from(compute as unknown as KubernetesComputeDriverOptions)
@@ -1074,6 +1138,11 @@ async function composeInstallationConfiguration(
       configuration.repositoryNetworkPolicyCeiling === undefined)
   ) {
     requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
+    if (startup.observability?.tracing !== undefined) {
+      throw new Error(
+        "observability.tracing requires an Installation with bundled Kubernetes Compute.",
+      );
+    }
     if (environment.OCC_CHART_GATEWAY_ROUTING !== undefined) {
       throw new ChartListenerMismatchError(
         "OCC_CHART_GATEWAY_ROUTING requires an Installation with a Compute Driver selection.",
@@ -1091,7 +1160,7 @@ async function composeInstallationConfiguration(
   if (sandboxNetworkPolicyCeiling !== undefined) {
     validateSandboxNetworkGrants(sandboxNetworkPolicyCeiling, "/sandboxNetworkPolicyCeiling");
   }
-  const observability = observabilityConfiguration(configuration.observability);
+  const { observability } = startup;
   const iamSettings = iamConfiguration(configuration.iam);
   const runtime = runtimeConfiguration(configuration.runtime);
   const drivers = object(configuration.drivers, "drivers");
@@ -1489,7 +1558,6 @@ async function composeInstallationConfiguration(
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
     launcher,
-    managedBox,
     environment,
   });
   const namespaceBinding = environment.OCC_PREPROVISIONED_NAMESPACE;
@@ -1693,6 +1761,7 @@ async function composeInstallationConfiguration(
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
           ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
+          stockNamespace,
         },
       );
       if (credentialProxy) {
@@ -1901,6 +1970,10 @@ async function composeInstallationConfiguration(
           }),
     },
   );
+  const tracing = observability?.tracing;
+  if (tracing !== undefined && (computePackage !== undefined || sshCompute)) {
+    throw new Error("observability.tracing requires bundled Kubernetes Compute.");
+  }
   let computeDriver: ComputeDriver;
   let privateGatewayRuntimeAudit = false;
   if (computePackage !== undefined) {
@@ -1916,6 +1989,20 @@ async function composeInstallationConfiguration(
     );
   } else {
     const kubernetes = compute.configuration as unknown as KubernetesComputeDriverOptions;
+    if (
+      tracing !== undefined &&
+      (kubernetes.runtime === undefined || kubernetes.executionCluster !== undefined)
+    ) {
+      throw new Error(
+        "observability.tracing requires a single-cluster Kubernetes Gateway runtime.",
+      );
+    }
+    const traceCa = tracing?.caConfigMap;
+    if (traceCa !== undefined && traceCa !== environment.OCC_TRACE_CA_CONFIG_MAP) {
+      throw new Error(
+        "observability.tracing.receiver.caConfigMap must match the mounted tracing.caConfigMap Helm value.",
+      );
+    }
     const auditEnabled = controlPlaneAuditEnabled(
       options.mode,
       environment.OCC_CONTROL_PLANE_AUDIT_ENABLED,
@@ -1929,9 +2016,24 @@ async function composeInstallationConfiguration(
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
       platformPolicy: configuration.platformPolicy,
+      lookupGatewayExtension: (registrationId, extensionId, sha256) =>
+        platformDrivers
+          .find((driver) => driver.id === registrationId)
+          ?.lookupGatewayExtension(extensionId, sha256),
       channelDrivers,
       // Admission sizes the same Gateway document without the worker's enrollment credentials.
       gatewayRuntimeAuditEnabled: privateGatewayRuntimeAudit,
+      ...(tracing === undefined
+        ? {}
+        : {
+            gatewayTracing: {
+              sampleRate: tracing.sampleRate,
+              receiver: tracing.receiver,
+              ...(traceCa === undefined
+                ? {}
+                : { ca: await readPublicCaBundle("/etc/openclaw/trace-ca/ca.crt") }),
+            },
+          }),
       ...(options.gatewayRuntimeAudit === undefined
         ? {}
         : { gatewayRuntimeAudit: options.gatewayRuntimeAudit }),

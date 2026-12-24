@@ -178,11 +178,11 @@ export const nativeAdminStatusSchema = {
   operationId: nativeAdminStatusOperation.operationId,
   summary: nativeAdminStatusOperation.summary,
   description:
-    "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
+    "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
   tags: [...nativeAdminStatusOperation.tags],
   security: [{ sessionCookie: [] }],
   "x-openclaw-permissions": [
-    { action: "operate", resourceKind: "agent", scope: "requested", condition: "native_chat" },
+    { action: "interact", resourceKind: "agent", scope: "requested", condition: "native_chat" },
     {
       action: "administer",
       resourceKind: "agent",
@@ -210,11 +210,11 @@ export const nativeAdminReturnSchema = {
   operationId: nativeAdminReturnOperation.operationId,
   summary: nativeAdminReturnOperation.summary,
   description:
-    "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.",
+    "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.",
   tags: [...nativeAdminReturnOperation.tags],
   security: [{ sessionCookie: [] }],
   "x-openclaw-permissions": [
-    { action: "operate", resourceKind: "agent", scope: "requested", condition: "native_chat" },
+    { action: "interact", resourceKind: "agent", scope: "requested", condition: "native_chat" },
     {
       action: "administer",
       resourceKind: "agent",
@@ -559,7 +559,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         iamDriverId: selectedIAMDriver().id,
         authorization: {
           principalId: resolution.actorId,
-          action: resolution.mode === "admin" ? "administer" : "operate",
+          action: resolution.mode === "admin" ? "administer" : "interact",
           resource: {
             kind: "agent",
             id: resolution.agentId,

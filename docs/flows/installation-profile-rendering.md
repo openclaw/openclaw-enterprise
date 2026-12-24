@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: "2026-12-15"
-last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/04c1febe-c997-49dc-bb2e-e1feb3268b8c"
 ---
 
 # Installation Profile Rendering Flow
@@ -11,9 +11,7 @@ last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 An operator passes a profile, JSON inputs, and output directory to
 `scripts/render-installation-profile.ts`. The renderer validates inputs, resolves omitted
 hosted Codex destinations, and writes paired Helm values, Installation YAML, and
-preflight. This flow ends at those files. Operators still prepare the cluster
-and Secrets, apply Helm, and configure hosted/runtime tokens, optional ChatGPT
-service accounts, the repository registry, and Slack consumers.
+preflight. This flow ends at those files. Operators still prepare and verify the deployment.
 
 ## Entry Points
 
@@ -269,6 +267,9 @@ The report does not claim live readiness:
 Helm rendering, Secret creation, runtime proof, hosted discovery, Slack consumer
 activation, and repository registry creation need separate evidence.
 
+The [managed stock Box flow](managed-stock-box-profile.md) traces its required
+selection, public defaults, admission fixture and staged bind/unbind checks.
+
 ## Debugging and Verification
 
 - Run `node --test tests/integration/profile-renderer.test.ts` to exercise the
@@ -313,7 +314,13 @@ activation, and repository registry creation need separate evidence.
 
 ## Changelog
 
+- 2026-12-22 21:34: Link managed stock profile validation. (authoring-run/04c1febe-c997-49dc-bb2e-e1feb3268b8c - 807e303c6a021e7f08022bc3b80d17068788cd17)
+
+- 2026-12-22 18:59: Trace the accompanying stock transition controller comparison. (authoring-run/fc81c3b5-453f-48b7-911f-d1e22fbc1e8f - 75590c0222887222201b5f0631871bf980539bb4)
+
 - 2026-12-15 00:32: Trace cluster exclusions and stock Box defaults. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
+
+- 2026-12-11 12:55: Trace the stock Box credential choice. (authoring-run/e01c7c2a-c020-46d7-b1c5-ab7adaa63ff7 - 5b82e4565f09bd1fd3b32401e9fef8bffed95316)
 
 - 2026-12-07 11:29: Trace named OIDC profile validation and Helm settings in the accompanying changes. (authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502 - 37dba659b79972e34f26a18c7fb809e408b013cf)
 - 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
