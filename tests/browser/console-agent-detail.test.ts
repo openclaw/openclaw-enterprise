@@ -664,6 +664,129 @@ test("Automation edit preserves an unchanged name and releases navigation before
   await page.getByRole("tab", { name: "Deployment", selected: true, exact: true }).waitFor();
 });
 
+test("Automation editor blocks a stale retry and saves a new edit after refresh", async (t) => {
+  const { fixture, page, listUrl, endpoint, open } = await automationBrowser(t);
+  const everyMinutes = (minutes: number) => ({ kind: "every", everyMs: minutes * 60_000 });
+  const job = {
+    id: "handoff-job",
+    name: "Shift handoff",
+    enabled: false,
+    schedule: everyMinutes(15),
+    sessionTarget: "isolated",
+    delivery: { mode: "none" },
+    payload: { kind: "agentTurn", message: "Summarize the shift notes." },
+    configRevision: "original",
+  };
+  const changed = { ...job, schedule: everyMinutes(30), configRevision: "rescheduled" };
+  const renamed = { ...changed, name: "Team handoff", configRevision: "renamed" };
+  const jobUrl = endpoint + "/" + job.id;
+  const context = page.context();
+
+  // Both Console tabs read the same simulated Gateway record. Only confirmed edits advance it.
+  let current = job;
+  const ok = (data: unknown) => ({ json: { data, meta: { requestId: `req_${randomUUID()}` } } });
+  await context.route(listUrl, (route) =>
+    route.fulfill(
+      ok({ jobs: [current], total: 1, offset: 0, limit: 20, hasMore: false, nextOffset: null }),
+    ),
+  );
+  await context.route(jobUrl, (route) =>
+    route.request().method() === "GET" ? route.fulfill(ok(current)) : route.fallback(),
+  );
+
+  const dialog = (tab: Page) => tab.getByRole("dialog", { name: "Edit automation", exact: true });
+  const save = (tab: Page) =>
+    dialog(tab).getByRole("button", { name: "Save changes", exact: true });
+  async function edit(tab: Page) {
+    const [read] = await Promise.all([
+      responseTo(tab, "GET", jobUrl),
+      tab.getByRole("button", { name: "Edit Shift handoff", exact: true }).click(),
+    ]);
+    assert.equal(read.status(), 200);
+    return dialog(tab).getByLabel("Repeat every", { exact: true });
+  }
+
+  // Check the browser's actual PATCH before supplying the scripted success or conflict.
+  async function submit(tab: Page, body: unknown, next: typeof job | null) {
+    const reply = await holdRequests(t, tab, jobUrl, {
+      method: "PATCH",
+      once: true,
+      fulfill: next
+        ? ok(next)
+        : apiErrorResponse(409, "RESOURCE_CONFLICT", "The native cron job changed."),
+    });
+    const [patch] = await Promise.all([
+      tab.waitForRequest((request) => request.method() === "PATCH" && request.url() === jobUrl),
+      save(tab).click(),
+    ]);
+    await reply.requested;
+    assert.deepEqual(patch.postDataJSON(), body);
+    if (next) {
+      current = next;
+    }
+    reply.release();
+    assert.equal((await patch.response())?.status(), next ? 200 : 409);
+  }
+
+  await open();
+  const requests = apiRequests(page, fixture.origin);
+  const stale = await edit(page);
+  await stale.fill("20");
+
+  // Finish the second tab's save and list refresh while the first tab still holds its draft.
+  const other = await context.newPage();
+  await other.goto(page.url());
+  const interval = await edit(other);
+  await interval.fill("30");
+  await submit(
+    other,
+    { schedule: changed.schedule, expectedConfigRevision: job.configRevision },
+    changed,
+  );
+  const confirmed = "Every 30 minutes · Paused";
+  await other.getByText("Automation updated.", { exact: true }).waitFor();
+  await other.getByText(confirmed, { exact: true }).waitFor();
+
+  await submit(
+    page,
+    { schedule: everyMinutes(20), expectedConfigRevision: job.configRevision },
+    null,
+  );
+  await dialog(page)
+    .getByText(
+      "The automation changed or was removed. Close this dialog, then refresh automations.",
+    )
+    .waitFor();
+  assert.equal(await save(page).isDisabled(), true);
+  await stale.press("Enter");
+  await settlePageRequests(page);
+  assert.equal(nonAuthWriteRequests(requests).length, 1, "Enter must not resubmit the stale form");
+
+  await dialog(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  const [refresh] = await Promise.all([
+    responseTo(page, "GET", listUrl),
+    page.getByRole("button", { name: "Refresh automations", exact: true }).click(),
+  ]);
+  assert.equal(refresh.status(), 200);
+  await page.getByText(confirmed, { exact: true }).waitFor();
+  const reopened = await edit(page);
+  assert.equal(await reopened.inputValue(), "30");
+  await dialog(page).getByLabel("Name", { exact: true }).fill(renamed.name);
+  await settlePageRequests(page);
+  assert.equal(nonAuthWriteRequests(requests).length, 1, "Recovery must not replay the old edit");
+
+  await submit(
+    page,
+    { name: renamed.name, expectedConfigRevision: changed.configRevision },
+    renamed,
+  );
+  await page.getByText("Automation updated.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Edit Team handoff", exact: true }).waitFor();
+  await page.getByText(confirmed, { exact: true }).waitFor();
+  await settlePageRequests(page);
+  assert.equal(nonAuthWriteRequests(requests).length, 2);
+});
+
 test("Mounted Automations retires stale reads and preserves a pending save across runtime changes", async (t) => {
   const { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor } =
     await automationBrowser(t);
