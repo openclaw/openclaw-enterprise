@@ -1,6 +1,9 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { startupModelSourceAuth } from "../../harness-auth.ts";
+import { validateSandboxNetworkGrants, validSandboxPolicySelectors } from "../../sandbox-policy.ts";
+import { validatePublicOnlyAdditions } from "../../sandbox-network-authority.ts";
+import { validateSandboxDeploymentNetworkGrants } from "../../sandbox-deployment-network.ts";
 import {
   requestCovered,
   validateInjectionRules,
@@ -225,8 +228,10 @@ function validCredentialDeployment(
     const sourceType = sources.get(sourceRef.id);
     if (
       (consumer.kind === "repository"
-        ? sourceType !== "github-app-installation"
-        : sourceType !== "static" && sourceType !== "oauth2-refresh-token") ||
+        ? sourceType !== "github-app-installation" && sourceType !== "static"
+        : sourceType !== "static" &&
+          sourceType !== "oauth2-refresh-token" &&
+          sourceType !== "gcp-workload-identity") ||
       bindings.has(binding.bindingRef) ||
       environments.has(binding.projection.environment) ||
       validateInjectionRules(injectionPolicy.allowedRequests, "").length ||
@@ -265,11 +270,28 @@ function validCredentialDeployment(
 
 export type ExecutionAdmissionRevision = Pick<
   AgentRevision,
-  "harness" | "harnessAuth" | "credentialSources" | "credentialDeployment" | "repositoryCredentials"
+  | "harness"
+  | "harnessAuth"
+  | "credentialSources"
+  | "credentialDeployment"
+  | "repositoryCredentials"
+  | "sandboxPolicy"
 >;
 
 /** A missing deployment must not turn a staged credential into a startup secret. */
 export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): void {
+  // A revision is executable input. Never expand missing selectors while reading it.
+  if (revision.sandboxPolicy !== undefined) {
+    const snapshot = revision.sandboxPolicy;
+    validateSandboxNetworkGrants(snapshot?.additions);
+    validatePublicOnlyAdditions(snapshot);
+    if (snapshot.deploymentGrants !== undefined) {
+      validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants);
+    }
+    if (!validSandboxPolicySelectors(snapshot)) {
+      throw new Error("Missing or unsupported Sandbox policy defaults or selectors.");
+    }
+  }
   const { harness, harnessAuth: auth, credentialDeployment, repositoryCredentials } = revision;
   const sources = new Map<string, string>();
   for (const source of revision.credentialSources ?? []) {

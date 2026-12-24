@@ -807,84 +807,6 @@ async function ensureModelCredentialGrant(
   }
 }
 
-async function saveOpenShellModelNetwork(
-  api: ReturnType<typeof createFirstAgentApi>,
-  kubectl: Awaited<ReturnType<typeof loadLocalInstallation>>["kubectl"],
-  agentPath: string,
-  authMethod: AuthMethod,
-) {
-  const path = `${agentPath}/sandbox-policy/networking`;
-  const view = await objectResponse(api, "policy", "GET", path);
-  const policy = fields(view.policy, "version");
-  const nodes = fields(
-    parseJson(await kubectl("get", "nodes", "-o", "json"), "Local nodes"),
-    "items",
-  );
-  const architectures = new Set(
-    (Array.isArray(nodes.items) ? nodes.items : []).map((node) => {
-      const info = fields(
-        fields(fields(node, "status").status, "nodeInfo").nodeInfo,
-        "architecture",
-      );
-      return info.operatingSystem === "linux" ? info.architecture : undefined;
-    }),
-  );
-  const architecture = architectures.values().next().value;
-  if (architectures.size !== 1 || (architecture !== "amd64" && architecture !== "arm64")) {
-    throw new Error(
-      "The OpenShell First Agent requires a single supported Linux node architecture.",
-    );
-  }
-  const codexPackage = architecture === "amd64" ? "-linux-x64/" : "-linux-arm64/";
-  const hosts =
-    authMethod === "codex_pat" ? ["auth.openai.com", "chatgpt.com"] : ["api.openai.com"];
-  const applies = (grant: Fields, host: string) =>
-    grant.host === host &&
-    typeof grant.binary === "string" &&
-    grant.binary.includes(codexPackage) &&
-    grant.binary.endsWith("/bin/codex") &&
-    Array.isArray(grant.ports) &&
-    grant.ports.some((port) => {
-      const range = fields(port, "from");
-      return (
-        typeof range.from === "number" &&
-        range.from <= 443 &&
-        typeof range.to === "number" &&
-        range.to >= 443
-      );
-    });
-  if (!Array.isArray(policy.additions) || !Array.isArray(view.ceiling)) {
-    throw new Error("Could not read the Agent's approved OpenShell network policy.");
-  }
-  const additions = [...policy.additions];
-  for (const host of hosts) {
-    if (additions.some((grant) => applies(fields(grant, "binary"), host))) {
-      continue;
-    }
-    const approved = view.ceiling
-      .map((grant) => fields(grant, "binary"))
-      .filter((grant) => applies(grant, host) && grant.requestPolicy === undefined);
-    if (approved.length !== 1) {
-      throw new Error(
-        `The Local Setup ceiling must approve one Codex executable for ${host}:443. Check the OpenShell network settings.`,
-      );
-    }
-    additions.push({
-      id: text(approved[0]!.id),
-      binary: text(approved[0]!.binary),
-      host,
-      ports: [{ from: 443, to: 443 }],
-    });
-  }
-  if (additions.length === policy.additions.length) {
-    return;
-  }
-  if (view.editingEnabled !== true) {
-    await api("PATCH", `${path}/editing`, { enabled: true });
-  }
-  await api("PUT", path, { expectedVersion: policy.version, additions });
-}
-
 async function withRecord<T>(
   directory: string,
   name: string,
@@ -1345,9 +1267,6 @@ async function main(options: Options) {
       );
       assertManagedConfiguration(beforeDeploy, record, expectedConfiguration);
       await checkProvisioning();
-      if (local.sandboxDriver === "openshell") {
-        await saveOpenShellModelNetwork(api, local.kubectl, agentPath, authMethod);
-      }
       progress("Deploying the Agent to local Kubernetes...");
       const revision = await objectResponse(api, "configuration", "POST", `${agentPath}/deploy`, {
         development: options.development,

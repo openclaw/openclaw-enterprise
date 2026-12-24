@@ -33,6 +33,11 @@ import {
   runtime,
 } from "../helpers/production-upgrade-recovery-tools.ts";
 import { dumpYaml, loadYaml } from "../helpers/kubernetes-yaml.ts";
+import {
+  clusterExclusions,
+  exclusionCandidateCases,
+  type ExclusionCandidateCase,
+} from "../helpers/production-upgrade-exclusion-candidates.ts";
 
 type PluginRegistration = {
   id: string;
@@ -134,6 +139,46 @@ async function immutableInstallationSwitch(
 }
 
 type ImmutableInstallationSwitch = Awaited<ReturnType<typeof immutableInstallationSwitch>>;
+
+// Give the installed Secret and both local files the Compute settings of one case.
+async function exclusionCandidate(
+  fixture: RecoveryFixtureFactory,
+  t: TestContext,
+  selected: ExclusionCandidateCase,
+) {
+  const registered = [{ id: "occ-plugin", configuration: {} }];
+  const f = await fixture(t, {
+    candidates: true,
+    controllerOnly: true,
+    pluginDrivers: selected.plugin?.baseline ?? registered,
+    candidatePluginDrivers: selected.plugin?.candidate ?? registered,
+  });
+  const state = await f.state();
+  const data = mappingAt(state.secret, "data");
+  const installation = mapping(JSON.parse(decodedInstallation(data["installation.yaml"])));
+  const candidatePath = join(f.directory, "candidate-installation.json");
+  const candidate = mapping(JSON.parse(await readFile(candidatePath, "utf8")));
+  const compute = mappingAt(installation, "drivers", "compute");
+  const configuration = mapping(compute.configuration);
+  mappingAt(candidate, "drivers", "compute").configuration = {
+    ...configuration,
+    ...selected.candidate,
+  };
+  compute.configuration = { ...configuration, ...selected.baseline };
+  const baseline = JSON.stringify(installation);
+  data["installation.yaml"] = Buffer.from(baseline).toString("base64");
+  await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+  await writeFile(join(f.directory, "installation.json"), baseline);
+  await writeFile(candidatePath, JSON.stringify(candidate));
+  return f;
+}
+
+function installedExclusions(state: RecoveryState): unknown {
+  const installed: unknown = loadYaml(
+    decodedInstallation(mappingAt(state.secret, "data")["installation.yaml"]),
+  );
+  return mappingAt(installed, "drivers", "compute", "configuration", "network").excludedCidrs;
+}
 
 async function assertImmutableInstallationRetained(f: ImmutableInstallationSwitch) {
   const state = await f.state();
@@ -392,6 +437,100 @@ export function registerInstallationRecoveryCases({
         }
       });
     }
+  });
+
+  test("immutable Installation completion leaves initializer identity to admission when selected", async (t) => {
+    const f = await immutableInstallationSwitch(fixture, t, {
+      agent: true,
+      controlPlanePodIdentity: "admission",
+    });
+    const state = await f.state();
+    // Let Helm accept the successor but pause before dispatch so the fixture can
+    // supply the retained Pod as it appears after SCC admission.
+    state.installationDeploymentMountPath = "/not-the-config-directory";
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await assert.rejects(f.run(), /Installation consumer mount differs/);
+    const accepted = await f.state();
+    delete accepted.installationDeploymentMountPath;
+    const podOf = (value: RecoveryState) => mapping(mapping(value.installationInitializer).pod);
+    const pod = podOf(accepted);
+    mappingAt(pod, "metadata", "annotations")["openshift.io/scc"] = "restricted-v2";
+    const spec = mapping(pod.spec);
+    // Admission can assign different UID and filesystem group values. The
+    // operator need not expose the policy or the Namespace allocations.
+    Object.assign(mapping(spec.securityContext), {
+      seLinuxOptions: { level: "s0:c29,c9" },
+      fsGroup: 1000840000,
+    });
+    for (const placement of ["containers", "initContainers"]) {
+      for (const container of list(spec[placement], "initializer containers")) {
+        mappingAt(container, "securityContext").runAsUser = 1000830000;
+      }
+    }
+    // Delegation covers only fields SCC admission sets on a Pod it admitted.
+    // It excludes the Job template, declared settings, and other additions.
+    for (const [name, mutate, refusal] of [
+      [
+        "delegated field on the Job template",
+        (value: RecoveryState) => {
+          const job = mapping(value.installationInitializer).job;
+          mappingAt(job, "spec", "template", "spec", "securityContext").fsGroup = 1000840000;
+        },
+        /initializer Job execution differs/,
+      ],
+      [
+        "changed declared filesystem group policy",
+        (value: RecoveryState) => {
+          mappingAt(podOf(value), "spec", "securityContext").fsGroupChangePolicy = "Always";
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "retained Pod without SCC admission",
+        (value: RecoveryState) => {
+          delete mappingAt(podOf(value), "metadata", "annotations")["openshift.io/scc"];
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        // SCC assigns container UIDs, never a Pod-level UID or any primary group.
+        "added Pod user",
+        (value: RecoveryState) => {
+          mappingAt(podOf(value), "spec", "securityContext").runAsUser = 1000830000;
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "added container group",
+        (value: RecoveryState) => {
+          const init = firstMapping(mapping(podOf(value).spec).initContainers);
+          mappingAt(init, "securityContext").runAsGroup = 0;
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "added nondelegated container security setting",
+        (value: RecoveryState) => {
+          const init = firstMapping(mapping(podOf(value).spec).initContainers);
+          mappingAt(init, "securityContext").seccompProfile = { type: "Unconfined" };
+        },
+        /initializer Pod identity/,
+      ],
+    ] as const) {
+      await t.test(name, async () => {
+        const changed = structuredClone(accepted);
+        mutate(changed);
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+        await assert.rejects(f.run("--resume"), refusal);
+        assert.equal((await f.state()).dispatches, 0);
+      });
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(accepted));
+    await f.run("--resume");
+    const completed = await f.state();
+    assert.equal(completed.helmSubmissions, 1);
+    assert.equal(completed.dispatches, 1);
+    await assertImmutableInstallationRetained(f);
   });
 
   test("immutable Installation completion verifies mounted consumers and the owned initializer", async (t) => {
@@ -845,6 +984,53 @@ export function registerInstallationRecoveryCases({
         assert.deepEqual(await f.events(), []);
       });
     }
+  });
+
+  // A release that requires network.excludedCidrs follows one that refuses the key, so
+  // only the upgrade can add it. Existing exclusions stay protected: Compute saves
+  // their digest when it admits a deployment.
+  test("an image upgrade carries only newly added cluster exclusions", async (t) => {
+    for (const selected of exclusionCandidateCases) {
+      await t.test(selected.name, async (subtest) => {
+        const f = await exclusionCandidate(fixture, subtest, selected);
+        if (!selected.allowed) {
+          await assert.rejects(f.run(), /candidate Installation changes a protected setting/);
+          assert.deepEqual(await f.events(), []);
+          return;
+        }
+        await f.run();
+        const state = await f.state();
+        assert.deepEqual(installedExclusions(state), clusterExclusions);
+        assert.equal(state.version, 2);
+      });
+    }
+  });
+
+  // Resume has no baseline without the key: the local file and the Secret already
+  // hold the candidate. It must continue from the recorded candidate alone.
+  test("resume finishes an upgrade interrupted after the cluster exclusions reached the Secret", async (t) => {
+    const [added] = exclusionCandidateCases;
+    assert.ok(added?.allowed);
+    const f = await exclusionCandidate(fixture, t, added);
+    await runWithInjectedFault(f, "lost-secret-response");
+    const interrupted = await f.state();
+    assert.deepEqual(installedExclusions(interrupted), clusterExclusions);
+    assert.equal(
+      await readFile(join(f.directory, "installation.json"), "utf8"),
+      await readFile(join(f.directory, "candidate-installation.json"), "utf8"),
+    );
+    assert.equal(interrupted.helmSubmissions ?? 0, 0);
+    await f.run("--resume");
+    assert.deepEqual(await f.events(), [
+      "scale-api",
+      "scale-worker",
+      "secret-replaced",
+      "migration",
+    ]);
+    const state = await f.state();
+    assert.deepEqual(installedExclusions(state), clusterExclusions);
+    assert.equal(state.version, 2);
+    assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
   registerDispatchRestoreTests(fixture, injectedFault);

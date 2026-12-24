@@ -16,7 +16,7 @@ export function strandsBoxOptions(namespace?: string, arch = "arm64"): StrandsBo
       nodeSelector: { "kubernetes.io/arch": arch },
       controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
     },
-    policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+    policy: { networkPolicies: [] },
   };
 }
 
@@ -136,6 +136,16 @@ export function createCredentialProxyInstallationConfiguration() {
     backend,
     drivers: {
       ...configuration.drivers,
+      compute: {
+        ...configuration.drivers.compute,
+        configuration: {
+          ...configuration.drivers.compute.configuration,
+          network: {
+            ...configuration.drivers.compute.configuration.network,
+            excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
+          },
+        },
+      },
       sandbox,
       credential_proxy: { id: sandbox.id, implementation: "openshell" },
       token_service: { id: "occ", configuration: {} },
@@ -159,7 +169,11 @@ export function createStrandsCredentialProxyInstallationConfiguration() {
         ...compute,
         configuration: {
           ...compute.configuration,
-          network: { ...network, providerHarness: { mode: "namespace", port: 18790 } },
+          network: {
+            ...network,
+            excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
+            providerHarness: { mode: "namespace", port: 18790 },
+          },
           gatewayRouting: {
             hostname: "agents.example.test",
             gatewayName: "gateways",

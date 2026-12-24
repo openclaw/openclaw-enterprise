@@ -90,60 +90,183 @@ test("focused CI selection fails before tool setup or lane preparation", async (
   const step = steps[resolve];
   assert.ok(typeof step?.run === "string");
   const command = step.run;
-  const event = join(await fixture(t), "event.json");
+  const root = await fixture(t);
+  const event = join(root, "event.json");
+  const output = join(root, "selected");
   const paths = "credentials/manage-source";
-  await writeFile(event, JSON.stringify({ inputs: { paths } }));
+  await writeFile(event, JSON.stringify({ inputs: { lane: "advisory", paths } }));
+  const matrix = await readWorkflow("ci");
+  const demo = await readWorkflow("observability-demo");
 
-  // Use each workflow's own request. A valid manifest entry from a different
+  // Use each job's own request. A valid manifest entry from a different
   // caller must fail before it can allocate another installation.
   async function checkJob(
-    workflow: string,
+    expected: string,
     job: string,
     selection: NodeJS.ProcessEnv,
     rejected: NodeJS.ProcessEnv[],
   ) {
-    const caller = (await readWorkflow(workflow)).jobs[job]?.steps?.find(
+    const workflow = expected === "observability-demo" ? demo : matrix;
+    const caller = workflow.jobs[job]?.steps?.find(
       (item) => item.uses === "./.github/actions/run-ci-lane",
     );
-    const request = optionalField(caller?.with, "qa-request");
-    assert.ok(typeof request === "string");
+    const input = optionalField(caller?.with, "qa-request");
+    const request =
+      expected === "full-integ"
+        ? workflowCondition(input, {
+            needs: { preflight: { outputs: { qa_request: "full-integ" } } },
+          })
+        : input;
+    assert.equal(request, expected, job);
     const env = {
       GITHUB_JOB: job,
+      GITHUB_OUTPUT: output,
       CI_QA_REQUEST: request,
       CI_SELECTED_TEST_FILE: "",
       CI_ADVISORY_PATHS: "",
-      CI_ADVISORY_INDEX: "0",
+      CI_QA_INDEX: "0",
       CI_SHARED_RUNTIME: "false",
       ...selection,
     };
+    await writeFile(output, "");
     const accepted = runShell(command, env);
     assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(
+      await readFile(output, "utf8"),
+      `lane=${selection.CI_SELECTED_LANE}\nfile=${env.CI_SELECTED_TEST_FILE}\n`,
+    );
+    await writeFile(output, "");
     for (const change of rejected) {
       const result = runShell(command, { ...env, ...change });
       assert.equal(result.status, 1);
       assert.match(result.stderr, /QA Matrix job does not match.*Compare the lane/);
       assert.doesNotMatch(result.stderr, /private error text/);
+      assert.equal(await readFile(output, "utf8"), "");
     }
   }
 
-  await checkJob("ci", "pr-safe", { CI_SELECTED_LANE: "postgres" }, [
-    { CI_SELECTED_LANE: "dev-up-k3d" },
-    { CI_SELECTED_LANE: "images-packaging" },
-    { CI_SELECTED_TEST_FILE: "private error text" },
-  ]);
+  // A test-only PR selects a subset. A mandatory sibling is still ineligible
+  // if it was omitted or another row owns this job's installation.
+  const impact = {
+    mode: "tests",
+    lanes: JSON.stringify(["postgres", "checks-baseline-2", "images-packaging"]),
+    matrix: JSON.stringify([{ lane: "checks-baseline-2" }, { lane: "postgres" }]),
+    "image-matrix": JSON.stringify([{ lane: "images-packaging" }]),
+    fixture: "false",
+  };
+  const ci = (changes = {}) => JSON.stringify({ ...impact, ...changes });
+  await checkJob(
+    "ci",
+    "pr-safe",
+    { CI_SELECTED_LANE: "postgres", CI_QA_INDEX: "1", CI_QA_IMPACT: ci() },
+    [
+      { CI_SELECTED_LANE: "dev-up-k3d" },
+      { CI_SELECTED_LANE: "postgres-auth" },
+      { CI_SELECTED_LANE: "images-packaging" },
+      { CI_SELECTED_TEST_FILE: "private error text" },
+      { CI_QA_INDEX: "0" },
+      { CI_QA_IMPACT: ci({ mode: "docs" }) },
+      { CI_QA_IMPACT: ci({ mode: "full" }) },
+      { CI_QA_IMPACT: ci({ "image-matrix": "[]" }) },
+      { CI_QA_IMPACT: ci({ "image-matrix": JSON.stringify([{ lane: "postgres" }]) }) },
+    ],
+  );
+  await checkJob(
+    "ci",
+    "image-lanes",
+    { CI_SELECTED_LANE: "images-packaging", CI_QA_IMPACT: ci() },
+    [
+      { CI_SELECTED_LANE: "images-runtime-startup" },
+      { CI_QA_IMPACT: ci({ matrix: impact["image-matrix"], "image-matrix": impact.matrix }) },
+    ],
+  );
+  await checkJob(
+    "ci",
+    "runtime-image-fixture",
+    {
+      CI_SELECTED_LANE: "runtime-image-fixture",
+      CI_QA_IMPACT: ci({
+        lanes: JSON.stringify([
+          "runtime-image-fixture",
+          "postgres",
+          "checks-baseline-2",
+          "images-packaging",
+        ]),
+        fixture: "true",
+      }),
+    },
+    [{ CI_QA_IMPACT: ci() }, { CI_QA_IMPACT: ci({ fixture: "true" }) }],
+  );
   await checkJob("observability-demo", "demo", { CI_SELECTED_LANE: "k3d-observability-demo" }, [
     { CI_SELECTED_LANE: "k3d-observability" },
     { CI_SELECTED_TEST_FILE: "tests/integration/observability-demo-chart.test.ts" },
   ]);
 
+  // Use the event that supplied these inputs even when the test runs on a schedule.
+  const manualDispatch = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main" };
+  // Logging shares the full matrix but owns a separate focused job. Neither
+  // request may start the other job or take the End2End installation.
+  const all = join(root, "all.json");
+  await writeFile(all, JSON.stringify({ inputs: { lane: "all" } }));
+  const dispatch = join(root, "dispatch.json");
+  await writeFile(dispatch, JSON.stringify({ inputs: { lane: "logging-collector" } }));
+  // The schedule owns its upgrade selection. A focused file, even the
+  // predecessor itself, must never change setup or produce a partial result.
+  await checkJob(
+    "full-integ",
+    "pr-safe-same-sha",
+    {
+      GITHUB_EVENT_NAME: "schedule",
+      CI_SELECTED_LANE: "checks-baseline-2",
+      GITHUB_EVENT_PATH: all,
+    },
+    [
+      { CI_SELECTED_TEST_FILE: "tests/integration/openshell-predecessor-upgrade.test.ts" },
+      { CI_SELECTED_LANE: "checks-baseline-1" },
+      { GITHUB_EVENT_PATH: dispatch },
+      { GITHUB_JOB: "pr-safe" },
+    ],
+  );
+  await checkJob(
+    "full-integ",
+    "pr-safe-same-sha",
+    { ...manualDispatch, CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: all },
+    [
+      { GITHUB_EVENT_PATH: dispatch },
+      {
+        CI_SELECTED_LANE: "skipper-prepared-git-installed",
+        GITHUB_JOB: "skipper-prepared-git-installed",
+      },
+    ],
+  );
+  await checkJob(
+    "full-integ",
+    "logging-collector",
+    { ...manualDispatch, CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: dispatch },
+    [{ GITHUB_EVENT_PATH: all }, { CI_SELECTED_LANE: "postgres" }],
+  );
+
+  // Ordinary CI and Advisory have jobs with the same lane names. Their
+  // unprefixed IDs must never claim Full Integration installations.
+  for (const [job, lane] of [
+    ["openshell", "openshell-policy"],
+    ["runtime-image-fixture", "runtime-image-fixture"],
+  ] as const) {
+    await checkJob(
+      "full-integ",
+      "full-" + job,
+      { ...manualDispatch, CI_SELECTED_LANE: lane, GITHUB_EVENT_PATH: all },
+      [{ GITHUB_JOB: job }],
+    );
+  }
+
   // Both Codex cells cover this scenario. A sibling's position or runtime
   // cannot own the selected Compose cell's resources or results.
   await checkJob(
-    "qa-advisory",
+    "advisory",
     "qa",
     {
-      GITHUB_EVENT_NAME: "workflow_dispatch",
-      GITHUB_REF: "refs/heads/main",
+      ...manualDispatch,
       GITHUB_EVENT_PATH: event,
       CI_ADVISORY_PATHS: paths,
       CI_SELECTED_LANE: "qa-matrix",
@@ -153,11 +276,7 @@ test("focused CI selection fails before tool setup or lane preparation", async (
       OCC_TEST_QA_SCENARIOS: "console-secrets",
       OCC_TEST_QA_CONTAINER_ENGINE: "",
     },
-    [
-      { CI_ADVISORY_INDEX: "1" },
-      { CI_SHARED_RUNTIME: "true" },
-      { OCC_TEST_QA_SCENARIOS: "http-chat" },
-    ],
+    [{ CI_QA_INDEX: "1" }, { CI_SHARED_RUNTIME: "true" }, { OCC_TEST_QA_SCENARIOS: "http-chat" }],
   );
   // A broken event is different from a valid request sent to the wrong job.
   // Parser diagnostics can contain the event payload.

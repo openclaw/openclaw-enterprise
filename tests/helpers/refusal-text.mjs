@@ -22,7 +22,7 @@ export const GATEWAY_MANAGED_MODE_DENIED =
   "Not authorized: changing gatewayManagedMode needs Installation administer. Omit it, or ask an Installation administrator to change it.";
 // The native admin host names the grant but no Agent: the host, not the caller, names the Agent.
 export const NATIVE_ADMIN_DENIED =
-  "Not authorized: opening this Agent's browser UI needs Agent operate or administer on it. Ask an Installation administrator to grant it.";
+  "Not authorized: opening this Agent's browser UI needs Agent interact or administer on it. Ask an Installation administrator to grant it.";
 // An IAM AccessBinding subject that is an email, and one that is no eligible principal: an unknown
 // ID gets the same answer as an ineligible one (finding D753).
 export const BINDING_SUBJECT_EMAIL =
@@ -130,8 +130,8 @@ export const VERSION_READ_DENIED =
 // The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
   "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
-// The API has no route to Slack (SlackRouteNotConfiguredError, apps/controller/src/drivers/channel/
-// slack.ts). A member reads who to ask, not Helm keys; the guide lists them (findings D750, D753).
+// The API has no route to the provider (requireRoute, apps/controller/src/drivers/channel/
+// transport.ts). A member reads who to ask, not Helm keys; the guide lists them (findings D750, D753).
 export const SLACK_ROUTE_NOT_CONFIGURED =
   "Managed channel egress is not configured for OCC provider requests. Ask an Installation administrator to enable the channel egress fleet.";
 // Agent-side save controls, from the caller's permission answer (findings 2441, 2459).
@@ -422,14 +422,19 @@ const CHANNEL_BINDING_PLACES =
 export const CHANNEL_BINDING_CONSOLE_REMEDY =
   "Select a Credential Source for each missing Slack binding below, then save Configuration.";
 export const CHANNEL_BINDING_CREDENTIALS_REMEDY = `To fix it, ${CHANNEL_BINDING_PLACES}`;
-// The Slack card of an Embedded Agent, on Create Agent and the Agent page's Channels tab.
+// Each channel card of an Embedded Agent, on Create Agent and the Agent page's Channels tab.
 export const CHANNELS_NEED_DEDICATED =
   "Channels require Dedicated execution. Embedded Agents can only keep channels disabled.";
 // Kubernetes Compute's Configuration rule for an uninstalled channel provider, at
 // Configuration and Preset save and at deployment (apps/controller/src/drivers/compute/kubernetes/
-// configuration-rules.ts). `setting` is channels.<name>.
-export const unsupportedChannelRefusal = (setting) =>
-  `Configuration setting ${setting} is not a supported channel: use slack, or set its enabled to false.`;
+// configuration-rules.ts). `setting` is channels.<name>; `installed` lists the installed Channel
+// Driver providers, in installation order.
+export const unsupportedChannelRefusal = (setting, installed = ["slack"]) =>
+  `Configuration setting ${setting} is not a supported channel: use ${installed.join(" or ")}, or set its enabled to false.`;
+// Kubernetes Compute's Configuration rule for channel proxy environment, at Configuration and
+// Preset save and at deployment (same module). `setting` is env.<NAME> or env.vars.<NAME>.
+export const channelProxyEnvironmentRefusal = (setting) =>
+  `Configuration setting ${setting} must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust.`;
 // The Slack card's setup step, shown until both token Sources are bound (finding 2438), and never
 // on an Embedded Agent, which cannot have channels (finding D708).
 export const SLACK_SETUP_HINT =
@@ -547,7 +552,7 @@ export const currentHarnessAuthDenied = (grant, target) =>
 // Native admin status for a caller without Agent administer, on an Installation with native admin
 // off: the grant alone would not open it (finding D762).
 export const nativeAdminOffDenied = (target) =>
-  `${callerDenied("Agent operate", target)} Native admin is also off on this Installation, so the grant alone would not open it.`;
+  `${callerDenied("Agent interact", target)} Native admin is also off on this Installation, so the grant alone would not open it.`;
 // A workspace file read or write on an Agent with no running version, after the Agent grant
 // (finding D768): stopped or never deployed, or a deployment still starting.
 export const workspaceWithoutRunningVersion = (agentId) =>

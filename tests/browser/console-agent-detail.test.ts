@@ -2929,6 +2929,7 @@ test("a version editor without Agent update can recover a failed deployment from
     update: false,
     deploy: true,
     operate: false,
+    interact: false,
     delete: false,
     administer: false,
     configurationUpdate: true,
@@ -3058,6 +3059,7 @@ test("a reader without update views the version draft read-only", async (t) => {
       update: false,
       deploy: false,
       operate: false,
+      interact: false,
       delete: false,
       administer: false,
       configurationUpdate: false,
@@ -3267,6 +3269,7 @@ test("an Agent editor without Configuration update sees the Configuration read-o
       update: true,
       deploy: false,
       operate: false,
+      interact: false,
       delete: false,
       administer: false,
       configurationUpdate: false,
@@ -3415,7 +3418,10 @@ test("a late permission answer turns a reader's Channels and channel credentials
     false,
   );
   await page.getByText(CHANNELS_READ_ONLY, { exact: true }).waitFor();
-  await page.getByText("Read-only with your access.", { exact: true }).waitFor();
+  // Each channel card, Slack and Microsoft Teams, says why its editor is unavailable.
+  const readOnlyCards = page.getByText("Read-only with your access.", { exact: true });
+  await readOnlyCards.first().waitFor();
+  assert.equal(await readOnlyCards.count(), 2);
   // A reader's card offers no editor's action; Deploy says why it is disabled.
   await page
     .getByRole("button", { name: "Set up credentials", exact: true })
@@ -3670,6 +3676,7 @@ test("a negative permission answer reaching an open Stop or Delete dialog preven
           update: false,
           deploy: false,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: false,

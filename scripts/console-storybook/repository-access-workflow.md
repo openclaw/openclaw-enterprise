@@ -14,11 +14,13 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    choose the file. Select **Verify App**. Check that nothing is selected and the
    suspended account is unavailable. Cancel and repeat. Approve only `acme`.
 2. Register the Client for Engineering. Open `acme/site`. Check that only
-   Engineering appears. Choose **Read** and save. Leave `acme/payroll` unassigned.
+   Engineering appears with **Write** selected. Choose **Read** and save.
+   Reopen the repository and check that **Read** stays selected. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
    Client. Check that Engineering’s saved **Write** excludes PR writes.
-   Its description should warn what reselecting **Write** can add. Change Operations from **No grant** to **Write**. Check
-   that the description under each Namespace matches its selection.
+   Its description should warn what reselecting **Write** can add. Operations
+   starts at **Write** with PR writes. Save without changing either selection.
+   Reopen the repository and check that only Operations has PR writes.
    Check the limits on `handbook` and `payroll`.
    Use **All installations → Review installations** to approve `example`. It starts
    without assignments. Check that its approval excludes issue writes.
@@ -242,8 +244,10 @@ Open **GitHub repository access** under **Pages / Create Agent**
 the model credential. Leave the form open while you compare these choices.
 
 1. Choose **Repository automation** as the **GitHub App Client**. Check that
-   **Save Agent draft** becomes available. Read the hint about public metadata
-   and pull requests. Only **Read-only Git** is available for `example/application`.
+   **Save Agent draft** becomes available. Verify that the hint explains which
+   processes can read public metadata without credentials at both access levels.
+   Check that pull requests require separate approval.
+   Only **Read-only Git** is available for `example/application`.
    Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
    Check that it returns with the narrower access.
 2. Uncheck both repositories. **Create Agent** now requests deployment. Check

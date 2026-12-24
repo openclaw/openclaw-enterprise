@@ -68,15 +68,41 @@ export async function installedQaGatewayRouting(f) {
   return routing;
 }
 
+export async function managedQaHarnessPod(f, agent, { requireReady = true } = {}) {
+  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
+    await import("./openshell-kubernetes-real.mjs");
+  // The managed workload keeps its identity across revisions. OCC identifies
+  // the active revision and the Sandbox identifies the worker that serves it.
+  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
+  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
+  // A failed startup can leave a worker available for logs before it is Ready.
+  const matches = pods.items.filter(
+    (pod) =>
+      !pod.metadata.deletionTimestamp &&
+      (!requireReady ||
+        pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True")),
+  );
+  assert.equal(matches.length, 1, "expected one matching OpenShell worker");
+  const [pod] = matches;
+  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
+  assert.ok(owner?.name, "OpenShell must own the worker");
+  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
+  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
+  return pod;
+}
+
 export async function createQaInstallation(
   context,
   controlPlane,
   artifacts,
   {
     repositoryInputs = true,
+    launcherRepository = repository,
+    imageRegistryContainer = /** @type {string | undefined} */ (undefined),
     sandboxDriver: sandbox = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none",
-    sandboxNetworkPolicyFile = undefined,
+    sandboxNetworkPolicyFile = /** @type {string | undefined} */ (undefined),
     disableNativeAdmin = false,
+    channelEgress = false,
   } = {},
 ) {
   assert.ok(["compose", "kubernetes"].includes(controlPlane));
@@ -103,6 +129,9 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: controlPlane,
+    ...(imageRegistryContainer && {
+      OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER: imageRegistryContainer,
+    }),
     OCC_DEVELOPMENT_SANDBOX_DRIVER: sandbox,
     OCC_DEVELOPMENT_CONTAINER_ENGINE: engine,
     OCC_DEVELOPMENT_COMPOSE_PROJECT: cluster,
@@ -110,6 +139,7 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
     OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubePort),
     OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "900",
+    ...(channelEgress ? { OCC_DEVELOPMENT_CHANNEL_EGRESS: "1" } : {}),
   };
   if (engine === "podman") {
     env.PODMAN_COMPOSE_PROVIDER = "podman-compose";
@@ -183,14 +213,17 @@ export async function createQaInstallation(
       });
       return path;
     },
-    async kubectl(...args) {
-      return f.run("kubectl", [
+    kubectlArguments(...args) {
+      return [
         "--kubeconfig",
         join(stateDirectory, "kubeconfig"),
         "--context",
         `k3d-${cluster}`,
         ...args,
-      ]);
+      ];
+    },
+    async kubectl(...args) {
+      return f.run("kubectl", f.kubectlArguments(...args));
     },
     async get(kind, name, namespace) {
       return f.resource(kind, name, namespace);
@@ -205,7 +238,7 @@ export async function createQaInstallation(
       const path = await f.write(`apply-${randomUUID()}.json`, object);
       await f.kubectl("apply", "-f", path);
     },
-    async api(method, path, body, { onMeta, onNamespaceNotReady } = {}) {
+    async api(method, path, body, { onMeta, onNamespaceNotReady, expectedErrorPath } = {}) {
       const response = await fetch(f.apiUrl + path, {
         method,
         headers: {
@@ -219,14 +252,20 @@ export async function createQaInstallation(
       let code = "unknown";
       if (!response.ok) {
         let namespaceNotReady = false;
+        let errorPath;
         try {
-          const candidate = JSON.parse(text).error?.code;
+          const error = JSON.parse(text).error;
+          const candidate = error?.code;
+          errorPath = error?.details?.[0]?.path;
           namespaceNotReady = candidate === "NAMESPACE_NOT_READY";
           if (typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate)) {
             code = redactedQaTail(candidate, f.env, { lines: 1, lineChars: 80 });
           }
         } catch {
           // Do not print an unstructured error body or provider response.
+        }
+        if (expectedErrorPath !== undefined) {
+          assert.ok(errorPath === expectedErrorPath, `Expected OCC to reject ${expectedErrorPath}`);
         }
         if (!response.redirected && response.status === 409 && namespaceNotReady) {
           onNamespaceNotReady?.();
@@ -461,7 +500,7 @@ export async function createQaInstallation(
       }
       throw error;
     }
-    await f.run(join(repository, "scripts/dev-down"), [], { timeout: 300_000 });
+    await f.run(join(launcherRepository, "scripts/dev-down"), [], { timeout: 300_000 });
     await f.cleanupRepositoryInputs?.();
   });
   await f.record("ownership", {
@@ -493,7 +532,7 @@ export async function createQaInstallation(
     await f.record("compose-network", { subnet });
   }
   const started = await f.run(
-    join(repository, "scripts/dev-up"),
+    join(launcherRepository, "scripts/dev-up"),
     sandboxNetworkPolicyFile ? ["--sandbox-network-policy-file", sandboxNetworkPolicyFile] : [],
     { timeout: 1_100_000, captureStartupTimings: true },
   );

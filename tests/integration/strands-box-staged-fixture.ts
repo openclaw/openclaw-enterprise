@@ -9,6 +9,7 @@ import type { TestContext } from "node:test";
 
 import {
   KubernetesObjectApi,
+  PatchStrategy,
   type KubernetesObject,
   type V1ConfigMap,
   type V1Deployment,
@@ -109,6 +110,7 @@ async function startStockBoxReadinessListener(
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
+    holdReadiness: boolean;
     transport: ReturnType<typeof createDedicatedDeployKubernetesFixture>;
     core: SecretCore;
   },
@@ -160,7 +162,7 @@ async function startStockBoxReadinessListener(
       const materialSecret = transport.objects.get(
         transport.key("Secret", `${harnessName}-material`),
       ) as V1Secret | undefined;
-      if (!materialSecret?.data?.["material.json"]) {
+      if (options.holdReadiness || !materialSecret?.data?.["material.json"]) {
         res.end(JSON.stringify({ state: "starting" }));
         return;
       }
@@ -220,13 +222,15 @@ export async function attachStagedBoxKubernetesHarness(
     placedNamespace: { id: string; name: string; status: "ready"; createdAt: string };
     agentId: string;
     revision: Readonly<AgentRevision>;
+    holdReadiness?: boolean;
     placement?: {
       version: { getCode(): Promise<{ gitVersion: string }> };
       readNamespace: SecretCore["readNamespace"];
     };
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
-    retainedPods?: readonly V1Pod[];
+    retainedPods?: V1Pod[];
     heldStartup?: boolean;
+    gatewayHostname?: string;
     core: SecretCore;
   },
 ) {
@@ -260,7 +264,7 @@ export async function attachStagedBoxKubernetesHarness(
 
   const { state: nodeState, nodeEnrollment } = createDedicatedDeployEnrollmentFixture();
   nodeState.gatewayAppliesBinding = true;
-  const setupUrl = `wss://agents.example.test/namespaces/${namespaceId}/agents/${agentId}/node`;
+  const setupUrl = `wss://${options.gatewayHostname ?? "agents.example.test"}/namespaces/${namespaceId}/agents/${agentId}/node`;
   nodeEnrollment.createSetup = async () => {
     nodeState.setupCalls += 1;
     return {
@@ -311,6 +315,16 @@ export async function attachStagedBoxKubernetesHarness(
   let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
+      // The Box observer and Compute must see the same live, cluster-scoped tenant.
+      if (options.placement && ref.kind === "Namespace") {
+        assert.equal(ref.metadata?.namespace, undefined);
+        assert.ok(ref.metadata?.name);
+        return {
+          apiVersion: "v1",
+          kind: "Namespace",
+          ...(await options.placement.readNamespace({ name: ref.metadata.name })),
+        };
+      }
       const stored = transport.objects.get(objectKey(ref));
       if (!stored) {
         if (ref.kind === "Secret" && ref.metadata?.name) {
@@ -427,7 +441,7 @@ export async function attachStagedBoxKubernetesHarness(
       }
       return deserializeStoredObject(created);
     },
-    async patch(ref: KubernetesObject) {
+    async patch(...[ref, , , , , strategy]: Parameters<KubernetesObjectApi["patch"]>) {
       const key = objectKey(ref);
       const previous = transport.objects.get(key);
       if (
@@ -439,9 +453,16 @@ export async function attachStagedBoxKubernetesHarness(
       }
       const prevMeta: Record<string, unknown> = previous?.metadata ?? {};
       const nextMeta = structuredClone(ref.metadata ?? {});
+      const update = structuredClone(ref);
+      if (ref.kind === "NetworkPolicy") {
+        // The merge patch replaces egress while retaining ingress and the Pod selector.
+        assert.equal(strategy, PatchStrategy.MergePatch);
+        assert.ok(previous && "spec" in previous && "spec" in update);
+        update.spec = { ...asRecord(previous.spec), ...asRecord(update.spec) };
+      }
       const patched = {
         ...previous,
-        ...structuredClone(ref),
+        ...update,
         apiVersion: ref.apiVersion ?? previous?.apiVersion ?? "v1",
         kind: ref.kind ?? previous?.kind ?? "Secret",
         metadata: {
@@ -502,6 +523,13 @@ export async function attachStagedBoxKubernetesHarness(
         } else {
           pods.length = 0;
         }
+      } else if (ref.kind === "Deployment" && ref.metadata?.name && options.retainedPods) {
+        const index = options.retainedPods.findIndex(
+          (pod) => pod.metadata?.name === `${ref.metadata!.name}-pod`,
+        );
+        if (index !== -1) {
+          options.retainedPods.splice(index, 1);
+        }
       }
     },
   });
@@ -512,6 +540,7 @@ export async function attachStagedBoxKubernetesHarness(
         revisionId: revision.id,
         dedicatedKey,
         heldStartup: options.heldStartup === true,
+        holdReadiness: options.holdReadiness === true,
         harnessName,
         kubernetesNamespace,
         challenge: "a".repeat(64),
@@ -687,7 +716,6 @@ export async function attachStagedBoxKubernetesHarness(
   );
   Object.assign(box.sandboxDriver, {
     observer: Promise.resolve(objects),
-    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     harnessServiceAddress: async (context: unknown, diagnostic: boolean, retainedPort?: number) => {
       const address: string = await serviceAddress(context, diagnostic, retainedPort);
       return diagnostic && readinessPort ? `localhost:${readinessPort}` : address;

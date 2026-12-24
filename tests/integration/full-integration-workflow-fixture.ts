@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 
-import { fullIntegrationOpenShellLanes } from "../../scripts/ci/openshell-full-integration.ts";
+import { fullIntegrationJobs, scheduledFullJobs } from "../../scripts/ci/full-integration-plan.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
+import { mainRun } from "./full-integration-approval-fixture.ts";
 import { array, present, record, text } from "./full-integration-json-fixture.ts";
 
 const kubernetes: unknown = createRequire(
@@ -73,10 +75,47 @@ export async function readLaneAction(name = "run-ci-lane") {
   return steps;
 }
 
-const suites = record(createRequire(import.meta.url)("../../scripts/ci/test-suites.json"));
-export const openShellOutputs = {
-  openshell_lanes: JSON.stringify(fullIntegrationOpenShellLanes(record(suites.lanes))),
-};
+export const fullSchedule = "7 3,15 * * *";
+export const qualitySchedule = "17 */6 * * *";
+
+// A called workflow receives the dispatcher's original event and workflow identity.
+export function fullRequest(eventName: string, lane = "all") {
+  const sha = "a".repeat(40);
+  return {
+    repository: mainRun.GITHUB_REPOSITORY,
+    ref: mainRun.GITHUB_REF,
+    ref_type: "branch",
+    ref_protected: true,
+    run_attempt: "1",
+    run_id: mainRun.GITHUB_RUN_ID,
+    sha,
+    workflow: mainRun.GITHUB_WORKFLOW,
+    workflow_sha: sha,
+    workflow_ref: mainRun.GITHUB_WORKFLOW_REF,
+    event_name: eventName,
+    event: eventName === "schedule" ? { schedule: fullSchedule } : { inputs: { lane } },
+  };
+}
+
+export function selectedJobOutputs(selection: string, historical = false) {
+  const read = createRequire(import.meta.url);
+  const suites = structuredClone(record(read("../../scripts/ci/test-suites.json")));
+  if (historical) {
+    // This source predates tags, Keycloak on k3d and both private model partitions.
+    const groups = taggedGroups(suites);
+    delete suites.runTags;
+    const lanes = record(suites.lanes);
+    delete lanes["keycloak-oidc-k3d"];
+    delete lanes["openshell-private-model"];
+    suites.groups = { ...groups, full: groups.full.filter((lane) => lane !== "keycloak-oidc-k3d") };
+  }
+  const rows: unknown = read("../../scripts/ci/full-integration-lanes.json");
+  const jobs =
+    selection === "schedule"
+      ? scheduledFullJobs(suites, rows)
+      : fullIntegrationJobs(suites, rows, selection, historical);
+  return { jobs: JSON.stringify(jobs) };
+}
 
 export function jobStateProgram(workflow: string) {
   const step = present(workflow.split("- name: Write selected job state")[1]);
@@ -87,9 +126,18 @@ export function workflowCondition(expression: unknown, context: Record<string, u
   return runInNewContext(
     text(expression)
       .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+      .replaceAll(".labels.*.name", ".labels.map(label => label.name)")
       .replace(/\b(needs|steps)\.([a-z][a-z0-9-]*)/g, '$1["$2"]')
       .replace(/\.outputs\.([a-z][a-z0-9_-]*)/g, '.outputs["$1"]')
       .replace(/\.([a-z][a-z0-9]*-[a-z0-9-]+)/g, '["$1"]'),
-    { cancelled: () => false, inputs: {}, ...context },
+    {
+      cancelled: () => false,
+      contains: (values: string[], name: string) => values.includes(name),
+      fromJSON: JSON.parse,
+      toJSON: JSON.stringify,
+      inputs: {},
+      format: (template: string, value: string | number) => template.replace("{0}", String(value)),
+      ...context,
+    },
   );
 }

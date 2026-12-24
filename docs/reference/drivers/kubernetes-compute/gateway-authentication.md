@@ -29,10 +29,11 @@ identities containing `@`, so such variants would share one grant.
 >   `identityScopes`. Review the Configuration and redeploy each affected running
 >   Agent with the change. Identity grants can also authorize linked channel identities.
 > - For [OCC browser access](#occ-browser-delegation), withdraw both effective
->   permissions on the Agent, `administer` and `operate`. Check direct and Group
+>   permissions on the Agent, `administer` and `interact`. Check direct and Group
 >   [bindings](../../authorization.md#access-bindings-and-groups) on this Agent
 >   and across its Namespace or Installation. Removing `administer` alone can
->   leave chat available.
+>   leave chat available. Removing `interact` also withdraws [HTTP chat](../../agent-http-chat.md).
+>   Removing `operate` leaves both chat paths unchanged.
 >
 > Withdrawal does not delete saved personal model accounts or clear existing
 > sessions' account selections. Revoke credentials with the provider when their
@@ -164,7 +165,7 @@ identity, which native roles must allow to administer.
 ## Device grants
 
 This section applies to static human ingress. OCC delegated browser access does
-not use these grants.
+not use these grants. On a static trusted-proxy connection, an approved Control UI device can receive a personal device token bound to the signed-in profile. The scope header still caps each trusted-proxy WebSocket connection.
 
 Human allowlists forbid `operator.admin` in `deviceAutoApprove.scopes`, including
 surrounding whitespace. Device grants are unioned with `identityScopes`; grant

@@ -19,6 +19,7 @@ kind: reference/driver
   - [`requiresAgentRuntimeCredentials`](#property-requires-agent-runtime-credentials)
   - [`runtimeLogging`](#property-runtime-logging)
   - [`supportsGatewayManagedMode`](#property-supports-gateway-managed-mode)
+  - [`supportsSystemPrompt`](#property-supports-system-prompt)
   - [`supportsWorkspaceSetup`](#property-supports-workspace-setup)
 - [Methods](#methods)
   - [`ensureNamespace`](#method-ensure-namespace)
@@ -65,7 +66,6 @@ kind: reference/driver
   - [`observeRevision`](#method-observe-revision)
   - [`observeCredentialDeployment`](#method-observe-credential-deployment)
   - [`getRuntimeImages`](#method-get-runtime-images)
-  - [`discoverHarnessModels`](#method-discover-harness-models)
   - [`diagnoseAgentDeployment`](#method-diagnose-agent-deployment)
   - [`describeAgentRuntime`](#method-describe-agent-runtime)
   - [`readAgentRuntimeLogs`](#method-read-agent-runtime-logs)
@@ -96,6 +96,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="property-requires-agent-runtime-credentials"></a>`requiresAgentRuntimeCredentials` | Optional    | When `true`, OCC checks transport credentials before deployment and can create them before the first revision. Missing status/provisioning methods mean dependency unavailable. |
 | <a id="property-runtime-logging"></a>`runtimeLogging`                                     | Optional    | Defaults to `"platform"`; `"driver"` gives Compute ownership of native logging configuration and delivery.                                                                      |
 | <a id="property-supports-gateway-managed-mode"></a>`supportsGatewayManagedMode`           | Optional    | Set `true` to enforce Gateway administration restrictions. Otherwise managed mode defaults off; OCC refuses explicit enablement.                                                |
+| <a id="property-supports-system-prompt"></a>`supportsSystemPrompt`                        | Optional    | Set `true` to deliver a nonempty [systemPrompt.addition](../settings.md#agent-system-prompt) and verify Gateway plugin activation before readiness.                             |
 | <a id="property-supports-workspace-setup"></a>`supportsWorkspaceSetup`                    | Optional    | Set `true` to deliver initial workspace files. Without it, the worker refuses revisions with workspace setup.                                                                   |
 
 <a id="core-lifecycle-operations"></a>
@@ -148,16 +149,9 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="method-observe-revision"></a>`observeRevision`                                                                | Optional    | Read Harness state for an unverified repository execution. Failure yields `unknown`. This cannot establish Git execution identity.                                                                                                                                                                                                                        |
 | <a id="method-observe-credential-deployment"></a>`observeCredentialDeployment`                                       | Optional    | Read only the paired Credential Proxy status of a retained deployment, or `undefined` without its Namespace. Behind a pending non-model withdrawal, the worker enforces a 5-second wait limit and fails maintenance on `failed`.                                                                                                                          |
 | <a id="method-get-runtime-images"></a>`getRuntimeImages`                                                             | Optional    | Report revision-owned containers, excluding separate Sandbox Driver workloads. Return full lowercase 40-character Git SHAs for known commits and `null` for unknown image IDs or commits; never infer commits from tags. OCC returns entries without validation. Without a selected revision it reports `undeployed`; without this method, `unsupported`. |
-| <a id="method-discover-harness-models"></a>`discoverHarnessModels`                                                   | Optional    | Use `authMethod`, `provider` and `apiKey` to list native IDs and names. Never persist credentials. Omission requires manual entry.                                                                                                                                                                                                                        |
 | <a id="method-diagnose-agent-deployment"></a>`diagnoseAgentDeployment`                                               | Optional    | Return current checks for one revision. Without support, OCC reports dependency unavailable.                                                                                                                                                                                                                                                              |
 | <a id="method-describe-agent-runtime"></a>`describeAgentRuntime`                                                     | Optional    | Describe the revision's workloads and log sources. Without this method, the runtime description and log routes return `501`.                                                                                                                                                                                                                              |
 | <a id="method-read-agent-runtime-logs"></a>`readAgentRuntimeLogs`                                                    | Optional    | Return raw lines from a listed, revision-owned container within the request limits. Without it, Compute container logs are unavailable. Sandbox logs use the paired Sandbox Driver.                                                                                                                                                                       |
-
-### Model discovery
-
-Discovery requires Namespace `agent:create`. The Docker and Kubernetes
-[client](../../../apps/controller/src/drivers/compute/model-discovery.ts) refuses redirects and limits
-[discovery](../console/create-and-deploy.md#create-an-agent) to 10 seconds, 4 MiB per response, ten pages and 10,000 IDs.
 
 <a id="optional-gateway-endpoint-resolution"></a>
 
