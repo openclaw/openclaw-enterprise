@@ -230,8 +230,8 @@ jobs:
               echo "::notice::ClawSweeper intake declined an unsupported private target."
               exit 0
             fi
-            echo "::error::ClawSweeper intake unavailable (HTTP ${direct_status:-none}); re-run this job after the Worker recovers."
+            echo "::error::ClawSweeper intake failed (HTTP ${direct_status:-none}). Check OIDC trust for 401/403, the endpoint for 404, and service availability for network or 5xx errors. Re-run after resolving the cause."
           else
-            echo "::error::ClawSweeper OIDC token unavailable; the dispatch job needs id-token: write."
+            echo "::error::GitHub OIDC token unavailable. Check the job token permission and GitHub Actions status before retrying."
           fi
           exit 1
