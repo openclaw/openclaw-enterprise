@@ -52,9 +52,14 @@ the full matrix and has a separate job for a focused request.
 On a schedule, the planner checks the complete job table first. It omits the
 configurations that [ordinary CI](required-checks.md) or [Advisory](qa-advisory.md)
 already covers. Advisory owns the four local k3d installation jobs.
-The schedule keeps all of `checks-baseline-2` because its upgrade starts from
-the first parent. [Compare the configurations](../ci.md#compare-test-selections)
-before changing a shared fixture.
+
+In `checks-baseline-2`, the schedule runs only the [OpenShell predecessor upgrade](../../../tests/integration/openshell-predecessor-upgrade.test.ts)
+from the tested commit's first parent. The job keeps full Git history, tool
+setup, typecheck, CLI build and cleanup. The schedule does not repeat the
+other 172 files on unchanged commits or run them after CI Impact skips a
+docs-only push. To run the complete lane, [request `all`](#run-a-protected-integration-lane).
+The scheduled OpenShell and k3d model jobs keep their live tests.
+Automatic CI owns their [First Agent support checks](../ci.md#first-agent-support-checks).
 
 [QA Matrix](../../../.github/workflows/ci.yml) runs the selected
 feature tests. It calls [End2End](../../../.github/workflows/end2end.yml)

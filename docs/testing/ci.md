@@ -364,23 +364,43 @@ in the run. The audit cannot discover every command embedded in a script.
 Run `node scripts/ci/preview-test-tiers.ts --summary` from the checkout to compare
 test jobs, file runs and selectors without starting a workflow.
 
-- `live.mandatory` shows all required lanes before CI Impact filters them.
+- `live.mandatory` lists 621 file runs in 21 lanes before CI Impact filters them.
   `live.fullCi` also counts Smoke. It shares the runtime image and keeps its own installation.
-- `live.quality` and `live.full` show each schedule. Full selects 204 file runs
-  across 17 jobs, including the separate OpenShell upgrade.
-- `explicitFull` shows the complete request at this checkout, with 37 test jobs
-  and 654 file runs. A release uses the selected commit's suite.
+- `live.quality` lists 25 file runs in 21 jobs.
+- `live.full` lists 33 file runs in 17 scheduled jobs, including the separate
+  [populated OpenShell upgrade](ci/full-integration.md#populated-openshell-upgrade).
+- `explicitFull` lists 656 file runs in 37 jobs for an explicit `all` request
+  at this checkout. A release uses the selected commit's suite.
 
 Omit `--summary` to inspect the file order, installations, direct callers,
 aliases and selectors. `explicit` separates `all`, 13 focused Full Integration
 requests, labels, manual Advisory and releases. A direct caller or selector can
 already belong to a listed job. Do not add those counts to job totals.
 
-Compare the configuration as well as the filename. For example,
-`checks-baseline-2` keeps its whole fixture in both Mandatory and Full.
-A push tests the OpenShell upgrade from the previous branch tip (`push.before`).
-The schedule uses the first parent (`HEAD^1`). These commits can differ after
-a multi-commit push. The preview rejects partial coverage of a shared job.
+Compare the configuration as well as the filename. When Mandatory selects
+`checks-baseline-2`, it runs all 173 files, as does an explicit `lane=all`
+request at this checkout. [Scheduled Full](ci/full-integration.md#scenarios)
+selects only the OpenShell predecessor upgrade in that lane. A push starts
+the upgrade from the previous branch tip (`push.before`). The schedule uses
+the first parent (`HEAD^1`). These commits can differ after a multi-commit push.
+
+### First Agent support checks
+
+When automatic CI selects `checks-baseline-2`, [First Agent startup](../../tests/integration/first-agent-startup.test.ts)
+runs [13 shared checks](../../tests/integration/local-first-agent-support-cases.mjs).
+Two check model selection and discovery under `agent/first-start`.
+Eleven check failure reports under `agent/diagnose`. Each parent and child
+must pass once. If CI Impact skips the lane, neither schedule makes up the run.
+
+Scheduled Quality and Full keep the live OpenShell tests on Compose and
+Kubernetes. Full also keeps the k3d model test. They omit only the shared
+checks. The runner sets `OCC_TEST_FIRST_AGENT_SUPPORT=mandatory` for these
+files and automatic startup. Do not set it yourself.
+
+To repeat the diagnostics, [select `agent/diagnose`](#select-qa-advisory-by-feature).
+Local and explicit runs keep the checks with each selected live test file.
+An explicit Full run at this checkout runs them in all three files and
+skips them in startup. A support check alone cannot prove a live Agent works.
 
 ### When baseline tests run
 
@@ -623,8 +643,7 @@ The producer and 15 independent jobs can start together.
 The browser and five OpenShell jobs import the verified runtime. Fewer than two
 eligible jobs use their own builds. Installers, Podman and source-build checks
 keep their existing setup. Each test job has its own VM and cleanup journal.
-The six QA Matrix jobs still use six installations for ten selector and
-configuration pairs.
+The six QA Matrix jobs use six installations for 11 selector and configuration pairs.
 
 The producer receives no model credentials. The browser and shared OpenShell
 jobs use `actions: read` to download the archive by ID. Check the run, tested

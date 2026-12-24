@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { advisoryJournal, type RequireJournal } from "./cleanup.ts";
 import { sanitizeError } from "./failure-redaction.ts";
+import { runsFullIntegration } from "./full-integration-coverage.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { collectInstallationPhases } from "./openshell-installation-phase.ts";
@@ -38,6 +39,8 @@ import {
   parseArgs,
   repoRelativePath,
   resolveRepoPath,
+  scheduledFullLane,
+  selectFirstAgentSupport,
   selectLane,
   sourceEvidence,
   startOrder,
@@ -73,6 +76,7 @@ import {
   type FileEvidence,
 } from "./runner-reporter-output.ts";
 import { preparationIdentity, readRuntimeProvenance } from "./runtime-provenance.ts";
+import { upgradeLane } from "./suite-selection.ts";
 
 const entryURL = new URL(import.meta.url);
 const repositoryRoot = resolve(fileURLToPath(new URL("../..", entryURL)));
@@ -489,7 +493,7 @@ async function runFile(
   }
 
   if (nodeResult) {
-    validateExpectedTests(relativePath, file.expectedTests, tests, issues);
+    validateExpectedTests(relativePath, file, tests, issues);
 
     for (const skipped of tests.filter((testCase) =>
       ["skipped", "todo"].includes(testCase.status),
@@ -599,7 +603,28 @@ async function runLane(
   requireJournal?: RequireJournal,
 ) {
   const source = sourceEvidence(root);
-  const { lane, issues } = selectLane(manifest, laneName, selectedFile, testName);
+  const { lane: definition, issues } = selectLane(manifest, laneName, selectedFile, testName);
+  const scheduledBaseline =
+    laneName === upgradeLane &&
+    process.env.GITHUB_EVENT_NAME === "schedule" &&
+    runsFullIntegration(process.env);
+  if (scheduledBaseline) {
+    if (
+      selectedFile !== undefined ||
+      process.env.GITHUB_JOB !== "pr-safe-same-sha" ||
+      process.env.GITHUB_REF !== "refs/heads/main" ||
+      process.env.GITHUB_RUN_ATTEMPT !== "1"
+    ) {
+      throw new Error("Expected the scheduled baseline job on main without a file override.");
+    }
+    if (process.env.OCC_TEST_OPENSHELL_PREDECESSOR_SHA !== undefined) {
+      throw new Error("Scheduled Full must use HEAD^1 without a predecessor override.");
+    }
+  }
+  const lane =
+    scheduledBaseline && definition
+      ? scheduledFullLane(definition)
+      : selectFirstAgentSupport(definition, selectedFile !== undefined);
   issues.push(...source.issues);
   const files: ScheduledFileResult[] = [];
   let preservedNodeExitCode = 0;

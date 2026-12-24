@@ -35,6 +35,7 @@ import {
   githubIssueCreationRequest,
   githubRepositoryWriteRequests,
   githubRepositoryMetadataRequest,
+  githubRepositoryMetadataRequests,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
@@ -360,6 +361,7 @@ function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
+      readonly metadataRepositories: readonly string[];
       readonly checksRepositories: readonly string[];
       readonly statusesRepositories: readonly string[];
       readonly actionsRepositories: readonly string[];
@@ -385,7 +387,7 @@ function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  const eligibleApiRepositories = (permission: "actions" | "checks" | "statuses") => {
+  const eligibleApiRepositories = (permission: "metadata" | "actions" | "checks" | "statuses") => {
     const sourceLevel = source.scope.permissions[permission];
     const scopeLevel = scope.permissions[permission];
     if (
@@ -467,6 +469,7 @@ function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
+    metadataRepositories: eligibleApiRepositories("metadata"),
     checksRepositories,
     statusesRepositories,
     actionsRepositories,
@@ -568,6 +571,7 @@ export function admitGitHubRepositoryCredentials(
       return { repository, access, operations };
     });
     const credentialRequests = [
+      ...githubRepositoryMetadataRequests(eligibility.metadataRepositories),
       ...githubRepositoryGitRequests(input.grants),
       ...eligibility.pullRequestRepositories.flatMap((repository) => [
         githubPullRequestCreationRequest(repository),

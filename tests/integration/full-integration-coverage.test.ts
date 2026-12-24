@@ -45,8 +45,32 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     "full-integration",
   );
   const loggingFiles = files(readSuiteLane(full, lane));
+  const baselineLane = "checks-baseline-2";
+  const upgrade = "tests/integration/openshell-predecessor-upgrade.test.ts";
+  const baselinePaths = ["tests/integration/first-agent-startup.test.ts", upgrade];
+  const baseline = readSuiteLane(full, baselineLane);
+  const baselineFiles = files(baseline).filter(({ path }) => baselinePaths.includes(path));
   const installers = readSuiteLane(full, "openshell-installers");
   const installerPaths = files(installers).map(({ path }) => path);
+  const compose = present(
+    files(installers).find(({ path }) =>
+      path.endsWith("/local-first-agent-openshell-real.test.mjs"),
+    ),
+  );
+  const support = Object.keys(record(record(compose.raw.ownership).supportingChecks));
+  assert.equal(support.length, 13);
+  const startupFile = present(baselineFiles.find(({ path }) => path === baselinePaths[0]));
+  const owners = record(record(startupFile.raw.ownership).cases);
+  // Reproduce the four parent registrations. Children inherit the parent's scenario.
+  const families: string[][] = [];
+  for (const title of support) {
+    if (Object.hasOwn(owners, title)) {
+      families.push([title]);
+    } else {
+      present(families.at(-1)).push(title);
+    }
+  }
+  assert.equal(families.length, 4);
   assert.deepEqual(installers.requiredEnv, ["OPENAI_API_KEY", "OCC_TEST_OPENAI_MODEL"]);
   for (const { raw: file } of files(installers)) {
     assert.ok(!array(file.requiredEnv ?? []).includes("CODEX_ACCESS_TOKEN"));
@@ -126,11 +150,11 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
       ],
       { cwd: repositoryRoot, encoding: "utf8", timeout: 10_000 },
     );
-  const produce = (target: string, env: NodeJS.ProcessEnv = {}) => {
+  const produce = (target: string, env: NodeJS.ProcessEnv = {}, ...args: string[]) => {
     const result = invoke(
       "run",
       target,
-      ["--state", `state/${target}.json`, "--results", `results/${target}.json`],
+      ["--state", `state/${target}.json`, "--results", `results/${target}.json`, ...args],
       env,
     );
     const cleanup = clean(target);
@@ -141,6 +165,13 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     version: 1,
     lanes: {
       [lane]: { files: loggingFiles.map(({ raw }) => raw) },
+      [baselineLane]: {
+        fileConcurrency: baseline.fileConcurrency,
+        parallelFiles: array(baseline.parallelFiles)
+          .map(text)
+          .filter((path) => baselinePaths.includes(path)),
+        files: baselineFiles.map(({ raw }) => raw),
+      },
       [skipperLane]: { files: skipperFiles.map(({ raw }) => raw) },
       openshell: {
         files: [policyPath, ...installerPaths].map((path) => ({
@@ -149,8 +180,28 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
         })),
       },
     },
-    groups: { ci: [lane], full: [lane, "openshell", skipperLane] },
+    groups: { ci: [lane, baselineLane], full: [lane, baselineLane, "openshell", skipperLane] },
   });
+  // Only the upgrade in explicit Full can receive a starting commit from its caller.
+  const generateBaseline = async (predecessor?: string) => {
+    for (const { path, expectedTests } of baselineFiles) {
+      const expected = path === upgrade && predecessor ? JSON.stringify(predecessor) : "undefined";
+      await generate(
+        path,
+        expectedTests,
+        `assert.equal(process.env.OCC_TEST_OPENSHELL_PREDECESSOR_SHA, ${expected});`,
+        path === upgrade
+          ? ""
+          : `if (process.env.OCC_TEST_FIRST_AGENT_SUPPORT === "mandatory") {
+          for (const [parent, ...children] of ${JSON.stringify(families)}) {
+            test(parent, async t => {
+              for (const name of children) await t.test(name, () => {});
+            });
+          }
+        }`,
+      );
+    }
+  };
   for (const { path, expectedTests } of loggingFiles) {
     await generate(path, expectedTests, "assert.equal(1, 1);");
   }
@@ -264,7 +315,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   };
   const needs = {
     preflight: { result: "success" },
-    "pr-safe-same-sha": { result: "success", lanes: [lane] },
+    "pr-safe-same-sha": { result: "success", lanes: [lane, baselineLane] },
     [skipperLane]: { result: "success" },
     openshell: { result: "success", lanes: ["openshell-policy", "openshell-installers"] },
   };
@@ -275,6 +326,89 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   assert.equal(produce("openshell-policy", quality).status, 0);
   assert.equal(mutableReceipt(await readFile(policyReceipt, "utf8")).first.exercised, undefined);
   assert.equal(produce("openshell-policy", fullRequest).status, 0);
+  // The baseline job runs the default suite. Only the aggregate uses the hosted split.
+  const predecessor = "b".repeat(40);
+  const baselineJob = {
+    ...fullRequest,
+    GITHUB_JOB: "pr-safe-same-sha",
+    OCC_CI_SUITE_VIEW: "default",
+    OCC_TEST_OPENSHELL_PREDECESSOR_SHA: predecessor,
+  };
+  const scheduledJob = {
+    ...baselineJob,
+    GITHUB_EVENT_NAME: "schedule",
+    OCC_TEST_OPENSHELL_PREDECESSOR_SHA: undefined,
+  };
+  const baselinePath = join(fixtureRoot, "results", `${baselineLane}.json`);
+  await generateBaseline();
+  const override = produce(baselineLane, scheduledJob, "--file", upgrade);
+  assert.equal(override.status, 1);
+  assert.match(override.stderr, /file override/);
+  const leaked = produce(baselineLane, {
+    ...scheduledJob,
+    OCC_TEST_OPENSHELL_PREDECESSOR_SHA: predecessor,
+  });
+  assert.equal(leaked.status, 1);
+  assert.match(leaked.stderr, /predecessor override/);
+  const automatic = produce(baselineLane, scheduledJob);
+  assert.equal(automatic.status, 0, automatic.stderr);
+  const scheduledReceipt = jsonRecord(await readFile(baselinePath, "utf8"));
+  assert.deepEqual(
+    files(scheduledReceipt).map(({ path }) => path),
+    [upgrade],
+  );
+  // A complete schedule still lacks the ordinary file required by explicit Full.
+  await verify(1, false, fullRequest);
+  await generateBaseline(predecessor);
+  const explicit = produce(baselineLane, baselineJob);
+  assert.equal(explicit.status, 0, explicit.stderr);
+  const explicitReceipt = jsonRecord(await readFile(baselinePath, "utf8"));
+  assert.deepEqual(
+    files(explicitReceipt).map(({ path }) => path),
+    baselinePaths,
+  );
+  const startupCases = (receipt: Record<string, unknown>) =>
+    array(present(files(receipt).find(({ path }) => path === baselinePaths[0])).raw.tests).map(
+      record,
+    );
+  assert.ok(!startupCases(explicitReceipt).some(({ name }) => support.includes(text(name))));
+  // A successful startup parent cannot mask an omitted or failed diagnostic.
+  // Exercise the runner and then independently check the published evidence.
+  const mandatoryJob = {
+    GITHUB_WORKFLOW: "CI",
+    GITHUB_WORKFLOW_REF: workflowRef("ci"),
+    GITHUB_EVENT_NAME: "push",
+    OCC_CI_SUITE_VIEW: "default",
+    OCC_CI_FULL_INTEGRATION: "false",
+  };
+  await generateBaseline();
+  const mandatory = produce(baselineLane, mandatoryJob);
+  assert.equal(mandatory.status, 0, mandatory.stderr);
+  const mandatoryReceipt = jsonRecord(await readFile(baselinePath, "utf8"));
+  const aggregateCi = () => invoke("aggregate", "ci", ["--results-dir", "results"], mandatoryJob);
+  const complete = aggregateCi();
+  assert.equal(complete.status, 0, complete.stderr);
+  const startup = present(files(mandatoryReceipt).find(({ path }) => path === baselinePaths[0]));
+  const cases = startupCases(mandatoryReceipt);
+  const [missing, repeated, skipped, failed, misplaced] = support.slice(-5);
+  const duplicate = present(cases.find(({ name }) => name === repeated));
+  startup.raw.tests = [...cases.filter(({ name }) => name !== missing), duplicate];
+  present(cases.find(({ name }) => name === skipped)).status = "skipped";
+  present(cases.find(({ name }) => name === failed)).status = "failed";
+  present(cases.find(({ name }) => name === misplaced)).scenario = "agent/chat";
+  await json(baselinePath, mandatoryReceipt);
+  const incomplete = aggregateCi();
+  assert.equal(incomplete.status, 1);
+  const invalid = array(jsonRecord(incomplete.stdout).issues)
+    .map(record)
+    .filter(({ code }) => code === "invalid-first-agent-support");
+  assert.deepEqual(
+    new Set(invalid.map(({ name }) => name)),
+    new Set([missing, repeated, skipped, failed, misplaced]),
+  );
+  await json(baselinePath, { ...explicitReceipt, scope: "focused" });
+  await verify(1, false, fullRequest);
+  await json(baselinePath, explicitReceipt);
   await verify(0, true);
   await verify(0, true, fullRequest);
   await verify(0, false, quality);
@@ -284,9 +418,8 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     GITHUB_WORKFLOW_REF: workflowRef("full-integration"),
   });
 
-  // Only the scheduled caller omits the ordinary CI fixture. It must prove
-  // both OpenShell jobs and Skipper, even when every job reports success.
-  const scheduled = ["openshell-policy", "openshell-installers", skipperLane];
+  // Scheduled Full omits logging but must still prove the upgrade, both OpenShell jobs and Skipper.
+  const scheduled = [baselineLane, "openshell-policy", "openshell-installers", skipperLane];
   const selection = ["--lanes", JSON.stringify(scheduled)];
   const schedule = async (failure?: string, args = selection) => {
     const result = await verify(
@@ -315,6 +448,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   await schedule("invalid-scheduled-selection", ["--lanes", JSON.stringify([skipperLane])]);
   const scheduledNeeds = {
     preflight: needs.preflight,
+    "pr-safe-same-sha": { result: "success", lanes: [baselineLane] },
     openshell: needs.openshell,
     [skipperLane]: needs[skipperLane],
   };
@@ -324,7 +458,21 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   await json(needsPath, { ...scheduledNeeds, [lane]: { result: "success" } });
   await schedule("invalid-need-lanes");
   await json(needsPath, scheduledNeeds);
+  // Scheduled Full must reject both an extra file and a missing upgrade.
+  await schedule("incomplete-lane-output");
+  await json(baselinePath, { ...scheduledReceipt, files: [] });
+  await schedule("missing-lane-evidence");
+  await json(baselinePath, scheduledReceipt);
   await schedule();
+  // A stale support result must fail scheduled Full even when the live cases pass.
+  const installersPath = join(fixtureRoot, "results/openshell-installers.json");
+  const original = await readFile(installersPath, "utf8");
+  const stale = jsonRecord(original);
+  const wrapper = present(files(stale).find(({ path }) => path === compose.path));
+  array(wrapper.raw.tests).push({ name: support[0], status: "passed" });
+  await json(installersPath, stale);
+  await schedule("invalid-first-agent-support");
+  await writeFile(installersPath, original);
   await schedule("invalid-scheduled-selection", [
     ...selection,
     "--release-selection",
@@ -349,6 +497,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
   await json(skipperPath, nullCleanup);
   await schedule("incomplete-lane-output");
   await writeFile(loggingPath, loggingReceipt);
+  await json(baselinePath, explicitReceipt);
   await json(needsPath, needs);
   await verify(0, false);
   const { value: extraCounts, first: extraCountsFile } = mutableReceipt(installedReceipt);

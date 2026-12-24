@@ -449,10 +449,18 @@
     {
       "path": "tests/integration/postgres-staged-strands-github-admission.test.ts",
       "expectedTests": [
+        "rendered stock GitHub profile deploys and retries a model-only Agent without enrollment",
+        "rendered stock GitHub profile scopes Git writes and authenticated metadata reads",
+        "Strands Box grants issue and pull request reads by name and ID until repository withdrawal",
+        "Strands Box grants commit checks and statuses reads with guardRepositoryFamily until revoked",
+        "Box grants selected repositories Git and API access with public Git disabled",
+        "Strands Box deploys the model after an editor removes the last repository but keeps the account",
         "Strands Box refuses activation when Stop commits after material preparation"
       ],
       "ownership": {
         "cases": {
+          "rendered stock GitHub profile deploys and retries a model-only Agent without enrollment": "drivers/sandbox/strands-box/enforce-policy",
+          "rendered stock GitHub profile scopes Git writes and authenticated metadata reads": "drivers/sandbox/strands-box/enforce-policy",
           "Strands Box refuses activation when Stop commits after material preparation": "drivers/sandbox/strands-box/enforce-policy",
           "Strands Box refuses activation when a new deploy supersedes the prepared revision": "drivers/sandbox/strands-box/enforce-policy",
           "Strands Box refuses material when repository access narrows during a custody read": "drivers/sandbox/strands-box/enforce-policy",

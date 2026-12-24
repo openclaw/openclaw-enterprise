@@ -8,7 +8,7 @@ last_verified: "2026-11-02"
 
 Prepare Amazon Elastic Kubernetes Service (EKS) for OpenClaw Enterprise (OCE). Start in the matching OCE checkout on the operator’s laptop. Use Bash, AWS CLI, version-compatible kubectl, Helm, OpenSSL, jq, Node.js satisfying `engines.node` in the selected release checkout's `package.json`, Python 3, yq v4, PostgreSQL client tools and the [OCC CLI](../cli.md). Image selection needs Git and Docker; builds also need Buildx. Select compatible source, chart and image revisions.
 
-This OpenShell workflow supports development and evaluation.
+For laptop evaluation, use this quickstart. For shared HTTPS, use the [custom Helm path](aws.md#give-a-team-shared-https-access).
 [OpenShell production qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
 
 After preparation, [install OCE](eks-openshell-installation.md) in the same protected Bash session. Then [deploy your first Agent](deploy-first-agent.md). Git and plugins are optional.
@@ -22,7 +22,7 @@ If the policy cannot be used, obtain the inventory through the infrastructure wo
 
 ### Prepare AWS infrastructure
 
-Provision the following through your reviewed AWS infrastructure workflow. For a dedicated cluster, use the [Terraform reference and installation handoff](production-installation-preparation.md#use-a-terraform-managed-eks-cluster). The OCE chart does not create the EKS cluster, VPC, IAM roles, database or storage add-ons.
+Use your reviewed AWS infrastructure workflow. For a new cluster, [choose the installation path before using Terraform](aws.md). The OCE chart does not create the EKS cluster, VPC, IAM roles, database or storage add-ons.
 
 Use an authorized AWS account and role. The Kubernetes operator needs permission to create namespaces, RBAC, Secrets and storage claims; Kubernetes access does not replace OCC IAM grants.
 
@@ -43,7 +43,7 @@ The prior validated configuration used EKS 1.36, AL2023, kernel 6.18, VPC CNI 1.
 
 Enable Amazon VPC CNI NetworkPolicy support with `NETWORK_POLICY_ENFORCING_MODE=strict` in the managed add-on configuration. Strict mode denies traffic while policies initialize. Prepare DNS and system-service policies first, then verify allowed and denied paths using [AWS’s setup procedure](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html).
 
-[Enforcement can be unreliable for standalone Pods without controller ownership](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Use controller-owned Jobs for temporary maintenance and upgrade clients that mount database or recovery credentials; matching policy labels alone is insufficient. See [sign-in maintenance](auth-maintenance.md#run-the-command). Precreate the bootstrap credential Secret before Helm installation; see [production installation](production-installation.md#provision-system-secrets-and-install).
+[Enforcement can be unreliable for standalone Pods without controller ownership](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Use controller-owned Jobs for temporary maintenance and upgrade clients that mount database or recovery credentials; matching policy labels alone is insufficient. See [sign-in maintenance](auth-maintenance.md#run-the-command). The installer creates the bootstrap Secret unless you choose [existing-Secret mode](production-installation.md#choose-bootstrap-credential-preparation).
 
 Install the [EBS CSI driver](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html). Allow its controller to reach Kubernetes, DNS and regional EC2, STS and credential endpoints. The node plugin needs Kubernetes and DNS when instance metadata is unavailable. Keep workload access to instance metadata disabled. Require ready CSI Pods and topology labels on every eligible node before creating claims.
 
@@ -93,7 +93,6 @@ install -d -m 700 "$run_root"
 RUN_DIR=$(mktemp -d "$run_root/eks.XXXXXXXX")
 source docs/snippets/openshell-quickstart/stage-session.sh
 cp -R docs/snippets/openshell-quickstart/kubernetes "$RUN_DIR/kubernetes"
-install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh"
 PLATFORM=eks
 CLUSTER_NAME="${EKS_CLUSTER:?Set the target cluster name}"
 STORAGE_CLASS=encrypted-gp3
@@ -162,15 +161,18 @@ For a new installation, the EKS template uses `API_CIDRS` for Helm
 `cluster.cidrs`. If you use an installation profile, set
 `controlPlane.clusterCidrs` to the same list.
 
-For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
-`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
-the deployed values and any existing protected `values.yaml` in separate
+For an installed release, [check the live release](production-installation-changes.md#check-the-live-release)
+first. Compare `API_CIDRS` with `cluster.cidrs` from
+`helm get values oce --revision N --output yaml`, using the deployed revision
+number for `N`. Save those values and your local `values.yaml` in separate
 owner-only files.
-Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
-copy to the [`helm upgrade` step](production-installation-changes.md) for
-your release, namespace and context with the installed chart and unchanged
-images. This change needs no Installation Secret or checksum edit. Helm
-still runs the chart's upgrade hooks.
+
+If the addresses differ, schedule maintenance. Change only `cluster.cidrs`
+in a copy of the full deployed values. [Check the proposed images](production-installation-changes.md#check-the-proposed-images)
+with that copy. Use the same copy, installed chart, release, namespace and
+context for the [`helm upgrade` step](production-installation-changes.md#apply-the-installation-change).
+Skip the Installation Secret and checksum edits. Helm still runs the chart's
+upgrade hooks.
 
 After Helm succeeds, verify the live NetworkPolicies. Save the values you
 applied as `<installationDirectory>/values.yaml`, owned by the upgrade

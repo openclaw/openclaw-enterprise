@@ -72,6 +72,7 @@ export async function ensurePostgresAgentBootstrap(
  * @param [options.repositoryAdmission] Bind a configured Installation repository policy.
  * @param [options.stateOptions]
  * @param [options.sandboxDriver]
+ * @param [options.computeDriverId] Match an installation-selected Compute identity in transport fixtures.
  * @param [options.configurationDriver]
  * @param [options.secretDriver]
  * @param [options.transportDatabaseUrl]
@@ -98,6 +99,7 @@ export async function createPostgresAgentApp(
     sandboxDriver,
     bootstrapDatabaseUrl = databaseUrl,
     transportDatabaseUrl = bootstrapDatabaseUrl,
+    computeDriverId = `${label}-pg-compute`,
     configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` }),
     secretDriver = createTestSecretDriver({ id: `${label}-pg-secret` }),
     poolOptions = {},
@@ -123,7 +125,7 @@ export async function createPostgresAgentApp(
   });
   const iamDriver = new NativeIAMDriver(state, { id: `${label}-pg-iam` });
   const computeDriver = createRuntimeLogComputeDriver({
-    id: `${label}-pg-compute`,
+    id: computeDriverId,
     ...(sandboxDriver === undefined ? {} : { sandboxNamespaceName: kubernetesNamespaceName }),
   });
   const options = {

@@ -83,7 +83,9 @@ export function advisoryJobTitle(job) {
 }
 
 function files(lane) {
-  const { files } = JSON.parse(readFileSync(`scripts/ci/test-suites/${lane}.json`, "utf8"));
+  const { files } = JSON.parse(
+    readFileSync(new URL(`./test-suites/${lane}.json`, import.meta.url), "utf8"),
+  );
   assert.ok(files.length > 0, `Missing files for ${lane}`);
   return files;
 }
@@ -140,7 +142,23 @@ function fileConfiguration(lane, file) {
   return lane === "openshell" || lane === "dev-up-k3d" ? file : lane;
 }
 
-function fileCases(entry, entries, select) {
+const firstAgentSource = "tests/integration/local-first-agent-real.test.mjs";
+
+// The Compose entry owns the common checks for both installation wrappers
+// and their direct k3d caller. The conditional audit checks need a live Agent.
+/** @returns {{checks: Record<string, string>, callers: string[]}} */
+export function firstAgentSupport() {
+  const entries = files("openshell");
+  const owner = entries.find((entry) => entry.ownership.caseSource === firstAgentSource);
+  assert.ok(owner, "Missing First Agent support owner");
+  const sibling = entries.find((entry) => entry.ownership.sharesCasesAndChecksWith === owner.path);
+  assert.ok(sibling, "Missing First Agent Kubernetes wrapper");
+  const checks = owner.ownership.supportingChecks;
+  assert.ok(checks && Object.keys(checks).length, "Missing First Agent support checks");
+  return { checks, callers: [firstAgentSource, owner.path, sibling.path] };
+}
+
+function fileCases(entry, entries, select, scheduled = false) {
   const { ownership, path, expectedTests } = entry;
   const shared = ownership.sharesCasesAndChecksWith;
   const source = shared ? entries.find((other) => other.path === shared)?.ownership : ownership;
@@ -173,8 +191,10 @@ function fileCases(entry, entries, select) {
     assert.equal(typeof owner, "string", "Each outcome needs one Advisory owner");
     add(name, "case", owner);
   }
-  for (const [name, owner] of Object.entries(source.supportingChecks ?? {})) {
-    add(name, "support", owner);
+  if (!scheduled || source.caseSource !== firstAgentSource) {
+    for (const [name, owner] of Object.entries(source.supportingChecks ?? {})) {
+      add(name, "support", owner);
+    }
   }
   for (const [name, check] of Object.entries(ownership.conditionalChecks ?? {})) {
     // Advisory does not supply the optional Vault or Slack inputs. Its fresh
@@ -328,7 +348,12 @@ export function planAdvisory({
       if ((labels && !focusedFiles.delete(entry.path)) || (testFile && testFile !== entry.path)) {
         continue;
       }
-      const cases = fileCases(entry, entries, select(fileConfiguration(lane, entry.path)));
+      const cases = fileCases(
+        entry,
+        entries,
+        select(fileConfiguration(lane, entry.path)),
+        eventName === "schedule",
+      );
       if (cases.length) {
         selected.push({ file: entry.path, cases });
       }

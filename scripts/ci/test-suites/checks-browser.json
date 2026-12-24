@@ -332,6 +332,7 @@
           "switching log sources clears settled rate-limit feedback while the next source reads": "agent/diagnose",
           "a status refresh keeps Download disabled while a download is pending": "agent/diagnose",
           "the Sandbox source shows redacted policy decisions without a Pod picker": "agent/diagnose",
+          "the Policy denials tab keeps the history warning visible for empty and incomplete logs": "agent/diagnose",
           "Policy denials says a version runs without a Sandbox when only the log answer can tell": "agent/diagnose",
           "a Gateway view points at an unready Harness Pod instead of reading as a network fault": "agent/diagnose",
           "the Gateway hint skips a rollout's old Harness Pod and reports a previously ready Harness Pod no longer observed": "agent/diagnose",
