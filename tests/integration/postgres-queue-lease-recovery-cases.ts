@@ -421,10 +421,10 @@ export function registerQueueLeaseRecoveryCases() {
     "claimable work waiting matches what a worker could claim now",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context, { maxAttempts: 5 });
-      const { namespaceId, agents } = await createResources(pool, 2);
-      const [first, second] = agents;
-      assert.ok(first && second);
+      const { pool, queue, PostgresWorkQueue } = await dependencies(context, { maxAttempts: 5 });
+      const { namespaceId, agents } = await createResources(pool, 3);
+      const [first, second, third] = agents;
+      assert.ok(first && second && third);
       const prefix = `queue-claimable:${randomUUID()}`;
       for (let index = 0; index < 200; index += 1) {
         const leftover = await queue.claim();
@@ -460,8 +460,31 @@ export function registerQueueLeaseRecoveryCases() {
         ),
       );
       assert.equal(await queue.claimableWorkWaiting(), false);
-      await makeWorkDue(pool, `${prefix}:second`);
+      const blocker = await pool.connect();
+      try {
+        await blocker.query<never>("BEGIN");
+        const concurrent = new PostgresWorkQueue(blocker, { maxAttempts: 5 });
+        // Both checks must see work that became due after this transaction began.
+        assert.equal(await concurrent.claimableWorkWaiting(), false);
+        await makeWorkDue(pool, `${prefix}:second`);
+        assert.equal(await concurrent.claimableWorkWaiting(), true);
+        assert.equal((await concurrent.claim())?.idempotencyKey, `${prefix}:second`);
+
+        // The claim is uncommitted. Other workers still see a queued but locked row.
+        assert.equal(await queue.claim(), undefined);
+        assert.equal(await queue.claimableWorkWaiting(), false);
+
+        const thirdRevision = await createQueueRevision(pool, namespaceId, third);
+        await queue.enqueue(revisionWork(namespaceId, `${prefix}:third`, third, thirdRevision));
+        assert.equal(await queue.claimableWorkWaiting(), true);
+        await queue.complete(await claimExpected(queue, `${prefix}:third`));
+        assert.equal(await queue.claimableWorkWaiting(), false);
+      } finally {
+        await blocker.query<never>("ROLLBACK");
+        blocker.release();
+      }
       assert.equal(await queue.claimableWorkWaiting(), true);
+
       // A draining stop names the stops that yielded during their own drain (finding 1093): they
       // do not count, while any other claimable Work still does.
       assert.equal(await queue.claimableWorkWaiting({ except: [`${prefix}:second`] }), false);
