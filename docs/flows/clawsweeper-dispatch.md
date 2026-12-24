@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-24 17:06"
-last_updated_session: "authoring-run/149d9f15-adbf-410e-bade-bdfab882c38e"
+updated: "2026-12-24 17:36"
+last_updated_session: "authoring-run/263bb01d-0a77-4805-9d7e-16b9755fd113"
 ---
 
 # ClawSweeper dispatch flow
@@ -43,7 +43,7 @@ The job checks the repository name and public visibility. It skips automated lab
 
 For issues and pull requests, the workflow includes the item number, event and available source identity, including the pull request head and base commits. For a command comment it sends the repository, item number, comment ID and event action. The Worker reads the live comment, item and requester permissions before routing the command. It owns acknowledgements and deduplicates eligible requests across both delivery routes.
 
-The Enterprise profile keeps status, help or explain, re-review, proof, ask, and visualize commands available. It rejects repair, implementation, autofix, automerge, and merge-approval commands before job creation or target mutation. [Enterprise command policy](https://github.com/openclaw/clawsweeper/pull/1726)
+Use `@clawsweeper review` or `@clawsweeper re-review` to request review, `@clawsweeper explain` for the current result, and `@clawsweeper stop` to place the item on hold for human review. `@clawsweeper help` lists the supported commands. The router reports that `@clawsweeper status` is retired. The Enterprise profile also blocks repair, implementation, and merge automation. [Maintainer commands](https://github.com/openclaw/clawsweeper/blob/30033b49ab148703eb2a0d58e4850906fc68d114/README.md#maintainer-commands) [Enterprise command policy](https://github.com/openclaw/clawsweeper/pull/1726)
 
 ### 3. Read the intake disposition
 
@@ -59,7 +59,7 @@ For an eligible issue, pull request, or command, inspect **ClawSweeper Dispatch*
 
 ## Debugging and Verification
 
-- For a declined command, inspect the returned reason and the requester's current permissions. A comment that matches the workflow prefilter can still fail the Worker's command rules.
+- For a declined command, inspect the returned reason, command syntax, and the requester's current permissions. The workflow forwards `/status`. The Worker declines it as an unrecognized command.
 - For HTTP 401 or 403, check the workflow filename, OIDC permissions, ref and audience. For HTTP 422, verify hosted registry eligibility, App installation and current visibility. For network errors, rate limiting or HTTP 5xx, check Worker availability before rerunning the failed job.
 - For a missing review or command result, inspect the Actions intake disposition, the App's signed webhook delivery and the queue.
 
@@ -73,6 +73,8 @@ For an eligible issue, pull request, or command, inspect **ClawSweeper Dispatch*
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-24 17:36: Correct command syntax and supported operations after live verification. (authoring-run/263bb01d-0a77-4805-9d7e-16b9755fd113 - 2ac72e18baeb50fc15d91084c2f08f737eb14ab9)
 
 - 2026-12-24 17:06: Trace OIDC intake for all PR bases, independent App deliveries, and recovery after the dispatcher cutover. (authoring-run/149d9f15-adbf-410e-bade-bdfab882c38e - 7b5997454f059e6049bd001798d2730ed594ae74)
 
