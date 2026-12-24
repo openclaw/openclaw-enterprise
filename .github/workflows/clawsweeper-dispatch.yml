@@ -222,13 +222,21 @@ jobs:
               --write-out '%{http_code}' \
               "$TARGET_DISPATCH_URL")" &&
               [[ "$direct_status" == 2[0-9][0-9] ]]; then
-              echo "Queued ClawSweeper intake directly: $(jq -c . "$direct_body" 2>/dev/null || echo '{}')"
+              if ! jq -e '.ok == true' "$direct_body" >/dev/null 2>&1; then
+                echo "::error::ClawSweeper returned an invalid intake response (HTTP $direct_status)."
+                exit 1
+              fi
+              if jq -e '.accepted == false or .shed == true' "$direct_body" >/dev/null; then
+                echo "::notice::ClawSweeper intake declined or shed this event."
+              fi
+              disposition="$(jq -c '{accepted, queued, deduped, dedupe_scope, shed, reason} | with_entries(select(.value != null))' "$direct_body")"
+              echo "ClawSweeper intake result (HTTP $direct_status): $disposition"
               exit 0
             fi
             if [[ "${direct_status:-}" == 422 ]] &&
               jq -e '.error == "private_target_unsupported"' "$direct_body" >/dev/null; then
-              echo "::notice::ClawSweeper intake declined an unsupported private target."
-              exit 0
+              echo "::error::ClawSweeper does not accept this target. Check hosted registry eligibility, App installation, and current repository visibility."
+              exit 1
             fi
             echo "::error::ClawSweeper intake failed (HTTP ${direct_status:-none}). Check OIDC trust for 401/403, the endpoint for 404, and service availability for network or 5xx errors. Re-run after resolving the cause."
           else

@@ -1,98 +1,67 @@
 ---
 created: 2026-09-30
-updated: "2026-11-24 23:19"
-last_updated_session: "authoring-run/1f0b6c73-ecfe-4be5-9871-4efc67a2ff76"
+updated: "2026-12-24 17:06"
+last_updated_session: "authoring-run/149d9f15-adbf-410e-bade-bdfab882c38e"
 ---
 
 # ClawSweeper dispatch flow
 
 ## Overview
 
-Repository issue, pull request, and comment events can hand off review requests
-to ClawSweeper. This trace ends when the repository dispatch request is sent;
-it does not establish that a review ran or completed.
+Repository issue, pull request, and comment events can request a ClawSweeper review or command. GitHub Actions sends eligible events to the ClawSweeper Worker with a short-lived OpenID Connect (OIDC) identity. The GitHub App webhook delivers events independently. This flow ends when the Worker returns its intake disposition. Inspect the queue and review comment to verify later execution.
 
 ## Entry Points
 
-- `.github/workflows/clawsweeper-dispatch.yml:3`: issue, issue-comment, and pull-request-target events.
-- `.github/workflows/clawsweeper-dispatch.yml:19`: the pinned hosted-target admission workflow receives the repository name and App private key.
-- Setup requires the `CLAWSWEEPER_APP_PRIVATE_KEY` secret and App installations with the permissions requested by the token steps. The dispatch token requests contents write on `openclaw/clawsweeper`; target acknowledgement tokens request issue write and, for comments, pull-request read on this repository.
+- `.github/workflows/clawsweeper-dispatch.yml:3` receives issue, issue-comment, and pull-request-target events.
+- `.github/workflows/clawsweeper-dispatch.yml:19` runs with `contents: read` and `id-token: write` for this public repository. A pull request must target the repository default branch for this job to run.
+- The installed ClawSweeper App subscribes to Issues, Pull requests, and Issue comments. Its signed webhook is the delivery route for pull requests targeting other branches.
 
 ## Flow
 
 ```mermaid
 graph TD
-  Event["Repository event"] --> Admission["Check hosted eligibility and public visibility"]
-  Admission -->|not public or unknown| Stop["Report admission outcome"]
-  Admission -->|public| Token["Create dispatch token"]
-  Token -->|failure| NoDispatch["Stop without dispatch"]
-  Token -->|comment command| Filter["Ignore proof nudges"]
-  Token -->|issue or pull request| Item["Build item request"]
-  Filter -->|proof nudge| NoDispatch
-  Filter -->|other command| Ack["Attempt target acknowledgement"]
-  Ack -->|with or without acknowledgement| Comment["Build comment request"]
-  Item --> Gate{"Dispatch token available?"}
-  Comment --> Gate
-  Gate -->|no| NoDispatch
-  Gate -->|yes| Dispatch["Send repository dispatch"]
+  Event["<b>Repository event</b>"] -->|signed App webhook| Worker["<b>ClawSweeper Worker</b><br/>Check target and event"]
+  Event -->|Actions trigger| Gate{"<b>Eligible event?</b>"}
+  Gate -->|non-default PR or ignored event| Skip["<b>Skip Actions dispatch</b>"]
+  Gate -->|eligible| Payload["<b>Prepare request</b><br/>Item or comment identity"]
+  Payload -->|GitHub OIDC| Worker
+  Worker -->|eligible and authorized| Intake["<b>Queue or route</b><br/>Return disposition"]
+  Worker -->|decline or error| Result["<b>Report disposition</b>"]
 ```
 
 ## Execution Trace
 
-### 1. Admit the target
+### 1. Select and prepare the event
 
-`.github/workflows/clawsweeper-dispatch.yml:19`
+`.github/workflows/clawsweeper-dispatch.yml:26`, `.github/workflows/clawsweeper-dispatch.yml:34`
 
-The admission workflow [pinned by the dispatcher](../../.github/workflows/clawsweeper-dispatch.yml#L19-L20) checks the target against its eligibility registry, then checks current GitHub repository identity and public visibility. The executable workflow is pinned; its separate registry input defaults to `main`, so eligibility can change independently. A terminal or unverifiable result prevents dispatch and produces a notice or warning.
+The job checks the repository name, public visibility and pull-request base. It skips automated label updates and filters proof nudges and ordinary comments before requesting OIDC. GitHub binds the token for a pull-request-target event to its base branch. ClawSweeper accepts the item request only when the token ref matches the repository default branch carried in the payload.
 
-### 2. Prepare credentials and acknowledgements
+### 2. Send the item or comment identity
 
-`.github/workflows/clawsweeper-dispatch.yml:44`
+`.github/workflows/clawsweeper-dispatch.yml:52`, `.github/workflows/clawsweeper-dispatch.yml:177`
 
-The job creates a central dispatch token and filters comments for commands. A
-command's target token and its optional reaction or status comment are best
-effort: target-token failure does not prevent the command handoff. The target
-status comment is attempted for owner, member, or collaborator comments; this
-acknowledgement is not an authorization decision for downstream work. Pull
-request acknowledgement is also best effort. A missing dispatch token causes
-the dispatch step to exit without a request; a failed central token step can
-fail the job before that step.
+For issues and pull requests, the workflow includes the item number, event and available source identity, including the pull request head and base commits. For a command comment it sends the repository, item number, comment ID and event action. The Worker reads the live comment, item and requester permissions before routing the command. It owns acknowledgements and deduplicates eligible requests across both delivery routes.
 
-### 3. Hand off the event
+The Enterprise profile keeps status, help or explain, re-review, proof, ask, and visualize commands available. It rejects repair, implementation, autofix, automerge, and merge-approval commands before job creation or target mutation. [Enterprise command policy](https://github.com/openclaw/clawsweeper/pull/1726)
 
-`.github/workflows/clawsweeper-dispatch.yml:202`, `.github/workflows/clawsweeper-dispatch.yml:339`
+### 3. Read the intake disposition
 
-For issues and pull requests, the workflow builds a request with the item identity
-and available source commit information. For command comments it sends the
-repository, item, comment, and event identity; it includes a status comment ID
-only if one was created. Proof-nudge comments are ignored. ClawSweeper owns
-subsequent command interpretation and review; the dispatch response is not proof
-of either result.
+`.github/workflows/clawsweeper-dispatch.yml:199`
 
-For `openclaw/openclaw-enterprise`, recognized command comments still reach the
-canonical ClawSweeper router. The Enterprise repository profile keeps read-only
-and review commands such as status, help or explain, re-review, proof, ask, and
-visualize available. It rejects repair, implementation, autofix, automerge, and
-merge-approval commands before job creation or target mutation. The dispatcher
-hands comments to that policy boundary; it does not authorize their effects. See
-the [merged policy owner](https://github.com/openclaw/clawsweeper/pull/1726).
+The workflow posts to `/github/target-dispatch` with an OIDC token whose audience is that endpoint. The Worker checks the signed workflow identity, hosted registry eligibility and current visibility. The Actions log reports the returned disposition, including a decline, deduplication, or capacity shedding when indicated. The job fails on malformed success responses, authentication or routing errors, and transient failures. The App webhook can still deliver independently during an Actions or OIDC failure. Both routes depend on the Worker.
 
 ## Setup and first-run verification
 
-Use this repository's [checked-in dispatcher](../../.github/workflows/clawsweeper-dispatch.yml) as the installation source of truth. [Upstream synchronization](https://github.com/openclaw/clawsweeper/pull/1720) is merged; follow its [GitHub App setup instructions](https://github.com/openclaw/clawsweeper/blob/main/docs/target-dispatcher.md#target-repository-dispatcher), but do not copy the upstream workflow template. Keep one dispatcher.
+Keep one [checked-in dispatcher](../../.github/workflows/clawsweeper-dispatch.yml) and install the ClawSweeper App on this repository. Verify signed deliveries for Issues, Pull requests, and Issue comments in the App settings. The target job uses GitHub's OIDC identity and needs no App private key. [ClawSweeper integration](https://github.com/openclaw/clawsweeper/blob/main/docs/target-dispatcher.md#target-repository-dispatcher)
 
-Install the ClawSweeper App on this repository and `openclaw/clawsweeper`. Set
-repository secret `CLAWSWEEPER_APP_PRIVATE_KEY`. Dispatch tokens need contents
-write on ClawSweeper; acknowledgement tokens need issues write and pull-request
-read here.
-
-After the first eligible issue, pull request, or command event following merge, inspect **ClawSweeper Dispatch** for admission, token creation, and successful dispatch. Check the matching ClawSweeper receiver run and final outcome. An acknowledgement alone does not prove delivery or completion.
+For an eligible issue, pull request, or command, inspect **ClawSweeper Dispatch** for the Worker response. Verify the matching queue or command result and the final review comment. A receipt or acknowledgement alone shows only its own stage.
 
 ## Debugging and Verification
 
-- If `CLAWSWEEPER_APP_PRIVATE_KEY` is missing, restore the secret and check both App installations and their permissions. Rerun or trigger an eligible event, then check the target dispatch and receiver outcome.
-- For admission warnings or token failures, inspect the target Actions run. A target acknowledgement failure can coexist with successful dispatch.
-- Local workflow syntax and shell fixtures do not prove hosted App installation, private-key availability, a live `repository_dispatch`, an allowed command's final effect, or rejection of a nonmember or revoked member before privileged I/O. These outcomes require redacted hosted target and receiver evidence.
+- For a declined command, inspect the returned reason and the requester's current permissions. A comment that matches the workflow prefilter can still fail the Worker's command rules.
+- For HTTP 401 or 403, check the workflow filename, OIDC permissions, ref and audience. For HTTP 422, verify hosted registry eligibility, App installation and current visibility. For network errors, rate limiting or HTTP 5xx, check Worker availability before rerunning the failed job.
+- For a pull request targeting another branch, inspect the App's signed webhook delivery and the queue. Check both routes when an expected review or command result is missing.
 
 ## Related docs
 
@@ -104,6 +73,8 @@ After the first eligible issue, pull request, or command event following merge, 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-24 17:06: Trace OIDC intake, independent App deliveries, and recovery after the dispatcher cutover. (authoring-run/149d9f15-adbf-410e-bade-bdfab882c38e - 7b5997454f059e6049bd001798d2730ed594ae74)
 
 - 2026-11-24 23:19: Link to the admission workflow pin in the dispatcher. (authoring-run/1f0b6c73-ecfe-4be5-9871-4efc67a2ff76 - 59e36d118540fd64ed43d8feddbcd9599604afd7)
 
