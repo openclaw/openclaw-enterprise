@@ -13,8 +13,8 @@ Repository issue, pull request, and comment events can request a ClawSweeper rev
 ## Entry Points
 
 - `.github/workflows/clawsweeper-dispatch.yml:3` receives issue, issue-comment, and pull-request-target events.
-- `.github/workflows/clawsweeper-dispatch.yml:19` runs with `contents: read` and `id-token: write` for this public repository. A pull request must target the repository default branch for this job to run.
-- The installed ClawSweeper App subscribes to Issues, Pull requests, and Issue comments. Its signed webhook is the delivery route for pull requests targeting other branches.
+- `.github/workflows/clawsweeper-dispatch.yml:19` runs with `contents: read` and `id-token: write` for this public repository. Pull requests can target any branch.
+- The installed ClawSweeper App subscribes to Issues, Pull requests, and Issue comments. Its signed webhook provides an independent delivery path for the same events.
 
 ## Flow
 
@@ -22,7 +22,7 @@ Repository issue, pull request, and comment events can request a ClawSweeper rev
 graph TD
   Event["<b>Repository event</b>"] -->|signed App webhook| Worker["<b>ClawSweeper Worker</b><br/>Check target and event"]
   Event -->|Actions trigger| Gate{"<b>Eligible event?</b>"}
-  Gate -->|non-default PR or ignored event| Skip["<b>Skip Actions dispatch</b>"]
+  Gate -->|ignored event| Skip["<b>Skip Actions dispatch</b>"]
   Gate -->|eligible| Payload["<b>Prepare request</b><br/>Item or comment identity"]
   Payload -->|GitHub OIDC| Worker
   Worker -->|eligible and authorized| Intake["<b>Queue or route</b><br/>Return disposition"]
@@ -35,7 +35,7 @@ graph TD
 
 `.github/workflows/clawsweeper-dispatch.yml:26`, `.github/workflows/clawsweeper-dispatch.yml:34`
 
-The job checks the repository name, public visibility and pull-request base. It skips automated label updates and filters proof nudges and ordinary comments before requesting OIDC. GitHub binds the token for a pull-request-target event to its base branch. ClawSweeper accepts the item request only when the token ref matches the repository default branch carried in the payload.
+The job checks the repository name and public visibility. It skips automated label updates and filters proof nudges and ordinary comments before requesting OIDC. GitHub runs pull-request-target workflows from the repository default branch, including when a pull request targets another branch. ClawSweeper checks that the token ref matches the repository default branch carried in the payload. [GitHub execution-ref change](https://github.blog/changelog/2025-11-07-actions-pull_request_target-and-environment-branch-protections-changes/)
 
 ### 2. Send the item or comment identity
 
@@ -61,7 +61,7 @@ For an eligible issue, pull request, or command, inspect **ClawSweeper Dispatch*
 
 - For a declined command, inspect the returned reason and the requester's current permissions. A comment that matches the workflow prefilter can still fail the Worker's command rules.
 - For HTTP 401 or 403, check the workflow filename, OIDC permissions, ref and audience. For HTTP 422, verify hosted registry eligibility, App installation and current visibility. For network errors, rate limiting or HTTP 5xx, check Worker availability before rerunning the failed job.
-- For a pull request targeting another branch, inspect the App's signed webhook delivery and the queue. Check both routes when an expected review or command result is missing.
+- For a missing review or command result, inspect the Actions intake disposition, the App's signed webhook delivery and the queue.
 
 ## Related docs
 
@@ -74,7 +74,7 @@ For an eligible issue, pull request, or command, inspect **ClawSweeper Dispatch*
 
 ## Changelog
 
-- 2026-12-24 17:06: Trace OIDC intake, independent App deliveries, and recovery after the dispatcher cutover. (authoring-run/149d9f15-adbf-410e-bade-bdfab882c38e - 7b5997454f059e6049bd001798d2730ed594ae74)
+- 2026-12-24 17:06: Trace OIDC intake for all PR bases, independent App deliveries, and recovery after the dispatcher cutover. (authoring-run/149d9f15-adbf-410e-bade-bdfab882c38e - 7b5997454f059e6049bd001798d2730ed594ae74)
 
 - 2026-11-24 23:19: Link to the admission workflow pin in the dispatcher. (authoring-run/1f0b6c73-ecfe-4be5-9871-4efc67a2ff76 - 59e36d118540fd64ed43d8feddbcd9599604afd7)
 
