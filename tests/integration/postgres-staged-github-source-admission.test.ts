@@ -1,5 +1,6 @@
+import { metadataPaths, metadataGlobs } from "../fixtures/github-metadata.ts";
 import { caseDatabasesAvailable, prepareCaseDatabase } from "../helpers/postgres-platform-state.ts";
-import { selection as boxSelection } from "../fixtures/strands-box.ts";
+import { managedBoxSelection, selection as boxSelection } from "../fixtures/strands-box.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -11,7 +12,7 @@ import pg from "pg";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
@@ -98,6 +99,7 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 import {
   deploymentPermissions,
+  liveDeploymentPermissions,
   settleNamespaceWork,
   namespaceMember,
   deployWithTemporaryOperate,
@@ -120,7 +122,13 @@ test(
   openShellGitCase("live"),
 );
 
-function openShellGitCase(mode: "configured" | "live") {
+test(
+  "repository token admission freezes Git-only grants and records a potential Provider copy",
+  { skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture." },
+  openShellGitCase("token"),
+);
+
+function openShellGitCase(mode: "configured" | "live" | "token") {
   return async (t: TestContext) => {
     // Each Worker must see only this case's revisions. A preceding case leaves queued
     // work whose Gateway and Compute fixtures have already been torn down.
@@ -299,24 +307,18 @@ function openShellGitCase(mode: "configured" | "live") {
       host: "chatgpt.com",
       ports: [{ from: 443, to: 443 }],
     };
-    const metadataGrant = {
-      id: "repository-metadata",
-      binary: "/usr/bin/curl",
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-    };
-    const metadataRequest = (repository: string) => ({
-      binary: metadataGrant.binary,
-      host: metadataGrant.host,
-      ports: metadataGrant.ports,
-      requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}` },
-    });
+    const metadataRequests = (items: readonly { repository: string }[]) =>
+      metadataPaths(...items.map(({ repository }) => repository)).map((path) => ({
+        binary: ANY_EXECUTABLE,
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path },
+      }));
     const installation = {
       ...buildSandboxInstallation(),
       iam: defaultUsersIAM(),
       sandboxNetworkPolicyCeiling: [
         modelGrant,
-        metadataGrant,
         {
           ...modelGrant,
           id: "openclaw-model",
@@ -807,7 +809,9 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       const { policy: effectivePolicy, endpoints } = effective(loadedPolicy);
       const gitEndpoint = endpoints.find(
-        (endpoint) => asRecord(endpoint?.credential_binding)?.provider === providerName,
+        (endpoint) =>
+          endpoint?.host === "github.com" &&
+          asRecord(endpoint.credential_binding)?.provider === providerName,
       );
       assert.ok(gitEndpoint);
       const target = {
@@ -1122,7 +1126,17 @@ function openShellGitCase(mode: "configured" | "live") {
         ({ consumer }) => consumer.kind === "repository",
       );
       assert.ok(revision && binding);
-      const expectedReads = repositories
+      // The prompt lists only the two selected repositories, in canonical order.
+      const assertAccess = (saved: Readonly<AgentRevision>, permissions: string) =>
+        assert.deepEqual(saved.systemPrompt?.addition.match(/^- .+$/gm), [
+          `- fixture/repository — ${permissions}`,
+          `- fixture/second — ${permissions}`,
+        ]);
+      assertAccess(
+        revision,
+        "Git read-only, read issues, read pull requests, read checks, read commit statuses",
+      );
+      const expectedFamilies = repositories
         .flatMap(({ repository, repositoryId }) => [
           ...["issues", "pulls"].flatMap((family) => [
             `/repos/${repository.toLowerCase()}/${family}/**`,
@@ -1137,7 +1151,13 @@ function openShellGitCase(mode: "configured" | "live") {
       const apiRequests = binding.injectionPolicy.allowedRequests.filter(
         (r) => r.host === "api.github.com",
       );
-      assert.deepEqual(apiRequests.map((r) => r.requestPolicy?.path).sort(), expectedReads);
+      assert.deepEqual(
+        apiRequests.map((r) => r.requestPolicy?.path).sort(),
+        [
+          ...expectedFamilies,
+          ...repositories.flatMap(({ repository }) => metadataPaths(repository)),
+        ].sort(),
+      );
       assert.ok(
         apiRequests.every(
           (r) =>
@@ -1312,6 +1332,37 @@ function openShellGitCase(mode: "configured" | "live") {
         source.tokenServiceInstanceId,
         provider.name,
       );
+      const publicPaths = repositories
+        .map(({ repository }) => `/repos/${repository.toLowerCase()}`)
+        .sort();
+      const renderedMetadata = publicPaths.flatMap((path) => [path, path + "/**"]).sort();
+      const metadataEndpoints = () =>
+        effective(target.loadedPolicy).endpoints.filter(
+          (endpoint) =>
+            endpoint?.host === "api.github.com" && renderedMetadata.includes(String(endpoint.path)),
+        );
+      // No public rule can shadow the Provider.
+      assert.deepEqual(
+        metadataEndpoints()
+          .map((endpoint) => endpoint?.path)
+          .sort(),
+        renderedMetadata,
+      );
+      for (const endpoint of metadataEndpoints()) {
+        assert.equal(asRecord(endpoint?.credential_binding)?.provider, provider.name);
+        const path = String(endpoint?.path);
+        const base = path.replace(/\/\*\*$/u, "");
+        const allowed =
+          base === path ? [base] : metadataGlobs(base.slice("/repos/".length)).slice(1);
+        assert.deepEqual(
+          endpoint?.rules,
+          allowed.map((p) => ({ allow: { method: "GET", path: p } })),
+        );
+        assert.deepEqual(
+          endpoint?.deny_rules,
+          (base === path ? [base] : [base, path]).map((p) => ({ method: "HEAD", path: p })),
+        );
+      }
       const publicReads = asRecord(revision.sandboxPolicy?.defaults[PUBLIC_GIT_READ_RULE_NAME]);
       assert.ok(publicReads);
       assert.deepEqual(
@@ -1442,7 +1493,16 @@ function openShellGitCase(mode: "configured" | "live") {
           (endpoint) => asRecord(endpoint?.credential_binding)?.provider !== provider.name,
         ),
       );
-      // Withdrawing the Repository Provider leaves only the revision's anonymous Git reads.
+      // Retrying withdrawal preserves only the anonymous metadata GET and public Git reads.
+      assert.deepEqual(
+        metadataEndpoints()
+          .map((endpoint) => endpoint?.path)
+          .sort(),
+        publicPaths,
+      );
+      assert.ok(
+        metadataEndpoints().every((endpoint) => endpoint?.credential_binding === undefined),
+      );
       const git = remaining.filter((endpoint) => endpoint?.host === "github.com");
       assert.deepEqual(git, publicReads.endpoints);
       assert.equal(git.length, 1);
@@ -1503,6 +1563,37 @@ function openShellGitCase(mode: "configured" | "live") {
         v.revisions.findRevision(namespaceId, id, result.json().data.id),
       );
       assert.ok(rev?.credentialDeployment && rev.sandboxPolicy);
+      assertAccess(
+        rev,
+        "Git read/write, read issues, read pull requests, read checks, read commit statuses, create issues, update issues, create pull requests, update pull requests, request pull request merges",
+      );
+
+      // A mismatched Sandbox policy owner would make the revision unreadable and
+      // prevent the next deploy from loading the Agent's revision history.
+      const rejectedId = `rev_${randomUUID()}`;
+      const sandboxPolicy = { ...rev.sandboxPolicy, driverId: "other-sandbox" };
+      await assert.rejects(
+        state.transact((unit) =>
+          unit.revisions.createRevision({
+            ...rev,
+            id: rejectedId,
+            revision: rev.revision + 1,
+            sandboxPolicy,
+          }),
+        ),
+        {
+          name: "ScopeViolationError",
+          message: "The AgentRevision credential binding is inconsistent.",
+        },
+      );
+      const savedRevisions = await state.read((view) =>
+        view.revisions.listRevisions(namespaceId, id),
+      );
+      assert.deepEqual(
+        savedRevisions.map(({ id }) => id),
+        [rev.id],
+      );
+
       const routes = narrowOpenShellRepositoryRoutes(
         rev,
         compileOpenShellCredentialPolicy(rev.credentialDeployment, rev.sandboxPolicy.defaults)
@@ -1525,7 +1616,8 @@ function openShellGitCase(mode: "configured" | "live") {
         [
           ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`),
           ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`),
-          ...expectedReads,
+          ...expectedFamilies,
+          ...renderedMetadata,
         ].sort(),
       );
       assert.equal(
@@ -1824,7 +1916,11 @@ function openShellGitCase(mode: "configured" | "live") {
       const api = active!
         .credentialDeployment!.bindings.find((p) => p.bindingRef === "repository")!
         .injectionPolicy.allowedRequests.filter((r) => r.host === "api.github.com");
-      assert.deepEqual(api, []);
+      assert.deepEqual(
+        api.map(({ requestPolicy }) => requestPolicy?.path).sort(),
+        repositories.flatMap(({ repository }) => metadataPaths(repository)).sort(),
+      );
+      assertAccess(active!, "Git read-only");
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
@@ -1857,6 +1953,7 @@ function openShellGitCase(mode: "configured" | "live") {
         view.revisions.findRevision(namespaceId, actionsAgentId, actionsDeploy.json().data.id),
       );
       assert.ok(actionsRevision?.credentialDeployment);
+      assertAccess(actionsRevision, "Git read-only, read Actions logs");
       assert.deepEqual(
         actionsRevision.credentialDeployment.bindings
           .find(({ bindingRef }) => bindingRef === "repository")!
@@ -1864,11 +1961,12 @@ function openShellGitCase(mode: "configured" | "live") {
           .map(({ requestPolicy }) => requestPolicy?.path)
           .sort(),
         repositories
-          .flatMap(({ repository }) =>
-            ["runs", "jobs", "artifacts"].map(
+          .flatMap(({ repository }) => [
+            ...metadataPaths(repository),
+            ...["runs", "jobs", "artifacts"].map(
               (resource) => `/repos/${repository.toLowerCase()}/actions/${resource}/**`,
             ),
-          )
+          ])
           .sort(),
       );
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
@@ -1922,6 +2020,7 @@ function openShellGitCase(mode: "configured" | "live") {
         view.revisions.findRevision(namespaceId, checksAgentId, checksDeploy.json().data.id),
       );
       assert.ok(checksRevision?.credentialDeployment);
+      assertAccess(checksRevision, "Git read-only, read checks");
       const checksApi = checksRevision.credentialDeployment.bindings
         .find(({ bindingRef }) => bindingRef === "repository")!
         .injectionPolicy.allowedRequests.filter(({ host }) => host === "api.github.com");
@@ -1929,12 +2028,13 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.deepEqual(
         checksApi.map(({ requestPolicy }) => requestPolicy?.path).sort(),
         repositories
-          .flatMap(({ repository, repositoryId }) =>
-            ["commits", "check-runs", "check-suites"].flatMap((resource) => [
+          .flatMap(({ repository, repositoryId }) => [
+            ...metadataPaths(repository),
+            ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
               `/repos/${repository.toLowerCase()}/${resource}/**`,
               `/repositories/${repositoryId}/${resource}/**`,
             ]),
-          )
+          ])
           .sort(),
       );
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
@@ -1993,6 +2093,26 @@ function openShellGitCase(mode: "configured" | "live") {
           ])
         ).rows[0].valid;
       assert.equal(await validSpec(storedChecksSpec), true);
+      // Change both lists. A matching network rule cannot authorize a broader credential.
+      const metadataPath = `/repos/${repositories[0]!.repository.toLowerCase()}`;
+      for (const change of [
+        { path: `/repos/${ungranted.repository.toLowerCase()}` },
+        { path: `${metadataPath}/contents` },
+        { path: `${metadataPath}/comments/**` },
+        { path: `${metadataPath}/comments/:comment_id/other` },
+        { path: `/repos/${ungranted.repository.toLowerCase()}/collaborators/:username` },
+        { path: "/repositories" },
+        { path: "/search/labels" },
+        { path: "/graphql" },
+        { method: "HEAD" },
+        { method: "PATCH" },
+      ]) {
+        assert.equal(
+          await validSpec(retarget(metadataPath, change)),
+          false,
+          JSON.stringify(change),
+        );
+      }
       for (const badMethod of ["POST", "PATCH", "DELETE"]) {
         assert.equal(
           await validSpec(retarget(numericCheckRuns, { method: badMethod })),
@@ -2087,6 +2207,7 @@ function openShellGitCase(mode: "configured" | "live") {
         view.revisions.findRevision(namespaceId, statusesAgentId, statusesDeploy.json().data.id),
       );
       assert.ok(statusesRevision?.credentialDeployment);
+      assertAccess(statusesRevision, "Git read-only, read commit statuses");
       assert.deepEqual(
         statusesRevision.credentialDeployment.bindings
           .find(({ bindingRef }) => bindingRef === "repository")!
@@ -2095,6 +2216,7 @@ function openShellGitCase(mode: "configured" | "live") {
           .sort(),
         repositories
           .flatMap(({ repository, repositoryId }) => [
+            ...metadataPaths(repository),
             `/repos/${repository.toLowerCase()}/commits/**`,
             `/repositories/${repositoryId}/commits/**`,
           ])
@@ -2157,6 +2279,11 @@ function openShellGitCase(mode: "configured" | "live") {
         view.revisions.findRevision(namespaceId, bothAgentId, bothDeploy.json().data.id),
       );
       assert.ok(bothRevision?.credentialDeployment);
+      // PR creation alone does not permit asking GitHub to merge the PR.
+      assertAccess(
+        bothRevision,
+        "Git read/write, read checks, read commit statuses, create pull requests",
+      );
       assert.deepEqual(
         bothRevision.credentialDeployment.bindings
           .find(({ bindingRef }) => bindingRef === "repository")!
@@ -2165,6 +2292,7 @@ function openShellGitCase(mode: "configured" | "live") {
           .sort(),
         repositories
           .flatMap(({ repository, repositoryId }) => [
+            ...metadataPaths(repository).map((path) => `GET ${path}`),
             // Without issue and pull request reads, no write subtree rides beside creation.
             `POST /repos/${repository.toLowerCase()}/pulls`,
             ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
@@ -2215,18 +2343,62 @@ function openShellGitCase(mode: "configured" | "live") {
       await approveInstallations();
       const savedBefore = await create(beforeCheckStatus(["read", "read"]));
       assert.equal(savedBefore.statusCode, 201, savedBefore.body);
+      const promptPath = "/installation/agent-system-prompt";
+      const custom = await request("PUT", promptPath, {
+        template:
+          "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}",
+      });
+      assert.equal(custom.statusCode, 200, custom.body);
       const savedBeforeDeploy = await request(
         "POST",
         `${base}/agents/${savedBefore.json().data.id}/deploy`,
         {},
       );
       assert.equal(savedBeforeDeploy.statusCode, 202, savedBeforeDeploy.body);
+      const bothReader = await state.read((view) =>
+        view.revisions.findRevision(
+          namespaceId,
+          savedBefore.json().data.id,
+          savedBeforeDeploy.json().data.id,
+        ),
+      );
+      assert.ok(bothReader?.credentialDeployment);
+      // Adding statuses to checks changes the prompt even though both use the same routes.
+      assert.deepEqual(
+        bothReader.credentialDeployment.bindings
+          .find(({ bindingRef }) => bindingRef === "repository")!
+          .injectionPolicy.allowedRequests.filter(({ host }) => host === "api.github.com"),
+        checksApi,
+      );
+      assertAccess(bothReader, "Git read-only, read checks, read commit statuses");
+      assert.ok(bothReader.systemPrompt);
+      assert.ok(
+        bothReader.systemPrompt.addition.startsWith(
+          "Summarize your findings.\nYou have access to these repositories. Ask before pushing.\n",
+        ),
+      );
+      assert.ok(!savedBeforeDeploy.body.includes("Ask before pushing"));
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
         checks: "read",
         statuses: "read",
       });
+
+      // A valid, small template can exceed the delivery limit only after grant expansion.
+      const oversized = await request("PUT", promptPath, {
+        template: "{{repository_access}}".repeat(300),
+      });
+      assert.equal(oversized.statusCode, 200, oversized.body);
+      const rejected = await request(
+        "POST",
+        base + "/agents/" + savedBefore.json().data.id + "/deploy",
+        {},
+      );
+      assert.equal(rejected.statusCode, 400, rejected.body);
+      assert.match(rejected.json().error.message, /16 KiB/);
+      const reset = await request("PUT", promptPath, { template: null });
+      assert.equal(reset.statusCode, 200, reset.body);
       Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
       Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
       return;
@@ -2250,7 +2422,7 @@ function openShellGitCase(mode: "configured" | "live") {
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         nativeController.resolveConnectionClient.bind(nativeController),
@@ -2275,6 +2447,181 @@ function openShellGitCase(mode: "configured" | "live") {
       url: string,
       body?: unknown,
     ) => inject(method, url, body, app);
+    if (mode === "token") {
+      // Enroll before writing the operator's registry. Its Source ID comes from PostgreSQL custody.
+      const repository = repositories[0]!;
+      const enrolled = await request("POST", `${base}/credential-sources`, {
+        type: "static",
+        name: "Repository token",
+        secret: ["github", "pat", randomUUID()].join("_"),
+        config: { provider_preset: "github", repositories: `${repository.repository}:read` },
+      });
+      assert.equal(enrolled.statusCode, 201, enrolled.body);
+      const sourceId: string = enrolled.json().data.id;
+      const model = await createModel(owner);
+      await writeFile(
+        registryPath,
+        JSON.stringify({
+          version: 1,
+          backendId: backend.id,
+          providerInstanceId: "repository-admission-provider",
+          maximumDurationSeconds: 600,
+          repositories: [
+            {
+              ...repository,
+              namespaces: [
+                {
+                  namespaceId,
+                  profiles: ["github-repository"],
+                  nativeGit: "v1",
+                  permissions: { metadata: "read", contents: "write" },
+                  credentialSource: sourceId,
+                },
+              ],
+            },
+          ],
+        }),
+        { mode: 0o644 },
+      );
+      const selected = await loadRuntime();
+      const tokenDelivery = credentialSourceDeliveryBinding(selected);
+      assert.ok(tokenDelivery);
+      const tokenController = OpenClawController.forInstallation(
+        controller.installation,
+        {
+          state,
+          ...installationControllerOptions(selected),
+          credentialSourceDelivery: tokenDelivery,
+          namespaceLifecycleBindings: selected.namespaceLifecycleBindings,
+          backends: selected.installation.backend,
+        },
+        selected.repositoryAdmission,
+      );
+      for (const capability of ["iam", "configuration", "secret", "token_service"] as const) {
+        const driver = nativeController.selectedDriver(capability);
+        tokenController.registerDriver(driver);
+        tokenController.selectDriver(driver.capability, driver.id);
+      }
+      await tokenController.activateTokenServiceInstance(selectedTokenService.id, storeIdentity);
+      tokenController.registerDriver(selected.computeDriver);
+      tokenController.selectDriver("compute", selected.computeDriver.id);
+      installSelectedSandboxDrivers(tokenController, selected);
+      const tokenApp = createApp(tokenController);
+      const config = await inject(
+        "POST",
+        `${base}/configurations`,
+        {
+          kind: "agent",
+          values: createHarnessConfiguration("codex", "fixture"),
+        },
+        tokenApp,
+      );
+      assert.equal(config.statusCode, 201, config.body);
+
+      const repositoryAccess = (access: "read" | "write") => ({
+        defaultProfile: "github-repository",
+        repositories: [{ repositoryRef: repository.repositoryRef, access }],
+      });
+      const created = await inject(
+        "POST",
+        `${base}/agents`,
+        {
+          name: `Configured token Agent ${randomUUID()}`,
+          executionMode: "dedicated",
+          configurationId: config.json().data.id,
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+        },
+        tokenApp,
+      );
+      assert.equal(created.statusCode, 201, created.body);
+      const agent = created.json().data;
+      const agentPath = `${base}/agents/${agent.id}`;
+      const denied = await inject(
+        "PATCH",
+        agentPath,
+        { repositoryAccess: repositoryAccess("write"), configurationId: agent.configurationId },
+        tokenApp,
+      );
+      assert.equal(denied.statusCode, 409, denied.body);
+      const missingGrant = await inject(
+        "PATCH",
+        agentPath,
+        { repositoryAccess: repositoryAccess("read"), configurationId: agent.configurationId },
+        tokenApp,
+      );
+      assert.equal(missingGrant.statusCode, 403, missingGrant.body);
+      const role = await inject(
+        "POST",
+        `${base}/iam/roles`,
+        {
+          name: "Operate one repository Source",
+          permissions: [{ action: "operate", resourceKind: "credential_source" }],
+        },
+        tokenApp,
+      );
+      assert.equal(role.statusCode, 201, role.body);
+      const grant = await inject(
+        "POST",
+        `${base}/iam/access-bindings`,
+        {
+          subjectKind: "identity",
+          subjectId: agent.servicePrincipalId,
+          roleId: role.json().data.id,
+          resourceKind: "credential_source",
+          resourceId: sourceId,
+        },
+        tokenApp,
+      );
+      assert.equal(grant.statusCode, 201, grant.body);
+      const saved = await inject(
+        "PATCH",
+        agentPath,
+        { repositoryAccess: repositoryAccess("read"), configurationId: agent.configurationId },
+        tokenApp,
+      );
+      assert.equal(saved.statusCode, 200, saved.body);
+      const deployed = await inject("POST", `${agentPath}/deploy`, {}, tokenApp);
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const revisionId: string = deployed.json().data.id;
+      const revision = await state.read(({ revisions }) =>
+        revisions.findRevision(namespaceId, agent.id, revisionId),
+      );
+      assert.deepEqual(revision?.sandboxPolicy?.repositoryNetworkPolicy?.grants, [
+        { repository: repository.repository, access: "read" },
+      ]);
+      assert.deepEqual(revision?.systemPrompt?.addition.match(/^- .+$/gm), [
+        "- fixture/repository — Git read-only",
+      ]);
+      const binding = revision?.credentialDeployment?.bindings.find(
+        ({ consumer }) => consumer.kind === "repository",
+      );
+      assert.equal(binding?.sourceRef.id, sourceId);
+      assert.ok(binding.injectionPolicy.allowedRequests.length > 0);
+      assert.ok(
+        binding.injectionPolicy.allowedRequests.every(
+          (rule) =>
+            rule.host === "github.com" && !JSON.stringify(rule).includes("git-receive-pack"),
+        ),
+      );
+
+      // Admission records the potential copy before a Worker can claim deployment.
+      assert.deepEqual(
+        await state.read(({ credentialSources }) =>
+          credentialSources.findRepositoryTokenCopy(namespaceId, sourceId, false),
+        ),
+        { namespaceId, credentialSourceId: sourceId, agentId: agent.id, revisionId },
+      );
+      const retirement = await inject(
+        "DELETE",
+        `${base}/credential-sources/${sourceId}`,
+        undefined,
+        tokenApp,
+      );
+      assert.equal(retirement.statusCode, 409, retirement.body);
+      assert.match(retirement.body, /unretired_repository_source_copy/);
+      return;
+    }
     const catalog = await request("GET", `${base}/agents/repository-options`);
     assert.equal(catalog.statusCode, 200, catalog.body);
     assert.deepEqual(
@@ -2516,22 +2863,14 @@ function openShellGitCase(mode: "configured" | "live") {
           JSON.stringify(value),
         ],
       );
+    const repositoryPermissions = [
+      ["update", "sandbox_policy", "deploy-first", /SandboxPolicy update/],
+      ["read", "sandbox_policy", "deploy", /SandboxPolicy read/],
+      ["manage_policy", "agent", "deploy", /Agent manage_policy/],
+    ] as const;
     const agents: string[] = [];
     let gitSourceId: string | undefined;
     for (const access of ["write", "read"] as const) {
-      const metadataAllowed = access === "write";
-      if (!metadataAllowed) {
-        // Remove saved delegation while the startup seed still includes metadata.
-        // The next admission must omit public routes without losing Git access.
-        const currentCeiling = await nativeController.getInstallationSandboxNetworkPolicyCeiling(
-          principal.id,
-        );
-        await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
-          principal.id,
-          currentCeiling.version,
-          currentCeiling.rules.filter(({ id }) => id !== metadataGrant.id),
-        );
-      }
       const grants = [
         {
           repository: repositories[0]!.repository,
@@ -2578,7 +2917,6 @@ function openShellGitCase(mode: "configured" | "live") {
       const path = `${base}/agents/${agent.id}/sandbox-policy/networking`;
       const current = await request("GET", path);
       assert.equal(current.statusCode, 200, current.body);
-      assert.equal(current.json().data.policy.repositoryNetworkPolicy, undefined);
       if (agents.length === 0) {
         // The ordinary Console draft has no manually authored model network rule.
         assert.deepEqual(current.json().data.policy.additions, []);
@@ -2611,6 +2949,33 @@ function openShellGitCase(mode: "configured" | "live") {
             .json()
             .data.every(({ type }: { type: string }) => type !== "github-app-installation"),
         );
+        // Git selected on the Agent requires policy authority before OCC can mint
+        // a token, even when the operator has not saved any network additions.
+        for (const [action, kind, route, permission] of repositoryPermissions) {
+          const { headers } = await namespaceMember(
+            { app, pool, inject, namespaceId },
+            `Git deployer without ${kind} ${action}`,
+            liveDeploymentPermissions.filter(
+              (grant) => grant.resourceKind !== kind || grant.action !== action,
+            ),
+          );
+          const refused = await app.inject({
+            method: "POST",
+            url: `${base}/agents/${agent.id}/${route}`,
+            headers,
+            payload:
+              route === "deploy-first"
+                ? {
+                    key: randomUUID(),
+                    expectedConfigurationId: config.json().data.id,
+                    expectedGeneration: config.json().data.generation,
+                  }
+                : {},
+          });
+          assert.equal(refused.statusCode, 403, refused.body);
+          assert.match(refused.json().error.message, permission);
+          assert.equal(github.issuesOfTokens.length, issueCountBeforeSave);
+        }
         const denied = await app.inject({
           method: "POST",
           url: `${base}/agents/${agent.id}/deploy`,
@@ -2731,7 +3096,7 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(deployedPolicy);
       const publication = grants
         .filter((g) => g.access === "write")
-        .map((g) => githubPullRequestCreationRequest(g.repository, { binary: ANY_EXECUTABLE }));
+        .map((g) => githubPullRequestCreationRequest(g.repository));
       const repositoryBinding = deployedPolicy.bindings.find(
         ({ consumer }) => consumer.kind === "repository",
       );
@@ -2740,14 +3105,14 @@ function openShellGitCase(mode: "configured" | "live") {
       const repositoryInjection = repositoryBinding.injectionPolicy;
       assert.deepEqual(
         deployedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-        [
-          ...(metadataAllowed ? grants : []).map(({ repository }) => metadataRequest(repository)),
-          ...publication,
-        ],
+        [...metadataRequests(grants), ...publication],
       );
       assert.deepEqual(
         repositoryInjection.allowedRequests.filter(({ host }) => host === "api.github.com"),
-        publication.map((request) => ({ ...request, presentation: { header: "authorization" } })),
+        [...metadataRequests(grants), ...publication].map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
       );
       // Every process in the Sandbox may use the Git routes: one request per path.
       // Each case grants one Read and one Write repository: two paths plus three.
@@ -2773,9 +3138,7 @@ function openShellGitCase(mode: "configured" | "live") {
         );
         // A writer cannot grant publication on a Read target by adding the identical
         // request to both policy lists. The immutable revision still enforces its Write grant.
-        const readTarget = githubPullRequestCreationRequest(repositories[0]!.repository, {
-          binary: ANY_EXECUTABLE,
-        });
+        const readTarget = githubPullRequestCreationRequest(repositories[0]!.repository);
         await assert.rejects(
           () =>
             insertAlteredRevision(revision, ["credential_deployment"], {
@@ -2844,18 +3207,6 @@ function openShellGitCase(mode: "configured" | "live") {
           })),
         );
       }
-      // The designated curl GET routes must remain network-only even when gh POST uses the same host.
-      assert.ok(
-        deployedPolicy.bindings.every(({ injectionPolicy }) =>
-          injectionPolicy.allowedRequests.every(
-            ({ binary, host, requestPolicy }) =>
-              binary !== metadataGrant.binary ||
-              host !== metadataGrant.host ||
-              requestPolicy?.type !== "http" ||
-              requestPolicy.method !== "GET",
-          ),
-        ),
-      );
       // The public policy must already be present on the held Sandbox if it receives a Source withdrawal.
       assert.ok(revision.sandboxPolicy);
       const { idle, admitted: active } = stagedCredentialPolicies(
@@ -2870,12 +3221,12 @@ function openShellGitCase(mode: "configured" | "live") {
           )
           .filter(
             (endpoint) =>
-              endpoint.host === metadataGrant.host && endpoint.credential_binding === undefined,
+              endpoint.host === "api.github.com" && endpoint.credential_binding === undefined,
           );
         assert.deepEqual(
           metadataEndpoints,
-          (metadataAllowed ? grants : []).map(({ repository }) => ({
-            host: metadataGrant.host,
+          grants.map(({ repository }) => ({
+            host: "api.github.com",
             ports: [443],
             path: `/repos/${repository}`,
             protocol: "rest",
@@ -2905,15 +3256,6 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       agents.push(agent.id);
     }
-    // Later publication cases need metadata delegation restored through its persisted owner.
-    const currentCeiling = await nativeController.getInstallationSandboxNetworkPolicyCeiling(
-      principal.id,
-    );
-    await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
-      principal.id,
-      currentCeiling.version,
-      [...currentCeiling.rules, metadataGrant],
-    );
     assert.ok(gitSourceId);
     const enrolled = await request("GET", `${base}/credential-sources/${gitSourceId}`);
     assert.equal(enrolled.statusCode, 200, enrolled.body);
@@ -2952,20 +3294,13 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(github.issuesOfTokens.length, mintsBeforeDeniedSelection);
     assert.equal(new Set(agents).size, 2);
 
-    const modelDraft = {
+    const modelOnly = await request("POST", `${base}/agents`, {
       name: `Existing model Agent ${randomUUID()}`,
       configurationId: config.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSource.id },
       credentialSources: [{ sourceId: modelSource.id }],
-    };
-    const retiredDraft = await request("POST", `${base}/agents`, {
-      ...modelDraft,
-      repositoryNetworkPolicy: [],
     });
-    assert.equal(retiredDraft.statusCode, 400, retiredDraft.body);
-    assert.equal(retiredDraft.json().error.code, "INVALID_REQUEST");
-    const modelOnly = await request("POST", `${base}/agents`, modelDraft);
     assert.equal(modelOnly.statusCode, 201, modelOnly.body);
     const agentId = modelOnly.json().data.id;
     const agentPath = `${base}/agents/${agentId}`;
@@ -3040,7 +3375,6 @@ function openShellGitCase(mode: "configured" | "live") {
     const view = await request("GET", existingPolicyPath);
     assert.equal(view.statusCode, 200, view.body);
     assert.deepEqual(view.json().data.policy.additions, [modelGrant]);
-    assert.equal(view.json().data.policy.repositoryNetworkPolicy, undefined);
     const newGrants = repositories.map(({ repository }, index) => ({
       repository,
       access: index === 0 ? "write" : "read",
@@ -3050,7 +3384,8 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(active.json().data.activeRevisionId, firstId);
     const live = await request("POST", `${agentPath}/deploy`, {});
     assert.equal(live.statusCode, 409, live.body);
-    assert.match(live.body, /Complete Stop before deploying again/);
+    assert.equal(live.json().error.code, "RESOURCE_CONFLICT");
+    assert.match(live.json().error.message, /select Stop Agent in Danger zone/);
     assert.equal(
       github.issuesOfTokens.length,
       issueCountBeforeSave + 1,
@@ -3315,31 +3650,35 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.ok(creatorCredential.credential);
     assert.ok(creatorCredential.expiresAt);
 
-    // Deny a separate Agent so the peer stays eligible for the later Provider check.
-    // Reuse the writer scope here so the later read-only pair must mint its own token.
-    const deniedAgent = await request("POST", `${base}/agents`, {
-      name: `Git authorization race ${randomUUID()}`,
-      configurationId: config.json().data.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-      credentialSources: [{ sourceId: modelSource.id }],
-      repositoryAccess: selected("read", "write"),
-    });
-    assert.equal(deniedAgent.statusCode, 201, deniedAgent.body);
-    const deniedAgentId = deniedAgent.json().data.id;
-    const deniedDeployment = await request("POST", `${base}/agents/${deniedAgentId}/deploy`, {});
-    assert.equal(deniedDeployment.statusCode, 202, deniedDeployment.body);
-    const { deniedRevision, deniedPolicy } = await state.read(async (view) => ({
-      deniedRevision: await view.revisions.findRevision(
-        namespaceId,
-        deniedAgentId,
-        deniedDeployment.json().data.id,
-      ),
-      deniedPolicy: await view.sandboxPolicies.find(namespaceId, deniedAgentId),
-    }));
-    assert.ok(deniedRevision && isNativeStagedRepositoryRevision(deniedRevision));
-    assert.ok(deniedPolicy);
-    const deniedWorkKey = `agent_revision:${deniedRevision.id}:reconcile`;
+    // Revoke one authority per Agent after admission. Use the same writer scope
+    // so the read-only pair below must still mint its own token.
+    const deniedDeployments = [];
+    for (const [action, kind] of repositoryPermissions) {
+      const deniedAgent = await request("POST", `${base}/agents`, {
+        name: `Git authorization race ${action} ${randomUUID()}`,
+        configurationId: config.json().data.id,
+        executionMode: "dedicated",
+        harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+        credentialSources: [{ sourceId: modelSource.id }],
+        repositoryAccess: selected("read", "write"),
+      });
+      assert.equal(deniedAgent.statusCode, 201, deniedAgent.body);
+      const id: string = deniedAgent.json().data.id;
+      const deployed = await request("POST", `${base}/agents/${id}/deploy`, {});
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const { revision, policy } = await state.read(async (view) => ({
+        revision: await view.revisions.findRevision(namespaceId, id, deployed.json().data.id),
+        policy: await view.sandboxPolicies.find(namespaceId, id),
+      }));
+      assert.ok(revision && isNativeStagedRepositoryRevision(revision));
+      assert.ok(policy);
+      deniedDeployments.push({
+        agentId: id,
+        key: `agent_revision:${revision.id}:reconcile`,
+        action,
+        resource: { kind, namespaceId, id: kind === "agent" ? id : policy.id },
+      });
+    }
 
     // Run the actual Worker against the real admission and queue. Control only the Compute
     // workload boundary, since this fixture does not start a Gateway or Sandbox.
@@ -3444,6 +3783,8 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.equal(workerSession?.isolation, "repeatable read");
 
+      const [firstDenial] = deniedDeployments;
+      assert.ok(firstDenial);
       // PostgreSQL can take a Repeatable Read snapshot before the writer commits. The Worker
       // must reauthorize with the committed policy before handing the revision to Compute.
       const writer = await pool.connect();
@@ -3456,7 +3797,7 @@ function openShellGitCase(mode: "configured" | "live") {
           ["occ:iam-configuration"],
         );
         assert.ok(writerSession);
-        await resumeDeployment(deniedWorkKey);
+        await resumeDeployment(firstDenial.key);
         await worker.start();
         await waitFor("Worker waits on the IAM policy writer", async () => {
           const result = await pool.query(
@@ -3467,29 +3808,47 @@ function openShellGitCase(mode: "configured" | "live") {
           );
           return result.rowCount === 1 || undefined;
         });
-        assert.equal((await work(deniedWorkKey))?.state, "claimed");
-        await writer.query(
-          `INSERT INTO occ.iam_restrictions
-            (id, namespace_id, action, resource_kind, resource_id, effect)
-            VALUES ($1, $2, 'update', 'sandbox_policy', $3, 'deny')`,
-          [`restriction-${randomUUID()}`, namespaceId, deniedPolicy.id],
-        );
+        assert.equal((await work(firstDenial.key))?.state, "claimed");
+        for (const { action, resource } of deniedDeployments) {
+          await writer.query(
+            `INSERT INTO occ.iam_restrictions
+              (id, namespace_id, action, resource_kind, resource_id, effect)
+              VALUES ($1, $2, $3, $4, $5, 'deny')`,
+            [`restriction-${randomUUID()}`, namespaceId, action, resource.kind, resource.id],
+          );
+        }
         await writer.query("COMMIT");
       } finally {
         await writer.query("ROLLBACK").finally(() => writer.release());
       }
-      const deniedBeforePreparation = await waitFor("the native revision is denied", async () => {
-        const result = await work(deniedWorkKey);
-        return result?.state === "failed_permanent" ? result : undefined;
-      });
-      assert.equal(deniedBeforePreparation.reasonCode, "AUTHORIZATION_DENIED");
+      for (const { agentId, key, action, resource } of deniedDeployments) {
+        if (key !== firstDenial.key) {
+          await resumeDeployment(key);
+        }
+        const failure = await waitFor(`Worker refuses revoked ${action}`, async () => {
+          const result = await work(key);
+          return result?.state === "failed_permanent" ? result : undefined;
+        });
+        assert.equal(failure.reasonCode, "AUTHORIZATION_DENIED");
+        assert.equal(
+          (await state.read((view) => view.agents.findAgent(namespaceId, agentId)))
+            ?.activeRevisionId,
+          undefined,
+        );
+        const denied = await waitFor("Worker authorization audit", async () => {
+          const result = await pool.query(
+            `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+             FROM occ.audit_events WHERE resource_id=$1 AND kind='authorization_denial'`,
+            [agentId],
+          );
+          return result.rows.length ? result.rows : undefined;
+        });
+        assert.deepEqual(denied, [
+          { authorization: { principalId: principal.id, action, resource } },
+        ]);
+      }
       assert.equal(prepare.mock.callCount(), 0);
       assert.equal(activate.mock.callCount(), 0);
-      assert.equal(
-        (await state.read((view) => view.agents.findAgent(namespaceId, deniedAgentId)))
-          ?.activeRevisionId,
-        undefined,
-      );
 
       await resumeDeployment(workKey);
       await succeed(workKey);
@@ -3531,6 +3890,26 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal(pendingWork.rowCount, 1);
       assert.ok(pendingWork.rows[0]!.idempotency_key.startsWith(maintenancePrefix));
       assert.equal(withdraw.mock.callCount(), 0);
+
+      // Both live apply paths must preserve Git routes derived at deployment.
+      // In particular, a refused save-and-apply must not clear the saved model rule.
+      const network = await request("GET", existingPolicyPath);
+      assert.equal(network.statusCode, 200, network.body);
+      const { configuration, policy: savedPolicy } = network.json().data;
+      assert.equal(configuration.actions.save.available, true);
+      assert.equal(configuration.actions.apply.available, false);
+      for (const change of [{}, { additions: [] }]) {
+        const applied = await request("POST", `${existingPolicyPath}/apply`, {
+          revisionId: agedRevision.id,
+          expectedVersion: savedPolicy.version,
+          ...change,
+        });
+        assert.equal(applied.statusCode, 409, applied.body);
+        assert.equal(applied.json().error.code, "RESOURCE_CONFLICT");
+      }
+      const unchanged = await request("GET", existingPolicyPath);
+      assert.equal(unchanged.statusCode, 200, unchanged.body);
+      assert.deepEqual(unchanged.json().data.policy, savedPolicy);
 
       // Removing Repository access from the Agent still withdraws the exact Git Source delivery.
       const cleared = await request("PATCH", agentPath, {
@@ -4311,16 +4690,14 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.ok(scopedBinding);
     const secondRepository = repositories[1]!;
-    const scopedPublication = [
-      githubPullRequestCreationRequest(secondRepository.repository, { binary: ANY_EXECUTABLE }),
-    ];
+    const scopedPublication = [githubPullRequestCreationRequest(secondRepository.repository)];
     assert.deepEqual(
       scopedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [...repositories.map(({ repository }) => metadataRequest(repository)), ...scopedPublication],
+      [...metadataRequests(repositories), ...scopedPublication],
     );
     assert.deepEqual(
       scopedBinding.injectionPolicy.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      scopedPublication.map((request) => ({
+      [...metadataRequests(repositories), ...scopedPublication].map((request) => ({
         ...request,
         presentation: { header: "authorization" },
       })),
@@ -4407,15 +4784,15 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      // A configured registry admits no reads, so pull request creation stays without a write subtree.
-      scopedPublication.map((request) => ({
+      // A configured registry admits metadata without issue or pull request reads.
+      [...metadataRequests([secondRepository]), ...scopedPublication].map((request) => ({
         ...request,
         presentation: { header: "authorization" },
       })),
     );
     assert.deepEqual(
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [metadataRequest(secondRepository.repository), ...scopedPublication],
+      [...metadataRequests([secondRepository]), ...scopedPublication],
     );
     assert.deepEqual(
       new Set(
@@ -4534,10 +4911,16 @@ function openShellGitCase(mode: "configured" | "live") {
           requestPolicy.path === `/${secondRepository.repository}.git/git-receive-pack`,
       ),
     );
-    assert.ok(limitedRequests.every(({ host }) => host !== "api.github.com"));
+    assert.deepEqual(
+      limitedRequests.filter(({ host }) => host === "api.github.com"),
+      metadataRequests(fullRepositoryPolicy.grants).map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    );
     assert.deepEqual(
       limitedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      fullRepositoryPolicy.grants.map(({ repository }) => metadataRequest(repository)),
+      metadataRequests(fullRepositoryPolicy.grants),
     );
 
     const retiringClient = await registerScopedClient("Retiring GitHub App", namespaceId);
@@ -4799,23 +5182,10 @@ test(
       createServer(tls, (req, res) => handleIssuer(req, res)),
     );
 
-    const curl = {
-      binary: "/usr/bin/curl",
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-    };
     const installation = {
       ...buildSandboxInstallation(),
       iam: defaultUsersIAM(),
-      sandboxNetworkPolicyCeiling: [
-        {
-          id: "model",
-          binary: OPEN_SHELL_CODEX_BINARIES[0]!,
-          host: "chatgpt.com",
-          ports: [{ from: 443, to: 443 }],
-        },
-        { id: "repository-metadata", ...curl },
-      ],
+      sandboxNetworkPolicyCeiling: [],
       repositoryNetworkPolicyCeiling: [{ repository: "org-a/app", access: "read" as const }],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -5318,17 +5688,23 @@ test(
     assert.equal(enable.statusCode, 200, enable.body);
     const current = await tightened.request("GET", networking);
     assert.equal(current.statusCode, 200, current.body);
-    const saved = await tightened.request("PUT", networking, {
+    // The metadata exemption cannot authorize an ordinary addition to the same destination.
+    const denied = await tightened.request("PUT", networking, {
       expectedVersion: current.json().data.policy.version,
-      additions: [{ id: "github", ...curl }],
+      additions: [{ id: "github", host: "api.github.com", ports: [{ from: 443, to: 443 }] }],
     });
-    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(denied.statusCode, 409, denied.body);
+    assert.equal(denied.json().error.details[0].code, "OUTSIDE_CEILING");
+    assert.deepEqual(
+      (await tightened.request("GET", networking)).json().data.policy,
+      current.json().data.policy,
+    );
     const bindDirect = async (path: string) => {
       const template = await tightened.request("POST", "/connection-templates", {
         namespaceId,
         displayName: `Direct GET ${path}`,
         mode: "static",
-        destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
+        destinations: [{ host: "api.github.com", port: 443, path, methods: ["GET"] }],
       });
       assert.equal(template.statusCode, 201, template.body);
       const source = await tightened.request("POST", `${base}/credential-sources`, {
@@ -5373,15 +5749,17 @@ test(
     assert.equal(secondRevisions.length, 1);
     const admitted = secondRevisions[0]!.credentialDeployment;
     assert.ok(admitted);
-    const curlGet = (path: string) => ({
-      ...curl,
+    const apiGet = (path: string) => ({
+      binary: ANY_EXECUTABLE,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
       requestPolicy: { type: "http", method: "GET", path },
     });
-    // The public metadata request keeps curl; every process may use the direct route.
-    const directGet = { ...curlGet("/user"), binary: ANY_EXECUTABLE };
+    // The direct credential is disjoint from the repository metadata routes.
+    const directGet = apiGet("/user");
     assert.deepEqual(
       admitted.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [curlGet("/repos/org-b/app"), directGet],
+      [apiGet("/repos/org-b/app"), directGet, ...metadataPaths("org-b/app").slice(1).map(apiGet)],
     );
     const direct = admitted.bindings.find(({ consumer }) => consumer.kind === "credential_source");
     assert.deepEqual(direct?.injectionPolicy.allowedRequests, [
@@ -5516,20 +5894,7 @@ test(
     const installation = {
       ...buildSandboxInstallation(),
       iam: defaultUsersIAM(),
-      sandboxNetworkPolicyCeiling: [
-        {
-          id: "model",
-          binary: OPEN_SHELL_CODEX_BINARIES[0]!,
-          host: "chatgpt.com",
-          ports: [{ from: 443, to: 443 }],
-        },
-        {
-          id: "repository-metadata",
-          binary: "/usr/bin/curl",
-          host: "api.github.com",
-          ports: [{ from: 443, to: 443 }],
-        },
-      ],
+      sandboxNetworkPolicyCeiling: [],
       repositoryNetworkPolicyCeiling: [
         { repository: fixtureRepository, access: "write" as const },
         { repository: prEnabledRepo.repository, access: "write" as const },
@@ -6093,10 +6458,7 @@ test(
 interface ActionsAdmissionCase {
   readonly name: string;
   readonly sandbox: "openshell" | "box";
-  readonly network?: {
-    readonly egressMode?: "pinned-endpoints" | "public-https-443";
-    readonly excludedCidrs?: readonly string[];
-  };
+  readonly disablePublicGit?: boolean;
   readonly allowActionsDownloads?: boolean;
   readonly recovery: boolean;
   readonly legacyInventory?: boolean;
@@ -6124,22 +6486,21 @@ const actionsAdmissionCases: readonly ActionsAdmissionCase[] = [
     recovery: true,
   },
   {
-    name: "Strands Box cluster CIDR exclusions",
-    sandbox: "box",
-    network: { egressMode: "public-https-443", excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"] },
-    recovery: false,
+    name: "OpenShell without public Git",
+    sandbox: "openshell",
+    disablePublicGit: true,
+    recovery: true,
   },
   {
     name: "Strands Box admission opt-out",
     sandbox: "box",
-    network: { egressMode: "public-https-443" },
     allowActionsDownloads: false,
     recovery: false,
   },
   {
-    name: "Strands Box pinned endpoints",
+    name: "Strands Box without public Git",
     sandbox: "box",
-    network: { egressMode: "pinned-endpoints" },
+    disablePublicGit: true,
     recovery: false,
   },
 ];
@@ -6303,14 +6664,31 @@ for (const scenario of actionsAdmissionCases) {
           return options;
         }
         const admit = options.repositoryCredentialAdmission!;
+        const supports = options.supportsCredentialDeployment!;
         return {
           ...options,
+          // Replay the historical admission input. The earlier controller
+          // qualified credentials before it assembled an Agent revision.
+          // Today's controller must refuse this 141-host policy for new
+          // deployments. The recovery check below uses the persisted grants.
+          supportsCredentialDeployment: (input: Parameters<typeof supports>[0]) => {
+            if (scenario.sandbox !== "openshell" || !input.deploymentGrants?.length) {
+              return supports(input);
+            }
+            const { revision: _laterInput, ...prior } = input;
+            return supports(prior);
+          },
           repositoryCredentialAdmission: (input: Parameters<typeof admit>[0]) => {
             const result = admit(input);
             const first = result?.deploymentNetworkGrants?.[0];
             return result && first
               ? {
                   ...result,
+                  repositoryAccess: result.repositoryAccess.map(({ repository, access }) => ({
+                    repository,
+                    access,
+                    operations: [],
+                  })),
                   credentialRequests: result.credentialRequests.filter(
                     ({ host }) => host !== "api.github.com",
                   ),
@@ -6326,17 +6704,24 @@ for (const scenario of actionsAdmissionCases) {
       };
 
       const assertActionsApi = (revision: Readonly<AgentRevision>, enabled: boolean) => {
+        assert.deepEqual(revision.systemPrompt?.addition.match(/^- .+$/gm), [
+          enabled
+            ? "- fixture/repository — Git read-only, read Actions logs"
+            : "- fixture/repository — Git read-only",
+        ]);
         const requests = revision
           .credentialDeployment!.bindings.filter(({ bindingRef }) => bindingRef === "repository")
           .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests)
-          .filter(({ host }) => host === "api.github.com");
+          .filter(
+            ({ host, requestPolicy }) =>
+              host === "api.github.com" &&
+              !metadataPaths(fixtureRepository).includes(requestPolicy?.path ?? ""),
+          );
         assert.deepEqual(
           requests,
           enabled
             ? ["runs", "jobs", "artifacts"].map((resource) => ({
-                ...(scenario.sandbox === "box"
-                  ? { subject: "agent" }
-                  : { binary: "/usr/local/bin/gh" }),
+                binary: scenario.sandbox === "box" ? ANY_EXECUTABLE : "/usr/local/bin/gh",
                 host: "api.github.com",
                 ports: [{ from: 443, to: 443 }],
                 requestPolicy: {
@@ -6385,6 +6770,20 @@ for (const scenario of actionsAdmissionCases) {
             ])
           ).rows[0].valid;
         await insert(revision.id, original);
+        // Integration grants require an explicit executable, including the whole-Agent grant.
+        for (const change of ["extra-subject", "missing-binary"]) {
+          const spec = structuredClone(original);
+          const grant = spec.sandbox_policy.deploymentGrants[0];
+          if (change === "extra-subject") {
+            grant.subject = "agent";
+          } else {
+            delete grant.binary;
+          }
+          await assert.rejects(insert(revision.id, spec), {
+            code: "23514",
+            constraint: "agent_revisions_deployment_network_grants_valid",
+          });
+        }
         // Change both copies of a request so membership checks cannot mask the
         // repository boundary or GET-only invariant being exercised.
         for (const change of ["repository", "method"] as const) {
@@ -6462,14 +6861,8 @@ for (const scenario of actionsAdmissionCases) {
           iam: defaultUsersIAM(),
           backend: [...installation.backend, backend],
           repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
-          sandboxNetworkPolicyCeiling: [
-            {
-              id: "openai-model",
-              binary: OPEN_SHELL_CODEX_BINARIES[0]!,
-              host: "api.openai.com",
-              ports: [{ from: 443, to: 443 }],
-            },
-          ],
+          sandboxNetworkPolicyCeiling: [],
+          ...(scenario.disablePublicGit && { sandboxNetworkPolicyDefaults: [] }),
           repositoryNetworkPolicyCeiling: [
             { repository: fixtureRepository, access: "read" as const },
           ],
@@ -6672,6 +7065,24 @@ for (const scenario of actionsAdmissionCases) {
           unit.revisions.findRevision(namespaceId, osAgentId, osDeployRes.json().data.id),
         );
         assert.ok(osRev?.credentialDeployment);
+        if (scenario.legacyInventory) {
+          const supports = installationControllerOptions(
+            openShellDefault.runtime,
+          ).supportsCredentialDeployment!;
+          const reasons: string[] = [];
+          assert.equal(
+            supports({
+              sandbox: openShellDefault.occ.selectedDriver("sandbox"),
+              proxy: openShellDefault.occ.selectedDriver("credential_proxy"),
+              policy: osRev.credentialDeployment,
+              revision: osRev,
+              deploymentGrants: osRev.sandboxPolicy?.deploymentGrants,
+              explain: (reason) => reasons.push(reason),
+            }),
+            false,
+          );
+          assert.match(reasons.join(" "), /262144 bytes/);
+        }
         assertActionsApi(osRev, !scenario.legacyInventory);
         if (!scenario.legacyInventory) {
           await assertActionsPersistence(osRev);
@@ -6708,6 +7119,12 @@ for (const scenario of actionsAdmissionCases) {
           constraint: "agent_revisions_deployment_network_grants_valid",
         });
 
+        if (scenario.disablePublicGit) {
+          assert.equal(
+            Object.hasOwn(osRev.sandboxPolicy!.defaults, PUBLIC_GIT_READ_RULE_NAME),
+            false,
+          );
+        }
         const osActionsAllowed = osRev.credentialDeployment.networkAccessPolicy.allowed.filter(
           (m) => downloadHosts.has(m.host),
         );
@@ -6816,23 +7233,20 @@ for (const scenario of actionsAdmissionCases) {
         return;
       }
 
-      // 2) Strands Box: stock Box defaults to public-https-443 (with omitted egressMode & excludedCidrs),
-      //    public mode admits the exact and wildcard download hosts. The opt-out and pinned mode omit both.
+      // Box admits the same Actions routes independently of public Git and ordinary rules.
       const boxOptions = boxSelection(k8sNamespace, "amd64");
       const boxBaseInstallation = structuredClone(baseInstallation);
+      Object.assign(boxBaseInstallation.drivers.compute.configuration.network, {
+        excludedCidrs: managedBoxSelection.excludedCidrs,
+      });
       Reflect.deleteProperty(boxBaseInstallation.drivers, "credential_gateway");
-      const makeBoxRuntime = async (
-        downloads = true,
-        networkOptions: {
-          egressMode?: "pinned-endpoints" | "public-https-443";
-          excludedCidrs?: readonly string[];
-        } = {},
-      ) => {
+      const makeBoxRuntime = async (downloads = true) => {
         const installation = {
           ...boxBaseInstallation,
           backend: [backend],
           repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
           sandboxNetworkPolicyCeiling: [],
+          ...(scenario.disablePublicGit && { sandboxNetworkPolicyDefaults: [] }),
           repositoryNetworkPolicyCeiling: [
             { repository: fixtureRepository, access: "read" as const },
           ],
@@ -6858,19 +7272,6 @@ for (const scenario of actionsAdmissionCases) {
                 policy: {
                   ...boxOptions.policy,
                   deploymentNetworkGrants: downloads,
-                  network: {
-                    endpoints: [
-                      { host: "api.openai.com", ports: [443] },
-                      { host: "github.com", ports: [443] },
-                      { host: "api.github.com", ports: [443] },
-                    ],
-                    ...(networkOptions.egressMode === undefined
-                      ? {}
-                      : { egressMode: networkOptions.egressMode }),
-                    ...(networkOptions.excludedCidrs === undefined
-                      ? {}
-                      : { excludedCidrs: networkOptions.excludedCidrs }),
-                  },
                 },
               },
             },
@@ -6934,16 +7335,10 @@ for (const scenario of actionsAdmissionCases) {
         };
       };
 
-      const deployBoxAgent = async (
-        networkOptions: {
-          egressMode?: "pinned-endpoints" | "public-https-443";
-          excludedCidrs?: readonly string[];
-        } = {},
-        allowActionsDownloads?: boolean,
-      ) => {
-        const active = await makeBoxRuntime(allowActionsDownloads, networkOptions);
+      const deployBoxAgent = async (allowActionsDownloads?: boolean) => {
+        const active = await makeBoxRuntime(allowActionsDownloads);
         const agentRes = await active.request("POST", `${base}/agents`, {
-          name: `Box Actions ${networkOptions.egressMode ?? "default"} ${randomUUID()}`,
+          name: `Box Actions ${randomUUID()}`,
           configurationId: configId,
           executionMode: "dedicated",
           harnessAuth: { method: "credential_source", sourceId: modelSourceId },
@@ -6966,13 +7361,11 @@ for (const scenario of actionsAdmissionCases) {
         return rev;
       };
 
-      // Each configuration admits only the storage grants its network mode and opt-out permit.
-      const boxPublicRev = await deployBoxAgent(scenario.network, scenario.allowActionsDownloads);
-      const expectedDownloads =
-        scenario.allowActionsDownloads === false ||
-        scenario.network?.egressMode === "pinned-endpoints"
-          ? 0
-          : expectedGrantCount;
+      const boxPublicRev = await deployBoxAgent(scenario.allowActionsDownloads);
+      const expectedDownloads = scenario.allowActionsDownloads === false ? 0 : expectedGrantCount;
+      if (scenario.disablePublicGit) {
+        assert.deepEqual(boxPublicRev.sandboxPolicy?.defaults, {});
+      }
       assert.equal(boxPublicRev.sandboxPolicy?.deploymentGrants?.length ?? 0, expectedDownloads);
       assertActionsApi(boxPublicRev, expectedDownloads > 0 && !scenario.legacyInventory);
       if (expectedDownloads > 0 && !scenario.legacyInventory) {
@@ -6986,7 +7379,7 @@ for (const scenario of actionsAdmissionCases) {
       assert.equal(boxActionsAllowed.length, expectedDownloads);
       assert.ok(
         boxPublicRev.credentialDeployment!.networkAccessPolicy.allowed.every(
-          (m) => m.subject === "agent" && m.binary === undefined,
+          (m) => m.binary === ANY_EXECUTABLE && !Object.hasOwn(m, "subject"),
         ),
       );
       assert.equal(
@@ -7000,8 +7393,8 @@ for (const scenario of actionsAdmissionCases) {
       const compiledBox = compileStockRoutes(boxPublicRev.credentialDeployment!);
       assert.equal(
         compiledBox.expectedPhantomEnvs.includes("GITHUB_TOKEN"),
-        expectedDownloads > 0 && !scenario.legacyInventory,
-        "the admitted Actions API routes deliver a managed gh placeholder to the real launcher path",
+        !scenario.legacyInventory,
+        "metadata keeps the managed gh placeholder available when Actions downloads are disabled",
       );
       assert.equal(
         compiledBox.routes.some((r) =>

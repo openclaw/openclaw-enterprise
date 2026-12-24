@@ -39,24 +39,15 @@ export const testCertificate = {
   },
 };
 
-// Unless a case selects the real chart, a stand-in renders only what the startup
-// preflight reads: controller images, Installation mounts, and initializer identity.
-export async function standInChart(
-  { repository }: Pick<RecoveryTools, "repository">,
-  file: string,
-  policy: boolean,
-  initializationResources?: unknown,
-  ordinary: unknown = [],
+export function preflightDeployment(
+  component: "api" | "worker",
+  placement: "containers" | "initContainers",
+  image: string,
+  secretName: string,
+  key: string,
   installationCheck = false,
 ) {
-  const values = await yamlFile(file);
-  const installation = optionalField(values, "installation");
-  const secretName = yqRaw(
-    yqOr(optionalField(installation, "secretName"), "occ-installation-startup"),
-  );
-  const key = yqRaw(yqOr(optionalField(installation, "key"), "installation.yaml"));
-  const image = yqRaw(optionalField(optionalField(values, "images"), "controller"));
-  const deployment = (component: "api" | "worker", placement: "containers" | "initContainers") => ({
+  return {
     apiVersion: "apps/v1",
     kind: "Deployment",
     metadata: { name: "openclaw-enterprise-" + component },
@@ -97,7 +88,30 @@ export async function standInChart(
         },
       },
     },
-  });
+  };
+}
+
+// Unless a case selects the real chart, a stand-in renders only what the startup
+// preflight reads: controller images, Installation mounts, and initializer identity.
+export async function standInChart(
+  { repository }: Pick<RecoveryTools, "repository">,
+  file: string,
+  policy: boolean,
+  initializationResources?: unknown,
+  ordinary: unknown = [],
+  installationCheck = false,
+) {
+  const values = await yamlFile(file);
+  const installation = optionalField(values, "installation");
+  const secretName = yqRaw(
+    yqOr(optionalField(installation, "secretName"), "occ-installation-startup"),
+  );
+  const key = yqRaw(yqOr(optionalField(installation, "key"), "installation.yaml"));
+  const image = yqRaw(optionalField(optionalField(values, "images"), "controller"));
+  const admissionIdentity =
+    optionalField(optionalField(values, "controlPlane"), "podIdentity") === "admission";
+  const deployment = (component: "api" | "worker", placement: "containers" | "initContainers") =>
+    preflightDeployment(component, placement, image, secretName, key, installationCheck);
   const repositoryEnabled =
     yqRaw(yqOr(optionalField(optionalField(values, "repositoryCredentials"), "enabled"), false)) ===
     "true";
@@ -145,10 +159,10 @@ export async function standInChart(
                 }
               : {}),
             securityContext: {
-              runAsUser: 1000,
-              runAsGroup: 1000,
+              ...(!admissionIdentity && { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }),
               runAsNonRoot: true,
               seccompProfile: { type: "RuntimeDefault" },
+              fsGroupChangePolicy: "OnRootMismatch",
             },
             containers: [
               {

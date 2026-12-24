@@ -19,14 +19,14 @@ import {
 } from "../../compute/workspace-setup-runtime.ts";
 import { nodeProgramArguments } from "../../compute/node-program.ts";
 import { resolverEgress } from "../../kubernetes/network-policy.ts";
-import { boxConfigFiles, parseStrandsBoxExcludedCidr } from "./config.ts";
+import { boxConfigFiles, ordinaryPermits } from "./config.ts";
+import { executionGrants } from "./network.ts";
 import {
   compileStockRoutes,
   GITHUB_GIT_ENV,
   hasStrandsBoxPublicGitReads,
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
-  receiverEndpointPermits,
   refuse,
   responsesRoute,
   stockModelDelivery,
@@ -119,92 +119,24 @@ export function strandsBoxService(
   };
 }
 
-export const STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT = Object.freeze([
-  "0.0.0.0/8",
-  "10.0.0.0/8",
-  "100.64.0.0/10",
-  "127.0.0.0/8",
-  "169.254.0.0/16",
-  "172.16.0.0/12",
-  "192.0.0.0/24",
-  "192.0.2.0/24",
-  "192.88.99.0/24",
-  "192.168.0.0/16",
-  "198.18.0.0/15",
-  "198.51.100.0/24",
-  "203.0.113.0/24",
-  "224.0.0.0/4",
-  "240.0.0.0/4",
-] as const);
-
-// Omit ::ffff:0:0/96: Kubernetes validates IPv4-mapped IPv6 CIDRs as IPv4 and rejects them under ::/0; IPv4 private/reserved ranges are excluded by the 0.0.0.0/0 rule.
-export const STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT = Object.freeze([
-  "::/128",
-  "::1/128",
-  "64:ff9b::/96",
-  "64:ff9b:1::/48",
-  "100::/64",
-  "2001:db8::/32",
-  "fc00::/7",
-  "fe80::/10",
-  "ff00::/8",
-] as const);
-
-export type StrandsBoxEndpointEgressRule =
-  | {
-      readonly to: readonly [{ readonly ipBlock: { readonly cidr: string } }];
-      readonly ports: readonly [{ readonly protocol: "TCP"; readonly port: number }];
-    }
-  | {
-      readonly to: readonly [
-        { readonly ipBlock: { readonly cidr: string; readonly except: readonly string[] } },
-      ];
-      readonly ports: readonly [{ readonly protocol: "TCP"; readonly port: number }];
-    };
-
 export function strandsBoxEndpointEgress({
   cidr,
   port,
+  endPort,
+  except,
 }: {
   cidr: string;
   port: number;
-}): StrandsBoxEndpointEgressRule {
-  return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port }] };
+  endPort?: number;
+  except?: readonly string[];
+}) {
+  return {
+    to: [{ ipBlock: { cidr, ...(except && { except }) } }],
+    ports: [{ protocol: "TCP", port, ...(endPort && endPort !== port && { endPort }) }],
+  };
 }
 
-export function strandsBoxPublicHttps443Egress(
-  excludedCidrs: readonly string[] = [],
-): readonly StrandsBoxEndpointEgressRule[] {
-  const ipv4: string[] = [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT];
-  const ipv6: string[] = [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT];
-  const seenV4 = new Set<string>(ipv4);
-  const seenV6 = new Set<string>(ipv6);
-  for (const cidr of excludedCidrs) {
-    const parsed = parseStrandsBoxExcludedCidr(cidr);
-    if (!parsed) {
-      throw new Error("Invalid Strands Box excluded CIDR.");
-    }
-    if (parsed.family === 4) {
-      if (!seenV4.has(parsed.canonical)) {
-        seenV4.add(parsed.canonical);
-        ipv4.push(parsed.canonical);
-      }
-    } else if (!seenV6.has(parsed.canonical)) {
-      seenV6.add(parsed.canonical);
-      ipv6.push(parsed.canonical);
-    }
-  }
-  return [
-    {
-      to: [{ ipBlock: { cidr: "0.0.0.0/0", except: ipv4 } }],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-    {
-      to: [{ ipBlock: { cidr: "::/0", except: ipv6 } }],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-  ];
-}
+export type StrandsBoxEndpointEgressRule = ReturnType<typeof strandsBoxEndpointEgress>;
 
 export function strandsBoxGatewayEgress(routing: KubernetesGatewayRoutingOptions) {
   return {
@@ -286,11 +218,12 @@ export function strandsBoxResourceInputs(
   labels: Readonly<Record<string, string>>,
   dns: Parameters<typeof resolverEgress>[0],
   routing: KubernetesGatewayRoutingOptions,
+  excludedCidrs: readonly string[] = [],
 ) {
   const gateway = context.requirements.environment.some(
     ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
   );
-  const stock = stockModelDelivery(context, options);
+  const stock = stockModelDelivery(context, options, excludedCidrs);
   const networkPolicy = strandsBoxStaticNetworkPolicySpec(
     context,
     options,
@@ -300,7 +233,7 @@ export function strandsBoxResourceInputs(
     harnessPort(context),
     gateway,
   );
-  return { stock, networkPolicy };
+  return { stock, networkPolicy, excludedCidrs };
 }
 
 /** Prepared revision inputs drive projections; Box config contains no Secret values. */
@@ -312,7 +245,7 @@ export function strandsBoxResources(
   hash: string,
   transportHash: string,
   gateway: StrandsBoxGateway | undefined,
-  { stock, networkPolicy }: ReturnType<typeof strandsBoxResourceInputs>,
+  { stock, networkPolicy, excludedCidrs }: ReturnType<typeof strandsBoxResourceInputs>,
   endpointEgress: readonly StrandsBoxEndpointEgressRule[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
@@ -691,18 +624,21 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
+  const defaults = executionGrants(context.revision, excludedCidrs);
+  const hasOrdinary = defaults.length > 0;
   const stockRoutes =
     staged && context.revision.credentialDeployment
       ? compileStockRoutes(
           context.revision.credentialDeployment,
           context.revision.credentialSources,
           publicGitReads,
+          defaults,
         ).routes
-      : [responsesRoute()];
+      : [responsesRoute(), ...ordinaryPermits(defaults).map((policy) => ({ policy, egress: "" }))];
   const extraExec = [
     ...(hasGit ? ["/usr/bin/git", "/usr/lib/git-core"] : []),
     ...(hasRepository ? ["/usr/local/bin/gh"] : []),
-    ...(hasRepository || hasDirectApi ? ["/usr/bin/curl"] : []),
+    ...(hasRepository || hasDirectApi || (stock && hasOrdinary) ? ["/usr/bin/curl"] : []),
   ];
   const agentEnv: Record<string, string> | undefined = hasGit
     ? {
@@ -739,9 +675,8 @@ export function strandsBoxResources(
         ...extraExec,
       ],
       ...(agentEnv ? { agentEnv } : {}),
-      network: stock
-        ? { routes: stockRoutes }
-        : { receiver: receiverEndpointPermits(options.policy.network) },
+      excludedCidrs,
+      network: stock ? { routes: stockRoutes } : { receiver: ordinaryPermits(defaults) },
     }),
   );
   const securityContext = {

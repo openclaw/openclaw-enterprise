@@ -49,6 +49,7 @@
 
 ### Service API keys
 
+- [`listServiceKeys`](../api.md#get-apiauthservicekeys): List service API key metadata for a ServicePrincipal.
 - [`createServiceKey`](../api.md#post-apiauthservicekeys): Issue a service API key.
 - [`revokeServiceKey`](../api.md#delete-apiauthservicekeyskeyid): Revoke a service API key.
 
@@ -83,6 +84,7 @@
 - [`listUsableModelProviders`](../api.md#get-namespacesnamespaceidmodelproviders): List the model providers available when creating an Agent.
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
 - [`getInstallation`](../api.md#get-installation): Get the singleton Installation.
+- [`getInstallationAgentSystemPrompt`](../api.md#get-installationagentsystemprompt): Get the effective Agent system prompt template for future deployments.
 - [`getInstallationAuditCapturePolicy`](../api.md#get-installationauditcapturepolicy): Get the Installation audit capture policy.
 - [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer and cleanup health.
 - [`getInstallationAuditRetentionPolicy`](../api.md#get-installationauditretentionpolicy): Get configured audit retention without changing evidence.
@@ -94,6 +96,7 @@
 - [`getObservability`](../api.md#get-observability): Get the configured external observability destination.
 - [`bootstrapInstallation`](../api.md#post-installationbootstrap): Bootstrap the singleton Installation.
 - [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
+- [`updateInstallationAgentSystemPrompt`](../api.md#put-installationagentsystemprompt): Set the Agent system prompt template for future deployments.
 - [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
 - [`updateInstallationAuditRetentionPolicy`](../api.md#put-installationauditretentionpolicy): Set version-checked audit metadata retention.
 - [`updateInstallationSandboxNetworkPolicyCeiling`](../api.md#put-installationsandboxnetworkpolicyceiling): Update the Installation network policy ceiling.
@@ -141,6 +144,7 @@
 - [`getAgentAuditEventMessage`](../api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage): Read the message or tool details linked to an Agent audit event.
 - [`getAgentAutomation`](../api.md#get-namespacesnamespaceidagentsagentidautomationsautomationid): Get a native cron automation.
 - [`getAgentCallerPermissions`](../api.md#get-namespacesnamespaceidagentsagentidpermissions): Report advisory primary IAM permissions on a readable Agent, not authorization for a later operation.
+- [`getAgentConfigurationSchema`](../api.md#get-namespacesnamespaceidagentsconfigurationschema): Get the configuration JSON Schema and display hints of the pinned OpenClaw runtime, which describe Agent Configuration values.
 - [`getAgentCredentialWithdrawal`](../api.md#get-namespacesnamespaceidagentsagentidcredentialsourcescredentialsourceidwithdrawal): Get the withdrawal state of a credential source for an Agent.
 - [`getAgentHarnessStatus`](../api.md#get-namespacesnamespaceidagentsagentidharnessstatus): Read the Sandbox Driver's record of a running Agent's dedicated Harness Sandbox.
 - [`getAgentProvisioning`](../api.md#get-namespacesnamespaceidagentsprovisionworkid): Get first-time provisioning status for one exact work item.
@@ -157,13 +161,13 @@
 - [`TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing`](../api.md#patch-namespacesnamespaceidagentsagentidsandboxpolicyfacetediting): Temporarily enable or disable future policy edits for one Agent.
 - [`updateAgent`](../api.md#patch-namespacesnamespaceidagentsagentid): Replace an exact Namespace-owned Agent's editable draft.
 - [`updateAgentAutomation`](../api.md#patch-namespacesnamespaceidagentsagentidautomationsautomationid): Update a native cron automation.
-- [`updateAgentSandboxPolicy`](../api.md#put-namespacesnamespaceidagentsagentidsandboxpolicyfacet): Replace one Agent network policy additions.
+- [`updateAgentSandboxPolicy`](../api.md#put-namespacesnamespaceidagentsagentidsandboxpolicyfacet): Replace an Agent's network policy additions.
 - [`applyAgentSandboxPolicy`](../api.md#post-namespacesnamespaceidagentsagentidsandboxpolicyfacetapply): Queue policy application to the running Agent revision, optionally replacing saved additions.
 - [`chatWithAgent`](../api.md#post-agentsagentidchat): Submit an Agent turn and receive native JSON or SSE.
 - [`confirmAgentNativeAdmin`](../api.md#post-namespacesnamespaceidagentsagentidnativeadminconfirm): Confirm a native Agent browser challenge.
 - [`deployAgent`](../api.md#post-namespacesnamespaceidagentsagentiddeploy): Save an Agent revision from the Agent's saved settings.
 - [`deployAgentFirst`](../api.md#post-namespacesnamespaceidagentsagentiddeployfirst): Admit the first deployment of an exact reviewed Configuration; requires Configuration read.
-- [`discoverAgentModels`](../api.md#post-namespacesnamespaceidagentsmodels): List provider models for Agent creation without storing the supplied credential.
+- [`discoverAgentModels`](../api.md#post-namespacesnamespaceidagentsmodels): List models for Agent creation using a saved provider and Credential Source or a supplied credential.
 - [`discoverAgentPluginDetails`](../api.md#post-namespacesnamespaceidagentspluginsdetails): Read plugin details using the selected Driver; managed MCP discovery requires operate access to the selected Source.
 - [`discoverAgentPlugins`](../api.md#post-namespacesnamespaceidagentsplugins): List or search available plugins for Agent creation using the selected Driver; credential choices include only readable Sources.
 - [`discoverSavedAgentPluginDetails`](../api.md#post-namespacesnamespaceidagentsagentidpluginsdetails): Read plugin details for an active Agent with Agent read/update access. Hosted discovery uses the Agent's bound credential. Managed MCP discovery requires caller Source operate access or a valid saved Plugin binding with the Agent's Source operate grant.
@@ -281,7 +285,7 @@
 - [`getCredentialSource`](../api.md#get-namespacesnamespaceidcredentialsourcescredentialsourceid): Get one readable credential source and its available status.
 - [`createCredentialSource`](../api.md#post-namespacesnamespaceidcredentialsources): Register a TokenService credential source.
 - [`updateCredentialSource`](../api.md#patch-namespacesnamespaceidcredentialsourcescredentialsourceid): Update a Source through its recorded owner.
-- [`rotateCredentialSource`](../api.md#post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate): Renew an OAuth or GitHub App installation credential source.
+- [`rotateCredentialSource`](../api.md#post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate): Renew an OAuth, Google workload identity or GitHub App installation credential source.
 - [`deleteCredentialSource`](../api.md#delete-namespacesnamespaceidcredentialsourcescredentialsourceid): Remove an unreferenced credential source.
 
 ### Presets

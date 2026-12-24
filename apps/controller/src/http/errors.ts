@@ -27,6 +27,7 @@ import {
   CredentialWithdrawalNotFoundError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   GitHubDiscoveryUnavailableError,
   DeviceAuthorizationStartError,
   BrowserAuthorizationError,
@@ -49,7 +50,6 @@ import {
   ResourceConflictError,
   ResourceStateConflictError,
   RetryLaterError,
-  ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -407,7 +407,7 @@ function unstorableText(value: string): "nul" | "surrogate" | undefined {
  * nest deeply.
  */
 export function unstorableTextFailure(
-  context: "params" | "body",
+  context: "params" | "query" | "body",
   value: unknown,
 ): RequestFailure | undefined {
   interface Node {
@@ -954,6 +954,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action.",
     );
   }
+  if (error instanceof CredentialIssuanceFailedError) {
+    return failure(503, "CREDENTIAL_ISSUANCE_FAILED", error.message);
+  }
   if (error instanceof RetryLaterError) {
     // A fixed message naming the retry or restart after the caller's grant and lookup.
     return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
@@ -984,10 +987,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     // Installation capability and the supported alternatives.
     return failure(409, RepositoryGitSenderUnqualifiedError.code, error.message);
   }
-  if (error instanceof ProtectedExecutionNetworkPolicyError) {
-    // Finding 2053: raised only after the caller's policy or deploy grants, with a fixed message.
-    return failure(409, "SANDBOX_POLICY_PROTECTED_EXECUTION", error.message);
-  }
   if (error instanceof ResourceStateConflictError) {
     return failure(409, "RESOURCE_CONFLICT", error.message, error.details);
   }
@@ -995,11 +994,34 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
   if (error instanceof TokenServiceSourceInputError) {
+    if (error.reason === "repository_token_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply a supported GitHub fine-grained personal access token.",
+        [{ path: "/secret", code: "INVALID_VALUE" }],
+      );
+    }
+    if (error.reason === "repository_source_unsupported") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "GitHub repository token Sources require OCC TokenService.",
+        [{ path: "/config/provider_preset", code: "INVALID_VALUE" }],
+      );
+    }
     if (error.reason === "client_secret_invalid") {
       return failure(
         400,
         "INVALID_REQUEST",
         "Supply a nonempty Client secret or signing key of at most 8,192 UTF-8 bytes.",
+      );
+    }
+    if (error.reason === "jwt_bearer_unsupported") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "OpenShell TokenService requires the token URL as audience, at least one scope in the JWT, no key ID and no surrounding whitespace in the issuer or subject.",
       );
     }
     if (error.reason === "client_endpoints_invalid") {

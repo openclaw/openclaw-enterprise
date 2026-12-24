@@ -215,6 +215,14 @@ export class ClientRegistrationRefusedError extends DependencyUnavailableError {
   }
 }
 
+/** Only for initial issuance failures before any Source or credential write. */
+export class CredentialIssuanceFailedError extends DependencyUnavailableError {
+  constructor() {
+    super("Could not obtain the initial access token. No Credential Source was created.");
+    this.name = "CredentialIssuanceFailedError";
+  }
+}
+
 /** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
 export class CredentialDeliveryFailedError extends DependencyUnavailableError {
   readonly credentialUpdated: boolean;
@@ -416,7 +424,12 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
 }
 
 export type TokenServiceSourceInputReason =
-  "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
+  | "line_break_not_allowed"
+  | "client_secret_invalid"
+  | "client_endpoints_invalid"
+  | "repository_token_invalid"
+  | "repository_source_unsupported"
+  | "jwt_bearer_unsupported";
 
 /** A submitted source field failed validation by the selected TokenService. */
 export class TokenServiceSourceInputError extends ScopeViolationError {
@@ -740,34 +753,14 @@ export class InstallationRepositoryAccessRetiredError extends ResourceStateConfl
   }
 }
 
-/** The Channel preview can relay these fixed deployment recovery instructions. */
-export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
-      [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
-    );
-  }
-}
-
 /**
  * A Sandbox Driver refuses a network policy rule it names, such as a grant beside its
  * repository route. OCC returns the message; the policy worker fails the application at once.
  */
 export class SandboxNetworkPolicyConflictError extends ResourceStateConflictError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, path?: string) {
+    super(message, path === undefined ? undefined : [{ path, code: "INVALID_VALUE", message }]);
     this.name = "SandboxNetworkPolicyConflictError";
-  }
-}
-
-/** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */
-export class ProtectedExecutionNetworkPolicyError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "The active version has a fixed network policy. Clear the saved additions before deploying again.",
-    );
-    this.name = "ProtectedExecutionNetworkPolicyError";
   }
 }
 

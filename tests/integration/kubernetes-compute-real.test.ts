@@ -30,6 +30,8 @@ import {
   type ErrorResponse,
   type HarnessExecutionMode,
   type IAMAccessBindingListResponse,
+  type InstallationAgentSystemPromptResponse,
+  type InstallationAgentSystemPromptUpdateBody,
   type NamespaceResponse,
   type UpdateAgentBody,
   type UpdateConfigurationBody,
@@ -119,6 +121,7 @@ type RequestOptions = {
 };
 type RequestPayload =
   | CreateNamespaceBody
+  | Static<typeof InstallationAgentSystemPromptUpdateBody>
   | CreateAgentBody
   | CreateConfigurationBody
   | RegisterTokenServiceSourceBody
@@ -442,7 +445,7 @@ test(
     const session = await signInToControllerApp(app, adminCredentials);
 
     async function request<T extends { data: unknown } = never>(
-      method: "GET" | "POST" | "PATCH" | "DELETE",
+      method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
       url: string,
       payload?: RequestPayload,
       options: RequestOptions = {},
@@ -872,6 +875,7 @@ test(
         implementation: apiDrivers.computeDriver.implementation,
       });
       assert.equal(Object.hasOwn(result.data, "servicePrincipalId"), false);
+      assert.equal(Object.hasOwn(result.data, "systemPrompt"), false);
       return result.data;
     }
 
@@ -984,14 +988,57 @@ test(
     for (const name of embeddedCredentialSecrets) {
       await resource("secret", name, placementOf(secondaryNamespaceId));
     }
-    const admitted = await Promise.all([
+    type PromptResponse = Static<typeof InstallationAgentSystemPromptResponse>;
+    const promptPath = "/installation/agent-system-prompt";
+    async function savePrompt(template: string | null) {
+      const saved = await request<PromptResponse>("PUT", promptPath, { template });
+      assert.equal(saved.status, 200, JSON.stringify(saved.error));
+      return { addition: template ?? "" };
+    }
+    async function assertGatewayPrompt(
+      namespaceId: string,
+      agentId: string,
+      revision: Revision,
+      pod: Pod,
+      expected: { addition: string },
+    ) {
+      const stored = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, revision.id),
+      );
+      assert.deepEqual(stored?.systemPrompt, expected);
+      const mounted = await kubectlRead(
+        "exec",
+        pod.metadata.name,
+        "--namespace",
+        placementOf(namespaceId),
+        "-c",
+        "gateway",
+        "--",
+        "node",
+        "-e",
+        "process.stdout.write(require('node:fs').readFileSync('/etc/openclaw/system-prompt.txt', 'utf8'))",
+      );
+      assert.equal(mounted, expected.addition);
+    }
+
+    // The fixture image has no managed Gateway plugin. Only the native runtime
+    // exercises nonempty prompts. The first four Agents keep the built-in default.
+    const builtIn = await savePrompt(null);
+    const baselineRevisions = await Promise.all([
       deploy(primaryNamespaceId, first.id),
       deploy(primaryNamespaceId, second.id),
       deploy(secondaryNamespaceId, separateTenant.id),
       deploy(secondaryNamespaceId, embeddedDelete.id),
-      deploy(adoptedNamespaceId, adoptedTenant.id),
-      deploy(primaryNamespaceId, sourceBoundAgent.id),
     ] as const);
+    const originalPrompt =
+      runtimeImage === undefined ? builtIn : await savePrompt("Summarize the current release.");
+    const admitted = [
+      ...baselineRevisions,
+      ...(await Promise.all([
+        deploy(adoptedNamespaceId, adoptedTenant.id),
+        deploy(primaryNamespaceId, sourceBoundAgent.id),
+      ] as const)),
+    ] as const;
     for (const [namespaceId, agent] of [
       [primaryNamespaceId, first],
       [primaryNamespaceId, second],
@@ -1029,7 +1076,14 @@ test(
       ).map(async ([namespaceId, agent, candidate, executionMode = "dedicated"]) => {
         await waitForActive(namespaceId, agent.id, candidate.id);
         const placement = placementOf(namespaceId);
-        await assertReadyGateway(placement, agent.id, namespaceId, candidate);
+        const expectedPrompt =
+          agent.id === adoptedTenant.id || agent.id === sourceBoundAgent.id
+            ? originalPrompt
+            : builtIn;
+        await assertReadyGateway(placement, agent.id, namespaceId, {
+          ...candidate,
+          promptAddition: expectedPrompt.addition,
+        });
         const imagePath = `/namespaces/${namespaceId}/agents/${agent.id}/runtime-images`;
         const byContainer = (
           a: { workload: string; container: string },
@@ -1200,6 +1254,7 @@ test(
           view.revisions.findRevision(namespaceId, agent.id, candidate.id),
         );
         assert.ok(storedAgent && storedRevision);
+        assert.deepEqual(storedRevision.systemPrompt, expectedPrompt);
         assert.equal(storedAgent.servicePrincipalId, `service-agent-${agent.id}`);
         assert.equal(storedRevision.servicePrincipalId, storedAgent.servicePrincipalId);
         const account = await resource("serviceaccount", agentName(agent.id), placement);
@@ -1258,7 +1313,12 @@ test(
       await startupEnvironmentDigest(primaryNamespaceId, originalPod, "GATEWAY_SENTINEL"),
       digest(sourceBoundAgent.gatewaySourceValue!),
     );
-    // A bare Pod replacement reuses the Source stage for this running revision.
+    // A bare Pod replacement keeps both the Source stage and the prompt
+    // admitted for this revision, even after the administrator edits the template.
+    const nextPrompt =
+      runtimeImage === undefined
+        ? builtIn
+        : await savePrompt("Check the release notes before publishing.");
     await kubectl(
       "delete",
       "pod",
@@ -1283,6 +1343,15 @@ test(
       await startupEnvironmentDigest(primaryNamespaceId, replacementPod, "GATEWAY_SENTINEL"),
       digest(sourceBoundAgent.gatewaySourceValue!),
     );
+    if (runtimeImage !== undefined) {
+      await assertGatewayPrompt(
+        primaryNamespaceId,
+        sourceBoundAgent.id,
+        original,
+        replacementPod,
+        originalPrompt,
+      );
+    }
     await worker.stop();
     delete lifecycle.worker;
     delete lifecycle.workerPool;
@@ -1334,6 +1403,12 @@ test(
     delete lifecycle.worker;
     delete lifecycle.workerPool;
     const redeployed = await deploy(primaryNamespaceId, sourceBoundAgent.id);
+    // Edit again while the Worker is down. Its queued deployment must start with
+    // the admitted addition. Only a subsequent admission may pick up this change.
+    const resumedPrompt =
+      runtimeImage === undefined
+        ? builtIn
+        : await savePrompt("Review the existing workspace before continuing.");
     const candidateStageName = `gateway-secrets-${hash(sourceBoundAgent.id)}-${hash(redeployed.id)}`;
     const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
       { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
@@ -1410,6 +1485,15 @@ test(
       await startupEnvironmentDigest(primaryNamespaceId, newPod, "GATEWAY_SENTINEL"),
       digest(replacementValue),
     );
+    if (runtimeImage !== undefined) {
+      await assertGatewayPrompt(
+        primaryNamespaceId,
+        sourceBoundAgent.id,
+        redeployed,
+        newPod,
+        nextPrompt,
+      );
+    }
     await waitFor("old Gateway credential copy cleanup", () =>
       missing("secret", originalSourceRef.name!, placementOf(primaryNamespaceId)),
     );
@@ -1851,8 +1935,19 @@ test(
     const restarted = await deploy(adoptedNamespaceId, adoptedTenant.id);
     assert.notEqual(restarted.id, admitted[4].id);
     await waitForActive(adoptedNamespaceId, adoptedTenant.id, restarted.id);
-    await assertReadyGateway(existingName, adoptedTenant.id, adoptedNamespaceId, restarted);
+    await assertReadyGateway(existingName, adoptedTenant.id, adoptedNamespaceId, {
+      ...restarted,
+      promptAddition: resumedPrompt.addition,
+    });
     if (runtimeImage !== undefined) {
+      await assertGatewayPrompt(
+        adoptedNamespaceId,
+        adoptedTenant.id,
+        restarted,
+        await readyWorkloadPod(adoptedNamespaceId, adoptedTenant.id, restarted.id, "gateway"),
+        resumedPrompt,
+      );
+      await savePrompt(null);
       await assertInitialWorkspace(
         adoptedNamespaceId,
         adoptedTenant.id,

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-12-16
-last_updated_session: authoring-run/7adf458e-df22-43f0-b282-18faae15dd1f
+updated: 2026-12-21
+last_updated_session: authoring-run/94b24cce-bc44-4c32-ad5f-de0c88d39d49
 ---
 
 # Existing Kubernetes Namespace Placement Flow
@@ -118,6 +118,20 @@ spec differences still stop preparation; neither check repairs the policy.
 
 ### 3. Colocate Configuration and workload resources
 
+With the optional Helm tenant RoleBinding CronJob, Compute first creates the
+managed Kubernetes namespace with its Namespace ID and Gateway membership
+labels. Without the tenant Worker grant, Compute returns pending and the Worker
+defers setup. The administrator verifies both Helm admission guards and grants
+access to the [chart job](../../deploy/helm/openclaw-enterprise/templates/tenant-rolebindings.yaml).
+The [reconciler](../../deploy/helm/openclaw-enterprise/files/reconcile-tenant-bindings.mjs)
+checks for an admission denial, lists eligible namespaces across all pages, and
+compares the three RoleBindings with their desired values. It skips matching
+bindings and applies the Worker binding after both API bindings succeed. On a
+failed grant, it moves on to the next namespace and reports a Job failure so the
+next scheduled Job can retry. When Compute finishes setup, the Worker records
+`ready`. The manual binding path remains available.
+See [automatic tenant RoleBindings](../guides/deploy/production-agents.md#enable-automatic-tenant-rolebindings).
+
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcileDnsPorts`
 
 When preparing an Agent in a ready Namespace, Compute extends the installed
@@ -226,6 +240,8 @@ complete-deletion lifecycle.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-21 10:43: Trace admission activation, grant ordering, and retries. (authoring-run/94b24cce-bc44-4c32-ad5f-de0c88d39d49 - 6711dc24905b1567764740bb3f7fe067bba3c4b3)
 
 - 2026-12-16 19:05: Trace Namespace recovery after a response body read fails. (authoring-run/7adf458e-df22-43f0-b282-18faae15dd1f - 6888942ec998ee2d36a9a07c50f3cf9685403d28)
 

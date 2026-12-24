@@ -8,6 +8,16 @@ This record preserves the dated changes to the production startup flow. See the 
 
 ## Changelog
 
+- 2026-12-04 00:56: Trace OpenShell selection, operator credentials and store validation. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
+
+- 2026-12-03 16:46: Trace Helm routing before Driver validation. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
+
+- 2026-12-03 18:42: Reuse reviewed EKS addresses. (authoring-run/0ec1e0e7-7c1b-4f57-ac48-e1c8082c5fef - cc00d2a48c7144a642cb64d6259c7332a2ddd90c)
+
+- 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
+
+- 2026-12-01 05:25: Trace the chart check for Strands Box worker readiness. (authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394 - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
+
 - 2026-11-30 22:48: Explain which local connection failures retry and when a read may have reached the API. (authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04 - 4b69877a1d49efc9518d1b556954b270eac8c3d6)
 
 - 2026-11-30 10:03: Reconcile prerequisite policy and upgrade checks. (authoring-run/4d640ef4-035a-4d1c-9e62-dff32c82a0dc - 700bdb7e2111fc142b089bbf99a6023991640498)

@@ -8,6 +8,26 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-22 11:16: Trace authenticated metadata reads for approved repositories. (authoring-run/66728a1d-e2be-411b-bca0-d8afe30a2b2f - 56b6ac8f7983951cd49f33872ed01d34618385f6)
+
+- 2026-12-21 17:17: Store only the rendered prompt addition. (authoring-run/953fa50e-06de-422f-b09c-99f1a2f73a4c - 228e8c9acace9a90e18a1bc0cc0572797577bab8)
+
+- 2026-12-21 16:49: Trace repository access in Agent instructions. (authoring-run/da0a07b9-8922-4711-87ca-d83c5fa5d32b - 458aa9fd5e9af3a81d50ff3c6e3270100ed9840f)
+
+- 2026-12-21 22:30: Trace the Write default. (authoring-run/e4981697-0a02-4859-aeab-a075fd407d49 - 5eb61dde2a3c822c9ac27aaa9473860dfc9b0a64)
+
+- 2026-12-16 00:21: Check the deployed credentials and repository policy for prepared Git. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
+
+- 2026-12-15 22:55: Trace managed Git access with native request checks. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
+
+- 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
+- 2026-12-15 00:32: Trace shared GitHub admission and metadata access. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
+- 2026-12-15 00:23: Use one Console Git access choice for selected repositories. (authoring-run/a77e66ac-208d-4d99-aab3-6cda4b41b8f3 - 0b9b1f0b6e94bb97ee81663ea174a555a0870bed)
+
+- 2026-12-14 12:22: Restrict prepared Git to native sessions. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
+
+- 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
+
 - 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
 
 - 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)

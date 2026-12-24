@@ -139,6 +139,13 @@ the installed values intact. Check whether the
 your installation. It excludes external proxies. If only the candidate contains
 either key, remove it from the candidate and run `plan` again.
 
+For [Agent chat migration 0163](one-off-upgrades.md#agent-chat-permissions),
+`plan` checks the exact IAM change offline. Live preflight requires the
+conversion and controller report while the migration is pending. After SQL,
+only a verified resume with the original `agent-interact-cutover` evidence
+and `--migration-history-checked` can reuse the conversion. A later upgrade
+must preserve any independent withdrawals.
+
 For `--controller-compatibility-results FILE`, use the PostgreSQL report for the
 **installed** controller and the candidate. `plan` and a new `apply` check the
 candidate before approval. Live preflight also checks the installed controller

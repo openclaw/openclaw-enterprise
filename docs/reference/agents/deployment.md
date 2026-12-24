@@ -37,7 +37,7 @@ selections before admitting a version: deploy returns `400 INVALID_REQUEST`
 with a reason that names the setting to change. A selected Sandbox Driver
 requires `dedicated` execution. Check the supported Harnesses for that Driver.
 
-Updates require `configurationId`. Omit execution mode, authentication or Backend
+A [Platform Driver selection](../drivers/platform.md) can change without `configurationId`. Omit execution mode, authentication or Backend
 to keep them. Set `harnessAuth` or `backendId` to null to clear it.
 OCC checks the caller's grant on the existing model binding, so you can replace
 it when its owner is unavailable. Selecting or deploying it requires that owner.
@@ -89,6 +89,12 @@ The revision fixes the Configuration ID, kind, generation and document,
 Compute identities, Backend and authentication selection. Public revisions
 omit private locators, Backend and workspace metadata. Store only unresolved
 [SecretRefs](../configuration/secrets.md#secret-boundaries) in Configuration.
+
+OCC saves the rendered [Agent system prompt](../settings.md#agent-system-prompt)
+addition privately with each new Agent revision. Worker retries and Gateway
+restarts reuse that text. Redeploying, including resuming a stopped Agent,
+uses the current template and grants. Start a new chat to avoid earlier
+instructions.
 
 A selected SandboxDriver's `configureAgent` hook can transform a copy before OCC
 checks and saves it. The revision records that effective document and the unchanged

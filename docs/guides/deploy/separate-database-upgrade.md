@@ -2,6 +2,9 @@
 
 Follow the [production upgrade preparation](production-upgrade.md#prepare-the-release), including the backup and exclusive maintenance window.
 
+Before migration 0163, [qualify the installed controller and prepare the Agent chat policy](one-off-upgrades.md#agent-chat-permissions).
+Keep the reviewed configuration and evidence through SQL, resume and startup.
+
 By default Helm migrates, bootstraps and restores Deployments. To deploy the
 database separately, set `database.upgradeMigration: separate` in the reviewed
 candidate values. Use a controller image that supports `--check-for-installation`,

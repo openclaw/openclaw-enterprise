@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   Backend,
-  CredentialSource,
   GitHubAppInstallationCredentialSource,
   Namespace,
   OAuthCredentialSource,
@@ -61,15 +60,18 @@ export interface OpenShellNativeProvider {
   readonly profileVersion: string;
 }
 
+type ProviderSource =
+  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+
 /** An existing Source may predate storage of the Workspace name. Both IDs are mandatory. */
 export interface StoredProvider {
   readonly namespace: Readonly<Namespace>;
-  readonly source: CredentialSource;
+  readonly source: ProviderSource;
   readonly workspaceId: string;
   readonly providerId: string;
 }
 
-type SourceIdentity = Pick<CredentialSource, "id" | "namespaceId" | "type">;
+type SourceIdentity = Pick<ProviderSource, "id" | "namespaceId" | "type">;
 
 export type ProviderIdentity = {
   readonly workspace: string;
@@ -357,7 +359,7 @@ export class OpenShellProviderStore {
   async create(
     namespace: Readonly<Namespace>,
     input: ProviderEnrollment,
-    saveIdentity: (backendRef: ProviderIdentity) => Promise<CredentialSource>,
+    saveIdentity: (backendRef: ProviderIdentity) => Promise<ProviderSource>,
     signal: AbortSignal,
   ) {
     const { source } = input;
@@ -459,7 +461,7 @@ export class OpenShellProviderStore {
 
   /** Preserve the Provider ID and require the exact version we checked before rotation. */
   private async replaceCredential(
-    source: CredentialSource,
+    source: StaticCredentialSource,
     client: OpenShellGatewayClient,
     current: OpenShellNativeProvider,
     credential: string,
@@ -646,7 +648,7 @@ export class OpenShellProviderStore {
   /** Run only before the database commit. Never guess the identity of an unconfirmed create. */
   private async discardEnrollment(
     namespace: Readonly<Namespace>,
-    source: CredentialSource,
+    source: ProviderSource,
     workspaceId: string,
     profileVersion: string,
     providerId: string | undefined,
@@ -680,7 +682,7 @@ export class OpenShellProviderStore {
 
   private async removeNativeSource(
     namespace: Readonly<Namespace>,
-    saved: CredentialSource,
+    saved: ProviderSource,
     workspaceId: string,
     providerId: string | undefined,
     signal: AbortSignal,

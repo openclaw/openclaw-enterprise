@@ -11,16 +11,16 @@ export async function createModelProviderFiles({
   directory,
   caName,
   run,
-  slackStandIn = false,
+  channelStandIn = false,
 }: {
   directory: string;
   caName: string;
   run: OpenSslRunner;
-  slackStandIn?: boolean;
+  channelStandIn?: boolean;
 }): Promise<void> {
   await mkdir(directory, { recursive: true });
   const file = (name: string) => join(directory, name);
-  await createModelProbeCertificates({ directory, caName, run, slackStandIn });
+  await createModelProbeCertificates({ directory, caName, run, channelStandIn });
   await copyFile(
     new URL("../fixtures/runtime-model-probe-endpoint.mjs", import.meta.url),
     file("endpoint.mjs"),

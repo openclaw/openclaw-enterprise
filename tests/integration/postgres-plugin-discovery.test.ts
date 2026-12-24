@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import test from "node:test";
 import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json" with { type: "json" };
 
@@ -8,19 +9,24 @@ import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { installationRoles } from "../helpers/postgres-sign-in-installation.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
+import { readGoogleIdentity } from "../../apps/controller/src/composition/token-service.ts";
 import type {
   AgentPluginCredentialSlot,
   ConnectionTemplate,
   DeploymentRequestPolicy,
 } from "../../packages/contracts/src/index.ts";
-import { OpenClawController, type UpdateAgentInput } from "../../packages/occ/src/index.ts";
+import {
+  OpenClawController,
+  pluginNetworkAuthorityRetained,
+  type UpdateAgentInput,
+} from "../../packages/occ/src/index.ts";
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
@@ -33,6 +39,8 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { deferred } from "../helpers/deferred.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -115,15 +123,18 @@ test(
     const importedHost = "tools.import-example.test";
     const importedUrl = `https://${importedHost}/mcp`;
     const importedSecret = randomUUID();
-    let expectedImportedBearer = importedSecret;
+    let expectedImportedBearer: string = importedSecret;
     const importedMethods: string[] = [];
     const google = managedMcpInstalls.find(({ server }) => server === "gmail");
     assert.ok(google);
-    const { issuer } = googleExample;
+    const { issuer } = googleExample.oauthMetadata;
     const tokenUrl = "https://oauth2.googleapis.com/token";
     const mailUrl = "https://gmailmcp.googleapis.com/mcp/v1";
     const driveUrl = "https://drivemcp.googleapis.com/mcp/v1";
-    const peers = [...googleExample.mcpServers, { serverUrl: importedUrl, scopes: [] }];
+    const peers = [
+      ...googleExample.oauthMetadata.mcpServers,
+      { serverUrl: importedUrl, scopes: [] },
+    ];
     const oauthResponses = new Map<
       string,
       { scope: string; refresh_token: string; access_token: string }
@@ -305,6 +316,7 @@ test(
     const ownerId = "occ";
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
+    const googleToken = join(await temporaryDirectory(t, "google-workload-"), "token");
     const owner = new OCCTokenServiceDriver(
       ownerId,
       controller.installation.id,
@@ -312,7 +324,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),
@@ -320,6 +332,12 @@ test(
         async () => {
           deliveryStarted.resolve();
           await releaseDelivery.promise;
+        },
+        {
+          readGoogleIdentity() {
+            const identity = readGoogleIdentity();
+            return identity === "gke" ? identity : { ...identity, file: googleToken };
+          },
         },
       ),
     );
@@ -338,10 +356,14 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Slack for this Namespace",
-      mode: "mcp_discovery",
-      serverUrl: slack.url,
-      issuer: slot.issuer,
-      scopes: [scope],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        serverUrl: slack.url,
+        issuer: slot.issuer,
+        scopes: [scope],
+      },
     });
     assert.equal(template.statusCode, 201, template.body);
     const connectionTemplateId = template.json().data.id;
@@ -351,7 +373,7 @@ test(
       issuer: slot.issuer,
       displayName: "Slack public client",
       clientId: `slack-probe-${randomUUID()}`,
-      allowedTokenUrls: [template.json().data.current.tokenUrl],
+      allowedTokenUrls: [template.json().data.current.oauthMetadata.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -359,8 +381,11 @@ test(
     const selected = await inject("GET", `/connection-templates/${connectionTemplateId}`);
     assert.equal(selected.statusCode, 200, selected.body);
     const pinned = selected.json().data.current;
-    assert.equal(pinned.mode, "mcp_discovery");
-    assert.deepEqual(pinned.mcp, { serverUrl: slack.url, resource: slot.mcp.resource });
+    assert.equal(pinned.oauthMetadata.setup, "mcp_discovery");
+    assert.deepEqual(pinned.oauthMetadata.mcp, {
+      serverUrl: slack.url,
+      resource: slot.mcp.resource,
+    });
     assert.deepEqual(pinned.destinations, [slack.endpoint]);
 
     // Enter at the TokenService's post-exchange boundary with controlled token material.
@@ -422,7 +447,9 @@ test(
       renewalScopes = scopes,
     ) => {
       assert.ok(
-        savedTemplate.current.mode === "mcp_discovery" && savedTemplate.current.redirectUri,
+        savedTemplate.current.mode === "oauth" &&
+          savedTemplate.current.oauthMetadata.setup === "mcp_discovery" &&
+          savedTemplate.current.oauthMetadata.redirectUri,
       );
       const accessToken = randomUUID();
       const code = randomUUID();
@@ -450,7 +477,7 @@ test(
       assert.deepEqual(params.getAll("resource"), resources);
       assert.equal(params.get("access_type"), "offline");
       assert.equal(params.get("prompt"), "consent");
-      const callback = new URL(savedTemplate.current.redirectUri);
+      const callback = new URL(savedTemplate.current.oauthMetadata.redirectUri);
       callback.searchParams.set("state", params.get("state")!);
       callback.searchParams.set("iss", issuer);
       callback.searchParams.set("code", code);
@@ -507,11 +534,15 @@ test(
     ];
     const graphSettings = {
       displayName: "Calendar",
-      mode: "manual",
-      issuer: graphIssuer,
-      authorizationUrl: authority + "/oauth2/v2.0/authorize",
-      tokenUrl: graphTokenUrl,
-      scopes: graphScopes,
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer: graphIssuer,
+        authorizationUrl: authority + "/oauth2/v2.0/authorize",
+        tokenUrl: graphTokenUrl,
+        scopes: graphScopes,
+      },
       destinations: [calendar, { ...inbox, methods: ["GET"] }],
     };
     const graphTemplate = await inject("POST", "/connection-templates", {
@@ -675,7 +706,7 @@ test(
     // Bootstrap saved an empty ceiling. Only an authorized owner update can
     // delegate these routes; a later controller's startup seed preserves saved state.
     const ceiling = await native.getInstallationSandboxNetworkPolicyCeiling(principal.id);
-    await native.updateInstallationSandboxNetworkPolicyCeiling(
+    const delegated = await native.updateInstallationSandboxNetworkPolicyCeiling(
       principal.id,
       ceiling.version,
       installation.sandboxNetworkPolicyCeiling,
@@ -1006,7 +1037,7 @@ test(
       namespaceId,
       displayName: "Slack static bearer",
       mode: "static",
-      destinations: [{ ...slack.endpoint, method: "POST" }],
+      destinations: [{ ...slack.endpoint, methods: ["POST"] }],
     });
     assert.equal(slackBearerTemplate.statusCode, 201, slackBearerTemplate.body);
     const slackBearer = await inject(
@@ -1059,10 +1090,14 @@ test(
     const slackGrant = await grant("credential_source", sourceId);
     const updateSlackTemplate = () =>
       inject("PATCH", `/connection-templates/${connectionTemplateId}`, {
-        mode: "mcp_discovery",
-        serverUrl: slack.url,
-        issuer: slot.issuer,
-        scopes: [scope],
+        mode: "oauth",
+        oauthMetadata: {
+          grantType: "authorization_code",
+          setup: "mcp_discovery",
+          serverUrl: slack.url,
+          issuer: slot.issuer,
+          scopes: [scope],
+        },
       });
     discoveredTokenUrl = slot.issuer + "/different-token";
     const changedTokenUrl = await updateSlackTemplate();
@@ -1284,6 +1319,23 @@ test(
       app,
     );
     assert.equal(network.statusCode, 200, network.body);
+
+    // The wildcard delegates public storage access. The exact Plugin routes
+    // need independent authority because their names can resolve privately.
+    const wildcardOnly = await inject("POST", `${url}/deploy`, {}, app);
+    assert.equal(wildcardOnly.statusCode, 409, wildcardOnly.body);
+    assert.match(wildcardOnly.json().error.message, /exact Plugin destination/);
+    const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
+    await native.updateInstallationSandboxNetworkPolicyCeiling(principal.id, delegated.version, [
+      ...delegated.rules,
+      ...[new URL(mailUrl).host, new URL(driveUrl).host, discovery.host].map((host, index) => ({
+        id: `google-plugin-${index}`,
+        binary: google.binaryPath,
+        host,
+        ports: modelGrant.ports,
+      })),
+    ]);
+
     // Exercise the same API and admission path with alternative declarations from
     // the trusted Plugin Driver. The caller cannot choose a different header.
     const override = await inject(
@@ -1539,10 +1591,10 @@ test(
       "POST",
       "/connection-templates",
       {
-        mode: "static",
         namespaceId,
         displayName: "Custom hosted server",
-        destinations: [{ method: "POST", host: importedHost, port: 443, path: "/mcp" }],
+        mode: "static",
+        destinations: [{ methods: ["POST"], host: importedHost, port: 443, path: "/mcp" }],
       },
       app,
     );
@@ -1676,6 +1728,76 @@ test(
       toolName: "get_allowed",
     };
     assert.deepEqual(admittedCalls[0]!.requestPolicy, expectedCall);
+
+    await t.test(
+      "WIF must allow POST to the MCP server before discovery and deployment",
+      async (scenario) => {
+        const serviceAccountEmail = "tools@project.iam.gserviceaccount.com";
+        const federation = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
+        await federation.projectToken();
+        const mode = "gcp-workload-identity";
+        const endpoint = { host: importedHost, port: 443, path: "/mcp" };
+        const template = await inject(
+          "POST",
+          "/connection-templates",
+          {
+            namespaceId,
+            displayName: "Hosted MCP service account",
+            mode,
+            // Neither GET on the right path nor POST on a sibling grants discovery.
+            destinations: [
+              { ...endpoint, methods: ["GET"] },
+              { ...endpoint, path: "/other", methods: ["POST"] },
+            ],
+          },
+          app,
+        );
+        assert.equal(template.statusCode, 201, template.body);
+        const connectionTemplateId = template.json().data.id;
+        const enrolled = await inject(
+          "POST",
+          `${path}/credential-sources`,
+          {
+            type: mode,
+            name: "MCP service account",
+            connectionTemplateId,
+            serviceAccountEmail,
+          },
+          app,
+        );
+        assert.equal(enrolled.statusCode, 201, enrolled.body);
+        const wifId = enrolled.json().data.id;
+        const before = importedMethods.length;
+        const denied = await readImported(custom.id, wifId);
+        assert.equal(denied.statusCode, 409, denied.body);
+        assert.equal(importedMethods.length, before);
+
+        const allowed = await inject(
+          "PATCH",
+          "/connection-templates/" + connectionTemplateId,
+          {
+            mode,
+            destinations: [{ ...endpoint, methods: ["POST"] }],
+          },
+          app,
+        );
+        assert.equal(allowed.statusCode, 200, allowed.body);
+        expectedImportedBearer = federation.tokens[0]!;
+        const tools = await readImported(custom.id, wifId);
+        assert.equal(tools.statusCode, 200, tools.body);
+        assert.deepEqual(new Set(importedMethods.slice(before)), new Set(["POST"]));
+        const saved = await saveImport(custom.id, custom.digest, wifId, "get_allowed");
+        assert.equal(saved.statusCode, 200, saved.body);
+        const revision = await deployImport();
+        const binding = revision.credentialDeployment!.bindings.find(
+          ({ sourceRef }) => sourceRef.id === wifId,
+        );
+        assert.deepEqual(binding?.injectionPolicy.allowedRequests, importRules);
+        assert.equal(JSON.stringify(revision).includes(expectedImportedBearer), false);
+        expectedImportedBearer = importedSecret;
+      },
+    );
+
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.
@@ -2062,32 +2184,42 @@ test(
     const settings = {
       namespaceId,
       displayName: "Shared account",
-      issuer,
-      mode: "mcp_discovery",
-      authorizationParameters: googleExample.authorizationParameters,
+      mode: "oauth",
+      oauthMetadata: {
+        issuer,
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        authorizationParameters: googleExample.oauthMetadata.authorizationParameters,
+      },
     };
     // Each server must advertise the chosen issuer and its requested scopes.
     for (const [incompatible, path] of [
-      [{ serverUrl: slack.url, scopes: [scope] }, "/issuer"],
-      [{ serverUrl: importedUrl, scopes: ["unadvertised"] }, "/scopes"],
+      [{ serverUrl: slack.url, scopes: [scope] }, "/oauthMetadata/issuer"],
+      [{ serverUrl: importedUrl, scopes: ["unadvertised"] }, "/oauthMetadata/mcpServers/1/scopes"],
     ] as const) {
       const invalid = await inject("POST", "/connection-templates", {
         ...settings,
-        mcpServers: [mailRow, incompatible],
+        oauthMetadata: { ...settings.oauthMetadata, mcpServers: [mailRow, incompatible] },
       });
       assert.equal(invalid.statusCode, 400, invalid.body);
       assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
     }
     const sharedTemplate = await inject("POST", "/connection-templates", {
       ...settings,
-      mcpServers: [mailRow, driveRow],
+      oauthMetadata: { ...settings.oauthMetadata, mcpServers: [mailRow, driveRow] },
     });
     assert.equal(sharedTemplate.statusCode, 201, sharedTemplate.body);
     const sharedPath = "/connection-templates/" + sharedTemplate.json().data.id;
     const savedTemplate = (await inject("GET", sharedPath)).json().data;
-    assert.deepEqual(savedTemplate.current.scopes, ["read", "read_mail", "read_drive"]);
+    assert.deepEqual(savedTemplate.current.oauthMetadata.scopes, [
+      "read",
+      "read_mail",
+      "read_drive",
+    ]);
     assert.deepEqual(
-      savedTemplate.current.mcpServers.map(({ scopes }: { scopes: string[] }) => scopes),
+      savedTemplate.current.oauthMetadata.mcpServers.map(
+        ({ scopes }: { scopes: string[] }) => scopes,
+      ),
       [mailRow.scopes, driveRow.scopes],
     );
 
@@ -2156,15 +2288,16 @@ test(
     // scope must not extend either existing grant.
     const expand = () =>
       inject("PATCH", sharedPath, {
-        mode: settings.mode,
-        issuer,
         expectedVersion: savedTemplate.current.version,
-        authorizationParameters: settings.authorizationParameters,
-        mcpServers: [
-          { ...mailRow, scopes: [...mailRow.scopes, "read_drive"] },
-          driveRow,
-          { serverUrl: importedUrl, scopes: ["read"] },
-        ],
+        mode: "oauth",
+        oauthMetadata: {
+          ...settings.oauthMetadata,
+          mcpServers: [
+            { ...mailRow, scopes: [...mailRow.scopes, "read_drive"] },
+            driveRow,
+            { serverUrl: importedUrl, scopes: ["read"] },
+          ],
+        },
       });
     const expanded = await expand();
     assert.equal(expanded.statusCode, 200, expanded.body);
@@ -2285,31 +2418,33 @@ test(
       googleCustody,
     );
 
-    // Exercise admission with a public discovery route from a controlled Plugin
-    // Driver. Direct credentials must never be injected into this route.
-    const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
+    // The Plugin Driver declares the same public discovery request for two Plugins.
+    // Direct credentials must never be injected into this route.
+    const discoveryRequest = {
+      host: discovery.host,
+      binary: google.binaryPath,
+      ports: modelGrant.ports,
+      requestPolicy: { type: "http", method: "GET", path: discovery.path },
+    } as const;
     t.mock.method(
       realPluginDriver,
       "describeDeployment",
       async (input: Parameters<typeof describeDeployment>[0]) => {
         const description = await describeDeployment(input);
-        if (input.plugin.pluginId !== google.id) {
+        if (input.plugin.pluginId !== google.id && input.plugin.pluginId !== graph.id) {
           return description;
         }
+        const tool = description.tools.find(({ role }) => role === "harness");
+        assert.ok(tool);
         return {
           ...description,
           networkRequirements: [
             ...description.networkRequirements,
             {
               id: "public-discovery",
-              toolId: "gmail",
+              toolId: tool.id,
               purpose: "invocation",
-              match: {
-                host: discovery.host,
-                binary: google.binaryPath,
-                ports: modelGrant.ports,
-                requestPolicy: { type: "http", method: "GET", path: discovery.path },
-              },
+              match: discoveryRequest,
             },
           ],
         };
@@ -2322,7 +2457,7 @@ test(
         namespaceId,
         displayName: "Direct Google API",
         mode: "static",
-        destinations: [{ ...discovery, method: "GET" }],
+        destinations: [{ ...discovery, methods: ["GET"] }],
       },
       app,
     );
@@ -2350,7 +2485,7 @@ test(
         configurationId,
         harnessAuth: { method: "credential_source", sourceId: modelId },
         credentialSources: [...explicit, { sourceId: directId, environment: "DIRECT_API_TOKEN" }],
-        plugins: { [google.id]: plugins[google.id] },
+        plugins: { [google.id]: plugins[google.id], [graph.id]: plugins[graph.id] },
       },
       app,
     );
@@ -2397,7 +2532,7 @@ test(
       `/connection-templates/${directTemplateId}`,
       {
         mode: "static",
-        destinations: [{ ...discovery, method: "GET", path: directPath }],
+        destinations: [{ ...discovery, methods: ["GET"], path: directPath }],
       },
       app,
     );
@@ -2408,6 +2543,52 @@ test(
       view.revisions.findRevision(namespaceId, directAgentId, admitted.json().data.id),
     );
     assert.ok(directRevision?.credentialDeployment);
+    // The Sandbox receives one rule. Both approvals survive the database round trip
+    // without exposing internal network authority in the revision API.
+    assert.deepEqual(Object.keys(admitted.json().data.plugins).sort(), ["driver", "plugins"]);
+    assert.ok(directRevision.plugins);
+    const { publicNetworkRequests, ...legacyPlugins } = directRevision.plugins;
+    assert.deepEqual(
+      new Set(publicNetworkRequests?.filter(({ request }) => request.host === discovery.host)),
+      new Set([google.id, graph.id].map((pluginId) => ({ pluginId, request: discoveryRequest }))),
+    );
+    assert.deepEqual(
+      directRevision.credentialDeployment.networkAccessPolicy.allowed.filter(
+        ({ host, requestPolicy }) =>
+          host === discovery.host && requestPolicy?.path === discovery.path,
+      ),
+      [discoveryRequest],
+    );
+    const approvedCeiling = await native.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    assert.equal(pluginNetworkAuthorityRetained(directRevision, approvedCeiling.rules), true);
+    // A malformed snapshot cannot keep an unbound HTTP route while dropping
+    // both Plugin approvals for it. Even a permissive ceiling grants no access.
+    const missingApproval = {
+      ...directRevision,
+      plugins: {
+        ...directRevision.plugins,
+        publicNetworkRequests: publicNetworkRequests!.filter(
+          ({ request }) => request.host !== discovery.host,
+        ),
+      },
+    };
+    assert.equal(pluginNetworkAuthorityRetained(missingApproval, approvedCeiling.rules), false);
+    assert.equal(
+      pluginNetworkAuthorityRetained(
+        directRevision,
+        approvedCeiling.rules.filter(({ host }) => host !== discovery.host),
+      ),
+      false,
+      "the wildcard cannot replace the revoked exact Plugin approval",
+    );
+    assert.equal(
+      pluginNetworkAuthorityRetained(
+        { ...directRevision, plugins: legacyPlugins },
+        approvedCeiling.rules,
+      ),
+      false,
+      "a historical revision with no recorded Plugin authority cannot go live",
+    );
     const { publicRoutes, credentialRoutes } = compileOpenShellCredentialPolicy(
       directRevision.credentialDeployment,
     );

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
@@ -51,7 +50,12 @@ type ReplacementStep = "clear" | "detach" | "attach" | "reject-final" | "final" 
 export function registerManagedStartupNetworkReplacementCases(): void {
   test("managed network policy replacement survives lost responses and gates activation", async (t) => {
     const client = workspaceGatewayClient();
-    const options = sandboxInstallation().drivers.sandbox.configuration;
+    // The file Provider changes independently of network policy. It carries no credentials.
+    const sourceA = "workspace-files-a";
+    const options = {
+      ...sandboxInstallation().drivers.sandbox.configuration,
+      providers: [sourceA],
+    };
 
     options.gateway = {};
     options.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
@@ -279,10 +283,7 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       async () => {
         // These controlled RPC responses exercise OCE recovery and ordering. Actual
         // OpenShell policy validation is covered by the real replacement scenario.
-        const attachment = requirements.credentialAttachments[0];
-        assert.ok(attachment);
-        const sourceA = attachment.ref;
-        const sourceB = openShellProviderName("combined-source");
+        const sourceB = "workspace-files-b";
         const target = "rev_00000000-0000-4000-8000-000000000010";
         const mutations: ReplacementStep[] = [];
         let interrupt: ReplacementStep | undefined;
@@ -343,10 +344,11 @@ export function registerManagedStartupNetworkReplacementCases(): void {
           committed("workload");
           return response;
         };
-        const replace = () =>
-          provision(replacement, target, {
-            credentialAttachments: [{ sourceId: "combined-source", ref: sourceB }],
-          });
+        const combined = new ManagedOpenShellSandbox(
+          { ...changed, providers: [sourceB] },
+          { ...selection, sandboxNetworkPolicyDefaults: [] },
+        );
+        const replace = () => provision(combined, target);
         currentSandbox().phase = "SANDBOX_PHASE_STOPPED";
         // Each response is lost after the gateway commits. The next attempt must
         // adopt that state, even after all attachments or the workload already match.

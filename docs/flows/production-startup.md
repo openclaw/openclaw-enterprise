@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-12-11
-last_updated_session: authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5
+updated: "2026-12-22"
+last_updated_session: "authoring-run/57291ded-adc9-4bce-b709-67ab0f281e5d"
 ---
 
 # Production Startup Flow
@@ -47,7 +47,8 @@ graph TD
     end
     subgraph Helm["Native Helm initialization and shared startup checks"]
         RD --> E["Run Helm install once with attempt marker"]
-        E --> F["Check Installation with Helm routing"]
+        E --> F["Check Installation file<br/>and Helm routing"]
+        F -->|Checksum mismatch| P
         F -->|Startup checks pass| V{"PostgreSQL before 17?"}
         V -->|Yes| P["Refuse initialization before migration DDL"]
         V -->|No| O{"Canonical migration history?"}
@@ -99,6 +100,8 @@ verifies account, ARN, endpoint and CA. TLS hostname matching ignores ASCII case
 and preserves kubectl's SNI. It reads EKS interfaces, the API Service and
 EndpointSlices twice under one deadline. A change to either address list
 stops output.
+With `--eks-inventory`, context and ARN must match the plan before provider or
+cluster calls. Diagnosis still compares saved and current addresses.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -176,6 +179,12 @@ and forwards arguments in-process. Flags require `NODE_ENV=production`.
 Legacy entries accept only unflagged apply. `formatStartupConfigurationFailure`
 and `configurationLogDetails` report up to 32 field names.
 
+When `controlPlane.installationChecksum` is set, `openclaw.startupEnv` gives
+`OCC_INSTALLATION_CHECKSUM` to the Installation check, API and worker.
+`apps/controller/src/composition/startup-file.ts:startupConfiguration` compares
+it with the SHA-256 digest of the mounted bytes before parsing YAML. A mismatch
+stops startup before [IAM reconciliation](namespace-iam-policy.md#6-default-users-owners-and-deploy-time-grants).
+
 [Startup](../../apps/controller/src/composition/installation-config.ts) checks
 the selected Proxy against its Sandbox. [OpenShell custody](../reference/credential-sources/openshell.md)
 requires neither. [Activation](../../apps/controller/src/composition/token-service.ts)
@@ -240,6 +249,9 @@ Fresh bootstrap validates and registers credentials, reporting non-secret attemp
 checks a populated candidate with the incumbent ID and a read-only snapshot.
 Helm runs ordinary bootstrap. Inconsistent accounts or IAM fail the Job.
 Helm failure cannot prove database-hook rollback.
+
+[Quickstart](../guides/deploy/quickstart-session.md) saves the operator session before upgrade and after tenant bindings through `docs/snippets/openshell-quickstart/operator-session.sh:save_session`.
+`docs/snippets/openshell-quickstart/platform-kubernetes.sh:deployment_preflight` refuses a missing tenant before deployment. The fixed wrapper also checks saved namespaces. Operators verify live Gateway ownership separately.
 
 ### 4. Start private API and worker Deployments
 
@@ -404,6 +416,15 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-22 21:34: Merge inventory safety and tenant checkpoints. (authoring-run/57291ded-adc9-4bce-b709-67ab0f281e5d - 25458f0f35bd7084e0ccc5ad19b31a5a561f3256)
+
+- 2026-12-22 21:28: Require the tenant before deployment. (authoring-run/56d9e59b-a37b-463e-a843-e4922ebc24fd - 47dbfcc9ab234f7ff3343914b02906d89baff4a0)
+
+- 2026-12-22 21:07: Trace quickstart checkpoint and Gateway checks. (authoring-run/b8b2db03-8704-41f7-949b-6e04d9527b31 - bd857bad5c0a7328bd475ff9eaa7202170fbfa94)
+
+- 2026-12-22 20:58: Preserve reviewed inventory and current startup checks. (authoring-run/c32361bf-f0ec-4a2f-bba1-cca5931ad4f4 - 26f8effe9b9bda385bd4b3f7020d94477ebe1db8)
+
+- 2026-12-16 15:07: Trace Installation checksum verification before startup. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-11 10:02: Trace admission-assigned identity for Helm initialization and controller Pods (authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5 - e7893ec1990726686417e610f2dc3feb3633f056)
 
 - 2026-12-07 18:39: Trace direct Argo CD bootstrap and verification (UTC). (authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4 - 24f8eeae991a444bb4530b5070b26d4258d3583b)
@@ -420,13 +441,5 @@ The shell initializes the missing annotation, patches with UID and
 - 2026-12-04 01:17: Check Worker operator paths. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
 
 - 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
-
-- 2026-12-04 00:56: Trace OpenShell selection, operator credentials and store validation. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
-
-- 2026-12-03 16:46: Trace Helm routing before Driver validation. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
-
-- 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
-
-- 2026-12-01 05:25: Trace the chart check for Strands Box worker readiness. (authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394 - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 
 [Production startup documentation history](production-startup/history.md) preserves the older dated entries.

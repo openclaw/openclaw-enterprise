@@ -29,6 +29,7 @@ import {
 import type {
   RecoveryFixture,
   RecoveryFixtureFactory,
+  RecoveryFixtureOptions,
 } from "../helpers/production-upgrade-recovery-fixture.ts";
 import { renderedDocuments, yamlFile } from "../helpers/production-upgrade-recovery-render.ts";
 import {
@@ -682,6 +683,30 @@ exec "$0.fixture" "$@"
           /MIGRATION_LEGACY_PROXY_REFERENCES.*Clear.*drafts.*settle.*provisioning.*only if a retained revision/,
         ],
         [
+          "incompatible sandbox network policy",
+          {
+            phase: "Failed",
+            log: '{"event":"migration.failed","code":"MIGRATION_SANDBOX_NETWORK_POLICY_PENDING","message":"private detail"}\n',
+          },
+          /MIGRATION_SANDBOX_NETWORK_POLICY_PENDING.*No Agent or OCC writer was stopped.*original Worker.*new revisions from reviewed settings/,
+        ],
+        [
+          "Agent chat cutover without a qualified reader",
+          {
+            phase: "Succeeded",
+            log: '{"event":"migration.checked-for-installation","history":"preAgentInteract","agentInteractPending":true}\n',
+          },
+          /Agent chat migration requires --controller-compatibility-results/,
+        ],
+        [
+          "invalid Agent chat policy",
+          {
+            phase: "Failed",
+            log: '{"event":"migration.failed","code":"MIGRATION_AGENT_INTERACT_INVALID","message":"private detail"}\n',
+          },
+          /MIGRATION_AGENT_INTERACT_INVALID.*IAM Role permissions.*No OCC writer was stopped/,
+        ],
+        [
           "credential cutover blocked",
           { phase: "Failed", log: "diagnostic\n" + cutover },
           /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
@@ -773,6 +798,8 @@ exec "$0.fixture" "$@"
             const blocksBothModes =
               scenario === "old Configuration binding" ||
               scenario === "old authenticated channel proxy" ||
+              scenario === "incompatible sandbox network policy" ||
+              scenario === "invalid Agent chat policy" ||
               scenario === "credential cutover blocked" ||
               scenario === "pending device login" ||
               scenario === "confidential OAuth Client" ||
@@ -2184,10 +2211,7 @@ exec "$0.fixture" "$@"
           backend: { openshell: { operatorSecretName: "gateway-operator" } },
         }),
         installation: (installation) => {
-          const selected = evidenceObject(
-            createCredentialProxyInstallationConfiguration(),
-            "OpenShell Installation",
-          );
+          const selected = createCredentialProxyInstallationConfiguration();
           const backend = openShellBackend(selected);
           const configuration = evidenceObject(backend.configuration, "OpenShell configuration");
           evidenceObject(configuration.auth, "OpenShell bearer configuration").path = token;
@@ -2199,13 +2223,10 @@ exec "$0.fixture" "$@"
           const drivers = evidenceObject(selected.drivers, "OpenShell Drivers");
           installation.backend = selected.backend;
           installation.drivers.sandbox = drivers.sandbox;
-          const compute = evidenceObject(installation.drivers.compute, "Compute Driver");
-          evidenceObject(
-            compute.configuration,
-            "Compute configuration",
-          ).servicePrincipalCredentials = {
-            mode: "disabled",
-          };
+          const compute = installation.drivers.compute.configuration;
+          compute.network.excludedCidrs =
+            selected.drivers.compute.configuration.network.excludedCidrs;
+          compute.servicePrincipalCredentials = { mode: "disabled" };
           installation.drivers.credential_gateway = drivers.credential_gateway;
           return installation;
         },
@@ -2214,6 +2235,9 @@ exec "$0.fixture" "$@"
     await assert.rejects(f.run("--preflight-only"), (error) => {
       const stderr = commandStderr(error);
       assert.match(stderr, /OpenShell bearer token file must be readable in this Pod/);
+      assert.match(stderr, /Exact names can reach private DNS answers/);
+      assert.match(stderr, /anonymous GitHub clone and fetch/);
+      assert.match(stderr, /every sandbox process to GET that repository's public metadata/);
       return true;
     });
     for (const component of ["api", "worker"]) {
@@ -2269,6 +2293,65 @@ exec "$0.fixture" "$@"
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
     const mtls = await f.runIdentityCheck("worker", "job");
     assert.equal(mtls.phase, "Succeeded", typeof mtls.log === "string" ? mtls.log : "");
+  });
+
+  // The installed controller refuses network.excludedCidrs and the selected one requires
+  // it for OpenShell, so no separate Installation change can add the key first. The
+  // refusal must name the one supported step, and that candidate must start both writers.
+  test("an OpenShell Installation without cluster exclusions upgrades with them in the candidate Installation", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    let exclusions: unknown;
+    const chart: NonNullable<RecoveryFixtureOptions["chart"]> = {
+      installation: (installation) => {
+        const network = installation.drivers.compute.configuration.network;
+        exclusions = network.excludedCidrs;
+        delete network.excludedCidrs;
+        return installation;
+      },
+    };
+    const unchanged = await fixture(t, { agent: true, chart });
+    await assert.rejects(unchanged.run("--preflight-only"), (error) => {
+      const stderr = commandStderr(error);
+      // The controller's own refusal stays in the message beside the remedy.
+      for (const component of ["api", "worker"]) {
+        assert.ok(
+          stderr.includes(
+            `the selected controller image cannot start the ${component} with the candidate Installation: `,
+          ),
+          stderr,
+        );
+      }
+      assert.match(stderr, /"path":"\/drivers\/compute\/configuration\/network\/excludedCidrs"/);
+      assert.match(
+        stderr,
+        /No OCC writer was stopped; add the cluster's Pod, Service and node CIDRs as drivers\.compute\.configuration\.network\.excludedCidrs to a private copy of the Installation, pass it with --candidate-installation/,
+      );
+      return true;
+    });
+    await assertStoppedBeforeWriters(unchanged);
+
+    const f = await fixture(t, { agent: true, candidates: true, chart });
+    const candidate = readJsonObject(
+      await readFile(join(f.directory, "installation.json"), "utf8"),
+      "installed Installation",
+    );
+    const compute = evidenceObject(
+      evidenceObject(candidate.drivers, "Drivers").compute,
+      "Compute Driver",
+    );
+    const configuration = evidenceObject(compute.configuration, "Compute configuration");
+    evidenceObject(configuration.network, "Compute network").excludedCidrs = exclusions;
+    await writeFile(join(f.directory, "candidate-installation.json"), JSON.stringify(candidate));
+    const { stdout } = await f.run("--preflight-only");
+    assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
+    for (const component of ["api", "worker"]) {
+      assert.match(
+        await f.readEvidence(`preflight-${component}.log`),
+        /^installation-startup-ready$/m,
+      );
+    }
   });
 
   // Releases with the shared tenant namespace refuse to start on a single-cluster
@@ -2855,6 +2938,8 @@ exec "$0.fixture" "$@"
         '{"event":"migration.checked","history":"providerCompleted"}\n',
       '{"event":"migration.checked","history":"completed"}\n' +
         '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"preAgentInteract"}\n',
+      '{"event":"migration.checked","history":"completed","agentInteractPending":true}\n',
       '{"event":"migration.checked","history":" "}\n',
       '{"event":"migration.checked","history":null}\n',
       '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +
@@ -3821,6 +3906,9 @@ exec "$0.fixture" "$@"
           },
         });
         const candidate = join(f.directory, "channel-candidate");
+        // The new channel fleet must exclude the same Pods, Services and nodes as Compute.
+        const { excludedCidrs } =
+          createCredentialProxyInstallationConfiguration().drivers.compute.configuration.network;
         await execute(
           "python3",
           [
@@ -3836,10 +3924,7 @@ exec "$0.fixture" "$@"
             "oce",
             "--out-dir",
             candidate,
-            "--excluded-cidr",
-            "10.42.0.0/16",
-            "--excluded-cidr",
-            "10.43.0.0/16",
+            ...excludedCidrs.flatMap((cidr) => ["--excluded-cidr", cidr]),
           ],
           { cwd: repository },
         );

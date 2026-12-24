@@ -27,6 +27,12 @@ import {
 import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-coverage.ts";
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
+import { taggedGroups } from "../../scripts/ci/suite-selection.ts";
+import {
+  fullRequest,
+  selectedJobOutputs,
+  workflowCondition,
+} from "./full-integration-workflow-fixture.ts";
 
 function present<T>(value: T | null | undefined): T {
   assert.ok(value !== undefined && value !== null);
@@ -166,16 +172,7 @@ function needsData(value: string) {
 
 function indexData(value: string) {
   const index = jsonRecord(value);
-  const groups = record(index.groups);
-  return {
-    ...index,
-    lanes: textRecord(index.lanes),
-    groups: {
-      ...groups,
-      ci: textArray(groups.ci),
-      full: groups.full === undefined ? [] : textArray(groups.full),
-    },
-  };
+  return { lanes: textRecord(index.lanes), groups: taggedGroups(index) };
 }
 
 function shadowData(value: string) {
@@ -233,6 +230,7 @@ function workflowJob(value: unknown) {
   return {
     ...job,
     "continue-on-error": job["continue-on-error"],
+    name: optionalText(job.name),
     if: optionalText(job.if),
     env: job.env === undefined ? {} : textRecord(job.env),
     environment,
@@ -1921,7 +1919,7 @@ test("unusable base policy cannot select documentation", async (t) => {
 
 test("documentation workflow selects documentation checks and omits product tests", () => {
   const docs = job("static-checks");
-  assert.doesNotMatch(docs, /^ {4}(?:needs|if):/m);
+  assert.doesNotMatch(docs, /^ {4}needs:/m);
   for (const command of [
     "check:workspace",
     "lint",
@@ -1947,9 +1945,33 @@ test("documentation workflow selects documentation checks and omits product test
 });
 
 test("CI Required always reports and fails at once when a dependency was cancelled", () => {
-  const required = present(loadYaml(".github/workflows/ci.yml").jobs["ci-required"]);
-  // A skipped required job counts as passing, so failed dependencies must not skip it.
-  assert.equal(required.if, "always()");
+  const { jobs } = loadYaml(".github/workflows/ci.yml");
+  const required = present(jobs["ci-required"]);
+  assert.deepEqual(textArray(required.needs).sort(), Object.keys(passingGateNeeds("full")).sort());
+  assert.deepEqual(
+    Object.entries(jobs)
+      .filter(([, job]) => job.name?.includes("CI Required"))
+      .map(([id]) => id),
+    ["ci-required"],
+  );
+  // A skipped required job counts as passing. Failed dependencies must not skip
+  // the direct CI gate, and a delegated run must not issue a second result.
+  assert.match(present(required.if), /\balways\(\)/);
+  for (const request of ["", "advisory", "full-integ", "unknown"]) {
+    const inputs = { request };
+    assert.equal(workflowCondition(required.name, { inputs }) === "CI Required", !request);
+    for (const event_name of ["pull_request", "push", "merge_group", "workflow_dispatch"]) {
+      const context = { github: { event_name }, inputs, always: () => true };
+      for (const id of ["impact", "static-checks", "ci-required", "native-images"]) {
+        const direct = !request && (id !== "native-images" || event_name === "workflow_dispatch");
+        assert.equal(
+          workflowCondition(present(jobs[id]).if, context),
+          direct,
+          `${event_name} ${request} ${id}`,
+        );
+      }
+    }
+  }
   // cancelled() is false in a job that starts after a cancellation, so the
   // dependency results decide.
   const cancelled = "contains(needs.*.result, 'cancelled')";
@@ -1974,31 +1996,50 @@ test("CI Required always reports and fails at once when a dependency was cancell
 test("full-integration lanes receive NODE_BASE_IMAGE from an available protected input", () => {
   // The shared integration-main environment defines NODE_BASE_IMAGE. Jobs without it
   // must read the repository variable, or they can never start (finding 662).
-  const path = ".github/workflows/full-integration-execution.yml";
+  const path = ".github/workflows/ci.yml";
   const lanes = Object.entries(loadYaml(path).jobs).filter(([, job]) => job.env?.NODE_BASE_IMAGE);
-  const repository = "${{ vars.CONTAINER_NODE_BASE_IMAGE }}";
-  const environment = "${{ vars.NODE_BASE_IMAGE }}";
+  const vars = { CONTAINER_NODE_BASE_IMAGE: "repository", NODE_BASE_IMAGE: "protected" };
   for (const [lane, job] of lanes) {
     const name = typeof job.environment === "string" ? job.environment : job.environment?.name;
-    if (lane === "openshell") {
+    const evaluate = (expression: unknown, event_name: string) =>
+      evaluateInContext(text(expression).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+        github: { event_name },
+        vars,
+      });
+    if ([job.needs].flat().includes("eligibility")) {
+      // Advisory jobs have no access to the protected main environment.
+      assert.ok(!name || name === "integration-qa-pr", lane);
+      assert.equal(job.env.NODE_BASE_IMAGE, "${{ vars.CONTAINER_NODE_BASE_IMAGE }}", lane);
+      continue;
+    }
+    if (name) {
+      assert.equal(evaluate(name, "workflow_dispatch"), "integration-main", lane);
+      assert.equal(
+        evaluate(name, "pull_request"),
+        lane === "slack" ? "integration-end2end-pr" : "integration-qa-pr",
+        lane,
+      );
+    }
+    if (lane === "full-openshell") {
       // The preflight suite verifies this producer resolves and validates the protected variable.
-      assert.equal(name, "integration-main");
+      assert.ok(name);
       assert.equal(
         job.env.NODE_BASE_IMAGE,
         "${{ needs.openshell-build-inputs.outputs.node-base-image }}",
       );
       continue;
     }
-    const allowed = name === "integration-main" ? [repository, environment] : [repository];
-    assert.ok(allowed.includes(present(job.env.NODE_BASE_IMAGE)), lane);
+    assert.equal(evaluate(job.env.NODE_BASE_IMAGE, "pull_request"), "repository", lane);
+    const mainValue = evaluate(job.env.NODE_BASE_IMAGE, "schedule");
+    assert.ok(mainValue === "repository" || (name && mainValue === "protected"), lane);
   }
   // No workflow- or step-level read escapes the job check.
   assert.equal(
-    read(path).split("vars.NODE_BASE_IMAGE").length - 1,
-    lanes.filter(([, job]) => job.env.NODE_BASE_IMAGE === environment).length,
+    read(path).match(/\bvars\.NODE_BASE_IMAGE\b|'NODE_BASE_IMAGE'/g)?.length,
+    lanes.filter(([, job]) => text(job.env.NODE_BASE_IMAGE).includes("'NODE_BASE_IMAGE'")).length,
   );
   const names = lanes.map(([name]) => name);
-  for (const lane of ["gateway-routing", "slack", "openshell", "qa-matrix", "dev-up-k3d"]) {
+  for (const lane of ["gateway-routing", "slack", "full-openshell", "qa-matrix", "dev-up-k3d"]) {
     assert.ok(names.includes(lane), lane);
   }
 });
@@ -2008,7 +2049,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   // sign-in cases turn on (finding 1383), and the k3d lanes need a kernel that enforces
   // NetworkPolicy. Keep the runner family; State retains its qualified eight-CPU
   // Full Integration allocation while ordinary CI uses four CPUs.
-  const jobs = loadYaml(".github/workflows/full-integration-execution.yml").jobs;
+  const jobs = loadYaml(".github/workflows/ci.yml").jobs;
   const job = present(jobs["pr-safe-same-sha"]);
   const runnerFor = (target: WorkflowJob, lane: string) => {
     const runner = present(target["runs-on"]);
@@ -2079,7 +2120,6 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
   // A check moved out of the lanes must still gate CI Required in every mode.
   const staticChecks = present(workflow.jobs["static-checks"]);
   assert.equal(staticChecks.needs, undefined, "start alongside CI Impact");
-  assert.equal(staticChecks.if, undefined, "every selection needs these checks");
   assert.equal(staticChecks["continue-on-error"], undefined);
   const ownershipCommand = 'node scripts/ci/check-test-ownership.ts "$BASE"';
   const commands = [
@@ -2365,20 +2405,18 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
     assert.ok(cached.includes(lane), `${lane} restores the image cache`);
   }
 
-  // A full-integration "all" run reports every same-SHA matrix lane, and with the
-  // jobs it reads directly covers the whole full group. A lane missing here fails
-  // only a manual full run, as "missing".
-  const fullIntegration = loadYaml(".github/workflows/full-integration-execution.yml");
+  // Compare the planner's actual owners with both matrix definitions and
+  // the aggregate's direct dependencies. Focused logging has its own job.
+  const fullIntegration = loadYaml(".github/workflows/ci.yml");
   const aggregate = present(fullIntegration.jobs["full-aggregate"]);
-  const script = present(
-    present(aggregate.steps.find((step) => step.name === "Write selected job state")).run,
+  const jobs = record(json(selectedJobOutputs("all").jobs));
+  const sameSha = [
+    ...textArray(jobs["pr-safe-same-sha"]),
+    ...textArray(jobs["image-lanes-same-sha"]),
+  ];
+  const ownJobs = Object.keys(jobs).filter(
+    (name) => !["pr-safe-same-sha", "image-lanes-same-sha", "runtime-image-fixture"].includes(name),
   );
-  const lists = [...script.matchAll(/for \(const name of (\[[^\]]*\])\)/g)].map((match) =>
-    textArray(json(present(match[1]))),
-  );
-  assert.equal(lists.length, 2, "full-aggregate names the same-SHA lanes and its own jobs");
-  const sameSha = present(lists[0]);
-  const ownJobs = present(lists[1]);
   assert.deepEqual(
     [...sameSha].sort(),
     [
@@ -2393,9 +2431,9 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
   for (const job of [
     "pr-safe-same-sha",
     "image-lanes-same-sha",
-    "runtime-artifact",
-    "runtime-image-fixture",
-    ...ownJobs,
+    "full-runtime-artifact",
+    "full-runtime-image-fixture",
+    ...ownJobs.map((name) => (name === "openshell" ? "full-openshell" : name)),
   ]) {
     assert.ok(present(aggregate.needs).includes(job), `full-aggregate needs ${job}`);
   }
@@ -2433,7 +2471,7 @@ test("every lane job stops its test files before its own timeout", (t) => {
         let minutes: unknown[] = [timeout];
         if (timeout === "${{ matrix.timeout }}") {
           const rows =
-            name === "full-integration-execution.yml" && id === "pr-safe-same-sha"
+            name === "ci.yml" && id === "pr-safe-same-sha"
               ? fullLaneRows(read("scripts/ci/full-integration-lanes.json"))
               : job.strategy.matrix.include;
           minutes = (Array.isArray(rows) ? rows : laneTable()).map((row) => row.timeout);
@@ -2447,7 +2485,13 @@ test("every lane job stops its test files before its own timeout", (t) => {
       }
     }
   }
-  for (const caller of ["ci.yml pr-safe", "ci.yml runtime-image-fixture", "qa-advisory.yml qa"]) {
+  for (const caller of [
+    "ci.yml pr-safe",
+    "ci.yml runtime-image-fixture",
+    "ci.yml qa",
+    "ci.yml pr-safe-same-sha",
+    "ci.yml full-runtime-image-fixture",
+  ]) {
     assert.ok(callers.includes(caller), caller);
   }
 
@@ -2556,20 +2600,31 @@ const hasIssue = (result: ChildResult<string>, code: string, lane?: string) =>
 test("workflow selection flows through the gate and full-mode source-bound aggregate", async (t) => {
   // A declared lane must actually have a runner in both full-coverage paths.
   // This catches a manifest/gate update that accidentally omits a new matrix job.
-  const matrixLanes = (source: string) =>
-    [...source.matchAll(/- lane: ([a-z0-9-]+)/g)].map((match) => match[1]);
+  const { jobs } = loadYaml(".github/workflows/ci.yml");
   const suiteIndex = indexData(read("scripts/ci/test-suites.json"));
   assert.deepEqual([...suiteIndex.groups.ci].sort(), [...expectedFullLanes].sort());
-  assert.deepEqual(matrixLanes(ciWorkflow), []);
+  const matrix = await buildMatrix(t, "full", "");
+  assert.equal(matrix.status, 0, matrix.stderr);
+  const outputs = {
+    matrix: JSON.stringify(matrix.matrix),
+    "image-matrix": JSON.stringify(matrix.images),
+  };
+  const selectedLanes = ["pr-safe", "image-lanes"].flatMap((name) => {
+    const include = present(jobs[name]).strategy.matrix.include;
+    const rows = workflowCondition(include, { needs: { impact: { outputs } } });
+    return laneRows(rows).map((row) => row.lane);
+  });
   assert.deepEqual(
-    ["runtime-image-fixture", ...laneTable().map((row) => row.lane)].sort(),
+    ["runtime-image-fixture", ...selectedLanes].sort(),
     [...expectedFullLanes].sort(),
   );
   assert.deepEqual(
     [
       "runtime-image-fixture",
       ...fullLaneRows(read("scripts/ci/full-integration-lanes.json")).map((row) => row.lane),
-      ...matrixLanes(read(".github/workflows/full-integration-execution.yml")),
+      ...array(present(jobs["image-lanes-same-sha"]).strategy.matrix.include).map(
+        (row) => record(row).lane,
+      ),
     ].sort(),
     [...expectedFullLanes, "k3d-observability-demo"].sort(),
   );
@@ -3050,16 +3105,14 @@ function suiteFiles(
         lanes: Object.fromEntries(
           Object.keys(lanes).map((lane) => [lane, `./test-suites/${lane}.json`]),
         ),
-        groups: {
-          ci: [
-            "checks-baseline-1",
-            "checks-baseline-2",
-            "postgres",
-            "k3d-fixture-state",
-            "runtime-image-fixture",
-          ],
-          full: Object.keys(lanes),
-        },
+        runTags: Object.fromEntries(
+          Object.keys(lanes).map((lane) => [
+            lane,
+            lane === "openshell" || Object.hasOwn(additionalFullLanes, lane)
+              ? ["full-integ"]
+              : ["require-on-every-merge", "full-integ"],
+          ]),
+        ),
       },
       null,
       2,
@@ -3579,12 +3632,13 @@ assert.equal(value, 1);
 });
 
 test("unmapped, non-CI, referenced or irregular test files select full", async (t) => {
-  const index = indexData(present(suiteFiles()["scripts/ci/test-suites.json"]));
-  index.groups.ci = ["postgres"];
-  const withoutTypecheck = indexData(present(suiteFiles()["scripts/ci/test-suites.json"]));
-  withoutTypecheck.groups.ci = withoutTypecheck.groups.ci.filter(
-    (lane) => lane !== "checks-baseline-2",
-  );
+  const indexPath = "scripts/ci/test-suites.json";
+  const files = suiteFiles(policy, { "openshell-private-model": [] });
+  const index = jsonRecord(present(files[indexPath]));
+  const withTags = (changes: object) => ({
+    ...files,
+    [indexPath]: JSON.stringify({ ...index, runTags: { ...record(index.runTags), ...changes } }),
+  });
   const editA = editTest("tests/integration/postgres-a.test.mjs");
   const cases: Record<string, FullReasonCase[]> = {
     // Not registered in any lane, or only in a manual lane.
@@ -3592,6 +3646,8 @@ test("unmapped, non-CI, referenced or irregular test files select full", async (
       [({ put }) => put("tests/integration/unlisted.test.mjs", "// new\n")],
       [({ put }) => put("tests/integration/postgres-c.test.ts", "// new\n")],
       [editTest("tests/integration/openshell-real.test.mjs")],
+      // File ownership alone cannot promote an untagged configuration.
+      [editA, withTags({ postgres: [] })],
     ],
     // Another file reads, copies or runs it; Markdown mentions do not count.
     referenced_test: [
@@ -3641,11 +3697,22 @@ test("unmapped, non-CI, referenced or irregular test files select full", async (
     manifest_unavailable: [
       [
         editTest("tests/integration/typed.test.ts"),
-        { "scripts/ci/test-suites.json": JSON.stringify(withoutTypecheck) },
+        withTags({ "checks-baseline-2": ["full-integ"] }),
       ],
       [editA, { "scripts/ci/test-suites/k3d-fixture-state.json": "{not json" }],
-      [editA, { "scripts/ci/test-suites.json": "{}\n" }],
-      [editA, { "scripts/ci/test-suites.json": JSON.stringify(index) }],
+      [editA, { [indexPath]: "{}\n" }],
+      [editA, withTags({ "checks-baseline-1": ["full-integ"] })],
+      // Partial metadata must not let a test-only change bypass full CI.
+      [editA, withTags({ openshell: undefined })],
+      [editA, withTags({ postgres: ["require-on-every-merge"] })],
+      [editA, withTags({ postgres: ["full-integ", "require-on-every-merge"] })],
+      // Both OpenShell jobs require the same Full Integration caller even for unrelated edits.
+      [editA, withTags({ openshell: [] })],
+      [editA, withTags({ "openshell-private-model": ["require-on-every-merge", "full-integ"] })],
+      [
+        editA,
+        { ...files, [indexPath]: JSON.stringify({ ...index, groups: { ci: ["postgres"] } }) },
+      ],
     ],
   };
   await settle([
@@ -3821,26 +3888,27 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   const index = jsonRecord(read("scripts/ci/test-suites.json"));
   const tags = record(index.runTags);
   const postgres = textArray(tags.postgres);
-  const groups = record(index.groups);
   const withTags = (changes: object) => ({ ...index, runTags: { ...tags, ...changes } });
-  // Removing a required lane from both the group and the tags must not
-  // silently reduce coverage. The runner table provides an independent check.
-  const withoutPostgres = {
-    ...withTags({ postgres: ["full-integ"] }),
-    groups: { ...groups, ci: textArray(groups.ci).filter((lane) => lane !== "postgres") },
-  };
   const invalidFull: [string, MatrixInputs][] = [
     ["missing tag index", { index: { ...index, runTags: undefined } }],
     ["missing opt-in entry", { index: withTags({ "dev-up-podman": undefined }) }],
     ["missing fixture tag", { index: withTags({ "runtime-image-fixture": ["full-integ"] }) }],
     ["unknown lane", { index: withTags({ unknown: [] }) }],
+    [
+      "invalid lane path",
+      { index: { ...index, lanes: { ...record(index.lanes), openshell: "../other.json" } } },
+    ],
     ["invalid tag", { index: withTags({ postgres: [...postgres, "other"] }) }],
     ["repeated tag", { index: withTags({ postgres: [...postgres, "full-integ"] }) }],
     ["missing full tag", { index: withTags({ postgres: ["require-on-every-merge"] }) }],
-    ["opt-in added on merge", { index: withTags({ "dev-up-podman": ["require-on-every-merge"] }) }],
+    ["opt-in added on merge", { index: withTags({ "dev-up-podman": postgres }) }],
     ["private model omitted", { index: withTags({ "openshell-private-model": [] }) }],
     ["private model on merge", { index: withTags({ "openshell-private-model": postgres }) }],
-    ["group and tag omission", { index: withoutPostgres }],
+    // A valid-looking tag list can still omit a mandatory runner or one of
+    // the private models. Both must fail before emitting any job matrix.
+    ["missing mandatory tag", { index: withTags({ postgres: ["full-integ"] }) }],
+    ["missing private caller", { index: withTags({ openshell: [] }) }],
+    ["stale groups", { index: { ...index, groups: { ci: ["postgres"] } } }],
     ["duplicate runner", { table: [...table, present(table[0])] }],
     ["wrong source", { sha: "0".repeat(40) }],
   ];
@@ -3928,7 +3996,7 @@ test("workflow runs selected lanes in tests mode and gates them by the verified 
   );
   // Static checks (lint, format, OpenAPI, docs) run in every mode; the smoke
   // and the advisory job stay off in tests mode.
-  assert.doesNotMatch(job("static-checks"), /^ {4}(?:needs|if):/m);
+  assert.doesNotMatch(job("static-checks"), /^ {4}needs:/m);
   for (const name of ["first-agent-smoke", "affected-packages"]) {
     assert.doesNotMatch(job(name), /'tests'/, name);
   }
@@ -4155,7 +4223,7 @@ test("shared runtime consumers omit idle builders and preserve source builders",
 });
 
 test("full integration selects images and gates runtime artifact consumers", (t) => {
-  const workflow = loadYaml(".github/workflows/full-integration-execution.yml");
+  const workflow = loadYaml(".github/workflows/ci.yml");
   type SelectorOutputs = Partial<
     Record<"gateway-image" | "agent-image" | "use-runtime-artifact", string>
   >;
@@ -4169,20 +4237,15 @@ test("full integration selects images and gates runtime artifact consumers", (t)
     },
   ) => ({
     cancelled: () => false,
-    github: {
-      repository: "openclaw/openclaw-enterprise",
-      ref: "refs/heads/main",
-      ref_type: "branch",
-      event_name: "workflow_dispatch",
-      run_attempt: "1",
-    },
+    inputs: { request: "full-integ", lane, source_sha: "" },
+    github: fullRequest("workflow_dispatch", lane),
     needs: {
       preflight: {
         result: "success",
         outputs: { run_all: lane === "all" ? "true" : "false", selected_lane: lane },
       },
       "gateway-image-selection": { result: "success", outputs: snapshot },
-      "runtime-artifact": {
+      "full-runtime-artifact": {
         result: producer,
         outputs: {
           "artifact-id": "123",
@@ -4235,14 +4298,14 @@ test("full integration selects images and gates runtime artifact consumers", (t)
     "docker-model",
   ]) {
     assert.equal(
-      evaluate(present(workflow.jobs["runtime-artifact"]).if, context(lane)),
+      evaluate(present(workflow.jobs["full-runtime-artifact"]).if, context(lane)),
       ["all", "gateway-routing", "production-tui"].includes(lane),
       lane,
     );
   }
   for (const lane of ["gateway-routing", "production-tui"]) {
     const job = present(workflow.jobs[lane]);
-    assert.ok(present(job.needs).includes("runtime-artifact"));
+    assert.ok(present(job.needs).includes("full-runtime-artifact"));
     for (const selection of ["all", lane, "openshell"]) {
       for (const producer of ["success", "failure", "cancelled", "skipped"]) {
         assert.equal(
@@ -4262,14 +4325,19 @@ test("full integration selects images and gates runtime artifact consumers", (t)
     );
     for (const id of ["", "123"]) {
       const values = context(lane);
-      values.needs["runtime-artifact"].outputs["artifact-id"] = id;
+      values.needs["full-runtime-artifact"].outputs["artifact-id"] = id;
       assert.equal(runGuard(job, values).status, id ? 0 : 1);
     }
   }
   // Environment-level image settings are resolved once on their own runner.
   // The same snapshot decides whether to build and what the consumer imports.
   const selector = present(workflow.jobs["gateway-image-selection"]);
-  assert.equal(selector.environment, "integration-main");
+  for (const [event_name, environment] of [
+    ["schedule", "integration-main"],
+    ["pull_request", "integration-qa-pr"],
+  ]) {
+    assert.equal(evaluate(text(selector.environment), { github: { event_name } }), environment);
+  }
   const selectionDirectory = temporaryDirectorySync(t, "gateway-image-selection-");
   for (const [index, [gateway, agent]] of (
     [
@@ -4323,7 +4391,7 @@ test("full integration selects images and gates runtime artifact consumers", (t)
     for (const selection of ["all", "gateway-routing"]) {
       const values = context(selection, "failure", snapshot);
       assert.equal(
-        evaluate(present(workflow.jobs["runtime-artifact"]).if, values),
+        evaluate(present(workflow.jobs["full-runtime-artifact"]).if, values),
         selection === "all" || (!gateway && !agent),
       );
       assert.equal(
@@ -4381,7 +4449,7 @@ test("full integration selects images and gates runtime artifact consumers", (t)
     ],
   ] satisfies [string, SelectorOutputs, string, string, number][]) {
     const values = context("all", producer, snapshot);
-    values.needs["runtime-artifact"].outputs["artifact-id"] = id;
+    values.needs["full-runtime-artifact"].outputs["artifact-id"] = id;
     const job = present(workflow.jobs["gateway-routing"]);
     assert.equal(evaluate(job.if, values), true, label);
     assert.equal(runGuard(job, values).status, expected, label);
@@ -4389,23 +4457,14 @@ test("full integration selects images and gates runtime artifact consumers", (t)
   // This workflow uses !cancelled(), which disables GitHub's implicit success()
   // guard. A failed producer must therefore be rejected explicitly.
   const condition = present(present(workflow.jobs["image-lanes-same-sha"]).if);
+  const selection = selectedJobOutputs("all");
   for (const producer of ["success", "failure", "cancelled", "skipped"]) {
+    const values = context("all", producer);
+    Object.assign(values.needs.preflight.outputs, selection);
     for (const runAll of ["true", "false"]) {
+      values.needs.preflight.outputs.run_all = runAll;
       assert.equal(
-        evaluate(condition, {
-          cancelled: () => false,
-          github: {
-            repository: "openclaw/openclaw-enterprise",
-            ref: "refs/heads/main",
-            ref_type: "branch",
-            event_name: "schedule",
-            run_attempt: "1",
-          },
-          needs: {
-            preflight: { result: "success", outputs: { run_all: runAll } },
-            "runtime-artifact": { result: producer },
-          },
-        }),
+        workflowCondition(condition, values),
         producer === "success" && runAll === "true",
       );
     }
@@ -4413,7 +4472,7 @@ test("full integration selects images and gates runtime artifact consumers", (t)
 });
 
 test("full aggregate attributes lane coverage to its matrix and producer jobs", (t) => {
-  const workflow = loadYaml(".github/workflows/full-integration-execution.yml");
+  const workflow = loadYaml(".github/workflows/ci.yml");
   const script = present(
     present(workflow.jobs["full-aggregate"]).steps.find(
       (step) => step.name === "Write selected job state",
@@ -4429,7 +4488,7 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   const execute = (
     lane: string,
     updates: Record<string, { result: string; outputs?: Record<string, string> }>,
-    openShellLanes = lanes,
+    historical = false,
   ) => {
     const needs = Object.fromEntries(
       textArray(present(workflow.jobs["full-aggregate"]).needs).map((name) => [
@@ -4437,11 +4496,9 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
         { result: "success" },
       ]),
     );
-    if (lane === "all" || lane === "openshell") {
-      Object.assign(present(needs.preflight), {
-        outputs: { openshell_lanes: JSON.stringify(openShellLanes) },
-      });
-    }
+    Object.assign(present(needs.preflight), {
+      outputs: selectedJobOutputs(lane, historical),
+    });
     Object.assign(needs, updates);
     const result = spawnSync("bash", ["-e", "-c", present(script)], {
       encoding: "utf8",
@@ -4459,7 +4516,7 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   // cannot replace their results when the aggregate checks coverage.
   for (const result of ["failure", "cancelled"]) {
     const output = execute("all", {
-      "runtime-artifact": { result },
+      "full-runtime-artifact": { result },
       "image-lanes-same-sha": { result: "skipped" },
     });
     assert.equal(present(output["runtime-artifact"]).result, result);
@@ -4470,15 +4527,18 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
     assert.equal(present(output["pr-safe-same-sha"]).result, "success");
     assert.ok(present(present(output["pr-safe-same-sha"]).lanes).includes("postgres"));
   }
+  // The Full job IDs differ from the lane keys used in the aggregate.
+  const fixture = execute("all", { "full-runtime-image-fixture": { result: "failure" } });
+  assert.equal(present(fixture["runtime-image-fixture"]).result, "failure");
   for (const selection of ["all", "openshell"]) {
-    const output = execute(selection, { openshell: { result: "failure" } });
+    const output = execute(selection, { "full-openshell": { result: "failure" } });
     assert.deepEqual(output.openshell, { result: "failure", lanes });
     for (const lane of lanes) {
       assert.equal(output[lane], undefined);
     }
   }
   // Older release sources have no private model suite.
-  assert.deepEqual(execute("all", {}, originalLanes).openshell?.lanes, originalLanes);
+  assert.deepEqual(execute("all", {}, true).openshell?.lanes, originalLanes);
   const imageFailure = execute("all", { "image-lanes-same-sha": { result: "failure" } });
   assert.equal(present(imageFailure["image-lanes-same-sha"]).result, "failure");
   assert.equal(present(imageFailure["pr-safe-same-sha"]).result, "success");
@@ -4498,7 +4558,7 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   for (const lane of ["gateway-routing", "production-tui"]) {
     const failed = execute(lane, {
       "gateway-image-selection": { result: "success", outputs: { "use-runtime-artifact": "true" } },
-      "runtime-artifact": { result: "failure" },
+      "full-runtime-artifact": { result: "failure" },
       [lane]: { result: "skipped" },
     });
     assert.equal(present(failed["runtime-artifact"]).result, "failure");
@@ -4506,12 +4566,12 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   }
   const explicit = execute("gateway-routing", {
     "gateway-image-selection": { result: "success", outputs: { "use-runtime-artifact": "false" } },
-    "runtime-artifact": { result: "skipped" },
+    "full-runtime-artifact": { result: "skipped" },
   });
   assert.equal(explicit["runtime-artifact"], undefined);
   assert.equal(present(explicit["gateway-routing"]).result, "success");
   const targeted = execute("docker-model", {
-    "runtime-artifact": { result: "skipped" },
+    "full-runtime-artifact": { result: "skipped" },
     "image-lanes-same-sha": { result: "skipped" },
     "pr-safe-same-sha": { result: "skipped" },
   });

@@ -1,11 +1,15 @@
-import { hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
+import { isDeepStrictEqual } from "node:util";
 import {
+  hostPatternsMayOverlap,
   validRequestPath,
   validateSandboxDeploymentNetworkGrants,
   type AgentRevision,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
-import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
+import {
+  sandboxPolicyForLiveEdit,
+  SandboxNetworkPolicyConflictError,
+} from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import {
@@ -22,8 +26,10 @@ import { assertPublicGitReads, isPublicGitReadRule } from "./git-network-policy.
 import { githubRepositoryMetadataRequest } from "../../repo/github/access/registry.ts";
 import {
   AGENT_POLICY_PREFIX,
+  OPEN_SHELL_EXTRA_RULE_PREFIX,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
-  openShellAgentNetworkRules,
+  isAgentNetworkRule,
+  openShellEffectiveAgentRules,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -53,16 +59,20 @@ export function stagedCredentialPolicies(
   activeBindingRefs?: ReadonlySet<string>,
   nativeSourceOwner = false,
 ) {
-  const deployment = revision.credentialDeployment;
+  const initial = revision.sandboxPolicy ?? snapshot;
+  // Reapplying the same saved version can change address scope under a new ceiling.
+  const liveEdit =
+    initial.version !== snapshot.version ||
+    !isDeepStrictEqual(initial.publicOnlyAdditions, snapshot.publicOnlyAdditions);
+  const deployment = liveEdit
+    ? sandboxPolicyForLiveEdit(revision, snapshot)
+    : revision.credentialDeployment;
   if (!deployment) {
     credentialPolicyFailure();
   }
-  const { credentialRoutes: routes, publicRoutes } = compileOpenShellCredentialPolicy(
-    deployment,
-    snapshot.defaults,
-    nativeSourceOwner,
-    revision,
-  );
+  const { credentialRoutes: routes, publicRoutes: anonymousRoutes } =
+    compileOpenShellCredentialPolicy(deployment, snapshot.defaults, nativeSourceOwner, revision);
+  const publicRoutes = [...anonymousRoutes];
   const httpDestinations = [...routes, ...publicRoutes];
   const networks = asRecord(policy.network_policies);
   const defaults = asRecord(snapshot.defaults);
@@ -112,32 +122,24 @@ export function stagedCredentialPolicies(
       desiredDefaults[name] = desired;
     }
   }
-  const extraPrefix = "oce-staged-extra-";
   const trusted = Object.fromEntries(
     Object.entries(networks).filter(
       ([name]) =>
         !name.startsWith(AGENT_POLICY_PREFIX) &&
-        !name.startsWith(extraPrefix) &&
+        !name.startsWith(OPEN_SHELL_EXTRA_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&
         !Object.hasOwn(defaults, name),
     ),
   );
-  const additions = openShellAgentNetworkRules(snapshot.additions) as Record<string, unknown>;
-  const original = { ...additions };
-  for (const [name, rule] of Object.entries(additions)) {
-    const desired = withoutHttpRoutes(rule);
-    if (sameOpenShellPolicy(rule, desired)) {
-      continue;
-    }
-    delete additions[name];
-    if (desired !== undefined) {
-      const extraName = `${extraPrefix}${sha256Hex(name, 12)}`;
-      if (Object.hasOwn(defaults, extraName) || Object.hasOwn(additions, extraName)) {
-        credentialPolicyFailure();
-      }
-      additions[extraName] = { ...asRecord(desired), name: extraName };
-    }
+  // At deployment a credential route can take the name of a narrowed grant.
+  // That name stays with the route, even when an editor removes or reuses the ID.
+  const { rules, replaced } = openShellEffectiveAgentRules(initial, revision.credentialDeployment);
+  const additions = liveEdit
+    ? openShellEffectiveAgentRules(snapshot, deployment, undefined, replaced).rules
+    : rules;
+  if (Object.keys(additions).some((name) => Object.hasOwn(defaults, name))) {
+    credentialPolicyFailure();
   }
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
   assertPublicGitReads(defaults, idleNetworks);
@@ -148,23 +150,39 @@ export function stagedCredentialPolicies(
     ({ repository }) => githubRepositoryMetadataRequest(repository),
   );
   const metadataRoutes = new Set<OpenShellPublicRoute>();
+  const metadataRuleNames = new Map<string, string>();
   for (const metadata of repositoryMetadata) {
+    // Keep a credential-free baseline for staging and withdrawal. The active policy
+    // replaces this exact rule with the Repository provider on newly admitted revisions.
+    const injected = routes.find(
+      (candidate) =>
+        candidate.binding.consumer.kind === "repository" &&
+        candidate.host === metadata.host &&
+        candidate.port === metadata.ports[0]!.from &&
+        candidate.path === metadata.requestPolicy.path,
+    );
+    if (injected?.protocol === "rest") {
+      const { binary, host, port, path, rules } = injected;
+      publicRoutes.push({ binary, host, port, path, rules });
+    }
+    const route = publicRoutes.find(
+      (candidate) =>
+        candidate.host.toLowerCase() === metadata.host &&
+        candidate.port === metadata.ports[0]!.from &&
+        candidate.path === metadata.requestPolicy.path,
+    );
+    // Never add a missing grant on restart or widen a saved executable-specific GET.
     if (
+      !route &&
       !deployment.networkAccessPolicy.allowed.some((request) =>
         sameOpenShellPolicy(request, metadata),
       )
     ) {
       continue;
     }
-    const route = publicRoutes.find(
-      (candidate) =>
-        candidate.binary === metadata.binary &&
-        candidate.host.toLowerCase() === metadata.host &&
-        candidate.port === metadata.ports[0]!.from &&
-        candidate.path === metadata.requestPolicy.path,
-    );
     if (
       !route ||
+      route.binary !== metadata.binary ||
       route.rules.length !== 1 ||
       route.rules[0]?.allow.method !== metadata.requestPolicy.method ||
       route.rules[0].allow.path !== metadata.requestPolicy.path ||
@@ -184,10 +202,7 @@ export function stagedCredentialPolicies(
   const deploymentRoutes = new Map<OpenShellPublicRoute, string>();
   validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants ?? []);
   for (const grant of snapshot.deploymentGrants ?? []) {
-    if (
-      grant.subject !== undefined ||
-      !deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)
-    ) {
+    if (!deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)) {
       credentialPolicyFailure();
     }
     for (const range of grant.ports) {
@@ -224,6 +239,30 @@ export function stagedCredentialPolicies(
     ...routes,
     ...publicRoutes,
   ];
+  function stagedRuleName(route: (typeof compiled)[number], index: number) {
+    const matching = initial.additions.filter(
+      (grant) =>
+        grant.binary === route.binary &&
+        grant.host.toLowerCase() === route.host.toLowerCase() &&
+        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
+    );
+    const originalName =
+      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
+    const matchingRoutes =
+      originalName === undefined
+        ? []
+        : compiled.filter(
+            (candidate) =>
+              candidate.binary === route.binary &&
+              candidate.host.toLowerCase() === route.host.toLowerCase() &&
+              matching[0]!.ports.some(
+                ({ from, to }) => from <= candidate.port && candidate.port <= to,
+              ),
+          );
+    return originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
+      ? originalName
+      : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+  }
   const groupedPublicRoutes = new Map<
     string,
     {
@@ -280,31 +319,7 @@ export function stagedCredentialPolicies(
       group.entries.push({ route, index });
       continue;
     }
-    const matching = snapshot.additions.filter(
-      (grant) =>
-        grant.binary === route.binary &&
-        grant.host.toLowerCase() === route.host.toLowerCase() &&
-        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-    );
-    const originalName =
-      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-    const matchingRoutes =
-      originalName === undefined
-        ? []
-        : compiled.filter(
-            (candidate) =>
-              candidate.binary === route.binary &&
-              candidate.host.toLowerCase() === route.host.toLowerCase() &&
-              matching[0]!.ports.some(
-                ({ from, to }) => from <= candidate.port && candidate.port <= to,
-              ),
-          );
-    const name =
-      originalName !== undefined &&
-      matchingRoutes.length === 1 &&
-      Object.hasOwn(original, originalName)
-        ? originalName
-        : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+    const name = stagedRuleName(route, index);
     if (Object.hasOwn(admitted, name)) {
       credentialPolicyFailure();
     }
@@ -332,37 +347,14 @@ export function stagedCredentialPolicies(
     if (metadata) {
       // A Source withdrawal can reach the Sandbox before credential deployment finishes.
       idleNetworks[name] = rule;
+      metadataRuleNames.set(route.path, name);
     }
   }
   for (const group of groupedPublicRoutes.values()) {
     let name: string;
     if (group.entries.length === 1) {
       const { route, index } = group.entries[0]!;
-      const matching = snapshot.additions.filter(
-        (grant) =>
-          grant.binary === route.binary &&
-          grant.host.toLowerCase() === route.host.toLowerCase() &&
-          grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-      );
-      const originalName =
-        matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-      const matchingRoutes =
-        originalName === undefined
-          ? []
-          : compiled.filter(
-              (candidate) =>
-                candidate.binary === route.binary &&
-                candidate.host.toLowerCase() === route.host.toLowerCase() &&
-                matching[0]!.ports.some(
-                  ({ from, to }) => from <= candidate.port && candidate.port <= to,
-                ),
-            );
-      name =
-        originalName !== undefined &&
-        matchingRoutes.length === 1 &&
-        Object.hasOwn(original, originalName)
-          ? originalName
-          : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
+      name = stagedRuleName(route, index);
     } else {
       name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(
         JSON.stringify([
@@ -400,11 +392,35 @@ export function stagedCredentialPolicies(
     }
   }
   return {
+    metadataRuleNames,
+    ordinary: additions,
+    credentialRoutes: routes,
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,
     deploymentRuleBindings,
+    activeRoutes: activeBindingRefs
+      ? routes.filter(({ binding }) => activeBindingRefs.has(binding.bindingRef))
+      : routes,
   };
+}
+
+// A Worker can lose its lease after OpenShell accepts a write. Withdrawal must
+// remove the credential even then, without restoring or granting any Agent rule.
+export function withLoadedAgentRules(
+  { admitted, ordinary }: ReturnType<typeof stagedCredentialPolicies>,
+  current: Readonly<Record<string, unknown>>,
+) {
+  const networks = { ...admitted.network_policies };
+  for (const name of Object.keys(ordinary)) {
+    delete networks[name];
+  }
+  for (const [name, rule] of Object.entries(asRecord(current.network_policies) ?? {})) {
+    if (!Object.hasOwn(networks, name) && isAgentNetworkRule(name, rule)) {
+      networks[name] = rule;
+    }
+  }
+  return { ...admitted, network_policies: networks };
 }
 
 /** Withdraw only the selected binding. Never restore a route already removed by another withdrawal. */
@@ -414,6 +430,7 @@ export function reduceStagedCredentialPolicy(
   routes: readonly OpenShellCredentialRoute[],
   bindingRef: string,
   deploymentRuleBindings: ReadonlyMap<string, string> = new Map(),
+  metadataFallbacks: ReadonlyMap<string, unknown> = new Map(),
 ) {
   const networks = asRecord(admitted.network_policies);
   const loaded = asRecord(current.network_policies);
@@ -449,6 +466,13 @@ export function reduceStagedCredentialPolicy(
       throw new SandboxNetworkPolicyConflictError("A staged credential route is duplicated.");
     }
     matched.add(route);
+    // A prior withdrawal may already have restored the exact, unbound metadata GET.
+    const fallback = metadataFallbacks.get(name);
+    if (fallback && sameOpenShellPolicy(loaded[name], fallback)) {
+      expected[name] = fallback;
+      remaining[name] = fallback;
+      continue;
+    }
     if (!Object.hasOwn(loaded, name)) {
       delete expected[name];
       delete remaining[name];
@@ -468,7 +492,11 @@ export function reduceStagedCredentialPolicy(
       }
     }
     if (route.binding.bindingRef === bindingRef) {
-      delete remaining[name];
+      if (fallback) {
+        remaining[name] = fallback;
+      } else {
+        delete remaining[name];
+      }
     } else {
       retained.push(route);
     }
@@ -492,16 +520,25 @@ export function reduceStagedCredentialPolicy(
       "The current Sandbox policy differs from the admitted credential routes.",
     );
   }
-  const overlapsSelected = (policies: Record<string, unknown>) =>
-    selected.some((route) =>
-      openShellNetworkRouteMayOverlap(
-        openShellNetworksOverlappingCredentialPath(policies, route),
-        route,
-      ),
-    ) ||
-    [...deploymentRuleBindings].some(
-      ([name, owner]) => owner === bindingRef && Object.hasOwn(policies, name),
+  const overlapsSelected = (policies: Record<string, unknown>) => {
+    const checked = { ...policies };
+    for (const [name, fallback] of metadataFallbacks) {
+      if (sameOpenShellPolicy(checked[name], fallback)) {
+        delete checked[name];
+      }
+    }
+    return (
+      selected.some((route) =>
+        openShellNetworkRouteMayOverlap(
+          openShellNetworksOverlappingCredentialPath(checked, route),
+          route,
+        ),
+      ) ||
+      [...deploymentRuleBindings].some(
+        ([name, owner]) => owner === bindingRef && Object.hasOwn(policies, name),
+      )
     );
+  };
   if (overlapsSelected(remaining)) {
     throw new SandboxNetworkPolicyConflictError(
       "The reduced Sandbox policy still permits the selected credential path.",

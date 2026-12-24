@@ -7,12 +7,7 @@ import type {
   CredentialSource,
   CredentialSourceReference,
 } from "@openclaw-enterprise/contracts";
-import {
-  assertExecutionAdmission,
-  isCanonicalRepositoryNetworkPolicy,
-  validPluginApprovers,
-  validPluginRevisionState,
-} from "@openclaw-enterprise/contracts";
+import { validPluginApprovers } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 import {
   DependencyUnavailableError,
@@ -22,14 +17,12 @@ import {
 } from "../errors.ts";
 import type { AgentRepository, AgentRevisionRepository } from "../ports/agents.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
-import { validRepositoryRevisionState } from "../repository-credential-validation.ts";
 import {
   assertRevisionAuthAvailable,
   credentialSourcesMatch,
   harnessAuthMatches,
-  validCredentialSourceSnapshots,
-  validHarnessAuthSnapshot,
-  validCredentialDeploymentContext,
+  revisionCredentialSnapshotIssue,
+  validRevisionPlugins,
 } from "./platform-state.ts";
 import {
   boolean,
@@ -108,6 +101,8 @@ function revisionSummaryFromRow(row: PostgresRow): Readonly<AgentRevisionSummary
   return immutableCopy({
     ...metadata,
     configurationId: text(row, "configuration_id"),
+    ...(Array.isArray(row.platform_drivers) &&
+      row.platform_drivers.length > 0 && { platformDrivers: row.platform_drivers as string[] }),
     configurationGeneration,
     ...(networkProxy === undefined ? {} : { networkProxy }),
     harness: {
@@ -125,15 +120,46 @@ function revisionSummaryFromRow(row: PostgresRow): Readonly<AgentRevisionSummary
   });
 }
 
-// A retired revision has only summary metadata and cannot be decoded as runtime input.
-const retiredRevision = `r.admitted_spec ? 'retired'`;
+// Preserve immutable history, but never hand retired execution modes or
+// superseded network selectors to the Worker, even for predecessor cleanup.
+const retiredRevision = `r.admitted_spec ? 'retired' OR NOT occ.sandbox_revision_network_is_current(r.admitted_spec)`;
 const runtimeFilter = `AND NOT (${retiredRevision})`;
 
 export class RetiredRevisionError extends SavedConfigurationReadError {
   constructor() {
-    super("configuration", "This AgentRevision uses a retired execution mode.");
+    super(
+      "configuration",
+      "This AgentRevision uses a retired execution mode or sandbox network policy.",
+    );
   }
 }
+
+const credentialSnapshotReadErrors = {
+  repositoryPolicy: ["configuration", "Persisted repository network policy is invalid."],
+  execution: ["configuration", "Persisted credential delivery is inconsistent."],
+  harnessAuth: [
+    "harnessAuth",
+    "Persisted AgentRevision harness authentication is invalid or legacy.",
+  ],
+  credentialSources: [
+    "credentialSources",
+    "Persisted AgentRevision credential sources are invalid.",
+  ],
+  binding: ["configuration", "Persisted AgentRevision credential binding is inconsistent."],
+  repositoryCredentials: [
+    "repositoryCredentials",
+    "Persisted AgentRevision repository credentials are invalid.",
+  ],
+} as const;
+
+const credentialSnapshotWriteErrors = {
+  repositoryPolicy: "The AgentRevision repository network policy is invalid.",
+  execution: "The AgentRevision credential delivery is inconsistent.",
+  harnessAuth: "The AgentRevision harness authentication is invalid or legacy.",
+  credentialSources: "The AgentRevision harness authentication is invalid or legacy.",
+  binding: "The AgentRevision credential binding is inconsistent.",
+  repositoryCredentials: "The AgentRevision repository credentials are invalid.",
+} as const;
 
 function revisionFromRow(
   row: PostgresRow,
@@ -147,6 +173,7 @@ function revisionFromRow(
     configuration_kind: AgentRevision["configurationKind"];
     configuration_generation: AgentRevision["configurationGeneration"];
     draft_spec: AgentRevision["configuration"];
+    system_prompt?: AgentRevision["systemPrompt"];
     harness: AgentRevision["harness"];
     compute: AgentRevision["compute"];
     sandbox_driver_id?: AgentRevision["sandboxDriverId"];
@@ -161,13 +188,6 @@ function revisionFromRow(
     repository_credentials?: AgentRevision["repositoryCredentials"];
   };
   const harnessAuth = admitted.harness_auth;
-  const repositoryPolicy = admitted.sandbox_policy?.repositoryNetworkPolicy;
-  if (repositoryPolicy !== undefined && !isCanonicalRepositoryNetworkPolicy(repositoryPolicy)) {
-    throw new SavedConfigurationReadError(
-      "configuration",
-      "Persisted repository network policy is invalid.",
-    );
-  }
   const delivery = {
     harness: admitted.harness,
     harnessAuth,
@@ -181,44 +201,22 @@ function revisionFromRow(
       ? {}
       : { credentialSources: admitted.credential_sources }),
   };
-  try {
-    assertExecutionAdmission(delivery);
-  } catch {
-    throw new SavedConfigurationReadError(
-      "configuration",
-      "Persisted credential delivery is inconsistent.",
-    );
+  const credentialIssue = revisionCredentialSnapshotIssue({
+    namespaceId: metadata.namespaceId,
+    ...delivery,
+    ...(admitted.sandbox_driver_id === undefined
+      ? {}
+      : { sandboxDriverId: admitted.sandbox_driver_id }),
+    ...(admitted.sandbox_policy === undefined ? {} : { sandboxPolicy: admitted.sandbox_policy }),
+    ...(admitted.plugins === undefined ? {} : { plugins: admitted.plugins }),
+  });
+  if (credentialIssue !== undefined) {
+    const [field, message] = credentialSnapshotReadErrors[credentialIssue];
+    throw new SavedConfigurationReadError(field, message);
   }
-  if (
-    Object.hasOwn(admitted, "service_account") ||
-    !validHarnessAuthSnapshot(harnessAuth, text(row, "namespace_id"))
-  ) {
-    throw new SavedConfigurationReadError(
-      "harnessAuth",
-      "Persisted AgentRevision harness authentication is invalid or legacy.",
-    );
-  }
-  if (!validCredentialSourceSnapshots(admitted.credential_sources)) {
-    throw new SavedConfigurationReadError(
-      "credentialSources",
-      "Persisted AgentRevision credential sources are invalid.",
-    );
-  }
-  if (
-    !validCredentialDeploymentContext({
-      namespaceId: metadata.namespaceId,
-      ...delivery,
-      ...(admitted.sandbox_driver_id === undefined
-        ? {}
-        : { sandboxDriverId: admitted.sandbox_driver_id }),
-      ...(admitted.sandbox_policy === undefined ? {} : { sandboxPolicy: admitted.sandbox_policy }),
-      ...(admitted.plugins === undefined ? {} : { plugins: admitted.plugins }),
-    })
-  ) {
-    throw new SavedConfigurationReadError(
-      "configuration",
-      "Persisted AgentRevision credential binding is inconsistent.",
-    );
+  if (Object.hasOwn(admitted, "service_account")) {
+    const [field, message] = credentialSnapshotReadErrors.harnessAuth;
+    throw new SavedConfigurationReadError(field, message);
   }
   const secretBindings =
     admitted.secret_bindings === undefined
@@ -237,7 +235,7 @@ function revisionFromRow(
       "Persisted AgentRevision Gateway credential owner is inconsistent.",
     );
   }
-  if (!validPluginRevisionState(admitted.plugins)) {
+  if (!validRevisionPlugins(admitted.plugins, admitted.credential_deployment, "read")) {
     throw new SavedConfigurationReadError(
       "plugins",
       "Persisted AgentRevision plugin state is invalid.",
@@ -247,17 +245,6 @@ function revisionFromRow(
     throw new SavedConfigurationReadError(
       "pluginApprovers",
       "Persisted AgentRevision plugin approvers are invalid.",
-    );
-  }
-  if (
-    admitted.repository_credentials !== undefined &&
-    (!validRepositoryRevisionState(admitted.repository_credentials) ||
-      (admitted.credential_deployment !== undefined) !==
-        (admitted.repository_credentials.authorization === "credential_source"))
-  ) {
-    throw new SavedConfigurationReadError(
-      "repositoryCredentials",
-      "Persisted AgentRevision repository credentials are invalid.",
     );
   }
   const networkProxy = configurationRead("networkProxy", () => networkProxyFromRow(row));
@@ -272,6 +259,10 @@ function revisionFromRow(
     configurationKind: admitted.configuration_kind,
     configurationGeneration: admitted.configuration_generation,
     configuration: admitted.draft_spec,
+    ...(admitted.system_prompt === undefined ? {} : { systemPrompt: admitted.system_prompt }),
+    ...(Array.isArray(row.platform) && row.platform.length
+      ? { platform: row.platform as NonNullable<AgentRevision["platform"]> }
+      : {}),
     gatewayManagedMode: boolean(row, "gateway_managed_mode"),
     ...(networkProxy === undefined ? {} : { networkProxy }),
     ...(networkProxyTokenServiceInstanceId === undefined
@@ -333,7 +324,7 @@ export function postgresRevisions(
     const found = decodeQueryRows(
       await client.query(
         `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, ${retiredRevision} AS retired, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.admitted_spec, ${retiredRevision} AS retired, r.development, r.platform, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -350,7 +341,7 @@ export function postgresRevisions(
     const found = decodeQueryRows(
       await client.query(
         `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, ${retiredRevision} AS retired, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.admitted_spec, ${retiredRevision} AS retired, r.development, r.platform, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -450,6 +441,7 @@ export function postgresRevisions(
              SELECT 1
              FROM occ.agent_revisions AS r
              WHERE r.admitted_spec ? 'credential_deployment'
+               ${runtimeFilter}
                AND ($1::text IS NULL OR
                  (r.admitted_spec #>> '{credential_deployment,driver,id}',
                   r.admitted_spec #>> '{credential_deployment,driver,implementation}')
@@ -489,11 +481,11 @@ export function postgresRevisions(
       const found = decodeQueryRows(
         await client.query(
           `SELECT p.id, p.namespace_id, p.agent_id, p.revision_number, p.backend_id, p.development,
-                      p.admitted_at, p.network_proxy_url, p.network_proxy_credential_source_id,
+                      p.admitted_at, jsonb_path_query_array(p.platform,'$[*].id') AS platform_drivers, p.network_proxy_url, p.network_proxy_credential_source_id,
                       s.configuration_id, s.configuration_generation, s.harness
                FROM (
                  SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id, r.development,
-                        r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
+                        r.admitted_at, r.platform, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
                  JOIN occ.namespaces AS n ON n.id = r.namespace_id AND n.deleted_at IS NULL
@@ -518,19 +510,12 @@ export function postgresRevisions(
     createRevision: async (input, firstDeploymentDigest, selected, revisionSelections) => {
       const revision = immutableCopy(input);
       await requireInitialized();
-      try {
-        assertExecutionAdmission(revision);
-      } catch {
-        throw new ScopeViolationError("The AgentRevision credential delivery is inconsistent.");
+      const credentialIssue = revisionCredentialSnapshotIssue(revision);
+      if (credentialIssue !== undefined) {
+        throw new ScopeViolationError(credentialSnapshotWriteErrors[credentialIssue]);
       }
-      if (
-        Object.hasOwn(revision, "serviceAccount") ||
-        !validHarnessAuthSnapshot(revision.harnessAuth, revision.namespaceId) ||
-        !validCredentialSourceSnapshots(revision.credentialSources)
-      ) {
-        throw new ScopeViolationError(
-          "The AgentRevision harness authentication is invalid or legacy.",
-        );
+      if (Object.hasOwn(revision, "serviceAccount")) {
+        throw new ScopeViolationError(credentialSnapshotWriteErrors.harnessAuth);
       }
       if (
         revision.credentialSources?.length ||
@@ -638,7 +623,7 @@ export function postgresRevisions(
         secretBindings,
         revision.gatewayTokenServiceInstanceId,
       );
-      if (!validPluginRevisionState(revision.plugins)) {
+      if (!validRevisionPlugins(revision.plugins, revision.credentialDeployment, "write")) {
         throw new ScopeViolationError("The AgentRevision plugin state is invalid.");
       }
       if (!validPluginApprovers(revision.pluginApprovers)) {
@@ -652,8 +637,8 @@ export function postgresRevisions(
       const admitted = await client.query(
         `INSERT INTO occ.agent_revisions
            (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
-            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13)
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development, platform)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13, $14::jsonb)
            RETURNING admitted_at`,
         [
           revision.id,
@@ -666,6 +651,9 @@ export function postgresRevisions(
             configuration_kind: revision.configurationKind,
             configuration_generation: revision.configurationGeneration,
             draft_spec: revision.configuration,
+            ...(revision.systemPrompt === undefined
+              ? {}
+              : { system_prompt: revision.systemPrompt }),
             harness: revision.harness,
             compute: compute === undefined ? revision.compute : storedCompute,
             ...(revision.sandboxPolicy === undefined
@@ -700,6 +688,7 @@ export function postgresRevisions(
           networkProxyAdmission ?? null,
           revision.networkProxyTokenServiceInstanceId ?? null,
           revision.development,
+          JSON.stringify(revision.platform ?? []),
         ],
       );
       const [stamped] = decodeQueryRows(admitted);

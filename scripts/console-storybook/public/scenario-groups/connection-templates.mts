@@ -13,11 +13,26 @@ const manageApp: StoryAction[] = [
 const openTemplate = [click("Create connection template")];
 const discoverMcp = [
   ...openTemplate,
-  { selector: "#connection-template-mode", value: "mcp_discovery" },
+  { selector: "#connection-template-oauth-setup", value: "mcp_discovery" },
   { selector: "#connection-template-server", value: "https://mcp.example.com/mcp" },
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
+  credentialsJwtBearer: {
+    group: "Pages/Credentials",
+    name: "OAuth JWT Bearer",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "empty",
+    actions: [...openTemplate, { selector: "#connection-template-grant", value: "jwt_bearer" }],
+    description:
+      "Configure a JWT Bearer grant without browser sign-in. The Google preset is optional.",
+    steps: [
+      "Choose Use Google service account settings. Check that Token URL and Audience match, Subject is omitted and scopes go in the JWT.",
+      "For Vertex AI, choose Installation-wide, enter the cloud-platform scope and select POST for the chat completions path.",
+      "Save, then edit the Template. Replace the endpoint and claim settings with another issuer’s values.",
+    ],
+    gap: "Simulated Template storage. No account is enrolled and no token is requested.",
+  },
   credentialsEditWorkspaceServers: {
     group: "Pages/Credentials",
     name: "Edit Google Workspace servers and scopes",
@@ -28,7 +43,7 @@ export const connectionTemplateScenarios = {
       "Team Workspace shares a sign-in across three MCP servers. Each server lists its saved scopes.",
     steps: [
       "Clear gmail.messages.readonly and drive. Keep gmail.modify and drive.readonly selected.",
-      "Clear the Calendar server.",
+      "Clear the Calendar server. Check that Selected scopes lists only gmail.modify and drive.readonly.",
       "Choose Save new version. Reopen Team Workspace and check that only the two selected scopes remain checked.",
       "Clear the Drive server and save again. Choose Add MCP servers on Team Workspace and check that only Gmail and gmail.modify are selected.",
       "Expand OAuth settings. Check that the saved hd parameter still has the value example.com.",
@@ -48,12 +63,16 @@ export const connectionTemplateScenarios = {
         value: JSON.stringify(
           {
             displayName: "Team operations",
-            mode: "mcp_discovery",
-            issuer: "https://identity.example.com",
-            mcpServers: [
-              { serverUrl: "https://reports.example.com/mcp", scopes: ["read", "reports.write"] },
-              { serverUrl: "https://tickets.example.com/mcp", scopes: ["read", "tickets.write"] },
-            ],
+            mode: "oauth",
+            oauthMetadata: {
+              grantType: "authorization_code",
+              setup: "mcp_discovery",
+              issuer: "https://identity.example.com",
+              mcpServers: [
+                { serverUrl: "https://reports.example.com/mcp", scopes: ["read", "reports.write"] },
+                { serverUrl: "https://tickets.example.com/mcp", scopes: ["read", "tickets.write"] },
+              ],
+            },
           },
           null,
           2,
@@ -80,6 +99,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Choose the bundled google-workspace.json file, then select Use JSON. All three MCP servers and their six scopes should be checked.",
       "Clear the Gmail server. Under Drive, clear drive and keep drive.readonly. Keep both Calendar scopes.",
+      "Check that Configure OAuth scopes links to Data Access and that the list shows one Drive and two Calendar scopes.",
       "Choose Create template. Reopen the template and check the three saved scopes.",
     ],
     gap: "Storybook simulates discovery and saving. It does not contact Google.",
@@ -97,11 +117,15 @@ export const connectionTemplateScenarios = {
         value: JSON.stringify(
           {
             displayName: "Reports",
-            mode: "manual",
-            issuer: "https://identity.example.com",
-            authorizationUrl: "https://identity.example.com/authorize",
-            tokenUrl: "https://identity.example.com/token",
-            scopes: ["reports.read"],
+            mode: "oauth",
+            oauthMetadata: {
+              grantType: "authorization_code",
+              setup: "manual",
+              issuer: "https://identity.example.com",
+              authorizationUrl: "https://identity.example.com/authorize",
+              tokenUrl: "https://identity.example.com/token",
+              scopes: ["reports.read"],
+            },
             destinations: [
               { host: "api.example.com", port: 443, path: "/reports/**", methods: ["GET"] },
             ],
@@ -140,7 +164,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Choose Register client on the Support MCP row. Check the callback and issuer. Cancel to return to the same row.",
       "Choose Register client on Google OAuth while it shows Setup required. The form explains how to get the callback. Save the template and open registration again to see the URL.",
-      "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
+      "Open Edit on Reporting API to inspect its HTTP methods, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
       "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
     ],
     path: "/console/credentials/connection-templates",
@@ -158,7 +182,32 @@ export const connectionTemplateScenarios = {
       { selector: "#connection-template-authentication", value: "static" },
     ],
     description:
-      "Configure each HTTP method, host, port, and exact path or subtree without registering an OAuth client.",
+      "Choose one or more HTTP methods per host, port and path. A static key needs no OAuth client.",
+  },
+  credentialsWorkloadIdentityTemplate: {
+    group: "Pages/Credentials",
+    name: "Create Google workload identity template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      ...openTemplate,
+      { selector: "#connection-template-authentication", value: "gcp-workload-identity" },
+    ],
+    description:
+      "Approve the requests for a Google service account. Select the account separately in Credentials.",
+    steps: [
+      "Choose POST and PUT on one destination. Save, then reopen the template. Both methods remain selected.",
+    ],
+  },
+  credentialsOpenShellWorkloadIdentity: {
+    group: "Pages/Credentials",
+    name: "OpenShell TokenService enrollment",
+    path: "/console/credentials",
+    oauthCatalog: "configured-openshell",
+    actions: [click("Create Credential Source")],
+    description:
+      "OpenShell TokenService cannot issue a Google workload identity token. The administrator can still enroll a static key.",
+    steps: ["Check the Template list. Research inference API is available but Vertex AI is not."],
   },
   credentialsStaticTemplateEdit: {
     group: "Pages/Credentials",
@@ -168,6 +217,10 @@ export const connectionTemplateScenarios = {
     actions: [{ selector: 'button[aria-label="Edit Reporting API"]', click: true }],
     description:
       "Review the current destination. Saving destination changes creates a new immutable version; renaming preserves the current version.",
+    steps: [
+      "Keep GET checked and select POST on the same row. Save changes and reopen Reporting API. Both methods should be checked on one destination.",
+      "Clear both methods and try to save. The editor requires at least one method.",
+    ],
   },
   credentialsOAuthClientCatalog: {
     group: "Pages/Credentials",
@@ -254,7 +307,7 @@ export const connectionTemplateScenarios = {
       "Simulated discovery. Use an inert text file with a .pem extension. Never supply a real key.",
     steps: [
       "Enter 12345 and choose the sample file. Verify the App and select only acme. Check the suspended account and exact token URL.",
-      "Register the Client for Engineering. Open acme/site, choose Read and save. Leave payroll unassigned.",
+      "Register the Client for Engineering. Open acme/site and check that Write is selected. Choose Read, save and reopen the repository. Check that Read stays selected. Leave payroll unassigned.",
     ],
   },
   credentialsDiscoverEmpty: {
@@ -301,7 +354,11 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "Engineering has an older Write grant on acme/site without PR writes. Check its description, then add Operations and compare Read and Write.",
+      "Engineering has an older Write grant on acme/site without PR writes. Add Operations and check that Write includes PR writes for Operations only.",
+    steps: [
+      "Save without changing Write. Reopen acme/site and compare the two descriptions.",
+      "Change Operations to Read, save and reopen acme/site. Check that Operations keeps Read and Engineering keeps Write without PR writes.",
+    ],
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",
@@ -370,6 +427,10 @@ export const connectionTemplateScenarios = {
     name: "Namespace member",
     path: "/console/credentials",
     readOnlyPermissionSummary: true,
+    oauthCatalog: "model-providers",
+    steps: [
+      "Select Create Credential Source. Vertex sign-in is available, but the Google workload identity template is not.",
+    ],
     description:
       "A Namespace member can open Credentials. Only Installation administrators see Connection templates and Credential clients.",
   },
@@ -512,6 +573,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog?:
       | "empty"
       | "ready"
+      | "model-providers"
       | "missing-origin"
       | "manual-shared"
       | "mcp-without-iss"

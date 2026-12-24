@@ -8,10 +8,9 @@ import type {
   AgentRevisionRead,
   Configuration,
   HarnessAuthBinding,
-  ModelProvider,
+  ModelProviderView,
   OpenClawConfigurationDocument,
   SecretBindings,
-  RepositoryNetworkGrant,
   RepositoryRevisionStateSchema,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
@@ -77,6 +76,11 @@ import { createAgentDeletion } from "./deletion.mjs";
 import { createAgentStop } from "./stop.mjs";
 import { gatewaySafetyControls } from "./gateway-safety.mjs";
 import {
+  configurationSchemaReader,
+  editableConfigurationViews,
+  readOnlyConfigurationViews,
+} from "./configuration-settings.mjs";
+import {
   AGENT_DEPLOY_DENIED,
   askAdministratorTo,
   askForGrant,
@@ -95,12 +99,7 @@ import {
   VERSION_UNAVAILABLE,
 } from "./access-reasons.mjs";
 import { renderAgentPlugins } from "./plugins.mjs";
-import { readableRepositoryGrants, repositoryRestrictionText } from "./sandbox-policy.mjs";
-import {
-  githubAccessLabel,
-  repositoryProfile,
-  repositoryWriteAccessHelp,
-} from "./repository-profiles.mjs";
+import { repositoryProfile, repositoryWriteAccessHelp } from "./repository-profiles.mjs";
 import {
   createRepositoryFields,
   FIRST_REPOSITORY_DEPLOYMENT_WARNING,
@@ -145,9 +144,9 @@ import {
   grantProblemFor,
   grantWarning,
   createChannelCredentialsPanel,
-  createSlackCredentialBindingFields,
-  slackCredentialBindingKeys,
-  slackSourceForBinding,
+  createChannelCredentialBindingFields,
+  channelCredentialBindingKeys,
+  credentialSourceForBinding,
   CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   CREDENTIALS_READY,
   channelBindingsToReplace,
@@ -201,6 +200,7 @@ const unconfirmedPermissions: Permissions = {
   update: false,
   deploy: false,
   operate: false,
+  interact: false,
   delete: false,
   administer: false,
   configurationUpdate: false,
@@ -220,8 +220,15 @@ function isEditorModelDelivery(value: unknown): value is NonNullable<Permissions
   const fields = responseFields(value);
   if (
     Object.keys(fields).some(
-      (key) => !["dedicatedModelDelivery", "deviceAuthorization", "openclaw"].includes(key),
+      (key) =>
+        ![
+          "dedicatedModelDelivery",
+          "savedModelProviders",
+          "deviceAuthorization",
+          "openclaw",
+        ].includes(key),
     ) ||
+    (fields.savedModelProviders !== undefined && fields.savedModelProviders !== true) ||
     (fields.deviceAuthorization !== undefined && fields.deviceAuthorization !== true) ||
     (fields.dedicatedModelDelivery !== undefined &&
       (typeof fields.dedicatedModelDelivery !== "string" ||
@@ -664,33 +671,6 @@ let linkedVersionView: {
 } | null = null;
 let consoleLoads = 0;
 
-type RepositoryReview = { version: number; grants: readonly RepositoryNetworkGrant[] };
-
-function repositoryPolicyFrom(value: unknown, namespaceId: string, agentId: string) {
-  const policy = responseFields(responseFields(value).policy);
-  const { version, repositoryNetworkPolicy } = policy;
-  if (
-    policy.namespaceId === namespaceId &&
-    policy.agentId === agentId &&
-    typeof version === "number" &&
-    Number.isSafeInteger(version) &&
-    version >= 1
-  ) {
-    return { version, grants: repositoryNetworkPolicy };
-  }
-}
-
-function repositoryReviewFrom(
-  value: unknown,
-  namespaceId: string,
-  agentId: string,
-): RepositoryReview | undefined {
-  const policy = repositoryPolicyFrom(value, namespaceId, agentId);
-  if (policy && readableRepositoryGrants(policy.grants)) {
-    return { version: policy.version, grants: policy.grants };
-  }
-}
-
 /** The console starts a page load (navigation, Back, refocus): earlier link requests lapse. */
 export function noteConsoleLoad() {
   consoleLoads += 1;
@@ -768,6 +748,25 @@ export async function renderAgentDetail(
       );
     }
     return result;
+  }
+
+  // The schema is optional, and read when a reader first selects Settings: neither its answer
+  // nor a failure decides whether the page can be kept for Back.
+  const readConfigurationSchema = configurationSchemaReader(() =>
+    request(`${namespacePath(namespaceId)}/agents/configuration-schema`, {
+      revalidate: false,
+      rereadOnResume: true,
+    }),
+  );
+
+  // The native document, with a read-only Settings view beside it once the schema is read: the
+  // Settings card's header row and the two views its switch shows.
+  function configurationDocument(values: OpenClawConfigurationDocument, label: string) {
+    const json = nativeDocument(values, label);
+    return {
+      json,
+      ...readOnlyConfigurationViews({ value: values, json, schema: readConfigurationSchema }),
+    };
   }
 
   async function saveConfigurationEdit(
@@ -1153,12 +1152,8 @@ export async function renderAgentDetail(
   // Channel Source choices that Reload draft carries into the rebuilt panel (finding 1512). The
   // draft store keeps them too, for the page a failed reread reloads (finding 1525).
   let carriedChannelSources: CarriedChannelSources | null = null;
-  // Keep the review requirement through draft tab changes and reloads. Never put
-  // grants in the URL. A reload must read them again with current permissions.
-  const reviewRequested = url.searchParams.has("reviewRepositories");
-  let reviewRepositories = reviewRequested;
   const target = (revision = selected, tab = selectedTab) =>
-    `agents/${agentId}?revision=${encodeURIComponent(revision)}&tab=${tab}${reviewRequested && revision === "draft" ? "&reviewRepositories=1" : ""}`;
+    `agents/${agentId}?revision=${encodeURIComponent(revision)}&tab=${tab}`;
   const linkedKey = (revision = selected, tab = selectedTab) =>
     JSON.stringify([namespaceId, target(revision, tab)]);
   // The entry point decides where to focus. Returning from a saved version to edit the
@@ -1901,6 +1896,8 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
+  const tabsFrame = element("div", { className: "agent-tabs-frame" });
+  tabsFrame.append(tabs);
   function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
     if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
@@ -2038,10 +2035,15 @@ export async function renderAgentDetail(
       "data-more-after",
       tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
     );
+    tabsFrame.toggleAttribute("data-more-before", tabs.scrollLeft > 0);
+    tabsFrame.toggleAttribute(
+      "data-more-after",
+      tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1,
+    );
   };
   tabs.addEventListener("scroll", fadeTabEdges, { passive: true });
   versionSummary.append(detailHeading);
-  detailPane.append(tabs, tabNotice, deploymentPanels, content);
+  detailPane.append(tabsFrame, tabNotice, deploymentPanels, content);
   if (selected !== "draft") {
     detailPane.append(pageDisclosure);
   }
@@ -2050,10 +2052,10 @@ export async function renderAgentDetail(
     path,
     () =>
       latestPermissionsRead.then((permissions) => {
-        if (permissions?.administer === true || permissions?.operate === true) {
+        if (permissions?.administer === true || permissions?.interact === true) {
           return true;
         }
-        if (permissions?.administer === false && permissions?.operate === false) {
+        if (permissions?.administer === false && permissions?.interact === false) {
           return false;
         }
         return undefined;
@@ -2218,7 +2220,10 @@ export async function renderAgentDetail(
       if (!resume) {
         editor?.setSelectionRange(0, 0);
       }
-      const field = editor?.closest(".form-field");
+      // In the Settings view the JSON is hidden: the Settings card and its pressed switch stand
+      // in for the editor's field and the editor.
+      const jsonShown = editor?.checkVisibility() ?? false;
+      const field = editor?.closest(jsonShown ? ".form-field" : ".configuration-document");
       if (field) {
         // The draft's "New version" notice comes to the top with the editor below it, so the
         // screen says this is now the draft (finding 2086). When the notice is too far above for
@@ -2231,7 +2236,7 @@ export async function renderAgentDetail(
         const anchor = notice && below >= 0 && below + 160 <= window.innerHeight ? notice : field;
         scrollToVersionDetail(options, anchor);
         // Fit the last line below the notice on return. Leave manual resizing available.
-        if (resume && anchor === notice && !editStart.style.height) {
+        if (resume && jsonShown && anchor === notice && !editStart.style.height) {
           const box = editStart.getBoundingClientRect();
           const available = Math.floor(window.innerHeight - box.top - 8);
           if (available >= 80 && available < box.height) {
@@ -2240,8 +2245,12 @@ export async function renderAgentDetail(
           }
         }
         // Reveal the restored caret after positioning the notice, even in a long draft.
-        if (resume) {
+        if (resume && jsonShown) {
           editStart.focus();
+        } else if (resume) {
+          field
+            .querySelector<HTMLElement>('.configuration-view-switch [aria-pressed="true"]')
+            ?.focus({ preventScroll: true });
         }
         return;
       }
@@ -2281,8 +2290,6 @@ export async function renderAgentDetail(
   // Opened by a recovery link: show its tab once this page shows. Logs waits for its output
   // first and scrolls itself.
   const linkedOnLoad = takeLinkedVersionView(linkedKey());
-  let repositoryReview: RepositoryReview | undefined;
-  let repositoryReviewGeneration = 0;
   if (linkedOnLoad?.open && selectedTab !== "logs") {
     scrollOnReveal = () => {
       scrollOnReveal = null;
@@ -2776,10 +2783,12 @@ export async function renderAgentDetail(
     const unavailable = snapshotUnavailable();
     const permissions = callerPermissions;
     nativeAdmin.updatePresentation();
-    const accessLabel =
-      permissions?.operate || permissions?.administer || permissions?.delete
-        ? "Operator access"
-        : "View access";
+    let accessLabel = "View access";
+    if (permissions?.operate || permissions?.administer || permissions?.delete) {
+      accessLabel = "Operator access";
+    } else if (permissions?.interact) {
+      accessLabel = "Chat access";
+    }
     setText(accessBadge, accessLabel);
     setHidden(accessBadge, !limited);
 
@@ -3100,7 +3109,8 @@ export async function renderAgentDetail(
           void renderTab();
         }
       }
-      // Native admin access depends on the serving version, so a finished deployment rereads it.
+    }
+    if (servingChanged) {
       nativeAdmin.refresh();
     }
     if (revisionResult) {
@@ -3113,6 +3123,7 @@ export async function renderAgentDetail(
     versionRecord?.renderDiagnostics();
     logsServingChange?.(servingChange());
     restoreVerticalPosition(action?.top ?? stripTop, action?.link);
+    return servingChanged;
   }
 
   // The Logs view of a version with no running Pod asks which version serves now. A stop and
@@ -3563,6 +3574,12 @@ export async function renderAgentDetail(
     if (latestDeploymentValue.dataset.outcome !== outcome) {
       latestDeploymentValue.dataset.outcome = outcome;
     }
+    latestDeploymentValue
+      .querySelector(":scope > .badge")
+      ?.classList.toggle(
+        "progress-label",
+        !latestDeploymentUnavailable && deploymentPending(outcome),
+      );
     // The accepted version may be the current one too (embedded activation selects it at once);
     // the page then says it once.
     const currentIsAccepted = acceptedHidden && currentRevisionId === acceptedId;
@@ -3837,6 +3854,7 @@ export async function renderAgentDetail(
           revealDetail,
         );
       };
+      let refreshedAccessAfterCompletion = false;
       const nextActivity = mostRecent
         ? createDeploymentStatusPanel(
             {
@@ -3862,11 +3880,27 @@ export async function renderAgentDetail(
                     recordOutcomes: applyRevisions,
                   });
                   const result = { status: "fulfilled", value } as const;
-                  if (agentCurrent) {
-                    updateCurrentAgent(next, result, snapshot, afterSuccess);
-                  } else if (applyRevisions) {
+                  const servingChanged =
+                    agentCurrent && updateCurrentAgent(next, result, snapshot, afterSuccess);
+                  if (!agentCurrent && applyRevisions) {
                     renderOverview(result, viewedSnapshot);
                     renderDetailHeading();
+                  }
+                  // Completion can make the route ready even if a newer Agent read
+                  // already applied the same selection.
+                  if (
+                    afterSuccess &&
+                    !refreshedAccessAfterCompletion &&
+                    !deleting &&
+                    !servingProjectionPending &&
+                    activityRevisionId === mostRecent.id &&
+                    currentRevisionId === mostRecent.id &&
+                    currentRuntimeState === "running"
+                  ) {
+                    refreshedAccessAfterCompletion = true;
+                    if (!servingChanged) {
+                      nativeAdmin.refresh();
+                    }
                   }
                   return !servingProjectionPending;
                 },
@@ -4229,52 +4263,9 @@ export async function renderAgentDetail(
       { className: "hint", hidden: true },
       FIRST_REPOSITORY_DEPLOYMENT_WARNING,
     );
-    // A profile binding can also have a separately saved policy, including an empty list.
     const automaticGit = Boolean(
       agent.repositoryAccess?.githubAppClientId && agent.repositoryAccess.repositories.length,
     );
-    if (automaticGit) {
-      reviewRepositories = false;
-    }
-    const firstGitHubDraft =
-      !automaticGit &&
-      revisionResult.status === "fulfilled" &&
-      revisionResult.value.revisions.length === 0 &&
-      repositorySelections(agent.repositoryAccess).some(
-        ({ profile }) => profile === "github-repository",
-      );
-    async function hasRepositoryPolicy() {
-      const permissions = await latestPermissionsRead;
-      // OCC requires policy read for scoped deployments. Legacy deployers can
-      // deploy without it and should not be sent a forbidden policy read.
-      if (permissions?.deploy === false || permissions?.sandboxPolicyRead === false) {
-        return false;
-      }
-      const view = await request(`${path}/sandbox-policy/networking`, { expectedStatus: 200 });
-      const policy = repositoryPolicyFrom(view, namespaceId, agent.id);
-      if (!policy) {
-        throw new Error("Could not check saved GitHub access.");
-      }
-      return policy.grants !== undefined;
-    }
-    if (firstGitHubDraft && !reviewRepositories) {
-      try {
-        const scoped = await hasRepositoryPolicy();
-        if (generation === detailsGeneration) {
-          reviewRepositories = scoped;
-        }
-      } catch (cause) {
-        if (requestFailure(cause).status === 401) {
-          context.onExpired();
-          return;
-        }
-        deployReloadMessage =
-          "Could not check saved GitHub access. Reload this draft before deploying.";
-      }
-      if (!context.isCurrent() || generation !== detailsGeneration || deleting) {
-        return;
-      }
-    }
     let deployFeedbackIsCredentialRefusal = false;
     // A refusal only Kubernetes Compute gives, with its step (checkComputeEntryKeys).
     let computeEntryKeyRefusal: { readonly message: string; readonly step: string } | null = null;
@@ -4477,7 +4468,7 @@ export async function renderAgentDetail(
               ? CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY
               : channelCredentialsOperateReadOnly(
                   callerPermissions?.configurationSecretsOperateDeniedBindings?.filter(
-                    (key) => !slackCredentialBindingKeys(values).includes(key),
+                    (key) => !channelCredentialBindingKeys(values).includes(key),
                   ),
                   undefined,
                   snapshot.secretBindings,
@@ -4553,8 +4544,6 @@ export async function renderAgentDetail(
       return (
         deployPending ||
         sourceDestinationChecking ||
-        (reviewRepositories &&
-          (!repositoryReview || callerPermissions?.sandboxPolicyRead !== true)) ||
         proxyDirty ||
         proxyUnknown ||
         networkProxySaving ||
@@ -4832,10 +4821,6 @@ export async function renderAgentDetail(
                 .filter(Boolean)
                 .join(" ")
             : deployReason;
-        } else if (reviewRepositories && callerPermissions?.sandboxPolicyRead !== true) {
-          deployMessage = "Reading the saved GitHub access requires SandboxPolicy read.";
-        } else if (reviewRepositories && !repositoryReview) {
-          deployMessage = "Review saved GitHub access before deploying.";
         } else if (deployReloadMessage) {
           deployMessage = deployReloadMessage;
         } else if (sourceDestinationChecking) {
@@ -4943,11 +4928,9 @@ export async function renderAgentDetail(
       setHidden(development.label, callerPermissions?.deploy === false);
       setHidden(development.help, callerPermissions?.deploy === false);
       setUnavailable(deploy, deployUnavailable, deployReason);
-      // An empty visible history can hide earlier versions. Bindings can also be empty
-      // with a saved policy, so the guidance describes the consequence conditionally.
+      // An empty visible history can hide earlier versions, so the guidance is conditional.
       const showRepositoryWarning =
         !deployUnavailable &&
-        !reviewRepositories &&
         !automaticGit &&
         callerPermissions?.deploy === true &&
         callerPermissions.sandboxPolicyRead &&
@@ -4999,43 +4982,6 @@ export async function renderAgentDetail(
       { className: "checklist", role: "list" },
       ...checklistSteps.map((step) => step.item),
     );
-    const confirmation = element("p", { className: "hint", role: "status" });
-    const adjustRepositories = versionLink("Open draft repositories", "draft", "repositories");
-    const reviewAccess = button("Review saved GitHub access", async () => {
-      const generation = repositoryReviewGeneration;
-      const current = () =>
-        context.isCurrent() &&
-        reviewAccess.isConnected &&
-        generation === repositoryReviewGeneration;
-      reviewAccess.disabled = true;
-      try {
-        const view = await request(`${path}/sandbox-policy/networking`, { expectedStatus: 200 });
-        if (!current()) {
-          return;
-        }
-        repositoryReview = repositoryReviewFrom(view, namespaceId, agent.id);
-        if (!repositoryReview) {
-          deployFeedback.textContent =
-            "The saved GitHub access could not be confirmed. Check this Agent’s policy before deploying.";
-          return;
-        }
-        deployFeedback.textContent = "";
-        updateDeployControls();
-        confirmation.tabIndex = -1;
-        confirmation.focus();
-      } catch (cause) {
-        if (!current()) {
-          return;
-        }
-        if (requestFailure(cause).status === 401) {
-          context.onExpired();
-        } else {
-          deployFeedback.textContent = rejectionMessage(cause);
-        }
-      } finally {
-        reviewAccess.disabled = false;
-      }
-    });
     const draftActionsHeading = element("h2", {}, "Prepare this version");
     function setStep(
       step: (typeof checklistSteps)[number] | undefined,
@@ -5057,23 +5003,6 @@ export async function renderAgentDetail(
       // (finding 2421); Deploy says why it is disabled.
       const reader = draftReadOnly() && callerPermissions?.deploy === false;
       checklist.hidden = reader;
-      adjustRepositories.hidden = selectedTab === "repositories";
-      const canReview = reviewRepositories && callerPermissions?.sandboxPolicyRead === true;
-      confirmation.hidden = !canReview || !repositoryReview;
-      reviewAccess.hidden = !canReview || Boolean(repositoryReview);
-      if (canReview && repositoryReview) {
-        const grants = repositoryReview.grants
-          .map((grant) => {
-            const { repository, access } = grant;
-            const level = githubAccessLabel(access);
-            const restrictions = repositoryRestrictionText(grant);
-            return `${repository} (${level}${restrictions ? ` · ${restrictions}` : ""})`;
-          })
-          .join(", ");
-        setText(confirmation, `Saved GitHub access: ${grants || "No repository grants"}`);
-      } else {
-        setText(confirmation, "");
-      }
       setText(draftActionsHeading, reader ? "Version draft" : "Prepare this version");
       const retainedConfiguration = retainedConfigurationState();
       const saving = draftEditorState.saving || pluginEditorState.saving;
@@ -5238,7 +5167,7 @@ export async function renderAgentDetail(
         // One status for the whole request, shown only if it outlasts 250 ms; it takes focus
         // from the disabled button so a keyboard reader is not dropped to the page (finding 1619).
         deployStatus.replaceChildren(
-          element("span", { className: "delayed-status" }, "Deploying…"),
+          element("span", { className: "delayed-status progress-label" }, "Deploying…"),
         );
         focusSaveOutcome(draftActions, [], deployStatus);
         let submitted = false;
@@ -5302,12 +5231,6 @@ export async function renderAgentDetail(
               credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
             return;
           }
-          if (
-            reviewRepositories &&
-            (!repositoryReview || callerPermissions?.sandboxPolicyRead !== true)
-          ) {
-            return;
-          }
           submitted = true;
           const requestedDevelopment = development.input.checked;
           development.input.checked = false;
@@ -5319,10 +5242,6 @@ export async function renderAgentDetail(
                 ...(freshAgent.modelProviderId
                   ? {}
                   : { harnessOverrides: requestedHarnessOverrides() }),
-                // Adding a first policy need not change these bindings.
-                ...(repositoryReview || firstGitHubDraft
-                  ? { expectedRepositoryPolicyVersion: repositoryReview?.version ?? null }
-                  : {}),
               },
             }),
           );
@@ -5354,13 +5273,6 @@ export async function renderAgentDetail(
             return;
           }
           const failure = requestFailure(error);
-          if (submitted && failure.status === 409) {
-            if (reviewRepositories) {
-              repositoryReview = undefined;
-            } else if (firstGitHubDraft && failure.code === "RESOURCE_CONFLICT") {
-              deployReloadMessage = "Reload this draft before deploying again.";
-            }
-          }
           if (submitted && failure.status === 403) {
             await rereadPermissions();
           }
@@ -5497,9 +5409,6 @@ export async function renderAgentDetail(
       { className: "card agent-draft-actions" },
       draftActionsHeading,
       checklist,
-      reviewRepositories ? confirmation : null,
-      reviewRepositories ? reviewAccess : null,
-      reviewRepositories ? adjustRepositories : null,
       repositoryDeploymentWarning,
       // The status follows Deploy in reading order; on a wide screen it shows to its left.
       element(
@@ -6496,11 +6405,15 @@ export async function renderAgentDetail(
           }
         }
       }
-      let provider: ModelProvider | null | undefined;
+      let provider: ModelProviderView | null | undefined;
       if (agent.modelProviderId && tab === "credentials" && data.draft) {
         provider = null;
         try {
-          if (permissions?.update && (await tabContext.agentsCreateAllowed?.())) {
+          if (
+            modelCapability?.savedModelProviders &&
+            permissions?.update &&
+            (await tabContext.agentsCreateAllowed?.())
+          ) {
             const catalog = await usableProviders(tabContext);
             provider = catalog.find((item) => item.id === agent.modelProviderId) ?? null;
           }
@@ -6525,7 +6438,7 @@ export async function renderAgentDetail(
     data: Details,
     modelCapability?: ModelDeliveryCapabilities,
     grantDelivery?: ModelDeliveryCapabilities["dedicatedModelDelivery"],
-    modelProvider?: ModelProvider | null,
+    modelProvider?: ModelProviderView | null,
   ) {
     const { snapshot, values, draft, executionMode } = data;
     content.append(
@@ -7687,9 +7600,7 @@ export async function renderAgentDetail(
         ],
         ["Backend (experimental)", draft ? agent.backendId : snapshot.backendId],
         [
-          draft && reviewRepositories
-            ? "Repository credential profiles"
-            : "Managed repository access",
+          "Managed repository access",
           repositoryLabels?.join(", ") || (draft ? "None selected" : "None"),
         ],
         [
@@ -7775,7 +7686,7 @@ export async function renderAgentDetail(
         followConfigurationAccess(updateSnapshotAccess);
         currentConfigurationEntry = entry;
       }
-      // One card for each part of the tab: the summary, the native document, on a draft the
+      // One card for each part of the tab: the summary, the Settings and JSON views, on a draft the
       // collaboration and safety toggles and Gateway managed mode, and the Gateway channel proxy.
       content.append(
         element(
@@ -7783,7 +7694,7 @@ export async function renderAgentDetail(
           { className: "agent-card" },
           snapshotHeading ?? element("h2", {}, "Configuration draft"),
           summary(values, details),
-          !(draft && (reviewRepositories || agent.repositoryAccess?.githubAppClientId)) &&
+          !(draft && agent.repositoryAccess?.githubAppClientId) &&
             !admitted?.grants &&
             repositoryBindings?.some((binding) => repositoryProfile(binding.profile)?.writes)
             ? element("p", { className: "hint repository-write-access" }, repositoryWriteAccessHelp)
@@ -7818,13 +7729,15 @@ export async function renderAgentDetail(
             }),
           );
         }
+        const views = configurationDocument(values, "View admitted native configuration");
         content.append(
           element(
             "section",
             { className: "agent-card configuration-document" },
-            element("h2", {}, "Settings"),
+            views.head,
             element("div", { className: "form-actions" }, currentConfigurationEntry),
-            nativeDocument(values, "View admitted native configuration"),
+            views.json,
+            views.settings,
           ),
         );
       }
@@ -8231,19 +8144,15 @@ export async function renderAgentDetail(
           editor.dispatchEvent(new Event("input"));
         } else {
           // The editor opens above the toggle the reader just used, which stays in view.
-          editing = true;
-          render();
+          openEditor();
           (document.activeElement as HTMLElement | null)?.scrollIntoView({ block: "nearest" });
         }
       },
     });
+    // The card's header row: the open editor's own, or a read-only view's. `render` fills it.
+    const head = element("div", {});
     container.append(
-      element(
-        "section",
-        { className: "agent-card configuration-document" },
-        element("h2", {}, "Settings"),
-        body,
-      ),
+      element("section", { className: "agent-card configuration-document" }, head, body),
       safety.node,
     );
     const {
@@ -8325,11 +8234,39 @@ export async function renderAgentDetail(
       retained ? "" : [shownSavedNotice, carriedNote].filter(Boolean).join(" "),
     );
     let feedbackLocked = false;
-    // Entering the editor replaces the pressed button; focus moves to the editor (finding 1620).
-    function startEditing() {
+    // The Settings view edits the same JSON as the editor: each change writes the editor's text
+    // and goes through its input checks.
+    const jsonField = element(
+      "div",
+      { className: "form-field" },
+      element("label", { for: "configuration-json" }, "Configuration JSON"),
+      editor,
+      editorError.node,
+      element(
+        "p",
+        { className: "hint", id: "configuration-json-hint" },
+        "Edit native JSON values for future deployments. New Slack credential references need Source bindings below; other saved bindings are preserved.",
+      ),
+    );
+    const editorViews = editableConfigurationViews({
+      editor,
+      json: jsonField,
+      schema: readConfigurationSchema,
+      isCurrent: () => context.isCurrent(),
+      onUnreadable: () =>
+        editorError.show("Correct the Configuration JSON before you switch to Settings."),
+    });
+    // The editor opens in the view the reader last chose, which a read-only view may have set.
+    function openEditor() {
       editing = true;
+      editorViews.showPreferred();
       render();
-      editor.focus({ preventScroll: true });
+    }
+    // Entering the editor replaces the pressed button; focus moves to the editor, or to the
+    // pressed Settings switch above the form (finding 1620).
+    function startEditing() {
+      openEditor();
+      editorViews.focusTarget().focus({ preventScroll: true });
     }
     const edit = button("Edit Configuration", startEditing, {
       "data-opens": "configuration-editor",
@@ -8505,10 +8442,10 @@ export async function renderAgentDetail(
     let bindingFields: HTMLFieldSetElement | undefined;
     let bindingSignature = "";
     let bindingGeneration = 0;
-    let previousSlackKeys = new Set(slackCredentialBindingKeys(values));
+    let previousChannelKeys = new Set(channelCredentialBindingKeys(values));
     const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
       bindings: () => stagedSecretBindings,
-      excludedKeys: () => slackCredentialBindingKeys(parseEditor()),
+      excludedKeys: () => channelCredentialBindingKeys(parseEditor()),
       disabled: () => pending || outcomeUnknown || reloadRequired || configurationReadOnly(),
       onChange(key, binding) {
         stagedSecretBindings = changeConfigurationBinding(stagedSecretBindings, key, binding);
@@ -8518,10 +8455,10 @@ export async function renderAgentDetail(
     });
     function refreshBindingFields() {
       const nextValues = parseEditor();
-      const keys = slackCredentialBindingKeys(nextValues);
+      const keys = channelCredentialBindingKeys(nextValues);
       if (nextValues !== undefined) {
         const retainedBindings = { ...stagedSecretBindings };
-        for (const key of previousSlackKeys) {
+        for (const key of previousChannelKeys) {
           if (
             !keys.includes(key) &&
             !sameValue(retainedBindings[key], initialSecretBindings[key])
@@ -8535,13 +8472,13 @@ export async function renderAgentDetail(
           }
         }
         stagedSecretBindings = retainedBindings;
-        previousSlackKeys = new Set(keys);
+        previousChannelKeys = new Set(keys);
       }
-      const pickerKeys = slackCredentialBindingKeys(nextValues);
+      const pickerKeys = channelCredentialBindingKeys(nextValues);
       const excluded = pickerKeys.filter(
         (key) =>
           !callerPermissions?.configurationSecretsOperateDeniedBindings.includes(key) &&
-          slackSourceForBinding(initialSecretBindings[key], namespaceId) &&
+          credentialSourceForBinding(initialSecretBindings[key], namespaceId) &&
           sameValue(stagedSecretBindings[key], initialSecretBindings[key]),
       );
       const signature = JSON.stringify(pickerKeys.filter((key) => !excluded.includes(key)));
@@ -8550,7 +8487,7 @@ export async function renderAgentDetail(
       }
       bindingSignature = signature;
       const generation = ++bindingGeneration;
-      bindingFields = createSlackCredentialBindingFields(context, {
+      bindingFields = createChannelCredentialBindingFields(context, {
         values: nextValues,
         bindings: stagedSecretBindings,
         currentBindings: initialSecretBindings,
@@ -8569,8 +8506,8 @@ export async function renderAgentDetail(
     }
 
     function missingEditedBindings() {
-      return slackCredentialBindingKeys(parseEditor()).filter(
-        (key) => !slackSourceForBinding(stagedSecretBindings[key], namespaceId),
+      return channelCredentialBindingKeys(parseEditor()).filter(
+        (key) => !credentialSourceForBinding(stagedSecretBindings[key], namespaceId),
       );
     }
 
@@ -8627,6 +8564,7 @@ export async function renderAgentDetail(
       edit.disabled = pending || outcomeUnknown;
       enableGatewayPassword.disabled = pending || outcomeUnknown || reloadRequired;
       editor.readOnly = pending || outcomeUnknown || reloadRequired;
+      editorViews.setReadOnly(editor.readOnly);
       syncSafety();
       let reviewMessage = "";
       if (reviewNote) {
@@ -8692,6 +8630,8 @@ export async function renderAgentDetail(
       reloadRequired = false;
       refreshBindingFields();
       updateState();
+      // A safety toggle also writes the JSON; Settings shows what it wrote.
+      editorViews.sync();
     });
     showDraftEditorNavigationBlock = (focusFeedback) => {
       if (draftEditorNavigationBlock) {
@@ -8848,6 +8788,8 @@ export async function renderAgentDetail(
             document.activeElement !== document.body &&
             document.activeElement !== feedback;
           if (refusedInEditor && container.isConnected) {
+            // The refusal sits under the JSON, so the JSON view shows it.
+            editorViews.show("json");
             editor.focus({ preventScroll: true });
             editor.scrollIntoView({ block: "nearest" });
           } else if (container.isConnected && refused && !outcomeUnknown && !reloadRequired) {
@@ -8873,14 +8815,19 @@ export async function renderAgentDetail(
       syncSafety();
       if (shownReadOnly) {
         // A reader views the saved JSON; no editor whose Save would answer 403 (finding 2421).
+        const saved = configurationDocument(values, "View native Configuration");
+        head.replaceChildren(saved.head);
         body.replaceChildren(
           readOnlyHint,
-          nativeDocument(values, "View native Configuration"),
+          saved.json,
+          saved.settings,
           ...(feedback.textContent ? [feedback] : []),
         );
         return;
       }
       if (!editing) {
+        const saved = configurationDocument(values, "View native Configuration");
+        head.replaceChildren(saved.head);
         body.replaceChildren(
           element("p", { className: "hint" }, gatewayPasswordHint()),
           element(
@@ -8893,26 +8840,23 @@ export async function renderAgentDetail(
               ? null
               : enableGatewayPassword,
           ),
-          nativeDocument(values, "View native Configuration"),
+          saved.json,
+          saved.settings,
           ...(feedback.textContent ? [feedback] : []),
         );
         return;
       }
       refreshBindingFields();
       updateState();
+      // Settings shows the editor's text, which Cancel or a reload may have replaced.
+      editorViews.sync();
+      // The header row stays in place across a rerender, so a focused switch keeps focus.
+      if (editorViews.head.parentElement !== head) {
+        head.replaceChildren(editorViews.head);
+      }
       body.replaceChildren(
-        element(
-          "div",
-          { className: "form-field" },
-          element("label", { for: "configuration-json" }, "Configuration JSON"),
-          editor,
-          editorError.node,
-          element(
-            "p",
-            { className: "hint", id: "configuration-json-hint" },
-            "Edit native JSON values for future deployments. New Slack credential references need Source bindings below; other saved bindings are preserved.",
-          ),
-        ),
+        jsonField,
+        editorViews.settings,
         bindingFieldsHost,
         gatewayCredentialBindings.section,
         proxySaveReason,
@@ -8953,7 +8897,6 @@ export async function renderAgentDetail(
       !context.isCurrent() ||
       deleting ||
       next.pathname !== url.pathname ||
-      next.searchParams.has("reviewRepositories") !== reviewRequested ||
       next.searchParams.get("namespace") !== namespaceId
     ) {
       return false;
@@ -8983,14 +8926,6 @@ export async function renderAgentDetail(
       return false;
     }
     const linked = takeLinkedVersionView(linkedKey(nextRevision, nextTab));
-    if (
-      reviewRepositories &&
-      [selectedTab, nextTab].some((tab) => tab === "repositories" || tab === "policy")
-    ) {
-      // Draft actions stay mounted across tabs, including any outstanding policy read.
-      repositoryReviewGeneration += 1;
-      repositoryReview = undefined;
-    }
     selectedTab = nextTab;
     showTabNotice(unavailableTabNotice(requestedTab));
     void renderTab({ activated: true });

@@ -35,6 +35,7 @@ export interface OpenShellGatewayPlacement {
 }
 
 export interface OpenShellGatewaySelection {
+  readonly sandboxAddresses?: OpenShellGatewayClientOptions["sandboxAddresses"];
   /** Replaces gRPC clients for every namespace, as when a caller owns the transport. */
   readonly gatewayClient?: OpenShellGatewayClient;
   /** The API and Worker share configuration even when only the Worker mounts the operator key. */
@@ -48,6 +49,7 @@ export interface OpenShellGatewaySelection {
 export class OpenShellGateway {
   private readonly configuration: OpenShellBackendConfiguration;
   private readonly operatorMounted: boolean;
+  readonly sandboxAddresses: OpenShellGatewayClientOptions["sandboxAddresses"];
   private readonly injectedClient: OpenShellGatewayClient | undefined;
   private readonly clients = new Map<string, OpenShellGatewayClient>();
   private readonly credentialClients = new Map<string, OpenShellGatewayClient>();
@@ -64,6 +66,7 @@ export class OpenShellGateway {
     this.configuration = configuration;
     this.operatorMounted = selection.operatorMounted ?? true;
     this.injectedClient = selection.gatewayClient;
+    this.sandboxAddresses = selection.sandboxAddresses;
   }
 
   clientForNamespace(namespace: string): OpenShellGatewayClient {
@@ -183,6 +186,7 @@ export class OpenShellGateway {
     const configuration = this.configuration;
     return {
       endpoint: openShellGatewayEndpoint(configuration, namespace),
+      ...(this.sandboxAddresses && { sandboxAddresses: this.sandboxAddresses }),
       // TODO(namespaced OpenShell identities): the OAuth PoC deliberately shares one
       // installation identity for ordinary RPCs and an operator certificate for exports.
       // Namespace selection changes routing, not identity; later identity provisioning

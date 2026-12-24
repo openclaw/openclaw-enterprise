@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { revisionCredentialSourceSnapshot } from "@openclaw-enterprise/contracts";
+import {
+  revisionCredentialSourceSnapshot,
+  usesSharedTokenLifecycle,
+} from "@openclaw-enterprise/contracts";
 import type {
   Backend,
   AgentRevision,
@@ -27,6 +30,7 @@ import {
   DependencyUnavailableError,
   SandboxGatewayUnauthorizedError,
   SandboxNetworkPolicyConflictError,
+  type RepositoryTokenCopyRef,
 } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
@@ -38,6 +42,7 @@ import {
   compileOpenShellCredentialPolicy,
   openShellBindingProviderName,
   openShellNetworksOverlappingCredentialPath,
+  openShellRepositoryTokenProviderName,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
 } from "../../sandbox/openshell/credential-policy.ts";
@@ -55,6 +60,7 @@ import {
   openShellWorkspaceName,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
+import { openShellWithdrawalRequest } from "../../../backends/openshell/gateway-client.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellPolicyStatus,
@@ -86,6 +92,14 @@ import {
   updateOccTokenServiceProviderCopy,
 } from "./pushed-provider.ts";
 
+interface RepositoryTokenCopyOperations {
+  canWrite(ref: RepositoryTokenCopyRef): Promise<boolean>;
+  begin(ref: RepositoryTokenCopyRef, version: string, signal: AbortSignal): Promise<boolean>;
+  settle(ref: RepositoryTokenCopyRef, version: string, provider?: string): Promise<boolean>;
+  confirm(ref: RepositoryTokenCopyRef, version: string): Promise<void>;
+  retire(ref: RepositoryTokenCopyRef): Promise<void>;
+}
+
 type SourceVersionResolver = (
   sourceRef: CredentialSourceReference,
   signal: AbortSignal,
@@ -109,6 +123,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     signal: AbortSignal,
   ) => Promise<Readonly<Namespace>>;
   private sourceVersionResolver?: SourceVersionResolver;
+  private repositoryTokenCopies?: RepositoryTokenCopyOperations;
   private sourceRevisionResolver?: (
     sourceRef: CredentialSourceReference,
     agentId: string,
@@ -195,6 +210,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     this.sourceNamespaceResolver ??= resolve;
   }
 
+  bindRepositoryTokenCopies(operations: RepositoryTokenCopyOperations): void {
+    this.repositoryTokenCopies ??= operations;
+  }
+
   bindSourceVersionResolver(resolve: SourceVersionResolver): void {
     this.sourceVersionResolver ??= resolve;
   }
@@ -234,8 +253,171 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     return this.nativeSourceResolver(sourceRef, signal, purpose);
   }
 
-  private providerName(binding: DeploymentCredentialBinding): string {
-    return openShellBindingProviderName(binding, this.nativeSourceOwner);
+  private providerName(
+    binding: DeploymentCredentialBinding,
+    revision: Readonly<AgentRevision>,
+  ): string {
+    return openShellBindingProviderName(binding, this.nativeSourceOwner, revision);
+  }
+
+  private repositoryTokenCopy(
+    context: CredentialDeploymentContext,
+    binding: DeploymentCredentialBinding,
+  ): RepositoryTokenCopyRef | undefined {
+    return binding.consumer.kind === "repository" &&
+      revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)?.sourceType ===
+        "static"
+      ? {
+          namespaceId: context.namespace.id,
+          credentialSourceId: binding.sourceRef.id,
+          agentId: context.revision.agentId,
+          revisionId: context.revision.id,
+        }
+      : undefined;
+  }
+
+  private async pushRepositoryToken(
+    context: CredentialDeploymentContext,
+    binding: DeploymentCredentialBinding,
+    target: Awaited<ReturnType<OpenShellCredentialProxyDriver["readSandboxTarget"]>>,
+    expected: CredentialDeploymentConfiguration,
+    resolveCredential: () => Promise<ResolvedCredential>,
+    routes: readonly OpenShellCredentialRoute[],
+    attach: boolean,
+  ) {
+    const ref = this.repositoryTokenCopy(context, binding);
+    const copies = this.repositoryTokenCopies;
+    const sourceVersion = this.sourceVersionResolver;
+    const dispatch = context.dispatchStagedWrite;
+    if (!ref || !copies || !sourceVersion || !dispatch || !(await copies.canWrite(ref))) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const name = this.providerName(binding, context.revision);
+    const providerInput = {
+      client: target.client,
+      workspace: target.workspace,
+      namespaceId: context.namespace.id,
+      binding,
+      providerName: name,
+      signal: context.signal,
+    };
+    const current = attach
+      ? await prepareOccTokenServiceProviderCopy({
+          ...providerInput,
+          requireCurrentVersion: false,
+          // A late Create can establish only an inert Provider. A token requires a
+          // conditional update of an existing Provider after the database fence commits.
+          resolveCredential: async () => ({
+            credential: "oce-unprivileged-bootstrap-sentinel",
+            version: "initial",
+          }),
+        })
+      : await readOpenShellPushedProvider(providerInput);
+    if (
+      current.loanExpiresAt &&
+      Date.parse(current.loanExpiresAt) - Date.now() > 7.5 * 60_000 &&
+      current.sourceVersion === (await sourceVersion(binding.sourceRef, context.signal))
+    ) {
+      return current;
+    }
+    const checkTarget = async () => {
+      const live = await this.readSandboxTarget(context, expected);
+      const providers = live.sandbox.spec?.providers;
+      const attached = Array.isArray(providers) && providers.includes(name);
+      if (!attach && !attached) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      await this.repositoryPolicyBeforeDelivery(context, expected, live, routes);
+    };
+    let writeVersion: string | undefined;
+    let sent = false;
+    let refusedByGateway = false;
+    try {
+      const result = await updateOccTokenServiceProviderCopy(
+        {
+          client: target.client,
+          workspace: target.workspace,
+          sourceRef: binding.sourceRef,
+          name,
+          resolveCredential,
+          signal: context.signal,
+          repositoryWrite: async (version, send) => {
+            if (!(await copies.begin(ref, version, context.signal))) {
+              throw new OpenShellCredentialDeliveryRefusedError();
+            }
+            writeVersion = version;
+            return dispatch(() => {
+              context.signal.throwIfAborted();
+              sent = true;
+              return send().catch((error: unknown) => {
+                // Only the reply to the write can prove the write was refused.
+                refusedByGateway = statusCode(error) === 5 || statusCode(error) === 10;
+                throw error;
+              });
+            });
+          },
+        },
+        checkTarget,
+      );
+      if (!result?.update || !writeVersion) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      context.signal.throwIfAborted();
+      await checkTarget();
+      await dispatch(async () => {});
+      if (!(await copies.settle(ref, writeVersion, name))) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      return result.provider;
+    } catch (error) {
+      if (writeVersion && (!sent || refusedByGateway)) {
+        await copies.settle(ref, writeVersion);
+      }
+      throw error;
+    }
+  }
+
+  async renewRepositoryToken(
+    context: CredentialDeploymentContext,
+    binding: DeploymentCredentialBinding,
+    activeBindings: readonly DeploymentCredentialBinding[],
+    resolveCredential: () => Promise<ResolvedCredential>,
+  ): Promise<void> {
+    const scope = this.sandboxScope(context);
+    const sandbox = await scope.client.getSandbox(
+      { workspace: scope.workspace, name: scope.name },
+      context.signal,
+    );
+    if (!sandbox?.id) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const expected: CredentialDeploymentConfiguration = {
+      targetRef: {
+        namespaceId: context.namespace.id,
+        agentId: context.revision.agentId,
+        revisionId: context.revision.id,
+        sandboxId: sandbox.id,
+      },
+      configurationId: context.revision.configurationId,
+    };
+    const target = await this.readSandboxTarget(context, expected);
+    const policy = context.revision.credentialDeployment;
+    if (!policy) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const active = new Set(activeBindings.map(({ bindingRef }) => bindingRef));
+    const routes = this.routes(policy, context.revision).filter(({ binding }) =>
+      active.has(binding.bindingRef),
+    );
+    await this.pushRepositoryToken(
+      context,
+      binding,
+      target,
+      expected,
+      resolveCredential,
+      routes,
+      false,
+    );
   }
 
   private async readDeploymentProvider(
@@ -250,11 +432,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         workspace: target.workspace,
         namespaceId: context.namespace.id,
         binding,
+        providerName: this.providerName(binding, context.revision),
         signal: context.signal,
       });
     }
     const provider = await this.readNativeSource(binding.sourceRef, context.signal, purpose);
-    if (provider.workspace !== target.workspace || provider.name !== this.providerName(binding)) {
+    if (
+      provider.workspace !== target.workspace ||
+      provider.name !== this.providerName(binding, context.revision)
+    ) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
     return provider;
@@ -564,7 +750,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         (binding) =>
           activeBindingRefs.has(binding.bindingRef) &&
           isDeepStrictEqual(binding.sourceRef, sourceRef) &&
-          this.providerName(binding) === providerName,
+          this.providerName(binding, context.revision) === providerName,
       )
     ) {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -619,7 +805,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       (attached !== undefined && !Array.isArray(attached)) ||
       [...remaining.values()].some(
         (binding) =>
-          binding.consumer.kind === "model" || attached?.includes(this.providerName(binding)),
+          binding.consumer.kind === "model" ||
+          attached?.includes(this.providerName(binding, context.revision)),
       )
     ) {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -636,38 +823,55 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const prepared: DeploymentCredentialBinding[] = [];
     try {
       for (const { binding, resolveCredential } of selected) {
-        const deliveryProvider = this.nativeSourceOwner
-          ? await this.readDeploymentProvider(context, initialTarget, binding)
-          : await prepareOccTokenServiceProviderCopy({
-              client: initialTarget.client,
-              workspace: initialTarget.workspace,
-              namespaceId: context.namespace.id,
+        const deliveryProvider = this.repositoryTokenCopy(context, binding)
+          ? await this.pushRepositoryToken(
+              context,
               binding,
-              requireCurrentVersion:
-                revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)
-                  ?.sourceType === "oauth2-refresh-token",
-              // Rotation can finish while the first Provider is absent from the Gateway.
-              // Read custody after the copy is visible, independent of the Worker's material cache.
-              verifySourceVersion: async (provider) => {
-                const version = await sourceVersion!(binding.sourceRef, context.signal);
-                if (version !== provider.sourceVersion) {
-                  // Source delivery can refresh this copy conditionally. Deleting by name here
-                  // could remove a newer Provider that won the race.
-                  throw new ActivationPendingError(
-                    "CREDENTIAL_ACTIVATION_PENDING",
-                    "The OpenShell Provider is waiting for the current credential.",
-                  );
-                }
-              },
-              resolveCredential: async () => {
-                const target = await this.readSandboxTarget(context, input);
-                if (repositoryPolicy) {
-                  await this.repositoryPolicyBeforeDelivery(context, input, target, selectedRoutes);
-                }
-                return resolveCredential();
-              },
-              signal: context.signal,
-            });
+              initialTarget,
+              input,
+              resolveCredential,
+              selectedRoutes,
+              true,
+            )
+          : this.nativeSourceOwner
+            ? await this.readDeploymentProvider(context, initialTarget, binding)
+            : await prepareOccTokenServiceProviderCopy({
+                client: initialTarget.client,
+                workspace: initialTarget.workspace,
+                namespaceId: context.namespace.id,
+                binding,
+                providerName: this.providerName(binding, context.revision),
+                requireCurrentVersion: usesSharedTokenLifecycle(
+                  revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)
+                    ?.sourceType,
+                ),
+                // Rotation can finish while the first Provider is absent from the Gateway.
+                // Read custody after the copy is visible, independent of the Worker's material cache.
+                verifySourceVersion: async (provider) => {
+                  const version = await sourceVersion!(binding.sourceRef, context.signal);
+                  if (version !== provider.sourceVersion) {
+                    // Source delivery can refresh this copy conditionally. Deleting by name here
+                    // could remove a newer Provider that won the race.
+                    throw new ActivationPendingError(
+                      "CREDENTIAL_ACTIVATION_PENDING",
+                      "The OpenShell Provider is waiting for the current credential.",
+                    );
+                  }
+                },
+                resolveCredential: async () => {
+                  const target = await this.readSandboxTarget(context, input);
+                  if (repositoryPolicy) {
+                    await this.repositoryPolicyBeforeDelivery(
+                      context,
+                      input,
+                      target,
+                      selectedRoutes,
+                    );
+                  }
+                  return resolveCredential();
+                },
+                signal: context.signal,
+              });
         if (!this.nativeSourceOwner) {
           prepared.push(binding);
         }
@@ -727,7 +931,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         !Array.isArray(providers) ||
         admitted.bindings.some((binding) => {
           const selected = !remaining.has(binding.bindingRef);
-          return providers.includes(this.providerName(binding)) !== selected;
+          return providers.includes(this.providerName(binding, context.revision)) !== selected;
         })
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
@@ -781,7 +985,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               client: initialTarget.client,
               workspace: initialTarget.workspace,
               source: binding.sourceRef,
-              name: this.providerName(binding),
+              name: this.providerName(binding, context.revision),
               signal: context.signal,
               retainIfAttached: true,
             }),
@@ -808,7 +1012,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         return { state: "pending" };
       }
       const bindings = admitted.bindings.filter((binding) =>
-        attached.includes(this.providerName(binding)),
+        attached.includes(this.providerName(binding, context.revision)),
       );
       const active = new Set(bindings.map(({ bindingRef }) => bindingRef));
       if (
@@ -949,21 +1153,71 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         ) {
           return { state: "pending" };
         }
-        assertProviderStatusReady(status, {
-          kind: "PROVIDER_MUTATION_KIND_OBSERVE",
-          workspace: target.workspace,
-          sandboxId: expected.targetRef.sandboxId,
-          sandboxName: target.name,
-          provider,
-          attachmentEpoch: config.provider_attachment_epoch,
-          providerEnvRevision: config.provider_env_revision,
-          configRevision: config.config_revision,
-          policyHash: config.policy_hash,
-          mainProcessInstanceId: target.sandbox.mainProcessInstanceId,
-        });
+        // StartSandbox retains the previous instance ID until the new supervisor connects.
+        // If OBSERVE saw the replacement first, confirm it on the same owned Sandbox.
+        const initialProcessId = target.sandbox.mainProcessInstanceId;
+        const currentProcessId =
+          status.state === "PROVIDER_READINESS_STATE_READY" &&
+          status.networkInstanceId &&
+          status.networkInstanceId !== initialProcessId
+            ? (await this.readSandboxTarget(context, expected)).sandbox.mainProcessInstanceId
+            : initialProcessId;
+        let refusal: OpenShellCredentialDeliveryRefusedError | undefined;
+        try {
+          assertProviderStatusReady(status, {
+            kind: "PROVIDER_MUTATION_KIND_OBSERVE",
+            workspace: target.workspace,
+            sandboxId: expected.targetRef.sandboxId,
+            sandboxName: target.name,
+            provider,
+            attachmentEpoch: config.provider_attachment_epoch,
+            providerEnvRevision: config.provider_env_revision,
+            configRevision: config.config_revision,
+            policyHash: config.policy_hash,
+            mainProcessInstanceId: currentProcessId,
+          });
+        } catch (error) {
+          if (!(error instanceof OpenShellCredentialDeliveryRefusedError)) {
+            throw error;
+          }
+          refusal = error;
+        }
         const after = await this.readDeploymentProvider(context, target, binding);
-        if (!isDeepStrictEqual(after, provider)) {
-          throw new OpenShellCredentialDeliveryRefusedError();
+        if (refusal || !isDeepStrictEqual(after, provider)) {
+          // A credential renewal updates the Provider in place and gives the Sandbox a new
+          // Provider environment. If one landed after the reads above, check the new snapshot.
+          // A replaced Provider, a mismatch with no such change, or a FAILED report for the
+          // new snapshot stays a refusal.
+          const latestConfig = await target.client.getSandboxConfig(
+            target.workspace,
+            target.name,
+            context.signal,
+          );
+          if (
+            after.id === provider.id &&
+            (after.resourceVersion !== provider.resourceVersion ||
+              latestConfig.provider_env_revision !== config.provider_env_revision) &&
+            !providerStatusFailedOnSnapshot(status, after, latestConfig)
+          ) {
+            return { state: "pending" };
+          }
+          throw refusal ?? new OpenShellCredentialDeliveryRefusedError();
+        }
+        // Recheck the entire configuration against one process before release.
+        if (currentProcessId !== initialProcessId) {
+          return { state: "pending" };
+        }
+      }
+      for (const { binding, provider } of providers) {
+        const ref = this.repositoryTokenCopy(context, binding);
+        if (ref) {
+          if (!this.repositoryTokenCopies || !(await this.repositoryTokenCopies.canWrite(ref))) {
+            throw new OpenShellCredentialDeliveryRefusedError();
+          }
+          if (!("sourceVersion" in provider) || typeof provider.sourceVersion !== "string") {
+            throw new OpenShellCredentialDeliveryRefusedError();
+          }
+          await this.repositoryTokenCopies.confirm(ref, provider.sourceVersion);
         }
       }
       return { state: "ready" };
@@ -997,6 +1251,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     assertOpenShellDeploymentContext(context, this.sandbox.id);
     if ("unboundDeployment" in input) {
       assertOpenShellDeploymentRef(context, input.unboundDeployment);
+      for (const binding of context.revision.credentialDeployment?.bindings ?? []) {
+        if (this.repositoryTokenCopy(context, binding)) {
+          await this.retireRepositoryToken(context, binding);
+        }
+      }
       return;
     }
     const expected = {
@@ -1059,14 +1318,14 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               context,
               expected,
               { ...scope, sandbox },
-              new Set(bindings.map((binding) => this.providerName(binding))),
+              new Set(bindings.map((binding) => this.providerName(binding, context.revision))),
               routes,
             ),
           );
         }
       }
       for (const binding of bindings) {
-        const providerName = this.providerName(binding);
+        const providerName = this.providerName(binding, context.revision);
         const sandbox = (await refused(readSandbox)) ?? (await absent());
         if (sandbox) {
           assertTarget(sandbox);
@@ -1101,6 +1360,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
                       client: scope.client,
                       workspace: scope.workspace,
                       binding,
+                      providerName,
                       signal: context.signal,
                     });
                   }
@@ -1166,7 +1426,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
             }
           }
         }
-        if (!this.nativeSourceOwner) {
+        if (this.repositoryTokenCopy(context, binding)) {
+          await refused(() => this.retireRepositoryToken(context, binding));
+        } else if (!this.nativeSourceOwner) {
           await refused(() =>
             retireOccTokenServiceProviderCopy({
               client: scope.client,
@@ -1200,6 +1462,44 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       throw new DependencyUnavailableError("The native credential withdrawal is unconfirmed.");
     }
+  }
+
+  private async retireRepositoryToken(
+    context: CredentialDeploymentContext,
+    binding: DeploymentCredentialBinding,
+  ): Promise<void> {
+    const ref = this.repositoryTokenCopy(context, binding);
+    if (!ref) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    await this.retireInactiveRepositoryToken(context.namespace, ref, context.signal);
+  }
+
+  async retireInactiveRepositoryToken(
+    namespace: Readonly<Namespace>,
+    ref: RepositoryTokenCopyRef,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const copies = this.repositoryTokenCopies;
+    if (!copies || namespace.id !== ref.namespaceId) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const client = this.backend.client.clientForNamespace(namespace.name);
+    const workspace = openShellWorkspaceName(namespace);
+    const name = openShellRepositoryTokenProviderName(ref.credentialSourceId, ref.revisionId);
+    const source = {
+      kind: "credential_source" as const,
+      id: ref.credentialSourceId,
+      namespaceId: ref.namespaceId,
+    };
+    await retireOccTokenServiceProviderCopy({ client, workspace, name, source, signal });
+    if (
+      (await client.getWorkspace(workspace, signal)) &&
+      (await client.listProviders(workspace, signal)).some((provider) => provider.name === name)
+    ) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    await copies.retire(ref);
   }
 
   private routes(policy: DeploymentPolicy, revision: CredentialDeploymentContext["revision"]) {
@@ -1309,13 +1609,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     providers: ReadonlySet<string>,
     routes: readonly OpenShellCredentialRoute[],
   ): Promise<void> {
-    const { client, workspace, name, sandbox } = target;
+    const { client, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
       value.phase === "SANDBOX_PHASE_STOPPED" || value.phase === 7;
     if (!stopped(sandbox) || !client.getPolicyStatus || !client.updatePolicy) {
       throw new DependencyUnavailableError("The stopped Sandbox policy cannot be reduced.");
     }
-    const request = { workspace, sandbox: name };
+    const request = openShellWithdrawalRequest(sandbox);
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
@@ -1419,14 +1719,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const request = { workspace: target.workspace, sandbox: target.name };
+    const request = openShellWithdrawalRequest(target.sandbox);
     const current = await client.getPolicyStatus(request, context.signal);
-    const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
-      context,
-      target.sandbox,
-      current.policy,
-      routes,
-    );
+    const {
+      combined: admitted,
+      deploymentRuleBindings,
+      metadataFallbacks,
+    } = this.repositoryPolicies(context, target.sandbox, current.policy, routes);
     const admittedNetworks = asRecord(admitted.network_policies);
     const currentNetworks = asRecord(asRecord(current.policy)?.network_policies);
     if (
@@ -1443,6 +1742,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       routes,
       bindingRef,
       deploymentRuleBindings,
+      metadataFallbacks,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!target.sandbox.resourceVersion) {
@@ -1459,7 +1759,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       );
     }
     const observed = await client.getPolicyStatus(request, context.signal);
-    const effective = await client.getSandboxConfig(target.workspace, target.name, context.signal);
+    const effective = await client.getSandboxConfig(
+      target.workspace,
+      target.name,
+      context.signal,
+      request,
+    );
     const effectiveNetworks = asRecord(asRecord(effective.policy)?.network_policies);
     if (observed.state !== "POLICY_STATUS_LOADED" || observed.activeVersion !== observed.version) {
       throw new DependencyUnavailableError(
@@ -1615,6 +1920,34 @@ function assertProviderStatusReady(
     throw new OpenShellCredentialDeliveryRefusedError();
   }
   return desired;
+}
+
+/**
+ * True when OpenShell reports FAILED for exactly this snapshot. A receipt recorded without a
+ * consistent snapshot has no matching revisions. WITHHELD can clear when a refresh completes,
+ * so the next check decides it.
+ */
+function providerStatusFailedOnSnapshot(
+  status: OpenShellSandboxProviderStatus,
+  provider: { readonly id: string; readonly resourceVersion: string },
+  config: {
+    readonly provider_attachment_epoch?: unknown;
+    readonly provider_env_revision?: unknown;
+    readonly config_revision?: unknown;
+    readonly policy_hash?: unknown;
+  },
+): boolean {
+  const desired = status.receipt?.desired;
+  return (
+    status.state === "PROVIDER_READINESS_STATE_FAILED" &&
+    desired !== undefined &&
+    desired.providerId === provider.id &&
+    desired.providerResourceVersion === provider.resourceVersion &&
+    desired.attachmentEpoch === config.provider_attachment_epoch &&
+    desired.providerEnvRevision === config.provider_env_revision &&
+    desired.configRevision === config.config_revision &&
+    desired.policyHash === config.policy_hash
+  );
 }
 
 function positivePolicyVersion(value: unknown): value is number {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   isName,
+  isRepositoryTokenSource,
   type AccessBinding,
   type Backend,
   type CredentialClientRecoveryMode,
@@ -208,6 +209,11 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   readonly namespaceLifecycleHooks?: NamespaceLifecycleHooks;
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
+  readonly sourceRegistrationTypes = Object.freeze([
+    "static",
+    "oauth2-refresh-token",
+    "github-app-installation",
+  ] as const);
   readonly clientScopes: TokenServiceDriver["clientScopes"];
   readonly assertClientSecret = requireClientSecret;
   private readonly clients: OpenShellClientSecrets;
@@ -225,6 +231,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
     this.clientScopes = {
       "oauth2-public": ["installation", "namespace"],
+      "oauth2-signing": ["namespace"],
       ...(options.backend.client.hasOperatorCredentials && {
         oauth2: ["namespace"],
         "github-app": ["namespace"],
@@ -291,7 +298,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     namespace?: Readonly<Namespace>,
   ) {
     requireClientSecret(secret);
-    return this.clients.prepare(client, signal, namespace);
+    return this.clients.prepare(client, secret, signal, namespace);
   }
 
   async registerClientSecret(
@@ -371,6 +378,12 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         "The OpenShell TokenService does not support this Source.",
       );
     }
+    if (isRepositoryTokenSource(input)) {
+      throw new TokenServiceSourceInputError(
+        "GitHub repository token Sources require OCC TokenService.",
+        "repository_source_unsupported",
+      );
+    }
     validateLifecycle(input.lifecycleConfig);
     const credential = staticCredential(input.secret);
     const source = buildStaticSource(input, ref, this.options.tokenServiceInstanceId);
@@ -422,6 +435,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): StoredProvider {
     if (
       source === undefined ||
+      source.type === "gcp-workload-identity" ||
       source.namespaceId !== namespace.id ||
       source.id !== sourceId ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||

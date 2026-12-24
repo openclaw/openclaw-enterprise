@@ -538,6 +538,9 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			return fmt.Errorf("OpenShell Gateway address is required")
 		}
 		compute := config["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)
+		if len(s.clusterExclusions) > 0 {
+			compute["network"].(map[string]any)["excludedCidrs"] = s.clusterExclusions
+		}
 		compute["servicePrincipalCredentials"] = map[string]any{"mode": "disabled"}
 		gatewayNamespace := openShellGatewayNamespace
 		if s.DeploymentMode == "k3d" {
@@ -587,15 +590,6 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 }
 
 const openShellSandboxID = "sandbox-openshell-development"
-
-// Match the kernel-resolved executable on both architectures of the pinned runtime.
-// The container engine may run remotely, so the launcher's architecture is not authoritative.
-func openShellCodexBinaries() []string {
-	return []string{
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-x64/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex",
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-arm64/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/bin/codex",
-	}
-}
 
 // openShellBackendConfiguration owns the OpenShell management connection.
 func openShellBackendConfiguration(s *developmentState) map[string]any {

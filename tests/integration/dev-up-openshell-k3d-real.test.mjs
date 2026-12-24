@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -22,7 +21,8 @@ import { firstAgentComposeImages } from "../helpers/local-first-agent-stack.mjs"
 import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
 import { availablePort } from "../helpers/available-port.ts";
 import { attachDevUpStartupDisposition } from "../helpers/dev-up-startup-disposition.ts";
-import { stopProcess } from "../helpers/stop-process.mjs";
+import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
+import { ownPortForward } from "../helpers/port-forward-cleanup.ts";
 
 const { loadYaml } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
   "@kubernetes/client-node",
@@ -74,32 +74,25 @@ async function startDevelopment(environment, args = []) {
   }
 }
 
-async function waitForPort(child, port, stderr) {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`OpenShell port-forward exited before readiness: ${stderr()}`);
-    }
-    const connected = await new Promise((resolveConnect) => {
-      const socket = net.createConnection({ host: "127.0.0.1", port });
-      socket.setTimeout(250);
-      socket.once("connect", () => {
-        socket.destroy();
-        resolveConnect(true);
-      });
-      const unavailable = () => {
-        socket.destroy();
-        resolveConnect(false);
-      };
-      socket.once("error", unavailable);
-      socket.once("timeout", unavailable);
-    });
-    if (connected) {
-      return;
-    }
-    await delay(100);
-  }
-  throw new Error(`OpenShell port-forward did not become ready: ${stderr()}`);
+async function forwardGateway(t, kubectl, environment, namespace) {
+  // A released port can be taken by another listener before kubectl binds it.
+  const child = spawn(
+    "kubectl",
+    [
+      ...kubectl,
+      "port-forward",
+      "--namespace",
+      namespace,
+      "--address",
+      "127.0.0.1",
+      "service/openshell-gateway",
+      "0:8080",
+    ],
+    { cwd: repository, env: environment, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const { close } = ownPortForward(child);
+  t.after(close);
+  return { port: await waitForKubectlForwardPort(child), close };
 }
 
 async function waitForNamespaceReady(environment, apiPort, keyPath, namespaceId) {
@@ -785,25 +778,7 @@ test(
 
     // The namespace is not ready until the Sandbox Driver has created and
     // adopted its corresponding Gateway Workspace through the real gRPC API.
-    const gatewayPort = await availablePort();
-    const forward = spawn(
-      "kubectl",
-      [
-        ...kubectl,
-        "port-forward",
-        "--namespace",
-        "oce-system",
-        "service/openshell-gateway",
-        `${gatewayPort}:8080`,
-      ],
-      { cwd: repository, env: environment, stdio: ["ignore", "ignore", "pipe"] },
-    );
-    let forwardError = "";
-    forward.stderr.on("data", (chunk) => {
-      forwardError = `${forwardError}${chunk.toString()}`.slice(-4096);
-    });
-    t.after(() => stopProcess(forward));
-    await waitForPort(forward, gatewayPort, () => forwardError);
+    const { port: gatewayPort } = await forwardGateway(t, kubectl, environment, "oce-system");
     const options = await localOpenShellGatewayOptions(
       t,
       kubectl,
@@ -1363,25 +1338,12 @@ test(
       undefined,
     );
 
-    const gatewayPort = await availablePort();
-    const forward = spawn(
-      "kubectl",
-      [
-        ...kubectl,
-        "port-forward",
-        "--namespace",
-        "openshell-system",
-        "service/openshell-gateway",
-        `${gatewayPort}:8080`,
-      ],
-      { cwd: repository, env: environment, stdio: ["ignore", "ignore", "pipe"] },
+    const { port: gatewayPort, close } = await forwardGateway(
+      t,
+      kubectl,
+      environment,
+      "openshell-system",
     );
-    let forwardError = "";
-    forward.stderr.on("data", (chunk) => {
-      forwardError = `${forwardError}${chunk.toString()}`.slice(-4096);
-    });
-    t.after(() => stopProcess(forward));
-    await waitForPort(forward, gatewayPort, () => forwardError);
     const gateway = new GrpcOpenShellGatewayClient({
       endpoint: `http://127.0.0.1:${gatewayPort}`,
       auth: { mode: "unauthenticated" },
@@ -1428,7 +1390,7 @@ test(
     );
     assert.equal(addedWorkspace?.labels["openclaw.dev/namespace-id"], created.id);
 
-    await stopProcess(forward);
+    await close();
     await execute(devDown, [], {
       cwd: repository,
       env: environment,

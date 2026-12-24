@@ -25,6 +25,7 @@
     "tests/integration/native-admin-access.test.mjs",
     "tests/integration/repository-credentials-transport-bounds.test.ts",
     "tests/integration/release-oce.test.ts",
+    "tests/integration/release-changelog.test.ts",
     "tests/integration/cli-release.test.ts",
     "tests/integration/container-resume.test.ts",
     "tests/integration/metrics-monitoring-readiness.test.ts",
@@ -63,6 +64,7 @@
     "tests/integration/password-sign-in-admission.test.ts",
     "tests/integration/google-login-transport.test.ts",
     "tests/conformance/slack-channel-directory.test.ts",
+    "tests/integration/teams-directory.test.ts",
     "tests/integration/channel-driver-startup.test.ts",
     "tests/conformance/bounded-response-reads.test.ts",
     "tests/conformance/repository-credentials-github.test.ts",
@@ -161,7 +163,8 @@
     "tests/integration/staged-signin-proof.test.ts",
     "tests/integration/shared-session-cookie.test.ts",
     "tests/integration/workspace-gateway-host-route.test.ts",
-    "tests/integration/install-script.test.ts"
+    "tests/integration/install-script.test.ts",
+    "tests/integration/openshell-predecessor-upgrade.test.ts"
   ],
   "serialFiles": {
     "tests/conformance/postgres-auth-binding.test.ts": "tsc --build of a fixture project that references packages/occ; if that output is stale, it rebuilds workspace output that other files read",
@@ -169,11 +172,22 @@
   },
   "files": [
     {
+      "path": "tests/integration/teams-directory.test.ts",
+      "ownership": {
+        "cases": {
+          "Teams rejects an invalid bot password before the Agent deploys": "drivers/channel/change-proxy",
+          "Teams deploy check without managed egress refuses before Microsoft": "drivers/channel/change-proxy",
+          "Agent-scoped Teams lookup uses the authorized password and Team roster": "drivers/channel/lookup-directory",
+          "Teams lookup bounds pagination, rejects foreign continuations, and reports missing consent without changing access": "drivers/channel/lookup-directory"
+        }
+      }
+    },
+    {
       "path": "tests/integration/channel-driver-startup.test.ts",
       "ownership": {
         "cases": {
           "Installation startup installs every bundled Channel Driver when drivers.channel is omitted": "drivers/channel/deliver",
-          "drivers.channel selects the installed providers": "drivers/channel/deliver",
+          "drivers.channel selects the installed providers and owns Teams storage hosts": "drivers/channel/deliver",
           "drivers.channel rejects unknown, duplicate and malformed selections at startup": "drivers/channel/deliver",
           "Agent configuration save refuses Slack when drivers.channel installs no Slack Driver": "drivers/channel/deliver",
           "SSH Compute deployment refuses an enabled channel without an installed Channel Driver": "drivers/channel/deliver",
@@ -389,6 +403,7 @@
           "QA HTTP chat records the first failed SSE check in the serialized fixture outcome": "agent/chat",
           "QA HTTP chat records a service failure after a valid incremental human response": "agent/chat",
           "QA HTTP chat completes both incremental responses without a failure receipt": "agent/chat",
+          "QA HTTP chat reports session continuity on a phrase miss without disclosing turn data": "agent/chat",
           "QA HTTP chat preserves valid coalesced delivery as unmeasured": "agent/chat",
           "QA HTTP chat observes a complete CRLF event before DONE at the same clock tick": "agent/chat",
           "QA HTTP chat requires a complete event ahead of the terminal read": "agent/chat",
@@ -476,6 +491,10 @@
       ],
       "ownership": {
         "cases": {
+          "the first-Agent command advertises its default and preserves explicit or recorded model selections": "agent/first-start",
+          "the first-Agent model check discovers the gateway in the tenant namespace": "agent/first-start",
+          "native terminal failures report only fixed failure codes": "agent/diagnose",
+          "the missed native handoff deadline reports only Pod readiness and fixed runtime output for its exact revision": "agent/diagnose",
           "first-Agent starts without installed workspace dependencies": "agent/first-start",
           "first-Agent applies the Name rule before local setup": "agent/first-start",
           "first-Agent accepts current Compose-backed Kubernetes development state": "agent/first-start",
@@ -1116,6 +1135,12 @@
       }
     },
     {
+      "path": "tests/integration/release-changelog.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
+    },
+    {
       "path": "tests/integration/cli-release.test.ts",
       "expectedTests": [
         "CLI release builds four installable platform binaries and rejects changed assets"
@@ -1278,6 +1303,8 @@
           "a workspace-node Gateway keeps owner Codex tool excludes, pins the codex provider, and refuses malformed settings": "drivers/plugin/use-tool",
           "Gateway launch binds the enrolled node without expanding owner writes or changing its snapshot": "drivers/compute/reconnect",
           "a Dedicated Codex Gateway marks a retained projection's catalog for native routing before startup": "drivers/plugin/use-tool",
+          "Gateway extensions require the active staged plugins and the enrolled workspace node": "drivers/platform/customize-gateway",
+          "Gateway extensions preserve an empty allowlist and reject launch conflicts": "drivers/platform/customize-gateway",
           "a running Gateway hot-applies its workspace node under plugins.* and acks only OpenClaw's reload": "drivers/compute/reconnect",
           "a Gateway reports why OpenClaw has not applied its workspace node and clears it on success": "drivers/compute/reconnect",
           "a Gateway that refuses its local probe as unauthorized reports it at once; other refusals keep waiting": "drivers/compute/reconnect",
@@ -1816,6 +1843,7 @@
       "ownership": {
         "cases": {
           "Git network grants require the canonical repository and exact Namespace contents rights": "drivers/repo/git-access",
+          "a configured repository token pins one Git-only Source across the selected repositories": "drivers/repo/git-access",
           "native API limits are strict, canonical and bound to credential authority": "drivers/repo/write",
           "canonical registry fingerprints bind exact authority and the selected Namespace policy": "drivers/repo/git-access",
           "Git-only registry policy binds its transport and exact ref before opening a session": "drivers/repo/git-access",
@@ -1913,7 +1941,7 @@
           "Agent repository access preserves request order when the Driver returns bindings in another order": "drivers/repo/git-access",
           "Provisioning refuses repository bindings on a topology Agent create refuses before queueing": "drivers/repo/git-access",
           "the SandboxPolicy read shows only current Namespace repository approvals": "drivers/sandbox/openshell/enforce-policy",
-          "the SandboxPolicy read preserves saved grants when the built-in repository owner fails": "drivers/sandbox/openshell/enforce-policy",
+          "the SandboxPolicy read hides the ceiling when the built-in repository owner fails": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker fails a Driver's named policy refusal at once": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker fails a gateway policy rejection permanently without retrying and preserves closed diagnostics": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker does not dispatch a write at a known stale provider version": "drivers/sandbox/openshell/enforce-policy",
@@ -2032,7 +2060,8 @@
           "final image inventory measures selected native download clients and rejects invalid executables": "delivery/verify-artifact",
           "only the Debian base stages of the image recipes use Debian package tools": "delivery/verify-artifact",
           "Code Mode image verification rejects replies that skip the handshake": "delivery/start-images",
-          "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact"
+          "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact",
+          "the committed OpenClaw configuration schema describes the pinned commit": "drivers/configuration/apply"
         }
       }
     },
@@ -2256,10 +2285,19 @@
         "operator forwarder shutdown waits for normal closure and can repeat",
         "operator forwarder shutdown escalates a stubborn child before returning",
         "operator forwarder shutdown refuses an exited child with an open inherited pipe",
-        "forwarder launch failure remains available after confirmed cleanup"
+        "forwarder launch failure remains available after confirmed cleanup",
+        "forwarder readiness uses only a complete loopback announcement on stdout",
+        "OpenShell port-forward rejects incomplete output even when another listener accepts"
       ],
       "ownership": {
-        "scenario": "tooling/select-tests"
+        "cases": {
+          "operator forwarder shutdown waits for normal closure and can repeat": "tooling/select-tests",
+          "operator forwarder shutdown escalates a stubborn child before returning": "tooling/select-tests",
+          "operator forwarder shutdown refuses an exited child with an open inherited pipe": "tooling/select-tests",
+          "forwarder launch failure remains available after confirmed cleanup": "tooling/select-tests",
+          "forwarder readiness uses only a complete loopback announcement on stdout": "installation/initialize",
+          "OpenShell port-forward rejects incomplete output even when another listener accepts": "installation/initialize"
+        }
       }
     },
     {
@@ -2326,6 +2364,16 @@
           "404 or non-tag redirect on /releases/latest reports a friendly no-published-release error": "delivery/verify-artifact",
           "PATH hint safely escapes metacharacters and loopback redirects never leave loopback": "delivery/verify-artifact"
         }
+      }
+    },
+    {
+      "path": "tests/integration/openshell-predecessor-upgrade.test.ts",
+      "optionalEnv": ["OCC_TEST_OPENSHELL_PREDECESSOR_SHA"],
+      "expectedTests": [
+        "a predecessor OpenShell Installation can upgrade through the production commands"
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
       }
     }
   ]

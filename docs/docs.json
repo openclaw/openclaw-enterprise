@@ -45,8 +45,12 @@
                         "label": "Kubernetes"
                       },
                       {
-                        "page": "guides/deploy/eks-openshell-setup",
+                        "page": "guides/deploy/aws",
                         "label": "Amazon EKS"
+                      },
+                      {
+                        "page": "guides/deploy/eks-openshell-setup",
+                        "label": "EKS Preparation"
                       },
                       {
                         "page": "guides/deploy/argocd",
@@ -215,6 +219,10 @@
                     "label": "Manage Credentials"
                   },
                   {
+                    "page": "guides/console/google-workload-identity",
+                    "label": "Vertex AI Workload Identity"
+                  },
+                  {
                     "page": "guides/console/agent-sharing",
                     "label": "Share Agents"
                   },
@@ -321,6 +329,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/jwt-bearer",
+                    "label": "JWT Bearer Grants"
+                  },
+                  {
                     "page": "reference/credential-sources/openshell",
                     "label": "OpenShell Custody"
                   },
@@ -409,6 +421,7 @@
               "reference/credential-sources/protected-repository-metadata",
               "reference/security/credential-proxy",
               "reference/configuration/secrets",
+              "reference/configuration/runtime-schema",
               "reference/security/runtime-isolation",
               "reference/agents",
               "reference/agents/workspace-files",
@@ -562,6 +575,10 @@
                       {
                         "page": "reference/drivers/slack-channel",
                         "label": "Slack Directory"
+                      },
+                      {
+                        "page": "reference/drivers/teams-channel",
+                        "label": "Teams Directory"
                       }
                     ]
                   },
@@ -601,6 +618,10 @@
                       {
                         "page": "guides/repository-credentials",
                         "label": "Setup"
+                      },
+                      {
+                        "page": "guides/repository-credentials/repository-token",
+                        "label": "GitHub Repository Tokens"
                       },
                       {
                         "page": "guides/repository-credentials/installation",
@@ -649,12 +670,17 @@
                   {
                     "page": "guides/integrations/slack",
                     "label": "Slack"
+                  },
+                  {
+                    "page": "guides/integrations/teams",
+                    "label": "Microsoft Teams"
                   }
                 ]
               }
             ],
             "hidden": [
               "guides/repository-credentials/team-runbook",
+              "guides/repository-credentials/strands-box",
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",
@@ -825,6 +851,10 @@
                     "label": "Metrics Scraping"
                   },
                   {
+                    "page": "guides/observability/agent-tracing",
+                    "label": "Agent Tracing"
+                  },
+                  {
                     "page": "guides/observability/demo",
                     "label": "Demo Stack"
                   },
@@ -936,11 +966,13 @@
             "hidden": [
               "guides/quickstart",
               "guides/deploy/production-installation-preparation",
+              "guides/deploy/production-secret-namespace",
               "guides/deploy/production-upgrade-console",
               "guides/deploy/service-keys",
               "guides/deploy/oidc-upgrade",
               "guides/deploy/local-operations",
               "flows/installation-profile-rendering",
+        "flows/managed-stock-box-profile",
               "guides/deploy/published-images",
               "guides/deploy/prerequisite-diagnosis",
               "guides/deploy/production-tui",
@@ -1107,6 +1139,7 @@
               "testing/native-agent-browser",
               "testing/populated-controller-return",
               "testing/slack",
+              "testing/teams",
               "testing/plugins",
               "testing/openshell",
               "testing/openshell-git-replacement",
@@ -1119,7 +1152,8 @@
               "testing/static-egress",
               "testing/static-egress-upgrade",
               "testing/protected-repository-custody",
-              "testing/sandbox-github-actions"
+              "testing/sandbox-github-actions",
+              "testing/sandbox-network-policy"
             ]
           },
           {
@@ -1212,6 +1246,7 @@
                         "page": "reference/drivers/plugin",
                         "label": "Plugin"
                       },
+                      { "page": "reference/drivers/platform", "label": "Platform" },
                       {
                         "page": "reference/drivers/sandbox",
                         "label": "Sandbox"
@@ -1391,6 +1426,7 @@
               "flows/docker-compose-development/agent-execution",
               "flows/local-k3d-launcher",
               "flows/common-logging",
+              "flows/agent-turn-tracing",
               "flows/audit-ledger",
               "flows/audit-otlp-export",
               "flows/controller-worker",
@@ -1407,6 +1443,7 @@
               "flows/platform-console/observability-link",
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
+              "flows/agent-configuration-schema",
               "flows/local-password-authentication",
               "flows/scim-provisioning",
               "flows/namespace-iam-policy",
@@ -1427,6 +1464,7 @@
               "flows/agent-plugins",
               "flows/agent-channel-directory",
               "flows/channel-egress",
+              "flows/agent-channel-ingress",
               "flows/agent-plugin-approvals",
               "flows/agent-provisioning",
               "flows/agent-native-admin",
