@@ -410,13 +410,15 @@ func (err *UnconfirmedMutationError) Unwrap() []error {
 
 func (err *UnconfirmedMutationError) Error() string {
 	var message string
-	if err.readErr != nil {
+	if err.readErr != nil && !err.creation {
+		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
+	} else if err.readErr != nil {
 		// Never print the wrapped error: it can include server-provided text.
 		var detail string
 		switch {
-		case err.creation && errors.Is(err.readErr, io.ErrUnexpectedEOF):
+		case errors.Is(err.readErr, io.ErrUnexpectedEOF):
 			detail = ": unexpected EOF"
-		case err.creation && errors.Is(err.readErr, gzip.ErrChecksum):
+		case errors.Is(err.readErr, gzip.ErrChecksum):
 			detail = ": gzip: invalid checksum"
 		}
 		message = fmt.Sprintf("Could not read the OCC response (HTTP %d)%s.", err.response.Status, detail)

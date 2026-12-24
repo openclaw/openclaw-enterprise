@@ -259,9 +259,9 @@ func TestOrdinaryDeployHTTPFailure(t *testing.T) {
 		{502, "Bad Gateway", 67 * time.Second, "HTTP 502", false},
 		{503, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + unknown + `"}}`, 67 * time.Second, "HTTP 503): DEPENDENCY_UNAVAILABLE: " + unknown, false},
 		{429, `{"error":{"code":"RATE_LIMITED","message":"Too many requests."}}`, 67 * time.Second, "HTTP 429): RATE_LIMITED: Too many requests.", false},
-		{502, failure, 67 * time.Second, "Could not read the OCC response (HTTP 502).", true},
-		{408, failure, 0, "Could not read the OCC response (HTTP 408).", true},
-		{202, revision, 67 * time.Second, "Could not read the OCC response (HTTP 202).", true},
+		{502, failure, 67 * time.Second, "Could not read the deployment response (HTTP 502).", true},
+		{408, failure, 0, "Could not read the deployment response (HTTP 408).", true},
+		{202, revision, 67 * time.Second, "Could not read the deployment response (HTTP 202).", true},
 	} {
 		name := http.StatusText(test.status)
 		if test.badChecksum {
