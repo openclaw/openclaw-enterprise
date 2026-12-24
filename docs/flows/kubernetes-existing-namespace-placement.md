@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-12-21
-last_updated_session: authoring-run/94b24cce-bc44-4c32-ad5f-de0c88d39d49
+updated: 2026-12-25
+last_updated_session: authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1
 ---
 
 # Existing Kubernetes Namespace Placement Flow
@@ -63,11 +63,10 @@ value, including an empty string, must be a DNS-1123 label of 1 through 63
 characters. Invalid values return a local error without a request. Omitting
 the flag retains managed placement; an empty adoption flag cannot select it.
 `internal/occclient/client.go:Client.CreateNamespace` sends an admitted nonempty
-selection to the same API operation below. For HTTP `408` or `5xx`,
-`Client.postCreation` keeps the status and any `Retry-After` delay even if it
-cannot read the response body. It wraps the read error. The CLI directs the
-operator to list and inspect Namespaces instead of retrying because the
-request may still commit.
+selection to the same API operation below. On HTTP `408`, `5xx`, or an unreadable
+`2xx` response, `Client.postCreation` preserves the status, any `Retry-After`
+delay and any body read error. Creation may have succeeded. The CLI tells
+the operator to list and inspect Namespaces and avoid resending the request.
 
 `POST /namespaces` accepts `{ "name": "support", "existingNamespace":
 "customer-support-prod" }`. Omitting `existingNamespace` keeps ordinary managed
@@ -240,6 +239,8 @@ complete-deletion lifecycle.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 02:10: Cover unreadable creation responses. (authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1 - d862635ec1c1ad9a298fe53614818bc5bcd83287)
 
 - 2026-12-21 10:43: Trace admission activation, grant ordering, and retries. (authoring-run/94b24cce-bc44-4c32-ad5f-de0c88d39d49 - 6711dc24905b1567764740bb3f7fe067bba3c4b3)
 

@@ -1778,7 +1778,7 @@ func TestFirstDeploymentRecoveryGuidanceDistinguishesRefusals(t *testing.T) {
 			}
 		})
 	}
-	testUnreadableCreation(t, "/namespaces/"+testNamespaceID+"/agents/"+testAgentID+"/deploy-first",
+	testUnreadableCreation(t, "/namespaces/"+testNamespaceID+"/agents/"+testAgentID+"/deploy-first", http.StatusAccepted,
 		firstDeploymentArgs("deploy-first", "3", "--namespace", testNamespaceID),
 		"read the original receipt", "agent recover-first-deployment "+testAgentID, "--key review-1", "--generation 3")
 }

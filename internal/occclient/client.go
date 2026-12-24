@@ -359,14 +359,14 @@ type UnconfirmedMutationError struct {
 	readErr   error
 }
 
-func uncertainStatus(status int) bool {
-	return status == http.StatusRequestTimeout || status/100 == 5
+func uncertainMutationResponse(status int, readErr error) bool {
+	return status == http.StatusRequestTimeout || status/100 == 5 || (status/100 == 2 && readErr != nil)
 }
 
 func (client *Client) postCreation(segments []string, body any) (any, error) {
 	status, header, responseBody, err := client.execute(http.MethodPost, segments, body)
 	// A proxy can forward the POST and send the status and delay before the body read fails.
-	if uncertainStatus(status) {
+	if uncertainMutationResponse(status, err) {
 		return nil, &UnconfirmedMutationError{response: client.apiError(status, header, responseBody), readErr: err}
 	}
 	return client.handleResponse(status, header, responseBody, err)
@@ -439,7 +439,7 @@ func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[str
 		body,
 	)
 	success := status >= http.StatusOK && status < http.StatusMultipleChoices
-	if uncertainStatus(status) || (success && err != nil) {
+	if uncertainMutationResponse(status, err) {
 		return nil, client.unconfirmedDeploy(status, header, responseBody, err)
 	}
 	if err != nil {

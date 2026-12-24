@@ -487,11 +487,11 @@ func TestNamespaceCreateHTTPFailure(t *testing.T) {
 			}
 		})
 	}
-	testUnreadableCreation(t, "/namespaces", []string{"namespace", "create", "team-support"},
+	testUnreadableCreation(t, "/namespaces", http.StatusCreated, []string{"namespace", "create", "team-support"},
 		"Do not resend", "occ namespace list", "occ namespace get ID")
 }
 
-func testUnreadableCreation(t *testing.T, path string, args []string, guidance ...string) {
+func testUnreadableCreation(t *testing.T, path string, successStatus int, args []string, guidance ...string) {
 	t.Helper()
 	const id = "req_11111111-1111-4111-8111-111111111111"
 	for _, test := range []struct {
@@ -499,6 +499,8 @@ func testUnreadableCreation(t *testing.T, path string, args []string, guidance .
 		status int
 		cause  error
 	}{
+		{"truncated success", successStatus, io.ErrUnexpectedEOF},
+		{"success with invalid gzip checksum", successStatus, gzip.ErrChecksum},
 		{"truncated 408", http.StatusRequestTimeout, io.ErrUnexpectedEOF},
 		{"truncated 503", http.StatusServiceUnavailable, io.ErrUnexpectedEOF},
 		{"503 with invalid gzip checksum", http.StatusServiceUnavailable, gzip.ErrChecksum},
@@ -506,6 +508,9 @@ func testUnreadableCreation(t *testing.T, path string, args []string, guidance .
 		t.Run(test.name, func(t *testing.T) {
 			// Even valid JSON is not a usable diagnostic if the body read fails.
 			body := []byte(`{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"untrusted-value"},"meta":{"requestId":"` + id + `"}}`)
+			if test.status == successStatus {
+				body = []byte(`{"data":{`)
+			}
 			if test.cause == gzip.ErrChecksum {
 				body = gzipWithBadChecksum(t, body)
 			}

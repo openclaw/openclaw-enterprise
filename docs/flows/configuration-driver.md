@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
-updated: 2026-12-16
-last_updated_session: authoring-run/7adf458e-df22-43f0-b282-18faae15dd1f
+updated: 2026-12-25
+last_updated_session: authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -177,14 +177,12 @@ and the [rendered Gateway ConfigMap size](../reference/drivers/compute-admission
 
 ## Debugging and Verification
 
-`tests/integration/occ-api.test.mjs` runs on loopback. It checks Slack
-validation, one revision/work/success audit,
-receipt recovery without extra calls, ordinary and disabled-Slack deployment,
-Secret authority, Configuration/Driver drift, and late dependency failures.
+`tests/integration/occ-api.test.mjs` checks Slack validation, one revision/work/success
+audit, receipt recovery without extra calls, ordinary and disabled-Slack deployment,
+Secret authority, Configuration/Driver drift and late dependency failures on loopback.
 
-`tests/integration/postgres-platform-state.test.ts` checks persisted recovery
-through a reopened adapter, reconcile counts, and one successful deploy audit.
-Both tests use synthetic senders.
+`tests/integration/postgres-platform-state.test.ts` checks recovery after reopening the adapter,
+reconcile counts and one successful deploy audit. Both use synthetic senders.
 
 ```bash
 node --test tests/conformance/configuration-occ.test.ts tests/conformance/kubernetes-configuration.test.ts tests/conformance/filesystem-configuration.test.ts
@@ -192,10 +190,9 @@ node --test tests/integration/configuration-controller.test.mjs tests/integratio
 node --test tests/integration/postgres-platform-state-kubernetes.test.ts
 ```
 
-PostgreSQL integration requires configured database URLs; skipped cases do not
-prove live persistence. Live ConfigMap and least-privilege RBAC proof requires
-a disposable Kubernetes cluster and tenant credentials; client fixtures do not
-replace that evidence. Startup emits structured
+PostgreSQL tests need database URLs. Skipped tests cannot prove persistence.
+ConfigMap and least-privilege RBAC checks require a disposable Kubernetes cluster and
+tenant credentials. Client fixtures cannot prove either. Startup emits structured
 `startup-error` or `worker.startup-error` events for invalid YAML and
 unavailable dependencies. Verify missing or unknown kinds are rejected,
 creation starts at generation `1`, updates advance it once without permitting a
@@ -228,6 +225,8 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 02:10: Cover unreadable admission responses. (authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1 - d862635ec1c1ad9a298fe53614818bc5bcd83287)
 
 - 2026-12-16 19:05: Trace unreadable `deploy-first` responses. (authoring-run/7adf458e-df22-43f0-b282-18faae15dd1f - 6888942ec998ee2d36a9a07c50f3cf9685403d28)
 
