@@ -80,6 +80,7 @@
           "canceling model credential creation clears the key before switching to a PAT": "credentials/manage-source",
           "Automation deep link survives sign-in and session expiry": "automation/manage-schedule",
           "Automation schedule switch ignores inactive fields": "automation/manage-schedule",
+          "Automation saves preserve a native CRLF prompt on no-op and rename": "automation/manage-schedule",
           "Automation editor rejects a local daylight-saving gap without shifting the time": "automation/manage-schedule",
           "Automation editor converts decimal intervals to exact safe whole milliseconds": "automation/manage-schedule",
           "Automation edit preserves an unchanged name and releases navigation before the list refresh": "automation/manage-schedule",
