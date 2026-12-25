@@ -725,12 +725,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const witness = checkpointValid ? checkpoint.responseWitness : undefined;
   // A wider read can restore older history anywhere in the page. Keep it
   // in delivery order but compare only rows in the original unread span.
-  const observed = checkpointRows(
-    completeLines,
+  const witnessFloor =
     witness && checkpoint?.sinceTime
       ? new Date(Date.parse(checkpoint.sinceTime) - witness.depthMs).toISOString()
-      : null,
-  );
+      : null;
+  const observed = checkpointRows(completeLines, witnessFloor);
   const expectedEnd = observed.count(skip) + (signedRemaining ?? 0);
   const missingRows = expectedEnd > observed.count(beforeNextStable(signedEnd));
   // A trailing append can replace exactly as many rows as the filter hid.
@@ -769,15 +768,25 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       (validRuntimeLogFrontierTime(cutLine?.time) &&
         compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0));
   const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
-  // A cut can still deliver a prefix and carry the remainder forward.
-  // A cut after a new stable row cannot explain a shortage before it.
-  const shortResponse = changedRows || (missingRows && (!earlierCut || signedEnd < stable.length));
+  // A cut can explain a short prefix only if the time filter reached the
+  // unread span. A timestamp at or before its floor proves that, even on
+  // the cut row. Empty cuts still use the blocked-read budget below.
+  const partialPrefix =
+    earlierCut &&
+    signedEnd === stable.length &&
+    (skip === completeLines.length ||
+      (witnessFloor !== null &&
+        chunk.lines.some(
+          ({ time }) =>
+            validRuntimeLogFrontierTime(time) && compareRuntimeLogTime(time, witnessFloor) <= 0,
+        )));
+  const shortResponse = changedRows || (missingRows && !partialPrefix);
   const interruptedPage = earlierCut && checkpointValid && unfinished && !shortResponse;
-  // Hold an ordinary read at most once. A read already widened for the
-  // pending bound reports missing rows without another retry.
+  // Hold at most once. Even a widened read can hit a new byte cut
+  // without reaching the rows it requested.
   const crossesGap =
     checkpoint?.blocked === undefined &&
-    ((shortResponse && sinceSeconds === readSeconds) ||
+    ((shortResponse && (chunk.truncated || sinceSeconds === readSeconds)) ||
       (!chunk.truncated && matchedEdge?.gap && stop < completeLines.length));
   // A short cut proves no roll if it can also begin a longer overlap.
   const blocked =

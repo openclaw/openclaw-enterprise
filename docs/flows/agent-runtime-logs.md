@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/d3e0ca1a-e2e4-4320-8404-18870add1980"
+last_updated_session: "authoring-run/b767d7bb-091b-4e77-9dfe-96cb5284ac71"
 ---
 
 # Agent runtime logs flow
@@ -115,13 +115,13 @@ calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
 `ContainerCreating`) yields an empty page; logs are read first, so stale
 status cannot hide output. Other failures keep their mapping.
-`kubernetesRuntimeLogLine` converts RFC3339 timestamps to UTC without losing
-fractional digits. Unknown or malformed offsets remain untimed raw text.
-Ordered polls round 2-second overlaps outward but can miss older appends.
+`kubernetesRuntimeLogLine` preserves RFC3339 fractions in UTC. Unknown or
+malformed offsets leave raw text untimed.
+Ordered polls can miss older appends despite outward-rounded 2-second overlaps.
 Empty views resume from the last read. Full or cut tails report `window_exceeded`.
 
-1 MiB cuts narrow reads, not delivery. OCC signs cuts, times, unread
-counts and order. It rechecks mismatches or clipped endpoints once.
+1 MiB cuts narrow reads, not delivery. OCC signs cuts, times and unread
+sequences. It rechecks mismatches or cuts without timestamp coverage once.
 If delay hides all eight hashes, OCC withholds uncertain rows.
 Stalls advance when all timestamps (including partials) exceed 3 seconds.
 PEM masking persists.
@@ -142,10 +142,10 @@ Compacted `v2` counts give older readers lower bounds. Rollbacks can
 miss clock steps or reject `null` counts. Reopen **Follow** for a
 fresh tail; the position resets.
 
-`runtimeLogEvidence` checks all complete fetched rows before filtering or paging.
+`runtimeLogEvidence` checks every complete row before filtering or paging.
 Only `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk` produces `SanitizedRuntimeLogRecord`.
-`page-budget.ts` fits the response, cursor and HTTP metadata within 512 KiB
-without more reads or audits. Only delivered rows advance state.
+`page-budget.ts` caps responses (including cursors and HTTP metadata)
+at 512 KiB without extra reads or audits. Only delivery advances state.
 
 Signed `pemOpen`/`pemAfterTime` describe delivered boundaries, never fetched overlap.
 Timestamp order is validated through the last delivered line; each line is
@@ -274,6 +274,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 17:12: Recheck prefixes. (authoring-run/b767d7bb-091b-4e77-9dfe-96cb5284ac71 - f6e6346ac54aedc57936cfb71efb261b93db480b)
 
 - 2026-12-25 16:54: Verify order. (authoring-run/d3e0ca1a-e2e4-4320-8404-18870add1980 - b6cdfc9f7f01aece877052161e6c75a6a063296d)
 

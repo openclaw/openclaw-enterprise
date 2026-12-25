@@ -931,6 +931,21 @@ test("a delayed read cannot replace unread rows with fresh trailing writes", asy
   }
 });
 
+test("a new byte cut cannot certify a trailing write as an unread prefix", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut();
+  file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 5990, '"'.repeat(3000))));
+  assert.deepEqual(rowIds(await poll(250)), range(83));
+  // The late filter hides 83–139. Neither the append nor the new cut
+  // reaches the oldest unread time, so 151 cannot establish progress.
+  file.push(row(151, 4500), row(240, 5000, "x".repeat(1024 * 1024)));
+  const short = await poll(990, 80);
+  assert.equal(short.truncated, true);
+  assert.deepEqual(rowIds(short), []);
+  assert.deepEqual(rowIds(await poll(1110)), [...range(140).slice(83), 151]);
+  assert.deepEqual(rowIds(await poll(1230)), []);
+  assert.deepEqual(requests, [60, 4, 7, 7, 8, 8]);
+});
+
 test("a pending time hint cannot stand in for unread rows before an existing anchor", async () => {
   for (const [age, blocked, narrow, recheck] of [
     [7150, [810, 1810, 2810], 3900, 3940],
