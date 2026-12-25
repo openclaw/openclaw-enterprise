@@ -534,7 +534,7 @@ test("post-cut Follow delivers a new row when a long trailing run rounds out", a
   assert.deepEqual((await reader.poll([...core, ...extra, d], { elapsed: 1250 })).records, []);
 });
 
-test("post-cut Follow refetches older pending rows in file order", async () => {
+async function recoveredByteCut(obstructionAge = 8000) {
   const { binding, codec } = pollReader();
   const pod = { name: "gateway-0", uid: "pod-0", container: "gateway", restartCount: 0 };
   const start = Date.parse("2026-09-30T12:10:00Z");
@@ -543,10 +543,11 @@ test("post-cut Follow refetches older pending rows in file order", async () => {
     raw: `row=${id}; ${data}`,
   });
   // The initial 1 MiB obstruction stays in the file throughout Follow.
-  const file = [row(200, 1000), row(201, 2000), row(202, 8000, "x".repeat(1024 * 1024))];
+  const file = [row(200, 1000), row(201, 2000), row(202, obstructionAge, "x".repeat(1024 * 1024))];
   const requests: number[] = [];
   let cursor: string | undefined;
   async function poll(elapsed: number) {
+    const reads = requests.length;
     const now = start + elapsed;
     const page = await readRuntimeLogPage({
       binding,
@@ -594,6 +595,7 @@ test("post-cut Follow refetches older pending rows in file order", async () => {
         };
       },
     });
+    assert.equal(requests.length, reads + 1);
     assert.ok(page.cursor && page.cursor.split(".")[1]!.length <= 1900);
     cursor = page.cursor;
     return page;
@@ -606,7 +608,32 @@ test("post-cut Follow refetches older pending rows in file order", async () => {
   const recovery = await poll(0);
   assert.deepEqual(rowIds(recovery), [203]);
   assert.equal(gapCount(recovery, "window_exceeded"), 1);
+  return { file, row, poll, requests };
+}
 
+test("a second Driver cut promotes delivered trailing rows without replay", async () => {
+  for (const ids of [[204], [204, 204]]) {
+    const { file, row, poll, requests } = await recoveredByteCut();
+    file.push(...ids.map((id) => row(id, 5000)), row(205, 5800, "x".repeat(1024 * 1024)));
+    const cut = await poll(0);
+    assert.deepEqual(rowIds(cut), ids);
+    assert.equal(cut.truncated, true);
+    // The next read includes the delivered occurrences in its stable prefix.
+    for (const elapsed of [0, 0]) {
+      const repeated = await poll(elapsed);
+      assert.deepEqual(rowIds(repeated), []);
+      assert.equal(gapCount(repeated, "truncated"), 1);
+    }
+    assert.deepEqual(requests, [60, 4, 6, 7, 7]);
+    assert.equal(gapCount(await poll(3500), "window_exceeded"), 1);
+    file.push(row(206, -4000));
+    assert.deepEqual(rowIds(await poll(4200)), [206]);
+    assert.deepEqual((await poll(4500)).records, []);
+  }
+});
+
+test("post-cut Follow refetches older pending rows in file order", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut();
   // The oldest pending row is not the first. No writes follow this burst.
   const rows = range(140).map((i) => row(i, 3000 + i * 5, '"'.repeat(3000)));
   rows.splice(110, 0, row(150, 6050), row(151, 6500), row(152, 6500));
@@ -627,6 +654,70 @@ test("post-cut Follow refetches older pending rows in file order", async () => {
     assert.deepEqual((await poll(elapsed)).records, []);
   }
   assert.deepEqual(requests, [60, 4, 7, 8, 7, 8, 8]);
+});
+
+async function interruptedPage(obstructionAge = 7000) {
+  const reader = await recoveredByteCut(obstructionAge);
+  const { file, row, poll } = reader;
+  const rows = range(140).map((i) => row(i, 3000 + i * 5, '"'.repeat(3000)));
+  rows.splice(110, 0, row(150, 6500));
+  file.push(...rows);
+  const first = await poll(250);
+  assert.equal(first.truncated, true);
+  assert.deepEqual(rowIds(first), range(83));
+  return reader;
+}
+
+test("post-cut Follow retains the pending page through temporary Driver cuts", async () => {
+  // At 1005 ms even the ordinary rounded overlap can reach the earlier cut.
+  for (const [age, second] of [
+    [7000, 970],
+    [6990, 1005],
+  ] as const) {
+    const { file, row, poll, requests } = await interruptedPage(age);
+    // Rounding the pending read outward puts the oversized row back before row 203.
+    for (const elapsed of [900, second]) {
+      const blocked = await poll(elapsed);
+      assert.deepEqual(rowIds(blocked), []);
+      assert.equal(gapCount(blocked, "truncated"), 1);
+      assert.equal(gapCount(blocked, "window_exceeded"), 0);
+    }
+    // Eight seconds now includes row 150 but excludes the obstruction.
+    const resumed = await poll(1250);
+    const expected = range(140);
+    expected.splice(110, 0, 150);
+    assert.deepEqual(rowIds(resumed), expected.slice(83));
+    assert.equal(resumed.truncated, false);
+    assert.equal(gapCount(resumed, "window_exceeded"), 0);
+    assert.deepEqual(requests, [60, 4, 7, 8, 8, 8]);
+    for (const elapsed of [1320, 1650]) {
+      assert.deepEqual((await poll(elapsed)).records, []);
+    }
+    file.push(row(151, -1700));
+    assert.deepEqual(rowIds(await poll(1780)), [151]);
+    assert.deepEqual((await poll(1990)).records, []);
+    // The same obstruction can return after the pending page has drained.
+    assert.deepEqual(rowIds(await poll(2005)), []);
+    assert.deepEqual((await poll(2320)).records, []);
+  }
+});
+
+test("post-cut Follow resumes with a gap if every pending reread is blocked", async () => {
+  const { file, row, poll } = await interruptedPage();
+  const delivered: number[] = [];
+  let gaps = 0;
+  // At this phase no whole-second request can reach row 150 without the obstruction.
+  for (const elapsed of [900, 1900, 2900, 3900, 4900]) {
+    const page = await poll(elapsed);
+    delivered.push(...rowIds(page));
+    gaps += gapCount(page, "window_exceeded");
+  }
+  assert.deepEqual(delivered, range(140).slice(83));
+  assert.equal(gaps, 1);
+  assert.deepEqual((await poll(5900)).records, []);
+  file.push(row(151, -6100));
+  assert.deepEqual(rowIds(await poll(6900)), [151]);
+  assert.deepEqual((await poll(7900)).records, []);
 });
 
 test("post-cut Follow keeps the page position when a pending row is unavailable", async () => {

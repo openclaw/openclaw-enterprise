@@ -14,6 +14,7 @@ const LEGACY_VERSION = "v1";
 export const RUNTIME_LOG_CURSOR_TTL_MS = 60 * 60 * 1000;
 export const RUNTIME_LOG_MAX_FRONTIER_HASHES = 16;
 export const MAX_RECOVERY_HASHES = 8;
+export const MAX_BLOCKED_REREADS = 5;
 const MAX_HASHES = 48;
 // The request schema accepts 1,900 base64url payload characters.
 const MAX_PAYLOAD_BYTES = 1425;
@@ -45,6 +46,8 @@ export interface ContainerLogWindowCheckpoint {
     /** Eligible rows beyond the response cut that may round out of the next read. */
     readonly pending?: { readonly oldest: number; readonly count: number };
   };
+  /** Consecutive byte cuts before the signed recovery prefix. */
+  readonly blocked?: number;
   /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
   readonly unbounded?: boolean;
   readonly tailLines: number;
@@ -330,6 +333,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const suffix = record.cs;
   const sinceTime = record.sf;
   const recovery = containerRecovery(record.rc, container?.sinceTime, record.rp);
+  const blocked = record.rb;
   const frontierComplete = record.fu === undefined ? record.fc : record.fu;
   const frontierCount = record.fu === undefined ? record.fn : null;
   const hasPem = Object.hasOwn(record, "po") || Object.hasOwn(record, "pt");
@@ -339,6 +343,12 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     (sinceTime !== undefined && !validRuntimeLogFrontierTime(sinceTime)) ||
     ((record.rc !== undefined || record.rp !== undefined) &&
       (recovery === undefined || sinceTime !== undefined || record.ub !== undefined)) ||
+    (blocked !== undefined &&
+      (recovery === undefined ||
+        typeof blocked !== "number" ||
+        !Number.isSafeInteger(blocked) ||
+        blocked < 1 ||
+        blocked > MAX_BLOCKED_REREADS)) ||
     (record.ub !== undefined &&
       (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
     (record.ac !== undefined &&
@@ -404,6 +414,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
           containerWindow: {
             ...container,
             ...(recovery === undefined ? {} : { recovery }),
+            ...(blocked === undefined ? {} : { blocked }),
             ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
             ...(suffix === undefined ? {} : { suffix }),
@@ -470,6 +481,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           ac: value.afterCut,
           rc: recovery && [recovery.floor, recovery.hashes.join(""), recovery.clipped],
           rp: recovery?.pending && [recovery.pending.oldest, recovery.pending.count],
+          rb: value.containerWindow?.blocked,
           cs: value.containerWindow?.suffix,
           cw:
             value.containerWindow === undefined

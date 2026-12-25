@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/dfd6f362-5f99-464b-8eaf-146d4a9159bb"
+last_updated_session: "authoring-run/eb8a490d-d0a4-44bf-a90d-20c58857efaf"
 ---
 
 # Agent runtime logs flow
@@ -116,18 +116,19 @@ calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
 `ContainerCreating`) yields an empty page; logs are read first, so stale
 status cannot hide output. Other failures keep their mapping.
-`kubernetesRuntimeLogLine` separates kubelet's RFC3339 timestamp from each raw
-line and converts numeric offsets to UTC while retaining every fractional digit.
-Unknown or malformed offset prefixes remain untimed raw text.
-Ordered polls resume 2 seconds before the last delivery, rounding outward.
-Older appends can go unseen. Empty views resume from the previous read
-(full or cut tails report `window_exceeded`).
+`kubernetesRuntimeLogLine` converts RFC3339 timestamps to UTC without losing
+fractional digits. Unknown or malformed offsets remain untimed raw text.
+Ordered polls use a 2-second overlap, rounded outward. Older appends can
+go unseen. Empty views resume from the previous read; full or cut tails
+report `window_exceeded`.
 
-A 1 MiB Driver cut narrows reads, not delivery. OCC signs stable positions
-and retains eight trailing timestamp groups. A response cut temporarily
-widens the next read to include the oldest pending row. Missing rows or
-uncertain overlap report `window_exceeded`. Stalls advance once all timed
-rows (including partial) exceed 3 seconds. Open PEM blocks stay masked.
+A 1 MiB Driver cut narrows reads, not delivery. OCC checks the signed
+prefix and up to eight trailing timestamp groups before changing bounds.
+Response cuts widen reads to the oldest pending row. OCC keeps progress
+if an older cut hides the prefix. After three blocks, OCC retries the
+usual overlap, then reduces it by 1 second per poll to zero. Missing rows or uncertain
+overlap report `window_exceeded`. Stalls advance once all timed rows
+(including partial) exceed 3 seconds. Open PEM blocks stay masked.
 
 Signed cursors use keyed hashes, not encryption. Verified `v1` cursors expire
 into new audited views. Only verified prefixes skip prepended history.
@@ -140,10 +141,10 @@ stepping backward need a unique frontier match or report a gap. Hash fallback
 clears the count. New text requires full history; extra copies require
 completeness. Advancing past ambiguous rows reports loss.
 
-`cursor.ts` trims the latest 16-hash history to fit 1,900 payload characters.
-Compacted `v2` counts give older readers a lower bound, not positional proof.
-Rollbacks can miss clock steps or reject earlier `null` counts. Reopen
-**Follow** for a fresh tail without the previous position.
+`cursor.ts` trims its 16-hash history to fit 1,900 payload characters.
+Compacted `v2` counts give older readers only lower bounds. Rollbacks can
+miss clock steps or reject earlier `null` counts. Reopen **Follow** for a
+fresh tail; the position resets.
 
 `runtimeLogEvidence` checks all complete fetched rows before filtering or paging.
 Only `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk` produces `SanitizedRuntimeLogRecord`.
@@ -278,6 +279,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 11:38: Preserve Follow checkpoints. (authoring-run/eb8a490d-d0a4-44bf-a90d-20c58857efaf - f2436d883b3d71f13a94538b4909eb216326fb36)
 
 - 2026-12-25 11:01: Refetch pending rows. (authoring-run/dfd6f362-5f99-464b-8eaf-146d4a9159bb - 55c5cc7f8197b6641ec5f9144f259b696c1f44a5)
 

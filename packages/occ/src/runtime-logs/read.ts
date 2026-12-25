@@ -8,6 +8,7 @@ import type {
   RuntimeLogStream,
 } from "@openclaw-enterprise/contracts";
 import {
+  MAX_BLOCKED_REREADS,
   MAX_RECOVERY_HASHES,
   newRuntimeLogViewId,
   RUNTIME_LOG_MAX_FRONTIER_HASHES,
@@ -474,12 +475,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         : quiet !== undefined
           ? secondsSince(quiet.issuedAt)
           : query.sinceSeconds;
-  // Cover pending output without adding the overlap again or moving the
-  // signed recovery floor. The next page recomputes this temporary bound.
-  const sinceSeconds =
-    pending && readSeconds !== undefined
-      ? Math.max(readSeconds, secondsSince(pending.oldest, 0))
-      : readSeconds;
+  // A rounded reread can bring an oversized row back before the checkpoint.
+  // After three blocked polls try the ordinary overlap, then remove one second
+  // per poll down to the signed floor. Keep pending evidence for the loss check.
+  const retriesLeft = MAX_BLOCKED_REREADS - (priorWindow?.blocked ?? 0);
+  let sinceSeconds = readSeconds;
+  if (priorWindow?.sinceTime && retriesLeft <= RESUME_OVERLAP_SECONDS) {
+    sinceSeconds = secondsSince(Date.parse(priorWindow.sinceTime), retriesLeft);
+  } else if (pending && readSeconds !== undefined) {
+    sinceSeconds = Math.max(readSeconds, secondsSince(pending.oldest, 0));
+  }
   const chunk = validChunk(
     await input.readLogs({
       source: sourceId,
@@ -579,17 +584,47 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     compareRuntimeLogTime(originalFloor, windowSinceTime) < 0
       ? originalFloor
       : undefined;
-  const positions = checkpointRows(completeLines, recoveryFloor ? windowSinceTime : null);
-  const { stable } = positions;
-  // A quiet poll cannot disprove a signed prefix. Wait for rows from the
-  // same instance before deciding whether the window has changed.
-  const quietPosition =
-    checkpoint !== undefined &&
-    checkpoint.count > 0 &&
-    !chunk.truncated &&
-    completeLines.length === 0
-      ? prior
-      : undefined;
+  // Match in the coordinates that signed the prefix and its trailing groups.
+  // A second byte cut can promote those groups into the next stable window.
+  const nextFloor = recoveryFloor ? windowSinceTime : null;
+  const signedFloor = checkpoint?.recovery ? checkpoint.sinceTime : nextFloor;
+  const matched = checkpointRows(completeLines, signedFloor);
+  const { stable } = matched;
+  // An empty poll or an older partial row can hide a valid prefix. Keep its
+  // evidence until the read reaches it or the retry budget runs out.
+  const cutLine = chunk.truncated ? chunk.lines.at(-1) : undefined;
+  const blocked =
+    retriesLeft > 0 &&
+    checkpoint?.recovery !== undefined &&
+    checkpoint.tailLines === query.tailLines &&
+    stable.length < checkpoint.seen &&
+    validRuntimeLogFrontierTime(cutLine?.time) &&
+    compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0;
+  if (
+    prior &&
+    checkpoint &&
+    (blocked || (checkpoint.count > 0 && !chunk.truncated && completeLines.length === 0))
+  ) {
+    input.signal.throwIfAborted();
+    return boundedRuntimeLogPage(0, () =>
+      Object.freeze({
+        revisionId: description.revisionId,
+        source: query.source,
+        stream: Object.freeze(observedStream),
+        observedAt,
+        records: Object.freeze(blocked ? [runtimeLogGap("truncated", observedStream)] : []),
+        withheld: 0,
+        truncated: blocked,
+        cursor: codec.encode(binding, {
+          ...prior,
+          containerWindow: blocked
+            ? { ...checkpoint, blocked: (checkpoint.blocked ?? 0) + 1 }
+            : checkpoint,
+          issuedAt: readStartedAt,
+        }),
+      }),
+    );
+  }
   // Returning from a moving overlap to the original window can prepend older
   // history. Skip it only if the entire previously seen prefix still matches.
   const matchFloor =
@@ -627,8 +662,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     eligible = eligible.slice(prefixStart).map((row, index) => ({ ...row, index }));
     prefixStart = 0;
   }
-  const checkpointLost =
-    checkpoint !== undefined && !checkpointValid && quietPosition === undefined;
+  const checkpointLost = checkpoint !== undefined && !checkpointValid;
   // Only an exact suffix at the start of the tail proves overlap. A match
   // occurring later cannot vouch for intervening rows.
   let rolled = 0;
@@ -665,7 +699,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Apply the old time filter only to the original window. A matching
   // nonempty prefix proves later rows were appended, even across more cuts.
   let overlapEnd = checkpointValid
-    ? positions.end(prefixStart + (checkpoint.overlapEnd ?? checkpoint.seen))
+    ? matched.end(prefixStart + (checkpoint.overlapEnd ?? checkpoint.seen))
     : completeLines.length;
   const dedupResume =
     sameStream &&
@@ -675,7 +709,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     baseline?.lastTime != null
       ? baseline
       : undefined;
-  const windowHash = containerPrefixHash(codec, stable, stable.length);
+  const positions = signedFloor === nextFloor ? matched : checkpointRows(completeLines, nextFloor);
+  const nextStable = positions.stable;
+  const windowHash = containerPrefixHash(codec, nextStable, nextStable.length);
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
   const earliest =
@@ -828,9 +864,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // can clear the byte cut by excluding the partial row altogether.
   const priorCutGap = checkpointValid && checkpoint.truncated && !chunk.truncated;
   const skipped = checkpointValid ? prefixStart + checkpoint.count : rolled;
-  const boundary = positions.end(skipped);
+  const boundary = matched.end(skipped);
   const edge = checkpointValid || rolled ? checkpoint?.recovery : undefined;
-  const stop = skipped < stable.length ? positions.end(skipped + 1) - 1 : completeLines.length;
+  const stop = skipped < stable.length ? matched.end(skipped + 1) - 1 : completeLines.length;
   const matchedEdge =
     edge && checkpoint?.sinceTime && edge.hashes.length > 0
       ? trailingProgress(codec, completeLines, boundary, stop, checkpoint.sinceTime, edge)
@@ -845,11 +881,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const lostPending =
     pending &&
     checkpoint !== undefined &&
-    quietPosition === undefined &&
     (!returned || returned.count < pending.count || returned.oldest > pending.oldest);
   if (
     (ambiguousStep ||
       priorCutGap ||
+      (checkpoint !== undefined && retriesLeft < RESUME_OVERLAP_SECONDS) ||
       lostPending ||
       matchedEdge?.gap ||
       (checkpointLost && !recoveryCoversWindow)) &&
@@ -884,7 +920,6 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     // - the new read has no time de-duplication, so kubelet clock skew behind OCC by
     //   more than the guard can re-deliver lines near the old frontier;
     // - until the entire prefix is past the guard the view stays put.
-    const cutLine = chunk.truncated ? chunk.lines.at(-1) : undefined;
     const overlapStart =
       resume === undefined ? 0 : Date.parse(resume.lastTime!) - RESUME_OVERLAP_SECONDS * 1000;
     const stalledAt =
@@ -1084,7 +1119,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     if (recoveryFloor && windowSinceTime && retainCheckpoint) {
       const held = matchedEdge?.gap ? matchedEdge : edge;
       const { hashes, clipped } =
-        held && end === 0
+        held && end === 0 && anchor === boundary
           ? held
           : trailingProgress(codec, completeLines, anchor, consumed, windowSinceTime);
       const unread = pageCut ? pendingOverlap(remaining, end, windowSinceTime) : undefined;
@@ -1121,7 +1156,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               ...(floor == null && windowSinceTime !== null ? { unbounded: true } : {}),
               tailLines: query.tailLines,
               count,
-              seen: stable.length,
+              seen: nextStable.length,
               hash: windowHash,
               truncated: chunk.truncated,
               baseTime: !keepBase ? null : (dedupResume?.lastTime ?? null),
@@ -1131,16 +1166,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               baseComplete: keepBase && dedupResume?.frontierComplete === true,
               basePositional: keepBase && positional,
               ...(finished &&
-              stable.length >= 3 &&
+              nextStable.length >= 3 &&
               (recovery || completeLines.at(-1)?.time === lastTime)
                 ? {
                     suffix:
-                      checkpointValid && checkpoint.seen === stable.length && checkpoint.suffix
+                      checkpointValid && checkpoint.seen === nextStable.length && checkpoint.suffix
                         ? checkpoint.suffix
-                        : overlapDigests(codec, stable, stable.length, "prior").join(""),
+                        : overlapDigests(codec, nextStable, nextStable.length, "prior").join(""),
                   }
                 : {}),
-              ...(keepBase && baseEnd > 0 && baseEnd < stable.length
+              ...(keepBase && baseEnd > 0 && baseEnd < nextStable.length
                 ? { overlapEnd: baseEnd }
                 : {}),
               ...(!keepBase || dedupResumeCount == null ? {} : { baseCount: dedupResumeCount }),
@@ -1157,10 +1192,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       records: Object.freeze(records),
       withheld: sanitized.withheld,
       truncated,
-      cursor: codec.encode(
-        binding,
-        quietPosition === undefined ? position : { ...quietPosition, issuedAt: readStartedAt },
-      ),
+      cursor: codec.encode(binding, position),
     });
   });
 }
