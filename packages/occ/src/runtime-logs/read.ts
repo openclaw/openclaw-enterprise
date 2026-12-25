@@ -697,8 +697,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     chunk.lines.length < query.tailLines &&
     !chunk.truncated &&
     (recoveredFrontier || (rolled > 0 && !hasShorterOverlap(completeLines, rolled)));
+  // A matching prefix proves only the complete rows. A narrower reread
+  // can clear the byte cut by excluding the partial row altogether.
+  const priorCutGap = checkpointValid && checkpoint.truncated && !chunk.truncated;
   if (
-    (ambiguousStep || (checkpointLost && !recoveryCoversWindow)) &&
+    (ambiguousStep || priorCutGap || (checkpointLost && !recoveryCoversWindow)) &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")
   ) {
     leading.push(runtimeLogGap("window_exceeded", observedStream, earliest));

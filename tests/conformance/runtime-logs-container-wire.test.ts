@@ -352,6 +352,22 @@ test("container checkpoint recovery accounts for prior Driver cuts and full tail
     assert.deepEqual((await reader.poll(next, { query, elapsed: 2000 })).records, []);
   };
 
+  await t.test("an exact prefix does not account for P", async () => {
+    const reader = pollReader();
+    const query = { tailLines: 4 };
+    const prefix = [high, row("L", 11)];
+    const first = await reader.poll([...prefix, partial], { query, truncated: true });
+    assert.deepEqual(messages(first), ["H", "L"]);
+    assert.equal(gapCount(first, "truncated"), 1);
+
+    // At second 13 the four-second reread includes both complete rows but excludes P.
+    const after = [...prefix, row("C", 13)];
+    const page = await reader.poll(after, { query, elapsed: 1000 });
+    assert.equal(reader.requests.at(-1)?.sinceSeconds, 4);
+    assert.deepEqual(messages(page), ["C"]);
+    assert.equal(gapCount(page, "window_exceeded"), 1);
+    assert.deepEqual((await reader.poll(after, { query, elapsed: 2000 })).records, []);
+  });
   await t.test("a unique suffix does not account for P", () =>
     check([high, a, b, partial], 4, 1, true),
   );
