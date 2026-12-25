@@ -2119,10 +2119,11 @@ test("container checkpoints preserve the existing overlap through backend proces
   assert.deepEqual([...rowIds(first.data), ...rowIds(next.data)], range(60));
 });
 
-async function filteredContainerLogs(skew: number) {
+async function filteredContainerLogs(skew: number, cursorSecret = randomBytes(32).toString("hex")) {
   const reads: { sinceSeconds: number; count: number }[] = [];
   const route = await logsRoute({
     label: "container-relative-window",
+    agentRuntimeLogs: { enabled: true, cursorSecret },
     wrap: (underlying) => {
       assert.ok(underlying.readAgentRuntimeLogs);
       const read = underlying.readAgentRuntimeLogs.bind(underlying);
@@ -2178,7 +2179,12 @@ test("container follow separates the checkpoint read floor from the delivery bou
 
 test("a delayed container poll keeps its position when recent history returns", async (t) => {
   freezeClock(t);
-  for (const repeated of [false, true]) {
+  for (const { repeated, extra } of [
+    { repeated: false, extra: false },
+    { repeated: true, extra: false },
+    { repeated: false, extra: true },
+    { repeated: true, extra: true },
+  ]) {
     // Kubelet evaluates sinceSeconds 200 ms after OCC issued the request.
     const route = await filteredContainerLogs(-200);
     const now = Date.now();
@@ -2186,9 +2192,10 @@ test("a delayed container poll keeps its position when recent history returns", 
       time: iso(now - age),
       raw: `row=${id}; event`,
     });
-    route.state.lines = [row(0, 3900), row(1, 1200)];
+    // The restored prefix can itself start earlier than the last delivery.
+    route.state.lines = [row(0, 3900), ...(extra ? [row(5, 3500)] : []), row(1, 1200)];
     const first = await readPage(route, { sinceSeconds: 60 });
-    assert.deepEqual(rowIds(first.data), [0, 1]);
+    assert.deepEqual(rowIds(first.data), extra ? [0, 5, 1] : [0, 1]);
     t.mock.timers.tick(50);
     route.state.lines.push(row(2, 2000));
     if (repeated) {
@@ -2196,13 +2203,14 @@ test("a delayed container poll keeps its position when recent history returns", 
     }
     const step = await readPage(route, { cursor: first.data.cursor });
     assert.deepEqual(rowIds(step.data), repeated ? [2, 4] : [2]);
-    assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: repeated ? 3 : 2 });
+    const seen = 2 + Number(repeated) + Number(extra);
+    assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: seen });
     const wide = await readPage(route, { cursor: step.data.cursor });
-    assert.equal(route.reads[2]?.count, repeated ? 4 : 3);
+    assert.equal(route.reads[2]?.count, seen + 1);
     assert.deepEqual(wide.data.records, []);
 
     // A new append can be older than the matched prefix.
-    route.state.lines.push(row(3, 3800));
+    route.state.lines.push(row(3, extra ? 5000 : 3800));
     const next = await readPage(route, { cursor: wide.data.cursor });
     assert.deepEqual(rowIds(next.data), [3]);
     assert.equal(gapCount(next.data, "window_exceeded"), 0);
@@ -2233,6 +2241,68 @@ test("a delayed container poll cannot hide a newer row before a repeated prefix"
   const rolled = await readPage(route, { cursor: second.data.cursor, tailLines: 4 });
   assert.ok(rowIds(rolled.data).includes(3));
   assert.equal(gapCount(rolled.data, "window_exceeded"), 1);
+});
+
+test("a delayed container poll retains progress for a cursor without the optional time", async (t) => {
+  freezeClock(t);
+  const cursorSecret = randomBytes(32).toString("hex");
+  const route = await filteredContainerLogs(-200, cursorSecret);
+  const now = Date.now();
+  const row = (id: number, age: number) => ({
+    time: iso(now - age),
+    raw: `row=${id}; event`,
+  });
+  route.state.lines = [row(0, 3900), row(1, 1200)];
+  const first = await readPage(route, { sinceSeconds: 60 });
+  t.mock.timers.tick(50);
+  route.state.lines.push(row(2, 2000));
+  const step = await readPage(route, { cursor: first.data.cursor });
+  assert.deepEqual(rowIds(step.data), [2]);
+  const payload = cursorPayload(step.data.cursor);
+  assert.ok(typeof payload === "object" && payload !== null && "mt" in payload);
+  const { mt, ...previous } = payload;
+  assert.equal(mt, iso(now - 2000));
+  const encoded = Buffer.from(JSON.stringify(previous)).toString("base64url");
+  const mac = createHmac("sha256", cursorSecret)
+    .update("occ-runtime-logs-cursor\0v2\0")
+    .update(encoded)
+    .digest("base64url");
+  route.state.lines.push(row(3, 3800));
+  const wide = await readPage(route, { cursor: `v2.${encoded}.${mac}` });
+  assert.deepEqual(rowIds(wide.data), [3]);
+  assert.equal(gapCount(wide.data, "window_exceeded"), 0);
+  const same = await readPage(route, { cursor: wide.data.cursor });
+  assert.deepEqual(same.data.records, []);
+});
+
+test("a delayed container poll preserves appends after a competing tail roll", async (t) => {
+  freezeClock(t);
+  const route = await filteredContainerLogs(-200);
+  const now = Date.now();
+  const row = (id: number, age: number) => ({
+    time: iso(now - age),
+    raw: `row=${id}; event`,
+  });
+  const a = row(1, 1200);
+  const b = row(2, 2000);
+  const d = row(3, 3200);
+  const f = row(4, 3100);
+  route.state.lines = [a];
+  const first = await readPage(route, { sinceSeconds: 60, tailLines: 8 });
+  t.mock.timers.tick(50);
+  route.state.lines.push(b);
+  const step = await readPage(route, { cursor: first.data.cursor, tailLines: 8 });
+  route.state.lines.push(d, f);
+  const next = await readPage(route, { cursor: step.data.cursor, tailLines: 8 });
+  assert.deepEqual(rowIds(next.data), [3, 4]);
+
+  // The apparent history before the repeated block includes a new event.
+  route.state.lines = [row(0, 70000), d, f, row(5, 2800), a, b, d, f];
+  const roll = await readPage(route, { cursor: next.data.cursor, tailLines: 8 });
+  assert.deepEqual(rowIds(roll.data), [5, 1, 2, 3, 4]);
+  assert.equal(gapCount(roll.data, "window_exceeded"), 1);
+  const quiet = await readPage(route, { cursor: roll.data.cursor, tailLines: 8 });
+  assert.deepEqual(quiet.data.records, []);
 });
 
 test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {

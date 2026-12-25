@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-26"
-last_updated_session: "authoring-run/07ef84a9-bda5-45b3-a9a2-6c8d88914334"
+last_updated_session: "authoring-run/cfef9bfe-d812-409b-9cb5-3f668ea681b6"
 ---
 
 # Agent runtime logs flow
@@ -104,9 +104,9 @@ OCC redacts reasons and Event messages.
 No selectable Pod yields an empty page (`cursor: null`) or header-only download
 before audit or log read.
 
-Missing or expired cursors (one hour) and changes to Pod name, container
-or `previous` start new views. UID or restart changes, even during reads,
-mark `stream_replaced` and reset position and bound within the view.
+Absent/expired cursors (1h) or changed Pod names, containers or `previous`
+start views. UID/restart changes, even mid-read, signal `stream_replaced`
+and reset position and bound.
 OCC records admission in `openclaw.agents.runtime_logs.view`.
 Polls repeat authorization, admission and Pod checks without re-auditing.
 Authorized reads continue if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container,
@@ -127,7 +127,8 @@ partials) exceed 3 seconds.
 PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
-view. Verify prefixes after delays. Rolls (1–8 rows) require full
+view. Optional `mt` locates delayed prefixes before verification.
+Rolls (1–8 rows) require full
 suffixes (2+ rows). Shorter matches warn. Retry cuts on identical starts.
 Empty uncut polls retain position. Empty final retries restore overlap.
 
@@ -274,6 +275,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-26 02:41: Anchor prefixes. (authoring-run/cfef9bfe-d812-409b-9cb5-3f668ea681b6 - 50f52367680cef9207e8a4d2d3c4072985ed4ae4)
 
 - 2026-12-26 02:15: Verify delayed overlap. (authoring-run/07ef84a9-bda5-45b3-a9a2-6c8d88914334 - 7461d173d5c7328c794d6350dc770805cf14ce5e)
 

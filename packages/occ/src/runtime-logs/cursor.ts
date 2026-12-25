@@ -79,6 +79,8 @@ export interface ContainerLogWindowCheckpoint {
   readonly overlapEnd?: number;
   /** Packed keyed digests of the remaining window after one to eight rows roll off. */
   readonly suffix?: string;
+  /** Oldest time of the original signed overlap, excluding later appends. */
+  readonly oldestTime?: string;
   /** Bit i distinguishes shift i + 1 from the unshifted prefix. */
   readonly distinctRolls?: number;
   /** The same bit rules out the starts at shifts 1 through i. */
@@ -394,6 +396,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const container = record.cw === undefined ? undefined : containerWindow(record.cw);
   const overlapEnd = record.oe;
   const suffix = record.cs;
+  const oldestTime = record.mt;
   const distinctRolls = record.rd;
   const distinctShiftedRolls = record.rs;
   const sinceTime = record.sf;
@@ -441,6 +444,12 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
       (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
     (record.ac !== undefined &&
       (record.ac !== true || sinceTime === undefined || container !== undefined)) ||
+    (oldestTime !== undefined &&
+      (container?.sinceTime == null ||
+        container.count !== container.seen ||
+        container.truncated ||
+        container.seen < 2 ||
+        !validRuntimeLogFrontierTime(oldestTime))) ||
     (suffix !== undefined &&
       (container === undefined ||
         container.count !== container.seen ||
@@ -515,6 +524,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
             ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
             ...(suffix === undefined ? {} : { suffix }),
+            ...(oldestTime === undefined ? {} : { oldestTime }),
             ...(distinctRolls === undefined ? {} : { distinctRolls }),
             ...(distinctShiftedRolls === undefined ? {} : { distinctShiftedRolls }),
           },
@@ -541,6 +551,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
     encode(binding: RuntimeLogCursorBinding, value: RuntimeLogCursorPosition): string {
       const recovery = value.containerWindow?.recovery;
       const witness = value.containerWindow?.responseWitness;
+      let oldestTime = value.containerWindow?.oldestTime;
       const serialized = (hashes: string, count = value.frontierCount) =>
         JSON.stringify({
           b: bindingHash(binding),
@@ -590,6 +601,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           rq: value.containerWindow?.recheckOverlap && recovery?.clipped ? 1 : undefined,
           ru: value.containerWindow?.recheckOverlap && !recovery?.clipped ? 1 : undefined,
           cs: value.containerWindow?.suffix,
+          mt: oldestTime,
           rd: value.containerWindow?.distinctRolls,
           rs: value.containerWindow?.distinctShiftedRolls,
           cw:
@@ -613,6 +625,11 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
       // in each measurement and remove only whole hashes from the oldest end.
       let hashes = value.lastHashes.slice(-MAX_HASHES).join("");
       let json = serialized(hashes);
+      // A matching hint must not displace any delivered hashes.
+      if (oldestTime && Buffer.byteLength(json) > MAX_PAYLOAD_BYTES) {
+        oldestTime = undefined;
+        json = serialized(hashes);
+      }
       while (
         value.containerWindow &&
         hashes.length > 0 &&

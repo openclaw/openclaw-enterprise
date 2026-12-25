@@ -661,8 +661,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Try the signed prefix itself before allowing for prepended history.
   const starts = afterHistory > 0 ? [0, afterHistory] : [0];
   // Kubelet applies sinceSeconds after transit. Restored history must
-  // predate every signed row, including the last delivery. Use that bound
-  // to try one more alignment, never a scan of all possible prefix hashes.
+  // predate the original overlap, even when later appends are older.
+  // A timestamp only locates a candidate; always verify the full prefix.
   if (
     matchFloor !== null &&
     checkpoint &&
@@ -673,12 +673,13 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     chunk.lines.length < query.tailLines &&
     completeLines.length > checkpoint.seen
   ) {
+    // Older or space-constrained cursors only have the last delivery.
+    // Keep the stricter check for those cursors before skipping history.
+    const oldest = checkpoint.oldestTime;
+    const bound = oldest ?? resume.lastTime!;
     let latest = matchFloor;
     const start = completeLines.findIndex(({ time }) => {
-      if (
-        !validRuntimeLogFrontierTime(time) ||
-        compareRuntimeLogTime(time, resume.lastTime!) >= 0
-      ) {
+      if (!validRuntimeLogFrontierTime(time) || compareRuntimeLogTime(time, bound) >= 0) {
         return true;
       }
       if (compareRuntimeLogTime(time, latest) > 0) {
@@ -689,12 +690,13 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     if (
       start > Math.max(0, afterHistory) &&
       start + checkpoint.seen <= completeLines.length &&
-      completeLines
-        .slice(start, start + checkpoint.seen)
-        .every(
-          ({ time }) =>
-            validRuntimeLogFrontierTime(time) && compareRuntimeLogTime(time, latest) > 0,
-        )
+      (oldest !== undefined ||
+        completeLines
+          .slice(start, start + checkpoint.seen)
+          .every(
+            ({ time }) =>
+              validRuntimeLogFrontierTime(time) && compareRuntimeLogTime(time, latest) > 0,
+          ))
     ) {
       starts.push(start);
     }
@@ -707,26 +709,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
             checkpoint.hash === containerPrefixHash(codec, stable, checkpoint.seen, start),
         )
       : undefined;
-  const checkpointValid = canMatch && matchedStart !== undefined;
-  // A wider read can prepend history before the verified prefix. Keep its
-  // original match floor even when a shorter tail temporarily hides that
-  // history. The delivery bound still applies to every row after the prefix.
-  const keepOverlap = checkpointValid && matchFloor !== null && !advanceCut && !chunk.truncated;
-  if (keepOverlap) {
-    windowSinceTime = matchFloor;
-  }
-  let prefixStart = matchedStart ?? 0;
-  if (prefixStart > 0 && (checkpoint?.unbounded || keepOverlap)) {
-    completeLines.splice(0, prefixStart);
-    eligible = eligible.slice(prefixStart).map((row, index) => ({ ...row, index }));
-    prefixStart = 0;
-  }
-  const checkpointLost = checkpoint !== undefined && !checkpointValid;
   // Only an exact suffix at the start of the tail proves overlap. A match
   // occurring later cannot vouch for intervening rows.
   let rolled = 0;
   let distinctRoll = false;
-  if (checkpointLost && drained && checkpoint.suffix !== undefined) {
+  if (matchedStart !== 0 && drained && checkpoint?.suffix !== undefined) {
     const { digests } = overlapDigests(codec, stable, checkpoint.seen, "next");
     for (const [index, hash] of digests.entries()) {
       if (hash !== "" && hash === checkpoint.suffix.slice(index * 16, (index + 1) * 16)) {
@@ -739,6 +726,24 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       }
     }
   }
+  // After a roll the original suffix can precede a fresh copy of the
+  // whole prefix. Resume at the earlier verified position so intervening
+  // appends are never mistaken for restored history.
+  const checkpointValid = canMatch && matchedStart !== undefined && rolled === 0;
+  // A wider read can prepend history before the verified prefix. Keep its
+  // original match floor even when a shorter tail temporarily hides that
+  // history. The delivery bound still applies to every row after the prefix.
+  const keepOverlap = checkpointValid && matchFloor !== null && !advanceCut && !chunk.truncated;
+  if (keepOverlap) {
+    windowSinceTime = matchFloor;
+  }
+  let prefixStart = checkpointValid ? matchedStart : 0;
+  if (prefixStart > 0 && (checkpoint?.unbounded || keepOverlap)) {
+    completeLines.splice(0, prefixStart);
+    eligible = eligible.slice(prefixStart).map((row, index) => ({ ...row, index }));
+    prefixStart = 0;
+  }
+  const checkpointLost = checkpoint !== undefined && !checkpointValid;
   const skipped = checkpointValid ? prefixStart + checkpoint.count : rolled;
   const boundary = matched.end(skipped);
   const edge = checkpointValid || rolled ? checkpoint?.recovery : undefined;
@@ -925,6 +930,23 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const positions = signedFloor === nextFloor ? matched : checkpointRows(completeLines, nextFloor);
   const nextStable = positions.stable;
   const windowHash = containerPrefixHash(codec, nextStable, nextStable.length);
+  // Compute once outside page fitting. Never move the Driver or delivery
+  // floor to the observed minimum: later appends can be older still.
+  // Preserve the original anchor through verified appends: a later row
+  // can even predate the history that was cut from the first response.
+  let oldestTime = keepOverlap ? checkpoint.oldestTime : undefined;
+  if (!oldestTime && !afterCut && windowSinceTime !== null && nextStable.length >= 2) {
+    const original = keepOverlap ? nextStable.slice(0, checkpoint.seen) : nextStable;
+    for (const { time } of original) {
+      if (!validRuntimeLogFrontierTime(time)) {
+        oldestTime = undefined;
+        break;
+      }
+      if (oldestTime === undefined || compareRuntimeLogTime(time, oldestTime) < 0) {
+        oldestTime = time;
+      }
+    }
+  }
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
   const earliest =
@@ -1088,6 +1110,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     (!returned || returned.count < pending.count || returned.oldest > pending.oldest);
   if (
     (ambiguousStep ||
+      (rolled > 0 && matchedStart !== undefined) ||
       priorCutGap ||
       (checkpoint !== undefined && narrowed) ||
       lostPending ||
@@ -1442,6 +1465,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         ? {
             containerWindow: {
               sinceTime: windowSinceTime,
+              ...(finished && oldestTime && (keepFloor || floor == null) ? { oldestTime } : {}),
               ...(recovery ? { recovery } : {}),
               ...(floor == null && windowSinceTime !== null ? { unbounded: true } : {}),
               tailLines: query.tailLines,
