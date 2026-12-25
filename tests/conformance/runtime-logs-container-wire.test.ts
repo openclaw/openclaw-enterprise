@@ -2176,6 +2176,65 @@ test("container follow separates the checkpoint read floor from the delivery bou
   }
 });
 
+test("a delayed container poll keeps its position when recent history returns", async (t) => {
+  freezeClock(t);
+  for (const repeated of [false, true]) {
+    // Kubelet evaluates sinceSeconds 200 ms after OCC issued the request.
+    const route = await filteredContainerLogs(-200);
+    const now = Date.now();
+    const row = (id: number, age: number) => ({
+      time: iso(now - age),
+      raw: `row=${id}; event`,
+    });
+    route.state.lines = [row(0, 3900), row(1, 1200)];
+    const first = await readPage(route, { sinceSeconds: 60 });
+    assert.deepEqual(rowIds(first.data), [0, 1]);
+    t.mock.timers.tick(50);
+    route.state.lines.push(row(2, 2000));
+    if (repeated) {
+      route.state.lines.push(row(4, 2000));
+    }
+    const step = await readPage(route, { cursor: first.data.cursor });
+    assert.deepEqual(rowIds(step.data), repeated ? [2, 4] : [2]);
+    assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: repeated ? 3 : 2 });
+    const wide = await readPage(route, { cursor: step.data.cursor });
+    assert.equal(route.reads[2]?.count, repeated ? 4 : 3);
+    assert.deepEqual(wide.data.records, []);
+
+    // A new append can be older than the matched prefix.
+    route.state.lines.push(row(3, 3800));
+    const next = await readPage(route, { cursor: wide.data.cursor });
+    assert.deepEqual(rowIds(next.data), [3]);
+    assert.equal(gapCount(next.data, "window_exceeded"), 0);
+    const same = await readPage(route, { cursor: next.data.cursor });
+    assert.deepEqual(same.data.records, []);
+  }
+});
+
+test("a delayed container poll cannot hide a newer row before a repeated prefix", async (t) => {
+  freezeClock(t);
+  const route = await filteredContainerLogs(-200);
+  const now = Date.now();
+  const head = { time: iso(now - 1200), raw: "row=1; head" };
+  const step = { time: iso(now - 2000), raw: "row=2; step" };
+  route.state.lines = [head];
+  const first = await readPage(route, { sinceSeconds: 60, tailLines: 4 });
+  t.mock.timers.tick(50);
+  route.state.lines.push(step);
+  const second = await readPage(route, { cursor: first.data.cursor, tailLines: 4 });
+  assert.deepEqual(rowIds(second.data), [2]);
+  // A full replacement tail can look short after timestamp filtering.
+  route.state.lines = [
+    { time: iso(now - 70000), raw: "row=0; outside" },
+    { time: iso(now - 1700), raw: "row=3; new" },
+    head,
+    step,
+  ];
+  const rolled = await readPage(route, { cursor: second.data.cursor, tailLines: 4 });
+  assert.ok(rowIds(rolled.data).includes(3));
+  assert.equal(gapCount(rolled.data, "window_exceeded"), 1);
+});
+
 test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {
   freezeClock(t);
   const route = await filteredContainerLogs(0);

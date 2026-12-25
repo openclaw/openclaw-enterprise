@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-26"
-last_updated_session: "authoring-run/dbd29485-8bb4-4a8b-b999-3d2b3f8e22ec"
+last_updated_session: "authoring-run/07ef84a9-bda5-45b3-a9a2-6c8d88914334"
 ---
 
 # Agent runtime logs flow
@@ -127,10 +127,9 @@ partials) exceed 3 seconds.
 PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
-view. Verified prefixes skip history. Rolling 1–8 rows requires full
-suffix matches (2+ rows). Shorter matches retain gaps. Cuts retry if
-longer overlaps start identically. Empty uncut polls preserve position.
-An empty final retry restores normal overlap.
+view. Verify prefixes after delays. Rolls (1–8 rows) require full
+suffixes (2+ rows). Shorter matches warn. Retry cuts on identical starts.
+Empty uncut polls retain position. Empty final retries restore overlap.
 
 Earlier timestamps or short uncut pages establish `frontierComplete` for
 ordered rows. Matching groups skip `frontierCount` occurrences. Full tails
@@ -275,6 +274,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-26 02:15: Verify delayed overlap. (authoring-run/07ef84a9-bda5-45b3-a9a2-6c8d88914334 - 7461d173d5c7328c794d6350dc770805cf14ce5e)
 
 - 2026-12-26 01:50: Restore overlap. (authoring-run/dbd29485-8bb4-4a8b-b999-3d2b3f8e22ec - f2a33e1521166cd9da8ae02924630f772ebfed20)
 

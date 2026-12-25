@@ -660,6 +660,45 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         );
   // Try the signed prefix itself before allowing for prepended history.
   const starts = afterHistory > 0 ? [0, afterHistory] : [0];
+  // Kubelet applies sinceSeconds after transit. Restored history must
+  // predate every signed row, including the last delivery. Use that bound
+  // to try one more alignment, never a scan of all possible prefix hashes.
+  if (
+    matchFloor !== null &&
+    checkpoint &&
+    drained &&
+    !afterCut &&
+    !checkpoint.truncated &&
+    checkpoint.seen >= 2 &&
+    chunk.lines.length < query.tailLines &&
+    completeLines.length > checkpoint.seen
+  ) {
+    let latest = matchFloor;
+    const start = completeLines.findIndex(({ time }) => {
+      if (
+        !validRuntimeLogFrontierTime(time) ||
+        compareRuntimeLogTime(time, resume.lastTime!) >= 0
+      ) {
+        return true;
+      }
+      if (compareRuntimeLogTime(time, latest) > 0) {
+        latest = time;
+      }
+      return false;
+    });
+    if (
+      start > Math.max(0, afterHistory) &&
+      start + checkpoint.seen <= completeLines.length &&
+      completeLines
+        .slice(start, start + checkpoint.seen)
+        .every(
+          ({ time }) =>
+            validRuntimeLogFrontierTime(time) && compareRuntimeLogTime(time, latest) > 0,
+        )
+    ) {
+      starts.push(start);
+    }
+  }
   const matchedStart =
     canMatch && (checkpoint.seen > 0 || completeLines.length === 0)
       ? starts.find(
