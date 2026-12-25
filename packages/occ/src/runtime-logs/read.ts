@@ -436,7 +436,10 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     resume !== undefined;
   // After a byte cut advance the Driver read by time, retaining the position
   // in case the same reordered rows still fill the overlap.
-  const advanceCut = (drained && priorWindow.truncated) || resume?.afterCut === true;
+  // Give a cut just beyond a completed page one ordinary reread before widening.
+  const advanceCut =
+    (drained && priorWindow.truncated && priorWindow.responseRemaining !== 0) ||
+    resume?.afterCut === true;
   // A view that has delivered no line yet (a quiet container, or an empty
   // `sinceSeconds` window) continues from its previous page, not from the whole tail:
   // cursor polls need not repeat `sinceSeconds`, and a cursor reads newer lines only.
@@ -912,6 +915,19 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   ) {
     leading.push(runtimeLogGap("window_exceeded", observedStream, earliest));
   }
+  // A cut after the last unread row does not leave the response open.
+  // Restored older rows add to the total, not to progress through the old page.
+  // Keep the bounded retry if the prior count or requested rows are missing.
+  const owed = interruptedPage ? checkpoint.responseRemaining : 0;
+  const older =
+    owed && windowSinceTime ? (pendingOverlap(remaining, 0, windowSinceTime)?.count ?? 0) : 0;
+  const restored = Math.max(0, older - (pending?.count ?? 0));
+  const responseSize =
+    owed === undefined ||
+    (interruptedPage && lostPending) ||
+    owed + restored > RUNTIME_LOG_MAX_TAIL_LINES + 1
+      ? undefined
+      : Math.max(remaining.length, owed + restored);
   const progressResume = checkpointValid || rolled ? resume : dedupResume;
   const progressCount = deliveredCount(progressResume);
   // Each build sanitizes a prefix of the same remaining rows.
@@ -921,7 +937,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     const selected = remaining.slice(0, end);
     const delivered = selected.map(({ line }) => line);
     const pageCut = end < remaining.length;
-    const responsePending = pageCut || interruptedPage;
+    const responseRemaining = responseSize === undefined ? undefined : responseSize - end;
+    const responsePending = responseRemaining === undefined || responseRemaining > 0;
     // A resumed read starts RESUME_OVERLAP_SECONDS (plus up to one second of rounding)
     // before the newest delivered line. When the overlap and the next line do not fit in
     // the byte limit (typically one line longer than 1 MiB), the read delivers nothing
@@ -1202,6 +1219,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               hash: windowHash,
               truncated: chunk.truncated,
               ...(recovery && responsePending ? { responsePending: true } : {}),
+              ...(recovery && (pageCut || interruptedPage) && responseRemaining !== undefined
+                ? { responseRemaining }
+                : {}),
               baseTime: !keepBase ? null : (dedupResume?.lastTime ?? null),
               baseHashes: !keepBase
                 ? []

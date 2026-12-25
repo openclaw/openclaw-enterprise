@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/4dbd19c5-5fef-41b4-b171-6d2dc5a5c289"
+last_updated_session: "authoring-run/9eebbb97-5b64-44be-995a-a45f55c3d138"
 ---
 
 # Agent runtime logs flow
@@ -122,17 +122,16 @@ Ordered polls use a 2-second overlap, rounded outward. Older appends can
 go unseen. Empty views resume from the previous read; full or cut tails
 report `window_exceeded`.
 
-Driver cuts (1 MiB) narrow reads, not delivery. OCC signs page progress,
-cuts and pending times separately. It checks prefixes and up to eight
-trailing groups across untimed cuts. Clearing a cut reports
-`window_exceeded`. After three blocks, retries overlap by 2, 1, then 0
-seconds. Stalls advance when all timestamps (including partials) exceed
-3 seconds. Open PEM blocks stay masked.
+Driver cuts (1 MiB) narrow reads, not delivery. OCC signs cuts, pending
+times and unread counts separately. Even untimed cuts check prefixes
+and up to eight trailing groups. Clearing reports `window_exceeded`. After three blocks,
+retries overlap 2, 1, then 0 seconds. Stalls advance when all timestamps
+(partials included) exceed 3 seconds. Open PEM blocks stay masked.
 
-Signed cursors use keyed hashes, not encryption. Verified `v1` cursors expire
-into new audited views. Only verified prefixes skip prepended history.
-After 1–8 rows roll off, the full suffix (minimum two rows) must match.
-Shorter alternatives retain the gap. Empty, uncut polls preserve position.
+Cursors use keyed hashes, not encryption. Verified `v1` expires into audited
+views. Only verified prefixes skip prepended history. A 1–8-row roll
+requires a full suffix match (minimum two rows). Shorter alternatives
+retain the gap. Empty uncut polls preserve position.
 
 For ordered rows, an earlier timestamp or short uncut page establishes
 `frontierComplete`. Matching groups skip `frontierCount` occurrences. Full tails
@@ -278,6 +277,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 13:25: Detect drained pages. (authoring-run/9eebbb97-5b64-44be-995a-a45f55c3d138 - a1487fd07258425751101bbe5c18a4a11c8224b8)
 
 - 2026-12-25 13:00: Separate response progress. (authoring-run/4dbd19c5-5fef-41b4-b171-6d2dc5a5c289 - 727582b8fbe412a7267b55f1dcde841484a6aa60)
 

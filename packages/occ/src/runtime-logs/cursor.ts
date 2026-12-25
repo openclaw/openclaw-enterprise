@@ -48,6 +48,8 @@ export interface ContainerLogWindowCheckpoint {
   };
   /** A response is still draining, independently of the Driver's byte limit. */
   readonly responsePending?: boolean;
+  /** Known unread rows. Zero marks the Driver cut that completed the response. */
+  readonly responseRemaining?: number;
   /** Consecutive byte cuts before the signed recovery prefix. */
   readonly blocked?: number;
   /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
@@ -335,6 +337,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const suffix = record.cs;
   const sinceTime = record.sf;
   const recovery = containerRecovery(record.rc, container?.sinceTime, record.rp);
+  const responseRemaining = record.rn;
   const blocked = record.rb;
   const frontierComplete = record.fu === undefined ? record.fc : record.fu;
   const frontierCount = record.fu === undefined ? record.fn : null;
@@ -346,6 +349,14 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     ((record.rc !== undefined || record.rp !== undefined) &&
       (recovery === undefined || sinceTime !== undefined || record.ub !== undefined)) ||
     (record.rr !== undefined && (record.rr !== 1 || recovery === undefined)) ||
+    (responseRemaining !== undefined &&
+      (recovery === undefined ||
+        typeof responseRemaining !== "number" ||
+        !Number.isSafeInteger(responseRemaining) ||
+        responseRemaining < 0 ||
+        responseRemaining > 1001 ||
+        (responseRemaining > 0) !== (record.rr === 1) ||
+        (responseRemaining === 0 && (!container?.truncated || recovery.pending !== undefined)))) ||
     (blocked !== undefined &&
       (recovery === undefined ||
         typeof blocked !== "number" ||
@@ -418,6 +429,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
             ...container,
             ...(recovery === undefined ? {} : { recovery }),
             ...(record.rr === 1 ? { responsePending: true } : {}),
+            ...(responseRemaining === undefined ? {} : { responseRemaining }),
             ...(blocked === undefined ? {} : { blocked }),
             ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
@@ -486,6 +498,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           rc: recovery && [recovery.floor, recovery.hashes.join(""), recovery.clipped],
           rp: recovery?.pending && [recovery.pending.oldest, recovery.pending.count],
           rr: value.containerWindow?.responsePending ? 1 : undefined,
+          rn: value.containerWindow?.responseRemaining,
           rb: value.containerWindow?.blocked,
           cs: value.containerWindow?.suffix,
           cw:

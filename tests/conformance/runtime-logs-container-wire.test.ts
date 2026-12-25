@@ -776,6 +776,24 @@ test("a recovery page can end at its last stable row with trailing rows still un
   assert.deepEqual(rowIds(await poll(1250)), []);
 });
 
+test("a late Driver cut cannot reopen a drained trailing response", async () => {
+  const { file, row, poll } = await recoveredByteCut();
+  file.push(...range(140).map((i) => row(i, 5000 + i * 5, '"'.repeat(3000))));
+  assert.deepEqual(rowIds(await poll(250)), range(83));
+  // The obstruction did not hide any part of the original response. The
+  // stable prefix is unchanged both before and after the last 57 rows.
+  file.push(row(204, 5800, "b".repeat(1024 * 1024)));
+  const last = await poll(900);
+  assert.equal(last.truncated, true);
+  assert.deepEqual(rowIds(last), range(140).slice(83));
+  for (const elapsed of [970, 1250, 1320, 3000, 3450, 3650]) {
+    assert.deepEqual(rowIds(await poll(elapsed)), []);
+  }
+  file.push(row(205, -3700));
+  assert.deepEqual(rowIds(await poll(3850)), [205]);
+  assert.deepEqual((await poll(4250)).records, []);
+});
+
 test("an unfinished recovery response survives a shorter delivery without a time hint", async () => {
   for (const cutAt of [83, 100, 139]) {
     const { file, row, poll, requests } = await recoveredByteCut();
