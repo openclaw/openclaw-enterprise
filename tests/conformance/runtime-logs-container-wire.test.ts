@@ -2439,6 +2439,57 @@ test("an unbounded Follow stays quiet when a delayed poll temporarily hides hist
   assert.deepEqual(wide.data.records, []);
 });
 
+test("a delayed container poll reports a restored append before an unfinished response", async (t) => {
+  freezeClock(t);
+  for (const [witnessed, tailLines] of [
+    [false, 101],
+    [false, 102],
+    [true, 102],
+  ] as const) {
+    let delay = 0;
+    const route = await filteredContainerLogs(() => -delay);
+    const now = Date.now();
+    const row = (id: number, age: number, padding = "") => ({
+      time: iso(now - age),
+      raw: `row=${id}; event${padding}`,
+    });
+    const older = row(1, 5000);
+    const anchor = row(0, 1200);
+    route.state.lines = witnessed ? [older, anchor] : [anchor];
+    const first = await readPage(route, { sinceSeconds: 60, tailLines });
+    assert.deepEqual(rowIds(first.data), witnessed ? [1, 0] : [0]);
+    if (!witnessed) {
+      route.state.lines.push(older);
+    }
+    const ids = range(100).map((i) => i + 2);
+    route.state.lines.push(...ids.map((id) => row(id, 500 - id, '"'.repeat(3000))));
+    delay = witnessed ? 0 : 3200;
+    const step = await readPage(route, { cursor: first.data.cursor, tailLines });
+    assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: witnessed ? 101 : 100 });
+    assert.ok(step.data.truncated);
+    const delivered = rowIds(step.data);
+    assert.ok(delivered.length > 0 && delivered.length < ids.length);
+    assert.deepEqual(delivered, ids.slice(0, delivered.length));
+    delay = 0;
+    const wide = await readPage(route, { cursor: step.data.cursor, tailLines });
+    // With a 102-row tail the earlier delivery A also returns. The block
+    // no longer aligns, so the lost-checkpoint fallback must report a gap.
+    assert.equal(route.reads[2]?.count, tailLines);
+    assert.equal(gapCount(wide.data, "window_exceeded"), witnessed ? 0 : 1);
+    const rest = await readPage(route, { cursor: wide.data.cursor, tailLines });
+    const returned = [...rowIds(wide.data), ...rowIds(rest.data)];
+    if (witnessed) {
+      assert.deepEqual(returned, ids.slice(delivered.length));
+    } else if (tailLines === 101) {
+      assert.deepEqual(returned, [1, ...ids]);
+    } else {
+      assert.deepEqual(returned.slice(delivered.length - ids.length), ids.slice(delivered.length));
+    }
+    const quiet = await readPage(route, { cursor: rest.data.cursor, tailLines });
+    assert.deepEqual(quiet.data.records, []);
+  }
+});
+
 test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {
   freezeClock(t);
   const route = await filteredContainerLogs(0);

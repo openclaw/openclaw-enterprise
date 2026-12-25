@@ -736,20 +736,26 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     matchedStart !== undefined &&
     matchedStart > 0 &&
     checkpoint &&
-    drained &&
+    checkpoint.seen > 0 &&
     !afterCut &&
     !checkpoint.truncated &&
     !rolled
   ) {
     const last = stable[matchedStart + checkpoint.seen - 1]!;
     // A delayed filter can hide a backdated append before the block.
-    // Older cursors may name a frontier absent from the signed rows.
+    // A pending page still carries the original filter baseline, even
+    // if the filter hid that delivery too. Check its hash in the consumed
+    // part before skipping anything. Unread rows prove no delivery.
     const before = checkpoint.baseTime;
+    const priorHash = checkpoint.baseHashes.at(-1);
     ambiguousRestore =
       before === null ||
       !stable
-        .slice(matchedStart, matchedStart + checkpoint.seen)
-        .some(({ time }) => time === before) ||
+        .slice(matchedStart, matchedStart + checkpoint.count)
+        .some(
+          ({ time, raw }) =>
+            time === before && (priorHash === undefined || codec.lineHash(raw) === priorHash),
+        ) ||
       stable
         .slice(0, matchedStart)
         .some(
