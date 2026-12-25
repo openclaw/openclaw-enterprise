@@ -662,7 +662,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const starts = afterHistory > 0 ? [0, afterHistory] : [0];
   // Kubelet applies sinceSeconds after transit. Restored history must
   // predate the original overlap, even when later appends are older.
-  // A timestamp only locates a candidate; always verify the full prefix.
+  // A signed minimum can locate the prefix even when history fills the tail.
+  // Still verify every row of the prefix and check for a competing roll below.
   if (
     matchFloor !== null &&
     checkpoint &&
@@ -670,7 +671,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     !afterCut &&
     !checkpoint.truncated &&
     checkpoint.seen >= 2 &&
-    chunk.lines.length < query.tailLines &&
+    (checkpoint.oldestTime !== undefined || chunk.lines.length < query.tailLines) &&
     completeLines.length > checkpoint.seen
   ) {
     // Older or space-constrained cursors only have the last delivery.

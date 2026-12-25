@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-26"
-last_updated_session: "authoring-run/cfef9bfe-d812-409b-9cb5-3f668ea681b6"
+last_updated_session: "authoring-run/a1030ef2-e2e8-4cc8-a6a4-18ee1e1cda51"
 ---
 
 # Agent runtime logs flow
@@ -118,7 +118,7 @@ status cannot hide output. Other failures keep their mapping.
 `kubernetesRuntimeLogLine` preserves RFC3339 fractions in UTC. Unknown or
 malformed offsets leave raw text untimed.
 Outward-rounded 2-second overlaps can miss older appends.
-Empty views resume at the last read. Full/cut tails report `window_exceeded`.
+Empty views resume at the last read. Unverified full/cut tails signal `window_exceeded`.
 
 1 MiB cuts narrow reads only. Partial reads retain signed remainders.
 OCC rechecks mismatches once, even after widening. Eight hidden hashes
@@ -126,11 +126,11 @@ suppress uncertain rows. Stalls advance once all timestamps (including
 partials) exceed 3 seconds.
 PEM masking persists.
 
-Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
-view. Optional `mt` locates delayed prefixes before verification.
-Rolls (1–8 rows) require full
-suffixes (2+ rows). Shorter matches warn. Retry cuts on identical starts.
-Empty uncut polls retain position. Empty final retries restore overlap.
+Cursors use keyed hashes, not encryption. Verified `v1` restarts with audit.
+Optional `mt` locates prefixes for verification even on full tails.
+Rolls (1–8 rows) require full suffixes (2+ rows). Shorter matches warn.
+Retry cuts on identical starts. Empty uncut polls retain position.
+Empty final retries restore overlap.
 
 Earlier timestamps or short uncut pages establish `frontierComplete` for
 ordered rows. Matching groups skip `frontierCount` occurrences. Full tails
@@ -140,8 +140,7 @@ completeness. Skipping uncertain rows reports loss.
 
 `cursor.ts` trims 16 hashes for 1,900-character payloads.
 Compacted `v2` counts give older readers lower bounds. Rollbacks can
-miss clock steps or reject `null` counts. Reopen **Follow** for a
-fresh tail; the position resets.
+miss clock steps or reject `null` counts. Reopen **Follow** to reset.
 
 `runtimeLogEvidence` checks every complete row before filtering or paging.
 Only `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk` produces `SanitizedRuntimeLogRecord`.
@@ -275,6 +274,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-26 03:16: Verify full tails. (authoring-run/a1030ef2-e2e8-4cc8-a6a4-18ee1e1cda51 - ef2fde0d9959798f8d0ea3b79d9c7cf7dc985313)
 
 - 2026-12-26 02:41: Anchor prefixes. (authoring-run/cfef9bfe-d812-409b-9cb5-3f668ea681b6 - 50f52367680cef9207e8a4d2d3c4072985ed4ae4)
 

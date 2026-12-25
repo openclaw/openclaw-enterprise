@@ -2179,11 +2179,13 @@ test("container follow separates the checkpoint read floor from the delivery bou
 
 test("a delayed container poll keeps its position when recent history returns", async (t) => {
   freezeClock(t);
-  for (const { repeated, extra } of [
-    { repeated: false, extra: false },
-    { repeated: true, extra: false },
-    { repeated: false, extra: true },
-    { repeated: true, extra: true },
+  for (const { repeated, extra, tailLines } of [
+    { repeated: false, extra: false, tailLines: 3 },
+    { repeated: true, extra: true, tailLines: 5 },
+    { repeated: false, extra: false, tailLines: 200 },
+    { repeated: true, extra: false, tailLines: 200 },
+    { repeated: false, extra: true, tailLines: 200 },
+    { repeated: true, extra: true, tailLines: 200 },
   ]) {
     // Kubelet evaluates sinceSeconds 200 ms after OCC issued the request.
     const route = await filteredContainerLogs(-200);
@@ -2194,27 +2196,27 @@ test("a delayed container poll keeps its position when recent history returns", 
     });
     // The restored prefix can itself start earlier than the last delivery.
     route.state.lines = [row(0, 3900), ...(extra ? [row(5, 3500)] : []), row(1, 1200)];
-    const first = await readPage(route, { sinceSeconds: 60 });
+    const first = await readPage(route, { sinceSeconds: 60, tailLines });
     assert.deepEqual(rowIds(first.data), extra ? [0, 5, 1] : [0, 1]);
     t.mock.timers.tick(50);
     route.state.lines.push(row(2, 2000));
     if (repeated) {
       route.state.lines.push(row(4, 2000));
     }
-    const step = await readPage(route, { cursor: first.data.cursor });
+    const step = await readPage(route, { cursor: first.data.cursor, tailLines });
     assert.deepEqual(rowIds(step.data), repeated ? [2, 4] : [2]);
     const seen = 2 + Number(repeated) + Number(extra);
     assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: seen });
-    const wide = await readPage(route, { cursor: step.data.cursor });
+    const wide = await readPage(route, { cursor: step.data.cursor, tailLines });
     assert.equal(route.reads[2]?.count, seen + 1);
     assert.deepEqual(wide.data.records, []);
 
     // A new append can be older than the matched prefix.
     route.state.lines.push(row(3, extra ? 5000 : 3800));
-    const next = await readPage(route, { cursor: wide.data.cursor });
+    const next = await readPage(route, { cursor: wide.data.cursor, tailLines });
     assert.deepEqual(rowIds(next.data), [3]);
     assert.equal(gapCount(next.data, "window_exceeded"), 0);
-    const same = await readPage(route, { cursor: next.data.cursor });
+    const same = await readPage(route, { cursor: next.data.cursor, tailLines });
     assert.deepEqual(same.data.records, []);
   }
 });
