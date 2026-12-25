@@ -824,6 +824,10 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
             ),
           )
         : undefined;
+    // An empty last attempt can mean the obstruction rolled off the tail.
+    // Keep the delivery position, but let the next poll use its normal range.
+    const { blocked: _blocked, finalOverlapMs: _overlap, ...position } = checkpoint;
+    const release = retriesLeft === 0 && !chunk.truncated && completeLines.length === 0;
     return boundedRuntimeLogPage(0, () =>
       Object.freeze({
         revisionId: description.revisionId,
@@ -836,7 +840,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         cursor: codec.encode(binding, {
           ...prior,
           containerWindow: {
-            ...checkpoint,
+            ...(release ? position : checkpoint),
             ...(blocked ? { blocked: (checkpoint.blocked ?? 0) + 1 } : {}),
             ...(finalOverlapMs === undefined ? {} : { finalOverlapMs }),
             recheckOverlap,

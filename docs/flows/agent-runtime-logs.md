@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-25"
-last_updated_session: "authoring-run/b870fbc8-6d47-4163-8d00-d276f88d271b"
+updated: "2026-12-26"
+last_updated_session: "authoring-run/dbd29485-8bb4-4a8b-b999-3d2b3f8e22ec"
 ---
 
 # Agent runtime logs flow
@@ -108,28 +108,29 @@ Missing or expired cursors (one hour) and changes to Pod name, container
 or `previous` start new views. UID or restart changes, even during reads,
 mark `stream_replaced` and reset position and bound within the view.
 OCC records admission in `openclaw.agents.runtime_logs.view`.
-Polls repeat authorization, admission and Pod checks without another access audit.
-An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
+Polls repeat authorization, admission and Pod checks without re-auditing.
+Authorized reads continue if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container,
 calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
-`previous`, a 1 MiB `limitBytes` and timestamps, and re-reads the Pod. A never-started
+`previous`, a 1 MiB `limitBytes` and timestamps, then re-reads the Pod. A never-started
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
 `ContainerCreating`) yields an empty page; logs are read first, so stale
 status cannot hide output. Other failures keep their mapping.
 `kubernetesRuntimeLogLine` preserves RFC3339 fractions in UTC. Unknown or
 malformed offsets leave raw text untimed.
-Ordered polls can miss older appends despite outward-rounded 2-second overlaps.
-Empty views resume from the last read. Full or cut tails report `window_exceeded`.
+Outward-rounded 2-second overlaps can miss older appends.
+Empty views resume at the last read. Full/cut tails report `window_exceeded`.
 
-1 MiB cuts narrow reads, not delivery. Partial reads retain signed
-remainders. OCC rechecks mismatches once, even after widening.
-If delay hides eight hashes, OCC withholds uncertain rows.
-Stalls advance when all timestamps (including partials) exceed 3 seconds.
+1 MiB cuts narrow reads only. Partial reads retain signed remainders.
+OCC rechecks mismatches once, even after widening. Eight hidden hashes
+suppress uncertain rows. Stalls advance once all timestamps (including
+partials) exceed 3 seconds.
 PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
 view. Verified prefixes skip history. Rolling 1–8 rows requires full
 suffix matches (2+ rows). Shorter matches retain gaps. Cuts retry if
 longer overlaps start identically. Empty uncut polls preserve position.
+An empty final retry restores normal overlap.
 
 Earlier timestamps or short uncut pages establish `frontierComplete` for
 ordered rows. Matching groups skip `frontierCount` occurrences. Full tails
@@ -274,6 +275,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-26 01:50: Restore overlap. (authoring-run/dbd29485-8bb4-4a8b-b999-3d2b3f8e22ec - f2a33e1521166cd9da8ae02924630f772ebfed20)
 
 - 2026-12-25 17:36: Preserve remainders. (authoring-run/b870fbc8-6d47-4163-8d00-d276f88d271b - bb904d5d6c28cf79e0864cd32cf3de7ad360973e)
 

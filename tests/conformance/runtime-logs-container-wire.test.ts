@@ -730,6 +730,24 @@ test("post-cut Follow retains the pending page through temporary Driver cuts", a
   }
 });
 
+test("an empty final retry releases the shortened range after the log tail rolls", async () => {
+  const { file, row, poll } = await recoveredByteCut(6500, undefined, 144);
+  file.push(...range(140).map((i) => row(i, 5999 - i, '"'.repeat(3000))));
+  assert.deepEqual(rowIds(await poll(900)), range(83));
+  for (const elapsed of [1250, 2250, 3250, 4250, 4900, 5250]) {
+    assert.deepEqual(rowIds(await poll(elapsed)), []);
+  }
+  // Evict the four setup lines, including the obstruction. At this cadence
+  // the shortened filter misses the entire tail on every subsequent poll.
+  file.push(...range(4).map((i) => row(151 + i, 5800)));
+  assert.deepEqual(rowIds(await poll(6400)), []);
+  const next = await poll(7400);
+  assert.deepEqual(rowIds(next), [...range(140).slice(83), 151, 152, 153, 154]);
+  assert.deepEqual(rowIds(await poll(8400)), []);
+  file.push(row(155, -8500));
+  assert.deepEqual(rowIds(await poll(9400)), [155]);
+});
+
 test("post-cut Follow resumes with a gap if every pending reread is blocked", async () => {
   const { file, row, poll } = await interruptedPage();
   const delivered: number[] = [];
