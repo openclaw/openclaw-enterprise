@@ -830,7 +830,11 @@ test("a new stable row cannot advance past a hidden unfinished page", async () =
 });
 
 test("a matching endpoint cannot advance a narrower read past unread rows", async () => {
-  for (const fresh of [[151], [151, 152, 153]]) {
+  for (const [fresh, cut] of [
+    [[151], false],
+    [[151, 152, 153], false],
+    [[151], true],
+  ] as const) {
     const { file, row, poll, requests } = await recoveredByteCut(6500);
     // The shorter read sees every delivered row, but none of the 57 still owed.
     file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 5500, '"'.repeat(3000))));
@@ -839,11 +843,36 @@ test("a matching endpoint cannot advance a narrower read past unread rows", asyn
       assert.deepEqual(rowIds(await poll(elapsed)), []);
     }
     file.push(...fresh.map((id) => row(id, -4890)));
-    assert.deepEqual(rowIds(await poll(4900)), []);
+    if (cut) {
+      // A newer cut after the append cannot prove the earlier page was drained.
+      file.push(row(204, -4890, "b".repeat(1024 * 1024)));
+    }
+    const narrow = await poll(4900);
+    assert.equal(narrow.truncated, cut);
+    assert.deepEqual(rowIds(narrow), []);
     assert.deepEqual(rowIds(await poll(4950)), [...range(140).slice(83), ...fresh]);
     assert.deepEqual(requests, [60, 4, 7, 8, 9, 10, 11, 10, 11]);
-    assert.deepEqual((await poll(4970)).records, []);
+    const quiet = await poll(4970);
+    assert.deepEqual(rowIds(quiet), []);
+    if (!cut) {
+      assert.deepEqual(quiet.records, []);
+    }
   }
+});
+
+test("a pending time hint cannot stand in for unread rows before an existing anchor", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut(6500);
+  file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 6200, '"'.repeat(3000))));
+  file.push(row(150, 3500));
+  assert.deepEqual(rowIds(await poll(600)), range(83));
+  for (const elapsed of [1250, 2250, 3250, 4250]) {
+    assert.deepEqual(rowIds(await poll(elapsed)), []);
+  }
+  // The shorter read reaches the anchor but none of the 57 rows in the hint.
+  assert.deepEqual(rowIds(await poll(4600)), []);
+  assert.deepEqual(rowIds(await poll(4650)), [...range(140).slice(83), 150]);
+  assert.deepEqual(requests.slice(-2), [10, 11]);
+  assert.deepEqual((await poll(4680)).records, []);
 });
 
 test("a cut after a roll cannot prove a shorter overlapping shift", async () => {

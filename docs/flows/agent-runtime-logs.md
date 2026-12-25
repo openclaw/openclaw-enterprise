@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/5dd608d3-44ca-41e6-8722-cae6e1648707"
+last_updated_session: "authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63"
 ---
 
 # Agent runtime logs flow
@@ -122,11 +122,11 @@ Ordered polls round the 2-second overlap outward. Older appends can go
 unseen. Empty views resume from the last read; full or cut tails report
 `window_exceeded`.
 
-1 MiB cuts narrow reads, not delivery. OCC signs cuts, pending times and
-unread counts. After three blocks, overlap shrinks. OCC rechecks once
-for hidden unread rows or clipped endpoints (eight groups). Another
-block limits the final read. Stalls advance when
-all timestamps (including partials) exceed 3 seconds. PEM masking persists.
+1 MiB cuts narrow reads, not delivery. OCC signs cuts, times
+and unread counts. After three blocks, overlap shrinks. Incomplete coverage
+or hidden endpoints (eight groups) require one recheck despite cuts.
+Another block limits recovery. Stalls advance when all timestamps
+(including partials) exceed 3 seconds. PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
 view. Verified prefixes skip history. Rolling 1–8 rows requires
@@ -277,6 +277,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 15:17: Verify coverage. (authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63 - 66c41948c5a991b1c13af1f0748382af6aca0fb3)
 
 - 2026-12-25 14:54: Recheck unread rows. (authoring-run/5dd608d3-44ca-41e6-8722-cae6e1648707 - 8f2532b10ada7c4807dd388aa61efdb4380e40c4)
 

@@ -503,12 +503,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // After three blocked polls try the ordinary overlap, then remove one second
   // per poll down to the signed floor. Keep pending evidence for the loss check.
   const retriesLeft = MAX_BLOCKED_REREADS - (priorWindow?.blocked ?? 0);
-  const retryOverlap = priorWindow?.recheckOverlap ? RESUME_OVERLAP_SECONDS : retriesLeft;
+  // A pending recheck retains the time of the last blocked ordinary read.
+  // At the same instant that request has already spent its attempt.
+  const rechecking =
+    priorWindow?.recheckOverlap && (!unfinished || prior?.issuedAt !== readStartedAt);
+  const retryOverlap = rechecking ? RESUME_OVERLAP_SECONDS : retriesLeft;
   let sinceSeconds = readSeconds;
   if (
     priorWindow?.sinceTime &&
     retryOverlap <= RESUME_OVERLAP_SECONDS &&
-    !(pending && priorWindow.recheckOverlap)
+    !(pending && rechecking)
   ) {
     sinceSeconds = secondsSince(
       Date.parse(priorWindow.sinceTime) - (priorWindow.finalOverlapMs ?? 0),
@@ -697,22 +701,26 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const narrowed = retryOverlap < RESUME_OVERLAP_SECONDS;
   const hiddenTail = narrowed && edge?.clipped === true && matchedEdge?.matchedLast === false;
   const skip = hiddenTail ? stop : (matchedEdge?.skip ?? boundary);
-  // Matching the delivered endpoint does not account for unread rows.
-  // Only advance on a narrower read if the signed span covers the output
-  // and all rows from the ordinary overlap are still present.
+  // Neither the delivered endpoint nor a time hint accounts for unread rows.
+  // A narrower read must cover the whole signed remainder before advancing,
+  // even if the Driver also cut a newer row.
   const hiddenResponse =
     narrowed &&
     unfinished &&
     (!checkpointValid ||
       checkpoint.responseRemaining === undefined ||
       completeLines.length > matched.end(prefixStart + checkpoint.seen) ||
-      completeLines.length - skip < checkpoint.responseRemaining - (pending?.count ?? 0));
-  const recheckOverlap = (hiddenResponse || hiddenTail) && retriesLeft > 0 && !chunk.truncated;
+      completeLines.length - skip < checkpoint.responseRemaining);
+  const recheckOverlap =
+    retriesLeft > 0 &&
+    !priorWindow?.recheckOverlap &&
+    (hiddenResponse || (hiddenTail && !chunk.truncated));
   // A cut can hide the end of a delivered timestamp group even after all
   // stable rows. Once its last digest matches, later occurrences are new.
   const cutLine = chunk.truncated ? chunk.lines.at(-1) : undefined;
   const retryableCut =
     chunk.truncated &&
+    !recheckOverlap &&
     retriesLeft > 0 &&
     checkpoint?.recovery !== undefined &&
     checkpoint.tailLines === query.tailLines;
@@ -759,9 +767,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         source: query.source,
         stream: Object.freeze(observedStream),
         observedAt,
-        records: Object.freeze(blocked ? [runtimeLogGap("truncated", observedStream)] : []),
+        records: Object.freeze(chunk.truncated ? [runtimeLogGap("truncated", observedStream)] : []),
         withheld: 0,
-        truncated: blocked,
+        truncated: chunk.truncated,
         cursor: codec.encode(binding, {
           ...prior,
           containerWindow: {
@@ -770,7 +778,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
             ...(finalOverlapMs === undefined ? {} : { finalOverlapMs }),
             recheckOverlap,
           },
-          issuedAt: readStartedAt,
+          issuedAt: recheckOverlap && unfinished ? prior.issuedAt : readStartedAt,
         }),
       }),
     );
