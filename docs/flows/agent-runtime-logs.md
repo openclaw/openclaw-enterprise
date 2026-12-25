@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/b2e0a4b3-415c-48c9-b494-94a0b65d2a7b"
+last_updated_session: "authoring-run/5dd608d3-44ca-41e6-8722-cae6e1648707"
 ---
 
 # Agent runtime logs flow
@@ -122,17 +122,17 @@ Ordered polls round the 2-second overlap outward. Older appends can go
 unseen. Empty views resume from the last read; full or cut tails report
 `window_exceeded`.
 
-Driver cuts (1 MiB) narrow reads, not delivery. OCC signs cuts, pending
-times and unread counts. After three blocks, overlap drops 2→1→0 seconds.
-If narrowing hides the endpoint among eight trailing groups, OCC rechecks
-once within the retry budget. Stalls advance
-when all timestamps (including partials) exceed 3 seconds. Open PEM blocks
-stay masked.
+1 MiB cuts narrow reads, not delivery. OCC signs cuts, pending times and
+unread counts. After three blocks, overlap shrinks. OCC rechecks once
+for hidden unread rows or clipped endpoints (eight groups). Another
+block limits the final read. Stalls advance when
+all timestamps (including partials) exceed 3 seconds. PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
-view. Verified prefixes skip prepended history. A 1–8-row roll requires
-a full suffix match (2+ rows). Shorter alternatives retain the gap. Short cuts retry
-unless the suffix differs from the original prefix. Empty uncut polls preserve position.
+view. Verified prefixes skip history. Rolling 1–8 rows requires
+a full suffix match (2+ rows). Shorter alternatives retain the gap. Short
+cuts retry if any longer overlap starts identically. Empty uncut polls
+preserve position.
 
 For ordered rows, an earlier timestamp or short uncut page establishes
 `frontierComplete`. Matching groups skip `frontierCount` occurrences. Full tails
@@ -277,6 +277,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 14:54: Recheck unread rows. (authoring-run/5dd608d3-44ca-41e6-8722-cae6e1648707 - 8f2532b10ada7c4807dd388aa61efdb4380e40c4)
 
 - 2026-12-25 14:16: Verify shorter reads. (authoring-run/b2e0a4b3-415c-48c9-b494-94a0b65d2a7b - c7162789ab1ebcb329c2fa9bfefb1ba2a672d62a)
 

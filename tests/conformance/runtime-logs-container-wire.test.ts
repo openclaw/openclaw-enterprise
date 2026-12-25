@@ -550,6 +550,7 @@ test("post-cut Follow delivers a new row when a long trailing run rounds out", a
 async function recoveredByteCut(
   obstructionAge = 8000,
   identity = { name: "gateway-0", uid: "pod-0" },
+  tailLines = 1000,
 ) {
   const { binding, codec } = pollReader();
   const pod = { ...identity, container: "gateway", restartCount: 0 };
@@ -583,7 +584,7 @@ async function recoveredByteCut(
       query: {
         source: "gateway",
         previous: false,
-        tailLines: 1000,
+        tailLines,
         ...(cursor === undefined ? { sinceSeconds: 60 } : { cursor }),
       },
       readLogs: async ({ sinceSeconds, tailLines, limitBytes, source, podUid, container }) => {
@@ -826,6 +827,39 @@ test("a new stable row cannot advance past a hidden unfinished page", async () =
   assert.deepEqual(rowIds(await poll(4900)), []);
   assert.deepEqual(rowIds(await poll(4950)), [...range(140).slice(83), 150, 151]);
   assert.deepEqual((await poll(4970)).records, []);
+});
+
+test("a matching endpoint cannot advance a narrower read past unread rows", async () => {
+  for (const fresh of [[151], [151, 152, 153]]) {
+    const { file, row, poll, requests } = await recoveredByteCut(6500);
+    // The shorter read sees every delivered row, but none of the 57 still owed.
+    file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 5500, '"'.repeat(3000))));
+    assert.deepEqual(rowIds(await poll(900)), range(83));
+    for (const elapsed of [1250, 2250, 3250, 4250]) {
+      assert.deepEqual(rowIds(await poll(elapsed)), []);
+    }
+    file.push(...fresh.map((id) => row(id, -4890)));
+    assert.deepEqual(rowIds(await poll(4900)), []);
+    assert.deepEqual(rowIds(await poll(4950)), [...range(140).slice(83), ...fresh]);
+    assert.deepEqual(requests, [60, 4, 7, 8, 9, 10, 11, 10, 11]);
+    assert.deepEqual((await poll(4970)).records, []);
+  }
+});
+
+test("a cut after a roll cannot prove a shorter overlapping shift", async () => {
+  const { file, row, poll } = await recoveredByteCut(8000, undefined, 9);
+  const copies = [file[1]!, file.at(-1)!];
+  file.splice(-1, 0, row(204, 6990, "x".repeat(1_048_406)));
+  file.push(row(205, 5000), row(206, 3500), ...copies);
+  assert.deepEqual(rowIds(await poll(250)), [205, 206, 201, 203]);
+  // Only 200 rolls off. Padding leaves 30 bytes of 206, so 201/203
+  // could start the longer shift rather than prove the final two rows.
+  file.push(row(207, -900));
+  const cut = await poll(1005);
+  assert.equal(cut.truncated, true);
+  assert.deepEqual(rowIds(cut), []);
+  assert.deepEqual(rowIds(await poll(1250)), [207]);
+  assert.deepEqual((await poll(1320)).records, []);
 });
 
 test("a shortened prefix that also matches the signed suffix does not prove a roll", async () => {

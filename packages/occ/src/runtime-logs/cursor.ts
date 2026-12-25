@@ -15,6 +15,7 @@ export const RUNTIME_LOG_CURSOR_TTL_MS = 60 * 60 * 1000;
 export const RUNTIME_LOG_MAX_FRONTIER_HASHES = 16;
 export const MAX_RECOVERY_HASHES = 8;
 export const MAX_BLOCKED_REREADS = 5;
+export const RESUME_OVERLAP_SECONDS = 2;
 const MAX_HASHES = 48;
 // The request schema accepts 1,900 base64url payload characters.
 const MAX_PAYLOAD_BYTES = 1425;
@@ -50,6 +51,8 @@ export interface ContainerLogWindowCheckpoint {
   readonly responsePending?: boolean;
   /** Known unread rows. Zero marks the Driver cut that completed the response. */
   readonly responseRemaining?: number;
+  /** How far the final attempt can reach without fetching the same cut again. */
+  readonly finalOverlapMs?: number;
   /** Consecutive byte cuts before the signed recovery prefix. */
   readonly blocked?: number;
   /** Recheck a hidden trailing boundary before consuming the next retry. */
@@ -70,8 +73,10 @@ export interface ContainerLogWindowCheckpoint {
   readonly overlapEnd?: number;
   /** Packed keyed digests of the remaining window after one to eight rows roll off. */
   readonly suffix?: string;
-  /** Bit i marks a suffix at shift i + 1 distinct from the equal-length prefix. */
+  /** Bit i distinguishes shift i + 1 from the unshifted prefix. */
   readonly distinctRolls?: number;
+  /** The same bit rules out the starts at shifts 1 through i. */
+  readonly distinctShiftedRolls?: number;
 }
 
 export interface RuntimeLogCursorPosition {
@@ -326,6 +331,25 @@ function containerRecovery(
   return { floor, hashes, clipped, pending: { oldest, count } };
 }
 
+function validOverlapMs(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= RESUME_OVERLAP_SECONDS * 1000
+  );
+}
+
+function validRollMask(value: unknown, suffix: unknown): value is number {
+  return (
+    typeof suffix === "string" &&
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value < 2 ** (suffix.length / 16)
+  );
+}
+
 function position(value: unknown): RuntimeLogCursorPosition | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
@@ -340,9 +364,11 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const overlapEnd = record.oe;
   const suffix = record.cs;
   const distinctRolls = record.rd;
+  const distinctShiftedRolls = record.rs;
   const sinceTime = record.sf;
   const recovery = containerRecovery(record.rc, container?.sinceTime, record.rp);
   const responseRemaining = record.rn;
+  const finalOverlapMs = record.rf;
   const blocked = record.rb;
   const frontierComplete = record.fu === undefined ? record.fc : record.fu;
   const frontierCount = record.fu === undefined ? record.fn : null;
@@ -362,17 +388,21 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
         responseRemaining > 1001 ||
         (responseRemaining > 0) !== (record.rr === 1) ||
         (responseRemaining === 0 && (!container?.truncated || recovery.pending !== undefined)))) ||
+    (finalOverlapMs !== undefined &&
+      (record.rr !== 1 || blocked !== MAX_BLOCKED_REREADS || !validOverlapMs(finalOverlapMs))) ||
     (blocked !== undefined &&
       (recovery === undefined ||
         typeof blocked !== "number" ||
         !Number.isSafeInteger(blocked) ||
         blocked < 1 ||
         blocked > MAX_BLOCKED_REREADS)) ||
-    (record.rq !== undefined &&
-      (record.rq !== 1 ||
-        !recovery?.clipped ||
-        typeof blocked !== "number" ||
-        blocked >= MAX_BLOCKED_REREADS)) ||
+    (record.rq !== undefined && (record.rq !== 1 || !recovery?.clipped)) ||
+    (record.ru !== undefined &&
+      (record.ru !== 1 ||
+        (record.rr !== 1 && recovery?.pending === undefined) ||
+        record.rq !== undefined)) ||
+    ((record.rq !== undefined || record.ru !== undefined) &&
+      (typeof blocked !== "number" || blocked >= MAX_BLOCKED_REREADS)) ||
     (record.ub !== undefined &&
       (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
     (record.ac !== undefined &&
@@ -384,12 +414,9 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
         !/^(?:[A-Za-z0-9_-]{16}){1,8}$/.test(suffix) ||
         suffix.length !== Math.min(8, container.seen - 2) * 16)) ||
     (distinctRolls !== undefined &&
-      (recovery === undefined ||
-        typeof suffix !== "string" ||
-        typeof distinctRolls !== "number" ||
-        !Number.isSafeInteger(distinctRolls) ||
-        distinctRolls < 0 ||
-        distinctRolls >= 2 ** (suffix.length / 16))) ||
+      (recovery === undefined || !validRollMask(distinctRolls, suffix))) ||
+    (distinctShiftedRolls !== undefined &&
+      (recovery === undefined || !validRollMask(distinctShiftedRolls, suffix))) ||
     (overlapEnd !== undefined &&
       (container === undefined ||
         typeof overlapEnd !== "number" ||
@@ -448,11 +475,13 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
             ...(record.rr === 1 ? { responsePending: true } : {}),
             ...(responseRemaining === undefined ? {} : { responseRemaining }),
             ...(blocked === undefined ? {} : { blocked }),
-            ...(record.rq === 1 ? { recheckOverlap: true } : {}),
+            ...(finalOverlapMs === undefined ? {} : { finalOverlapMs }),
+            ...(record.rq === 1 || record.ru === 1 ? { recheckOverlap: true } : {}),
             ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
             ...(suffix === undefined ? {} : { suffix }),
             ...(distinctRolls === undefined ? {} : { distinctRolls }),
+            ...(distinctShiftedRolls === undefined ? {} : { distinctShiftedRolls }),
           },
         }),
     ...(frontierComplete === undefined ? {} : { frontierComplete }),
@@ -519,9 +548,13 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           rr: value.containerWindow?.responsePending ? 1 : undefined,
           rn: value.containerWindow?.responseRemaining,
           rb: value.containerWindow?.blocked,
-          rq: value.containerWindow?.recheckOverlap ? 1 : undefined,
+          rf: value.containerWindow?.finalOverlapMs,
+          // Older v2 readers require a clipped endpoint for rq.
+          rq: value.containerWindow?.recheckOverlap && recovery?.clipped ? 1 : undefined,
+          ru: value.containerWindow?.recheckOverlap && !recovery?.clipped ? 1 : undefined,
           cs: value.containerWindow?.suffix,
           rd: value.containerWindow?.distinctRolls,
+          rs: value.containerWindow?.distinctShiftedRolls,
           cw:
             value.containerWindow === undefined
               ? undefined
