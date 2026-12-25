@@ -742,18 +742,21 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     !rolled
   ) {
     const last = stable[matchedStart + checkpoint.seen - 1]!;
-    // A late filter may also have hidden an append before the entire
-    // signed block. Its position alone cannot establish prior delivery.
+    // A delayed filter can hide a backdated append before the block.
+    // Older cursors may name a frontier absent from the signed rows.
     const before = checkpoint.baseTime;
-    ambiguousRestore = stable
-      .slice(0, matchedStart)
-      .some(
-        ({ time, raw }) =>
-          (time === last.time && raw === last.raw) ||
-          (before !== null &&
-            validRuntimeLogFrontierTime(time) &&
-            compareRuntimeLogTime(time, before) >= 0),
-      );
+    ambiguousRestore =
+      before === null ||
+      !stable
+        .slice(matchedStart, matchedStart + checkpoint.seen)
+        .some(({ time }) => time === before) ||
+      stable
+        .slice(0, matchedStart)
+        .some(
+          ({ time, raw }) =>
+            (time === last.time && raw === last.raw) ||
+            (validRuntimeLogFrontierTime(time) && compareRuntimeLogTime(time, before) >= 0),
+        );
   }
   const checkpointValid = canMatch && matchedStart !== undefined && !rolled && !ambiguousRestore;
   // A wider read can prepend history before the verified prefix. Keep its
@@ -974,6 +977,18 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       }
     }
   }
+  // Only retain a delivery bound witnessed in the signed window. A
+  // different row at the same timestamp cannot establish continuity.
+  const beforeOverlap = keepOverlap
+    ? checkpoint.baseTime
+    : oldestTime &&
+        dedupResume?.lastTime != null &&
+        nextStable.some(
+          ({ time, raw }) =>
+            time === dedupResume.lastTime && codec.lineHash(raw) === dedupResume.lastHashes.at(-1),
+        )
+      ? dedupResume.lastTime
+      : null;
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
   const earliest =
@@ -1382,7 +1397,6 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     // time before the original signed block across quiet polls and appends.
     const finished = followPosition && !responsePending && lastTime !== null;
     const keepBase = !finished && dedupResume !== undefined;
-    const beforeOverlap = keepOverlap ? checkpoint.baseTime : dedupResume?.lastTime;
     const count = positions.count(consumed);
     const anchor = positions.end(count);
     const baseEnd = positions.count(overlapEnd);
@@ -1510,7 +1524,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               baseTime: keepBase
                 ? dedupResume.lastTime
                 : finished && oldestTime && (keepFloor || floor == null)
-                  ? (beforeOverlap ?? null)
+                  ? beforeOverlap
                   : null,
               baseHashes: !keepBase
                 ? []
