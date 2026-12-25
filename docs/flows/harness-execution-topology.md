@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-17
-last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
+updated: 2026-12-23
+last_updated_session: authoring-run/30a0d19a-3041-47c9-bd68-8c443e53487c
 ---
 
 # Harness Execution Topology Flow
@@ -181,6 +181,8 @@ writes capacity/isolation settings and Driver-provided `OPENCLAW_WORKSPACE_DIR`;
 Compute and Sandbox supply private temporary directories.
 `apps/controller/src/drivers/sandbox/openshell/driver.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots supply models, credentials and authorized workspaces.
 
+After a provider error, the Gateway starts the next fallback model from the run's committed transcript. The [fallback checkpoint bridge](../../deploy/runtime/README.md) counts the Gateway's prompt checkpoint as part of that run. Without it, the Gateway refuses the fallback's first commit with `stale-base-leaf`.
+
 Embedded OpenClaw combines identity and model credentials. Scoped worker permissions deliver Secrets and enrollment; Gateways receive no controller or Harness Kubernetes credentials.
 
 Sandbox receives projections and login mode through `HarnessWorkloadRequirements`; unsupported delivery fails.
@@ -355,12 +357,8 @@ removal.
 
 ## Changelog
 
+- 2026-12-23 09:33: Trace model fallback after a provider error. (authoring-run/30a0d19a-3041-47c9-bd68-8c443e53487c - e4199c01a9eae9a9addd84bb2d5e1d7f046f20f7)
 - 2026-12-17 22:28: Distinguish provider OAuth from Codex account login. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-16 00:59: Trace provider overrides at revision creation. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
-- 2026-12-15 21:22: Trace custom inference paths. (authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd - 7e2efa3d957a8a0bbf05650737d4bb93599eb1f9)
-- 2026-12-15 12:19: Trace program selection and workspace setup. (authoring-run/7d92f423-372c-4647-884d-e39a533ff4b4 - 11a3661e61c16a2929f62c7bf065d9b9b67fbc54)
-- 2026-12-14 21:39: Trace provider resolution in OCC. (authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c - b0e5fc427e2161661f17d79571eb6b5c3c1c70bb)
-- 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
-- 2026-12-14 19:00: Trace admission of a saved Model Provider. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 
 [Earlier changes](harness-execution-topology/history.md).

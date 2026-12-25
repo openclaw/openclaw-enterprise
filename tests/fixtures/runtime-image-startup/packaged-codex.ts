@@ -101,6 +101,8 @@ export async function probePackagedCodex(
             "d281f5796e06e19393b8f5b81ded203a23b2db7c504760f09c480b2ce02add29",
           "openclaw-node-setup-renewal.patch":
             "d333da824bf07ff32653d09f10c8ce41e3d66b5239740b16b359076040ac017f",
+          "openclaw-worker-fallback-checkpoint.patch":
+            "9c200a675b2ecfda384100892b544cf3dc76a7a7b93585122b71912af569f5d8",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);

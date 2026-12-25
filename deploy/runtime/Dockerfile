@@ -258,6 +258,11 @@ COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input
 RUN echo 'd281f5796e06e19393b8f5b81ded203a23b2db7c504760f09c480b2ce02add29  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-http-chat-input.patch
 
+# TODO: Remove this bridge when the pinned core no longer starts worker turns (upstream #224889).
+COPY deploy/runtime/openclaw-worker-fallback-checkpoint.patch /tmp/openclaw-worker-fallback-checkpoint.patch
+RUN echo '9c200a675b2ecfda384100892b544cf3dc76a7a7b93585122b71912af569f5d8  /tmp/openclaw-worker-fallback-checkpoint.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-worker-fallback-checkpoint.patch
+
 # Broad source verification is an explicit target, separate from image assembly.
 # Native container CI requires this target before exporting and smoking the image.
 FROM openclaw-patched-source AS openclaw-bridge-tests
@@ -317,6 +322,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     packages/gateway-protocol/src/schema/worker-admission.test.ts \
     src/worker/native-inference-stream.test.ts src/worker/worker-connection.test.ts \
     src/gateway/worker-environments/worker-turn-rpc.test.ts \
+    src/gateway/worker-environments/worker-turn-detached-context.test.ts \
     src/gateway/server/ws-connection/message-handler.worker.test.ts \
     src/infra/approval-decision-events.test.ts \
     src/gateway/server-methods/exec-approval.agent-runtime.test.ts \
