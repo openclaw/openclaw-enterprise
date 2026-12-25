@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/42f73330-5503-488a-a7e3-7de38bbe191c"
+last_updated_session: "authoring-run/a7a8f17b-d294-4f55-b2a2-9a83ddd4c7e6"
 ---
 
 # Agent runtime logs flow
@@ -122,11 +122,10 @@ Ordered polls use a 2-second overlap, rounded outward. Older appends can
 go unseen. Empty views resume from the previous read; full or cut tails
 report `window_exceeded`.
 
-Driver cuts (1 MiB) narrow reads, not delivery. OCC checks the signed
-prefix and up to eight trailing timestamp groups. Cuts hiding the prefix
-or final group preserve progress. Response cuts widen rereads to the
-oldest pending row. After three blocks, OCC retries the usual overlap,
-then subtracts 1 second per poll to zero. Possible loss reports
+Driver cuts (1 MiB) narrow reads, not delivery. OCC verifies signed
+recovery prefixes and up to eight trailing groups across cuts, including
+untimed cuts. It rereads pending rows before advancing. After three blocks,
+OCC retries with 2, 1, then 0 seconds of overlap. Possible loss reports
 `window_exceeded`. Stalls advance once all timestamps (including partial)
 exceed 3 seconds. Open PEM blocks stay masked.
 
@@ -279,6 +278,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 12:37: Preserve recovery pages. (authoring-run/a7a8f17b-d294-4f55-b2a2-9a83ddd4c7e6 - d6b0fd6cab6e855148151618e2c1e7c5b08ce043)
 
 - 2026-12-25 12:07: Verify trailing groups. (authoring-run/42f73330-5503-488a-a7e3-7de38bbe191c - cc655e66bafcc6d9711723d892a6eeccb3b4ab41)
 

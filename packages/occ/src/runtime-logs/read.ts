@@ -485,6 +485,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     sinceSeconds = secondsSince(Date.parse(priorWindow.sinceTime), retriesLeft);
   } else if (pending && readSeconds !== undefined) {
     sinceSeconds = Math.max(readSeconds, secondsSince(pending.oldest, 0));
+  } else if (advanceCut && priorWindow?.recovery && readSeconds !== undefined) {
+    // Do not reopen an earlier obstruction. A stable anchor needs no extra
+    // overlap; trailing groups can occupy the overlap plus one rounded second.
+    const margin = priorWindow.recovery.hashes.length ? RESUME_OVERLAP_SECONDS + 1 : 0;
+    sinceSeconds = Math.min(readSeconds, secondsSince(Date.parse(priorWindow.sinceTime!), margin));
   }
   const chunk = validChunk(
     await input.readLogs({
@@ -552,20 +557,18 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       }
     }
   }
-  if (
-    originalFloor &&
-    windowSinceTime &&
-    compareRuntimeLogTime(originalFloor, windowSinceTime) > 0
-  ) {
-    windowSinceTime = originalFloor;
+  // An outward rounding on a later cut does not make the extra rows stable.
+  const stableFloor = checkpoint?.recovery ? checkpoint.sinceTime : originalFloor;
+  if (stableFloor && windowSinceTime && compareRuntimeLogTime(stableFloor, windowSinceTime) > 0) {
+    windowSinceTime = stableFloor;
   }
-  // A changed byte cut need not invalidate a pending page: we can still
-  // verify its stable prefix and signed trailing groups independently.
+  // Verify a recovery page across a changed byte cut. The pending time
+  // hint controls the read bound, not whether its signed rows can match.
   const canMatch =
     checkpoint !== undefined &&
     (drained ||
       (checkpoint.tailLines === query.tailLines &&
-        (checkpoint.truncated === chunk.truncated || pending !== undefined)));
+        (checkpoint.truncated === chunk.truncated || checkpoint.recovery !== undefined)));
   // Index progress within the query, but look up evidence by fetched position.
   const completeLines: ContainerLogLine[] = [];
   let eligible: { line: ContainerLogLine; index: number; sourceIndex: number }[] = [];
@@ -661,8 +664,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     retriesLeft > 0 &&
     checkpoint?.recovery !== undefined &&
     checkpoint.tailLines === query.tailLines &&
-    validRuntimeLogFrontierTime(cutLine?.time) &&
-    compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0;
+    (cutLine?.time === null ||
+      (validRuntimeLogFrontierTime(cutLine?.time) &&
+        compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0));
   const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
   const interruptedPage = trailingCut && pending !== undefined && !checkpoint.truncated;
   const blocked =
@@ -1179,8 +1183,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               count,
               seen: nextStable.length,
               hash: windowHash,
-              // Continue the verified page instead of advancing past its unseen tail.
-              truncated: chunk.truncated && !interruptedPage,
+              // A response can end on the last stable row with a trailing page
+              // still unread. Do not advance the Driver past that page.
+              truncated: chunk.truncated && !interruptedPage && !(recovery && pageCut),
               baseTime: !keepBase ? null : (dedupResume?.lastTime ?? null),
               baseHashes: !keepBase
                 ? []

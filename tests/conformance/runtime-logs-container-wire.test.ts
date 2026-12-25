@@ -534,9 +534,12 @@ test("post-cut Follow delivers a new row when a long trailing run rounds out", a
   assert.deepEqual((await reader.poll([...core, ...extra, d], { elapsed: 1250 })).records, []);
 });
 
-async function recoveredByteCut(obstructionAge = 8000) {
+async function recoveredByteCut(
+  obstructionAge = 8000,
+  identity = { name: "gateway-0", uid: "pod-0" },
+) {
   const { binding, codec } = pollReader();
-  const pod = { name: "gateway-0", uid: "pod-0", container: "gateway", restartCount: 0 };
+  const pod = { ...identity, container: "gateway", restartCount: 0 };
   const start = Date.parse("2026-09-30T12:10:00Z");
   const row = (id: number, age: number, data = "") => ({
     time: iso(start - age),
@@ -545,6 +548,7 @@ async function recoveredByteCut(obstructionAge = 8000) {
   // The initial 1 MiB obstruction stays in the file throughout Follow.
   const file = [row(200, 1000), row(201, 2000), row(202, obstructionAge, "x".repeat(1024 * 1024))];
   const requests: number[] = [];
+  const partialTimestamps: number[] = [];
   let cursor: string | undefined;
   async function poll(elapsed: number) {
     const reads = requests.length;
@@ -580,6 +584,13 @@ async function recoveredByteCut(obstructionAge = 8000) {
           if (Date.parse(line.time) < now - sinceSeconds * 1000) {
             continue;
           }
+          if (left <= line.time.length) {
+            // No separating space reached the Driver, so it cannot parse a time.
+            partialTimestamps.push(left);
+            lines.push({ time: null, raw: line.time.slice(0, left) });
+            left = 0;
+            break;
+          }
           left -= line.time.length + 1;
           lines.push({ time: line.time, raw: line.raw.slice(0, left) });
           left -= line.raw.length + 1;
@@ -608,7 +619,7 @@ async function recoveredByteCut(obstructionAge = 8000) {
   const recovery = await poll(0);
   assert.deepEqual(rowIds(recovery), [203]);
   assert.equal(gapCount(recovery, "window_exceeded"), 1);
-  return { file, row, poll, requests };
+  return { file, row, poll, requests, partialTimestamps };
 }
 
 test("a second Driver cut promotes delivered trailing rows without replay", async () => {
@@ -718,6 +729,74 @@ test("post-cut Follow resumes with a gap if every pending reread is blocked", as
   file.push(row(151, -6100));
   assert.deepEqual(rowIds(await poll(6900)), [151]);
   assert.deepEqual((await poll(7900)).records, []);
+});
+
+test("a new Driver cut preserves a recovery page without an older pending row", async () => {
+  for (const anchorAge of [500, 3000, 3500, 4000, null]) {
+    const { file, row, poll } = await recoveredByteCut();
+    file.push(...range(140).map((i) => row(i, 5000 + i * 5, '"'.repeat(3000))));
+    const expected = range(140);
+    if (anchorAge !== null) {
+      file.push(row(150, anchorAge));
+      expected.push(150);
+    }
+    // The response fills before the stable anchor. With no anchor, only the
+    // trailing hashes distinguish the delivered prefix from the rest of the page.
+    const first = await poll(250);
+    assert.equal(first.truncated, true);
+    assert.deepEqual(rowIds(first), range(83));
+    file.push(row(204, 5000, "x".repeat(1024 * 1024)));
+    const next = await poll(900);
+    assert.equal(next.truncated, true);
+    assert.deepEqual(rowIds(next), expected.slice(83));
+    for (const elapsed of [970, 1250, 1320, 1650, 1990, 3500]) {
+      assert.deepEqual(rowIds(await poll(elapsed)), []);
+    }
+    file.push(row(151, -4100));
+    const later = [...rowIds(await poll(4200)), ...rowIds(await poll(4500))];
+    assert.deepEqual(later, [151]);
+    assert.deepEqual(rowIds(await poll(4700)), []);
+  }
+});
+
+test("a recovery page can end at its last stable row with trailing rows still unread", async () => {
+  // These stream identifiers add 15 bytes per record, putting the anchor at the page break.
+  const { file, row, poll } = await recoveredByteCut(8000, {
+    name: "gateway-test-0",
+    uid: "synthetic-pod-0",
+  });
+  const rows = range(180).map((i) => row(i, 5000 + i * 5, '"'.repeat(3000)));
+  rows.splice(165, 0, row(180, 500));
+  file.push(...rows);
+  assert.deepEqual(rowIds(await poll(250)), range(83));
+  file.push(row(204, 5000, "x".repeat(1024 * 1024)));
+  // Only the response budget, not the Driver cut, separates row 180 from row 165.
+  assert.deepEqual(rowIds(await poll(900)), [...range(165).slice(83), 180]);
+  assert.deepEqual(rowIds(await poll(970)), range(180).slice(165));
+  assert.deepEqual(rowIds(await poll(1250)), []);
+});
+
+test("a cut inside a timestamp can hide the last delivered group", async () => {
+  const { file, row, poll, partialTimestamps } = await recoveredByteCut();
+  // Six complete three-digit rows take 35 bytes each before padding. Leave
+  // only ten bytes for the second occurrence's timestamp on the wider read.
+  file.push(
+    row(204, 6990, "b".repeat(1024 * 1024 - 6 * 35 - 10)),
+    row(205, 3500),
+    row(206, 5000),
+    row(207, 5000, "c".repeat(600)),
+  );
+  assert.deepEqual(rowIds(await poll(250)), [205, 206, 207]);
+  const blocked = await poll(1005);
+  assert.deepEqual(partialTimestamps, [10]);
+  assert.equal(blocked.records.length, 1);
+  assert.equal(gapCount(blocked, "truncated"), 1);
+  for (const elapsed of [1250, 1320, 1650]) {
+    assert.deepEqual((await poll(elapsed)).records, []);
+  }
+  file.push(row(208, -1700));
+  assert.deepEqual(rowIds(await poll(1780)), [208]);
+  assert.deepEqual((await poll(1990)).records, []);
 });
 
 test("a rounded byte cut inside a delivered trailing group does not replay its prefix", async () => {
