@@ -776,6 +776,49 @@ test("a recovery page can end at its last stable row with trailing rows still un
   assert.deepEqual(rowIds(await poll(1250)), []);
 });
 
+test("an unfinished recovery response survives a shorter delivery without a time hint", async () => {
+  for (const cutAt of [83, 100, 139]) {
+    const { file, row, poll, requests } = await recoveredByteCut();
+    const rows = range(140).map((i) => row(i, 5000, '"'.repeat(3000)));
+    rows.splice(cutAt, 0, row(204, 6990, "x".repeat(1024 * 1024)));
+    file.push(...rows);
+    // Every numbered row shares a trailing timestamp inside the common overlap.
+    assert.deepEqual(rowIds(await poll(250)), range(83));
+    const partial = await poll(1005);
+    assert.equal(partial.truncated, true);
+    assert.deepEqual(rowIds(partial), range(cutAt).slice(83));
+    const resumed = await poll(1250);
+    assert.deepEqual(rowIds(resumed), range(140).slice(cutAt));
+    assert.equal(resumed.truncated, false);
+    assert.deepEqual(requests, [60, 4, 7, 8, 8]);
+    for (const elapsed of [2250, 3250]) {
+      assert.deepEqual((await poll(elapsed)).records, []);
+    }
+  }
+});
+
+test("a Driver cut remains visible when the same read also fills the response", async () => {
+  for (const age of [6500, 5500]) {
+    const { file, row, poll } = await recoveredByteCut();
+    // The padding was outside the read that delivered row 203. At 250 ms it
+    // leaves 30 bytes for row 150: a complete timestamp but only partial text.
+    file.splice(-1, 0, row(204, 6700, "b".repeat(623_616)));
+    file.push(...range(140).map((i) => row(i, 3000 + i * 5, '"'.repeat(3000))));
+    file.push(row(150, age, "payload"), row(151, 3500));
+    const first = await poll(250);
+    assert.equal(first.truncated, true);
+    assert.deepEqual(rowIds(first), range(83));
+    const next = await poll(900);
+    const restored = await poll(1400);
+    const cleared = next.truncated ? restored : next;
+    assert.equal(cleared.truncated, false);
+    assert.equal(gapCount(cleared, "window_exceeded"), 1);
+    assert.deepEqual([...rowIds(next), ...rowIds(restored)], [...range(140).slice(83), 150, 151]);
+    assert.deepEqual((await poll(1900)).records, []);
+    assert.deepEqual((await poll(2400)).records, []);
+  }
+});
+
 test("a cut inside a timestamp can hide the last delivered group", async () => {
   const { file, row, poll, partialTimestamps } = await recoveredByteCut();
   // Six complete three-digit rows take 35 bytes each before padding. Leave

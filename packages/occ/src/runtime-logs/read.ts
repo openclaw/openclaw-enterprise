@@ -201,18 +201,18 @@ function checkpointRows(lines: ContainerLogLine[], floor: string | null) {
 }
 
 // Rows outside the common overlap can disappear on the next rounding of
-// sinceSeconds. Only eligible rows that did not fit the response need a reread.
+// sinceSeconds. A partial row contributes only its time, never delivery proof.
 function pendingOverlap(
   rows: readonly { line: ContainerLogLine }[],
   start: number,
   readFloor: string,
   lowerBound = -Infinity,
+  partialTime: string | null = null,
 ) {
   const commonFloor = Date.parse(readFloor) - RESUME_OVERLAP_SECONDS * 1000;
   let oldest = commonFloor;
   let count = 0;
-  for (let i = start; i < rows.length; i++) {
-    const { time } = rows[i]!.line;
+  function include(time: string | null) {
     if (validRuntimeLogFrontierTime(time)) {
       const stamp = Date.parse(time);
       if (stamp >= lowerBound && stamp < commonFloor) {
@@ -221,6 +221,10 @@ function pendingOverlap(
       }
     }
   }
+  for (let i = start; i < rows.length; i++) {
+    include(rows[i]!.line.time);
+  }
+  include(partialTime);
   return count ? { oldest, count } : undefined;
 }
 
@@ -421,12 +425,14 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const resume = sameStream && prior.lastTime !== null ? prior : undefined;
   const priorWindow = sameStream ? prior.containerWindow : undefined;
   const pending = priorWindow?.recovery?.pending;
+  // All stable rows can fit while trailing occurrences still span pages.
+  const unfinished = priorWindow?.responsePending === true || pending !== undefined;
   // An empty prefix cannot distinguish appends from a restored overlap.
   const drained =
     priorWindow !== undefined &&
     priorWindow.seen > 0 &&
     priorWindow.count === priorWindow.seen &&
-    pending === undefined &&
+    !unfinished &&
     resume !== undefined;
   // After a byte cut advance the Driver read by time, retaining the position
   // in case the same reordered rows still fill the overlap.
@@ -668,7 +674,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       (validRuntimeLogFrontierTime(cutLine?.time) &&
         compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0));
   const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
-  const interruptedPage = trailingCut && pending !== undefined && !checkpoint.truncated;
+  const interruptedPage = earlierCut && checkpointValid && unfinished;
   const blocked =
     (earlierCut && stable.length < checkpoint.seen) ||
     (trailingCut && matchedEdge?.matchedLast === false) ||
@@ -915,6 +921,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     const selected = remaining.slice(0, end);
     const delivered = selected.map(({ line }) => line);
     const pageCut = end < remaining.length;
+    const responsePending = pageCut || interruptedPage;
     // A resumed read starts RESUME_OVERLAP_SECONDS (plus up to one second of rounding)
     // before the newest delivered line. When the overlap and the next line do not fit in
     // the byte limit (typically one line longer than 1 MiB), the read delivers nothing
@@ -977,7 +984,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         !orderedTimedLines(prefix.filter((line) => validRuntimeLogFrontierTime(line.time))));
     const retainCheckpoint =
       !skipStalled &&
-      (pageCut ||
+      (responsePending ||
         followPosition ||
         (checkpoint !== undefined &&
           (!chunk.truncated || untimedPrefix) &&
@@ -1121,7 +1128,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       pemAfterTime = null;
     }
     // A drained position no longer needs its pre-cut baseline.
-    const finished = followPosition && consumed === completeLines.length && lastTime !== null;
+    const finished = followPosition && !responsePending && lastTime !== null;
     const keepBase = !finished && dedupResume !== undefined;
     const count = positions.count(consumed);
     const anchor = positions.end(count);
@@ -1135,10 +1142,20 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         held && end === 0 && anchor === boundary
           ? held
           : trailingProgress(codec, completeLines, anchor, consumed, windowSinceTime);
-      let unread = pageCut ? pendingOverlap(remaining, end, windowSinceTime) : undefined;
+      // Refetch a timed cut behind the original response, not an obstruction
+      // newly introduced while rereading that response.
+      let unread = pageCut
+        ? pendingOverlap(
+            remaining,
+            end,
+            windowSinceTime,
+            Date.parse(recoveryFloor),
+            interruptedPage ? null : cutLine?.time,
+          )
+        : undefined;
       // A cut beyond the verified edge can expose only part of a pending page.
       // Advance through those rows without dropping the unread time bound.
-      if (interruptedPage) {
+      if (interruptedPage && pending) {
         const covered = pendingOverlap(selected, 0, windowSinceTime, pending.oldest);
         const left = pending.count - (covered?.count ?? 0);
         if (left > 0) {
@@ -1183,9 +1200,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               count,
               seen: nextStable.length,
               hash: windowHash,
-              // A response can end on the last stable row with a trailing page
-              // still unread. Do not advance the Driver past that page.
-              truncated: chunk.truncated && !interruptedPage && !(recovery && pageCut),
+              truncated: chunk.truncated,
+              ...(recovery && responsePending ? { responsePending: true } : {}),
               baseTime: !keepBase ? null : (dedupResume?.lastTime ?? null),
               baseHashes: !keepBase
                 ? []

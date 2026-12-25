@@ -43,9 +43,11 @@ export interface ContainerLogWindowCheckpoint {
     readonly floor: string;
     readonly hashes: readonly string[];
     readonly clipped: boolean;
-    /** Eligible rows beyond the response cut that may round out of the next read. */
+    /** Unreturned rows that may round out, including a timed partial behind a page cut. */
     readonly pending?: { readonly oldest: number; readonly count: number };
   };
+  /** A response is still draining, independently of the Driver's byte limit. */
+  readonly responsePending?: boolean;
   /** Consecutive byte cuts before the signed recovery prefix. */
   readonly blocked?: number;
   /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
@@ -343,6 +345,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     (sinceTime !== undefined && !validRuntimeLogFrontierTime(sinceTime)) ||
     ((record.rc !== undefined || record.rp !== undefined) &&
       (recovery === undefined || sinceTime !== undefined || record.ub !== undefined)) ||
+    (record.rr !== undefined && (record.rr !== 1 || recovery === undefined)) ||
     (blocked !== undefined &&
       (recovery === undefined ||
         typeof blocked !== "number" ||
@@ -414,6 +417,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
           containerWindow: {
             ...container,
             ...(recovery === undefined ? {} : { recovery }),
+            ...(record.rr === 1 ? { responsePending: true } : {}),
             ...(blocked === undefined ? {} : { blocked }),
             ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
@@ -481,6 +485,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           ac: value.afterCut,
           rc: recovery && [recovery.floor, recovery.hashes.join(""), recovery.clipped],
           rp: recovery?.pending && [recovery.pending.oldest, recovery.pending.count],
+          rr: value.containerWindow?.responsePending ? 1 : undefined,
           rb: value.containerWindow?.blocked,
           cs: value.containerWindow?.suffix,
           cw:
