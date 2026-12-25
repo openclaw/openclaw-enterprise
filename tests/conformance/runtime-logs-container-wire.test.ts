@@ -459,6 +459,19 @@ test("post-cut Follow checks the remaining signed suffix after a roll", async ()
   assert.deepEqual((await reader.poll(rolled, { query: { tailLines: 5 } })).records, []);
 });
 
+test("a shorter stable cut can still advance past a verified rolled suffix", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const suffix = [row("X", 2.5), row("Y", 2.8)];
+  await reader.poll([...prefix, row("C", 3), ...suffix]);
+  // The missing prefix rolled away. The signed suffix still anchors the new row.
+  const next = await reader.poll([...suffix, row("Z", 1.5), row("partial", 0.5)], {
+    elapsed: 900,
+    truncated: true,
+  });
+  assert.deepEqual(messages(next), ["Z"]);
+  assert.equal(gapCount(next, "window_exceeded"), 1);
+});
+
 test("a rounded-out append cannot hide a later clock step or a rolled suffix", async () => {
   for (const shift of [0, 1]) {
     const { reader, row, prefix } = await boundedByteCut();
@@ -667,11 +680,15 @@ test("post-cut Follow refetches older pending rows in file order", async () => {
   assert.deepEqual(requests, [60, 4, 7, 8, 7, 8, 8]);
 });
 
-async function interruptedPage(obstructionAge = 7000) {
-  const reader = await recoveredByteCut(obstructionAge);
+async function interruptedPage(obstructionAge = 7000, paddingBytes = 0) {
+  const reader = await recoveredByteCut(paddingBytes > 0 ? 8000 : obstructionAge);
   const { file, row, poll } = reader;
   const rows = range(140).map((i) => row(i, 3000 + i * 5, '"'.repeat(3000)));
   rows.splice(110, 0, row(150, 6500));
+  if (paddingBytes > 0) {
+    // Restored padding moves the byte cut into a stable row, not the padding itself.
+    rows.splice(83, 0, row(204, obstructionAge, "x".repeat(paddingBytes)));
+  }
   file.push(...rows);
   const first = await poll(250);
   assert.equal(first.truncated, true);
@@ -681,12 +698,14 @@ async function interruptedPage(obstructionAge = 7000) {
 
 test("post-cut Follow retains the pending page through temporary Driver cuts", async () => {
   // At 1005 ms even the ordinary rounded overlap can reach the earlier cut.
-  for (const [age, second] of [
-    [7000, 970],
-    [6990, 1005],
+  for (const [age, second, paddingBytes] of [
+    [7000, 970, 0],
+    [6990, 1005, 0],
+    [7000, 970, 796_000], // Cut inside the first unread row (83).
+    [7000, 970, 644_000], // The read passes row 150 but still lacks the full prefix.
+    [6990, 1005, 750_000],
   ] as const) {
-    const { file, row, poll, requests } = await interruptedPage(age);
-    // Rounding the pending read outward puts the oversized row back before row 203.
+    const { file, row, poll, requests } = await interruptedPage(age, paddingBytes);
     for (const elapsed of [900, second]) {
       const blocked = await poll(elapsed);
       assert.deepEqual(rowIds(blocked), []);

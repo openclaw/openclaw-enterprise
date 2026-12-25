@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/9eebbb97-5b64-44be-995a-a45f55c3d138"
+last_updated_session: "authoring-run/bb4546b3-8f56-4591-b6e5-6f2be23963aa"
 ---
 
 # Agent runtime logs flow
@@ -118,20 +118,21 @@ container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
 status cannot hide output. Other failures keep their mapping.
 `kubernetesRuntimeLogLine` converts RFC3339 timestamps to UTC without losing
 fractional digits. Unknown or malformed offsets remain untimed raw text.
-Ordered polls use a 2-second overlap, rounded outward. Older appends can
-go unseen. Empty views resume from the previous read; full or cut tails
-report `window_exceeded`.
+Ordered polls round the 2-second overlap outward. Older appends can go
+unseen. Empty views resume from the last read; full or cut tails report
+`window_exceeded`.
 
-Driver cuts (1 MiB) narrow reads, not delivery. OCC signs cuts, pending
-times and unread counts separately. Even untimed cuts check prefixes
-and up to eight trailing groups. Clearing reports `window_exceeded`. After three blocks,
-retries overlap 2, 1, then 0 seconds. Stalls advance when all timestamps
-(partials included) exceed 3 seconds. Open PEM blocks stay masked.
+1 MiB cuts narrow reads, not delivery. OCC signs cuts, pending times
+and unread counts separately. Cut time cannot disprove a short prefix.
+OCC checks up to eight trailing groups. Clearing
+reports `window_exceeded`. After three blocks, retries overlap 2, 1, then 0
+seconds. Stalls advance when all timestamps (partials included) exceed
+3 seconds. Open PEM blocks stay masked.
 
-Cursors use keyed hashes, not encryption. Verified `v1` expires into audited
-views. Only verified prefixes skip prepended history. A 1–8-row roll
-requires a full suffix match (minimum two rows). Shorter alternatives
-retain the gap. Empty uncut polls preserve position.
+Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
+view. Verified prefixes skip prepended history. Rolling 1–8 rows requires
+a full suffix match (2+ rows). Shorter alternatives retain the gap. Empty
+uncut polls preserve position.
 
 For ordered rows, an earlier timestamp or short uncut page establishes
 `frontierComplete`. Matching groups skip `frontierCount` occurrences. Full tails
@@ -277,6 +278,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 13:41: Retry short prefixes. (authoring-run/bb4546b3-8f56-4591-b6e5-6f2be23963aa - e3b3a0abe1cfcd6e7481ee1ea8e90f9f4486fb91)
 
 - 2026-12-25 13:25: Detect drained pages. (authoring-run/9eebbb97-5b64-44be-995a-a45f55c3d138 - a1487fd07258425751101bbe5c18a4a11c8224b8)
 

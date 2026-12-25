@@ -669,17 +669,22 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // A cut can hide the end of a delivered timestamp group even after all
   // stable rows. Once its last digest matches, later occurrences are new.
   const cutLine = chunk.truncated ? chunk.lines.at(-1) : undefined;
-  const earlierCut =
+  const retryableCut =
+    chunk.truncated &&
     retriesLeft > 0 &&
     checkpoint?.recovery !== undefined &&
-    checkpoint.tailLines === query.tailLines &&
+    checkpoint.tailLines === query.tailLines;
+  const earlierCut =
+    retryableCut &&
     (cutLine?.time === null ||
       (validRuntimeLogFrontierTime(cutLine?.time) &&
         compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0));
   const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
   const interruptedPage = earlierCut && checkpointValid && unfinished;
+  // Restored history can push the cut into a stable row. Retry a short
+  // prefix even then, unless a signed suffix already proves a roll.
   const blocked =
-    (earlierCut && stable.length < checkpoint.seen) ||
+    (retryableCut && stable.length < checkpoint.seen && (rolled === 0 || earlierCut)) ||
     (trailingCut && matchedEdge?.matchedLast === false) ||
     (interruptedPage && skip === completeLines.length);
   if (
