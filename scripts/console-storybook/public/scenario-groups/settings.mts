@@ -142,7 +142,7 @@ export const settingsScenarios = {
     description: "Switch between System, Light, and Dark with a custom light and dark palette.",
     steps: [
       "Open Browser preferences and choose Light. Inspect the browser controls, text, and keyboard focus.",
-      "Choose Dark and inspect the same controls. Open a dialog and check its backdrop and focus.",
+      "Choose Dark, reopen the Appearance menu, and check that every option has readable text on a dark background. Repeat in Light.",
       "Use Reset story and check that Dark is selected. Choose System to follow the device again.",
     ],
   },

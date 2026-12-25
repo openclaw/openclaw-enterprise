@@ -2316,6 +2316,11 @@ select {
   color: inherit;
   background: var(--surface);
 }
+/* Native popup menus do not consistently inherit the select's background. */
+select option,
+select optgroup {
+  background: var(--color-surface);
+}
 select:not([multiple]):not([size]),
 select:not([multiple])[size="1"] {
   appearance: none;

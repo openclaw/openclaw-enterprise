@@ -1573,6 +1573,7 @@ const authoredScenarios = {
     description:
       "The header's compact Namespace control (its label is the muted prefix inside the box) shows the current Namespace and readable alternatives.",
     steps: [
+      "With the device in Dark appearance, open the Namespace menu and check that Engineering and Research are readable on a dark background. Repeat in Light.",
       "Choose Research in the Namespace selector; the URL changes and its empty Agents collection appears.",
       "Choose Engineering to return to its Agents, then use browser Back to restore Research.",
       "Open Namespaces; the Installation-wide list has no Namespace selector. Return to Agents to switch scope.",
