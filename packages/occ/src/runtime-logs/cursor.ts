@@ -42,6 +42,8 @@ export interface ContainerLogWindowCheckpoint {
     readonly floor: string;
     readonly hashes: readonly string[];
     readonly clipped: boolean;
+    /** Eligible rows beyond the response cut that may round out of the next read. */
+    readonly pending?: { readonly oldest: number; readonly count: number };
   };
   /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
   readonly unbounded?: boolean;
@@ -271,7 +273,11 @@ function partialHistoryMinimum(retained: number) {
   return retained < RUNTIME_LOG_MAX_FRONTIER_HASHES ? retained + 1 : undefined;
 }
 
-function containerRecovery(value: unknown, since: string | null | undefined) {
+function containerRecovery(
+  value: unknown,
+  since: string | null | undefined,
+  pending: unknown,
+): ContainerLogWindowCheckpoint["recovery"] {
   if (!since || !Array.isArray(value) || value.length !== 3) {
     return undefined;
   }
@@ -287,7 +293,26 @@ function containerRecovery(value: unknown, since: string | null | undefined) {
   ) {
     return undefined;
   }
-  return { floor, hashes, clipped };
+  if (pending === undefined) {
+    return { floor, hashes, clipped };
+  }
+  if (!Array.isArray(pending) || pending.length !== 2) {
+    return undefined;
+  }
+  const [oldest, count] = pending as unknown[];
+  if (
+    typeof oldest !== "number" ||
+    !Number.isSafeInteger(oldest) ||
+    oldest < Date.parse(floor) ||
+    oldest >= Date.parse(since) ||
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1001
+  ) {
+    return undefined;
+  }
+  return { floor, hashes, clipped, pending: { oldest, count } };
 }
 
 function position(value: unknown): RuntimeLogCursorPosition | undefined {
@@ -304,7 +329,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const overlapEnd = record.oe;
   const suffix = record.cs;
   const sinceTime = record.sf;
-  const recovery = containerRecovery(record.rc, container?.sinceTime);
+  const recovery = containerRecovery(record.rc, container?.sinceTime, record.rp);
   const frontierComplete = record.fu === undefined ? record.fc : record.fu;
   const frontierCount = record.fu === undefined ? record.fn : null;
   const hasPem = Object.hasOwn(record, "po") || Object.hasOwn(record, "pt");
@@ -312,7 +337,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     (record.w !== undefined && window === undefined) ||
     (record.cw !== undefined && container === undefined) ||
     (sinceTime !== undefined && !validRuntimeLogFrontierTime(sinceTime)) ||
-    (record.rc !== undefined &&
+    ((record.rc !== undefined || record.rp !== undefined) &&
       (recovery === undefined || sinceTime !== undefined || record.ub !== undefined)) ||
     (record.ub !== undefined &&
       (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
@@ -444,6 +469,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           sf: value.sinceTime,
           ac: value.afterCut,
           rc: recovery && [recovery.floor, recovery.hashes.join(""), recovery.clipped],
+          rp: recovery?.pending && [recovery.pending.oldest, recovery.pending.count],
           cs: value.containerWindow?.suffix,
           cw:
             value.containerWindow === undefined

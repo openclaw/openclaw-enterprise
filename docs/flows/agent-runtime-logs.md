@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/8f5e3f2d-4678-4f18-96df-a9ed386e6595"
+last_updated_session: "authoring-run/dfd6f362-5f99-464b-8eaf-146d4a9159bb"
 ---
 
 # Agent runtime logs flow
@@ -123,11 +123,11 @@ Ordered polls resume 2 seconds before the last delivery, rounding outward.
 Older appends can go unseen. Empty views resume from the previous read
 (full or cut tails report `window_exceeded`).
 
-A 1 MiB Driver cut narrows reads, not `sinceSeconds` delivery. Earlier returned
-appends still qualify. OCC signs prefix, suffix and page positions within
-the recovery window and remembers eight trailing timestamp groups. Uncertain
-overlap keeps `window_exceeded`. Stalls resume from the current read after all
-timed rows (including partial) age past 3 seconds. Open PEM blocks stay masked.
+A 1 MiB Driver cut narrows reads, not delivery. OCC signs stable positions
+and retains eight trailing timestamp groups. A response cut temporarily
+widens the next read to include the oldest pending row. Missing rows or
+uncertain overlap report `window_exceeded`. Stalls advance once all timed
+rows (including partial) exceed 3 seconds. Open PEM blocks stay masked.
 
 Signed cursors use keyed hashes, not encryption. Verified `v1` cursors expire
 into new audited views. Only verified prefixes skip prepended history.
@@ -278,6 +278,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 11:01: Refetch pending rows. (authoring-run/dfd6f362-5f99-464b-8eaf-146d4a9159bb - 55c5cc7f8197b6641ec5f9144f259b696c1f44a5)
 
 - 2026-12-25 10:42: Preserve bounded Follow after cuts. (authoring-run/8f5e3f2d-4678-4f18-96df-a9ed386e6595 - 47bd55881a4bd4c57518eb46dbd8970e48d0f882)
 

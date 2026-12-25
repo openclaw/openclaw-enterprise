@@ -199,6 +199,30 @@ function checkpointRows(lines: ContainerLogLine[], floor: string | null) {
   return { stable, end: (count: number) => ends[count]!, count: (end: number) => counts[end]! };
 }
 
+// Rows outside the common overlap can disappear on the next rounding of
+// sinceSeconds. Only eligible rows that did not fit the response need a reread.
+function pendingOverlap(
+  rows: readonly { line: ContainerLogLine }[],
+  start: number,
+  readFloor: string,
+  lowerBound = -Infinity,
+) {
+  const commonFloor = Date.parse(readFloor) - RESUME_OVERLAP_SECONDS * 1000;
+  let oldest = commonFloor;
+  let count = 0;
+  for (let i = start; i < rows.length; i++) {
+    const { time } = rows[i]!.line;
+    if (validRuntimeLogFrontierTime(time)) {
+      const stamp = Date.parse(time);
+      if (stamp >= lowerBound && stamp < commonFloor) {
+        oldest = Math.min(oldest, stamp);
+        count++;
+      }
+    }
+  }
+  return count ? { oldest, count } : undefined;
+}
+
 // The Driver filters by timestamp. Between stable rows, keep one keyed
 // digest per time, including repeated occurrences. A match marks the end of
 // that group's delivered prefix even if other groups round out entirely.
@@ -394,11 +418,13 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   const resume = sameStream && prior.lastTime !== null ? prior : undefined;
   const priorWindow = sameStream ? prior.containerWindow : undefined;
+  const pending = priorWindow?.recovery?.pending;
   // An empty prefix cannot distinguish appends from a restored overlap.
   const drained =
     priorWindow !== undefined &&
     priorWindow.seen > 0 &&
     priorWindow.count === priorWindow.seen &&
+    pending === undefined &&
     resume !== undefined;
   // After a byte cut advance the Driver read by time, retaining the position
   // in case the same reordered rows still fill the overlap.
@@ -426,8 +452,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       tailLines: query.tailLines,
     });
   }
-  const secondsSince = (time: number) =>
-    Math.min(86_400, Math.max(1, Math.ceil((now() - time) / 1000) + RESUME_OVERLAP_SECONDS));
+  const readStartedAt = now();
+  const secondsSince = (time: number, overlap = RESUME_OVERLAP_SECONDS) =>
+    Math.min(86_400, Math.max(1, Math.ceil((readStartedAt - time) / 1000) + overlap));
   // A delivery bound does not require rereading the whole interval. Only an
   // active page or reordered prefix needs a fixed Driver window.
   const priorFloor = priorWindow?.unbounded
@@ -437,7 +464,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     priorWindow !== undefined && !advanceCut
       ? (resume?.sinceTime ?? priorWindow.sinceTime)
       : undefined;
-  const sinceSeconds =
+  const readSeconds =
     fixedFloor !== undefined
       ? fixedFloor === null
         ? undefined
@@ -447,7 +474,12 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         : quiet !== undefined
           ? secondsSince(quiet.issuedAt)
           : query.sinceSeconds;
-  const readStartedAt = now();
+  // Cover pending output without adding the overlap again or moving the
+  // signed recovery floor. The next page recomputes this temporary bound.
+  const sinceSeconds =
+    pending && readSeconds !== undefined
+      ? Math.max(readSeconds, secondsSince(pending.oldest, 0))
+      : readSeconds;
   const chunk = validChunk(
     await input.readLogs({
       source: sourceId,
@@ -804,16 +836,27 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       ? trailingProgress(codec, completeLines, boundary, stop, checkpoint.sinceTime, edge)
       : undefined;
   const skip = matchedEdge?.skip ?? boundary;
+  const remaining = skip ? eligible.filter(({ index }) => index >= skip) : eligible;
+  // Extra history from widening the read cannot account for missing rows.
+  const returned =
+    pending && checkpoint?.sinceTime
+      ? pendingOverlap(remaining, 0, checkpoint.sinceTime, pending.oldest)
+      : undefined;
+  const lostPending =
+    pending &&
+    checkpoint !== undefined &&
+    quietPosition === undefined &&
+    (!returned || returned.count < pending.count || returned.oldest > pending.oldest);
   if (
     (ambiguousStep ||
       priorCutGap ||
+      lostPending ||
       matchedEdge?.gap ||
       (checkpointLost && !recoveryCoversWindow)) &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")
   ) {
     leading.push(runtimeLogGap("window_exceeded", observedStream, earliest));
   }
-  const remaining = skip ? eligible.filter(({ index }) => index >= skip) : eligible;
   const progressResume = checkpointValid || rolled ? resume : dedupResume;
   const progressCount = deliveredCount(progressResume);
   // Each build sanitizes a prefix of the same remaining rows.
@@ -1044,7 +1087,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         held && end === 0
           ? held
           : trailingProgress(codec, completeLines, anchor, consumed, windowSinceTime);
-      recovery = { floor: recoveryFloor, hashes, clipped };
+      const unread = pageCut ? pendingOverlap(remaining, end, windowSinceTime) : undefined;
+      recovery = { floor: recoveryFloor, hashes, clipped, ...(unread ? { pending: unread } : {}) };
     }
     // A page cut or clock step in a moving read needs both the original
     // delivery bound and the narrower prefix bound until the next match.
@@ -1091,9 +1135,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               (recovery || completeLines.at(-1)?.time === lastTime)
                 ? {
                     suffix:
-                      checkpointValid &&
-                      checkpoint.seen === stable.length &&
-                      checkpoint.suffix
+                      checkpointValid && checkpoint.seen === stable.length && checkpoint.suffix
                         ? checkpoint.suffix
                         : overlapDigests(codec, stable, stable.length, "prior").join(""),
                   }

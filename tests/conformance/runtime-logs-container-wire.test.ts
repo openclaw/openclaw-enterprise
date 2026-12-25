@@ -3,7 +3,10 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import type { RuntimeLogStream } from "../../packages/contracts/src/index.ts";
-import type { RuntimeLogPage } from "../../packages/occ/src/runtime-logs/read.ts";
+import {
+  readRuntimeLogPage,
+  type RuntimeLogPage,
+} from "../../packages/occ/src/runtime-logs/read.ts";
 import {
   runtimeLogEvidence,
   sanitizeRuntimeLogChunk,
@@ -531,7 +534,102 @@ test("post-cut Follow delivers a new row when a long trailing run rounds out", a
   assert.deepEqual((await reader.poll([...core, ...extra, d], { elapsed: 1250 })).records, []);
 });
 
-test("post-cut Follow keeps the page position when a pending row rounds out", async () => {
+test("post-cut Follow refetches older pending rows in file order", async () => {
+  const { binding, codec } = pollReader();
+  const pod = { name: "gateway-0", uid: "pod-0", container: "gateway", restartCount: 0 };
+  const start = Date.parse("2026-09-30T12:10:00Z");
+  const row = (id: number, age: number, data = "") => ({
+    time: iso(start - age),
+    raw: `row=${id}; ${data}`,
+  });
+  // The initial 1 MiB obstruction stays in the file throughout Follow.
+  const file = [row(200, 1000), row(201, 2000), row(202, 8000, "x".repeat(1024 * 1024))];
+  const requests: number[] = [];
+  let cursor: string | undefined;
+  async function poll(elapsed: number) {
+    const now = start + elapsed;
+    const page = await readRuntimeLogPage({
+      binding,
+      codec,
+      now: () => now,
+      signal: new AbortController().signal,
+      admitView: async () => undefined,
+      description: {
+        revisionId: binding.revisionId,
+        observedAt: iso(now),
+        pods: [],
+        sources: [
+          { id: "gateway", kind: "container", available: true, pods: [pod], retention: "current" },
+        ],
+      },
+      query: {
+        source: "gateway",
+        previous: false,
+        tailLines: 1000,
+        ...(cursor === undefined ? { sinceSeconds: 60 } : { cursor }),
+      },
+      readLogs: async ({ sinceSeconds, tailLines, limitBytes, source, podUid, container }) => {
+        assert.ok(sinceSeconds !== undefined);
+        assert.equal(limitBytes, 1024 * 1024);
+        requests.push(sinceSeconds);
+        // Apply the reader's real tail, relative filter and byte budget to ASCII rows.
+        const lines: LogLine[] = [];
+        let left = limitBytes;
+        for (const line of file.slice(-tailLines)) {
+          if (Date.parse(line.time) < now - sinceSeconds * 1000) {
+            continue;
+          }
+          left -= line.time.length + 1;
+          lines.push({ time: line.time, raw: line.raw.slice(0, left) });
+          left -= line.raw.length + 1;
+          if (left <= 0) {
+            break;
+          }
+        }
+        return {
+          stream: { source, pod: pod.name, podUid, container, restartCount: 0 },
+          observedAt: iso(now),
+          lines,
+          truncated: left <= 0,
+        };
+      },
+    });
+    assert.ok(page.cursor && page.cursor.split(".")[1]!.length <= 1900);
+    cursor = page.cursor;
+    return page;
+  }
+
+  const initial = await poll(0);
+  assert.deepEqual(rowIds(initial), [200, 201]);
+  assert.equal(gapCount(initial, "truncated"), 1);
+  file.push(row(203, 3000));
+  const recovery = await poll(0);
+  assert.deepEqual(rowIds(recovery), [203]);
+  assert.equal(gapCount(recovery, "window_exceeded"), 1);
+
+  // The oldest pending row is not the first. No writes follow this burst.
+  const rows = range(140).map((i) => row(i, 3000 + i * 5, '"'.repeat(3000)));
+  rows.splice(110, 0, row(150, 6050), row(151, 6500), row(152, 6500));
+  file.push(...rows);
+  const first = await poll(250);
+  assert.ok(first.truncated && rowIds(first).length < 110);
+  const next = await poll(900);
+  assert.deepEqual([...rowIds(first), ...rowIds(next)], [
+    ...range(110),
+    150,
+    151,
+    152,
+    ...range(30).map((i) => i + 110),
+  ]);
+  assert.equal(next.truncated, false);
+  assert.equal(gapCount(next, "window_exceeded"), 0);
+  for (const elapsed of [970, 1250, 1320]) {
+    assert.deepEqual((await poll(elapsed)).records, []);
+  }
+  assert.deepEqual(requests, [60, 4, 7, 8, 7, 8, 8]);
+});
+
+test("post-cut Follow keeps the page position when a pending row is unavailable", async () => {
   const { reader, row, prefix } = await boundedByteCut();
   const core = [...prefix, row("C", 3)];
   assert.deepEqual(await reader.shown(core), ["C"]);
@@ -542,8 +640,10 @@ test("post-cut Follow keeps the page position when a pending row rounds out", as
   assert.ok(first.truncated && rowIds(first).length > 0 && rowIds(first).length < 110);
   const narrow = [...core, ...rows];
   const second = await reader.poll(narrow, { elapsed: 900 });
+  // This fixed response omits D even though the widened request covers it.
+  assert.equal(reader.requests.at(-1)?.sinceSeconds, 8);
   assert.deepEqual([...rowIds(first), ...rowIds(second)], range(140));
-  assert.equal(gapCount(second, "window_exceeded"), 0);
+  assert.equal(gapCount(second, "window_exceeded"), 1);
   assert.deepEqual((await reader.poll(narrow, { elapsed: 970 })).records, []);
 });
 
