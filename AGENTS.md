@@ -319,11 +319,11 @@ to keep main guides focused and route edge-case diagnostics to troubleshooting.
 
 ## Deferred implementation
 
-Add a concise `TODO` immediately beside code that exists temporarily because a
-feature is unimplemented or work is deferred. Explain what is missing and name
-the milestone, capability, or removal condition that will replace it. Remove
-the comment when that work is implemented. Do not label permanent security
-boundaries or intentional architecture as temporary.
+For new deferred work, name the missing capability and the condition for
+removing temporary code in its issue or implementation plan. During `deslop`,
+keep a pending `TODO` until that record exists. Then remove the note unless
+a verified tool reads it. Keep permanent security boundaries and intentional
+architecture distinct from deferred work.
 
 ## Implementation specifications
 
@@ -408,12 +408,17 @@ Use `tests/fixtures/synthetic-credential-url.mjs` to construct synthetic credent
   skip the affected integration explicitly or report the verification gap.
   Never replace missing infrastructure with a self-fulfilling fake and claim
   the original integration passed.
-- When a test outcome is not obvious, add a concise comment explaining the
-  expected behavior, business invariant, or security boundary.
-- In integration tests, add concise comments before non-obvious setup,
-  verification, or state transitions to explain the scenario being simulated,
-  the outcome being proved, and its business or security significance. Explain
-  intent and invariants; do not narrate obvious syntax.
+- Express intent through names, types and control flow. Omit explanatory
+  comments in new source and tests. Name scenarios and setup helpers for the
+  boundaries they exercise. Test important invariants by asserting the outcome.
+- During `test-audit` or `deslop`, retain an existing note about a scenario,
+  setup or invariant until the test names the scenario, makes its setup clear
+  and asserts the behavior or security boundary the note describes. Then
+  remove the explanatory prose.
+- During comment cleanup, keep legal notices, shebangs, required compiler,
+  type, lint, build and coverage directives, and comments a verified tool
+  reads. Preserve public documentation, runtime strings and fixture contents.
+  Remove trailing whitespace and extra blank lines left by a deleted comment.
 
 ## Running integration tests
 
