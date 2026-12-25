@@ -2639,10 +2639,11 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         workspace,
         signal,
         refused,
-        () =>
-          new OpenShellSandboxConfigurationFailure(
+        () => {
+          throw new OpenShellSandboxConfigurationFailure(
             `OpenShell reports no Workspace ${workspace}, so ${unconfirmed}.`,
-          ),
+          );
+        },
         read,
       ));
     if (exposed !== undefined) {

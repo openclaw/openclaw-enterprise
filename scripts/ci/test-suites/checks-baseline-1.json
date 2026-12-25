@@ -1247,6 +1247,7 @@
           "OpenShell refuses a direct Source on github.com:443 beside public Git reads with the remedies": "drivers/sandbox/openshell/git-access",
           "staged OpenShell Proxy refuses a loaded policy outside the admitted request": "drivers/sandbox/openshell/enforce-policy",
           "staged OpenShell Proxy removes the last target binding and its delivery copy": "drivers/sandbox/openshell/rotate-credential",
+          "staged OpenShell Proxy converges withdrawal when its Workspace is absent": "drivers/sandbox/openshell/rotate-credential",
           "Kubernetes Stop detaches native Git and model Providers from a retained managed Sandbox": "drivers/sandbox/openshell/rotate-credential",
           "staged OpenShell Proxy retains a shared copy until the last Sandbox unbinds": "drivers/sandbox/openshell/rotate-credential",
           "failed native attachment retains a Provider still used by another Sandbox": "drivers/sandbox/openshell/rotate-credential",
@@ -2227,7 +2228,6 @@
         "OCC Fastify rejects unsafe guarded Agent stop requests",
         "Agent deployment status polls the admitted revision work with exact read authorization",
         "a refused deployment's status names its cause and remedy without naming principals",
-        "a deletion retry by another delete holder names the initiator condition and audits it",
         "Installation deployment inventory fails closed on incomplete authorization and reports in-flight work",
         "Installation deployment inventory refuses a revision owned by a different Namespace tuple"
       ],

@@ -729,7 +729,7 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
     assert.equal(responseData(await fixture.request("GET", path)).status, "deleting");
   });
 
-  test("Repeat deletion preserves bounded retry ownership feedback and ordinary denial guidance", async (t) => {
+  test("Repeat deletion preserves bounded refusal feedback and ordinary denial guidance", async (t) => {
     const { DELETION_POLL_MS } = await importConsoleModule("agents/deletion.mjs");
     const fixture = await detailApp(t);
     const namespace = await fixture.createNamespace("Retry refusal feedback", {
@@ -742,9 +742,11 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
     await trackSettledFetches(page);
     await page.clock.install();
     await login(page, fixture, detailUrl(fixture, namespace.id, agent.id));
-    const ownership =
-      "Only the actor that started this deletion can retry it while that actor still holds delete. Retry as that actor, or remove its delete permission first.";
-    let serverMessage = ownership;
+    // A non-grant 403 the shipped admission path returns to any authorized caller
+    // once the Console's proxy is no longer trusted, unrelated to grants.
+    const refusal =
+      "Production admission requires a direct request or forwarded headers from a configured trusted proxy.";
+    let serverMessage = refusal;
     let writes = 0;
     // Exercise the bounded API-client error consumer independently of durable worker admission.
     await page.route(fixture.origin + path, async (route) => {
@@ -767,11 +769,11 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
         .click();
     };
     await confirm();
-    await page.getByRole("alert").getByText(ownership, { exact: true }).waitFor();
+    await page.getByRole("alert").getByText(refusal, { exact: true }).waitFor();
     await expectNoText(page, askForGrant("Agent delete on it"), () => waitForIdleFetches(page));
     assert.equal(writes, 1);
     await page.clock.fastForward(DELETION_POLL_MS * 2);
-    await page.getByRole("alert").getByText(ownership, { exact: true }).waitFor();
+    await page.getByRole("alert").getByText(refusal, { exact: true }).waitFor();
     assert.equal(writes, 1);
     serverMessage = GENERIC_DENIAL;
     await confirm();

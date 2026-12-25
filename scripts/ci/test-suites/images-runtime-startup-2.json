@@ -114,6 +114,7 @@
           "OpenShell staged native Source aliases reach only their selected model and Plugin projections": "drivers/sandbox/openshell/enforce-policy",
           "OpenShell provisions native OpenClaw without exposing an inbound Harness service": "drivers/sandbox/openshell/provision",
           "managed OpenShell cleanup confirms stop or absence before retiring revision state": "drivers/sandbox/openshell/provision",
+          "managed OpenShell Agent deletion converges when its Workspace is already gone": "drivers/sandbox/openshell/provision",
           "OpenShell exposes a native OpenClaw worker's held-failure port when Compute asks for it": "agent/diagnose",
           "OpenShell adopts its revision's existing Sandbox instead of re-sending CreateSandbox": "drivers/sandbox/openshell/provision",
           "OpenShell has the gateway restart an exited Harness and still adopts Sandboxes created without that policy": "drivers/sandbox/openshell/provision",

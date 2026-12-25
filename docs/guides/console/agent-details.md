@@ -266,7 +266,9 @@ opens a new confirmation for an already deleting Agent. Use it after fixing a
 cleanup failure that exhausted its retries; cleanup still queued or running
 continues unchanged. Another uncertain request stays blocked until a successful
 status refresh confirms that the Agent is deleting. The browser never repeats
-DELETE automatically. Existing delete permissions and retry ownership apply.
+DELETE automatically. Any delete holder can retry a failed deletion another
+operator started; the API rechecks permission and audits the takeover. See
+[Agent deletion](../../reference/agents.md#deletion).
 
 An API error may show a request ID for support. **Outcome unknown** does not
 prove failure: refresh before retrying any write. An expired session clears

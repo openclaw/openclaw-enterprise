@@ -129,7 +129,10 @@ establishes whether cleanup finished.
 An already deleting Agent keeps **Request deletion again** beside Refresh. It opens a cancel-first confirmation
 and sends the same bodyless DELETE only when the reader confirms. Queued or claimed
 work stays unchanged; terminal work can restart under the controller's existing
-current-permission and retry-ownership checks. The view does not infer a worker
+current-permission checks: any caller that holds delete on the Agent can take over
+a terminal deletion from another operator, and the controller audits the takeover
+with the actor it replaces. The initiator-only retry rule remains for Namespace
+deletion. The view does not infer a worker
 outcome from the Agent's deleting state or add a separate status contract.
 
 If a repeated DELETE returns a grant-related `403`, **Request deletion again** stays
@@ -138,7 +141,7 @@ checks status only. **Refresh deletion status** also rechecks permissions if the
 Agent is still deleting and the refusal remains. Only a permission read started after
 the refusal that confirms `delete: true` restores retry. A failed read or a status
 response alone cannot do so. After the grant is restored, refresh or reload the page.
-Neither sends a DELETE. Other refusals, such as retry ownership, keep the API's
+Neither sends a DELETE. Other refusals keep the API's
 explanation and do not impose this grant restriction.
 
 An uncertain initial or repeated deletion blocks writes until a successful exact
@@ -169,8 +172,8 @@ the previous answer. A generic refusal directs the caller to an Installation
 administrator. When a focused icon disappears, the list focuses the Agent name
 and scrolls it into view. The Actions column disappears when the displayed rows
 have no controls.
-Any other `403`, such as
-retry ownership on a stale row, shows the API's text, the row's note points to it, and the row's
+Any other `403`
+shows the API's text, the row's note points to it, and the row's
 actions stay unavailable, described by it, until **Refresh**. A window refocus that rebuilds the
 list shows that refusal again while the Agent is listed, and keeps focus on the same row control,
 scrolling only as far as needed to keep its cell and note in view.

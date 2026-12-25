@@ -4,14 +4,21 @@ import test, { type TestContext } from "node:test";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
+  AgentReadResponse,
+  AgentResponse,
   InstallationResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { provisioningError } from "./postgres-agent-provisioning-setup.ts";
+import { handedOff, provisioningError } from "./postgres-agent-provisioning-setup.ts";
 
 import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { openShellWorkspaceName } from "../../apps/controller/src/backends/openshell/backend.ts";
+import {
+  KubernetesComputeDriver,
+  kubernetesNamespaceName,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
   type ConfigurationDriver,
   type OpenClawConfigurationDocument,
@@ -119,6 +126,8 @@ const missingCodexPluginCatalog =
   "No Plugin Driver is enabled for the codex Harness. Remove the Agent's plugins or enable its catalog.";
 
 // These requests need the real Sandbox and Proxy pair. Admission ends before runtime creation.
+// The returned protocol object owns the fixture Workspaces, so a case can remove one out of
+// band exactly as an operator removing the runtime would.
 async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
   const installation = buildSandboxInstallation();
   Object.assign(installation.drivers, {
@@ -126,14 +135,13 @@ async function openShellDelivery(context: TestContext, userNamespaces: boolean) 
     credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
   });
   Object.assign(installation.drivers.sandbox.configuration.kubernetes, { userNamespaces });
+  const protocol = openShellWorkspaceProtocol();
+  const gatewayClient = completeOpenShellGatewayClient(protocol);
   const runtime = await loadInstallationFile(context, installation, {
-    createOpenShellBackend: (definition) =>
-      createOpenShellBackend(definition, {
-        gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
-      }),
+    createOpenShellBackend: (definition) => createOpenShellBackend(definition, { gatewayClient }),
   });
   assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);
-  return runtime;
+  return { runtime, gatewayClient, protocol };
 }
 
 function observeProvisioningRetry() {
@@ -448,7 +456,7 @@ export function registerProvisioningDependencyCases({
       };
       const fixture = await createFixture(context, {
         ...drivers,
-        openShell: await openShellDelivery(context, true),
+        openShell: (await openShellDelivery(context, true)).runtime,
       });
       const namespace = await fixture.bootstrapNamespace();
       const sourceId = await createModelSource(fixture, namespace.id, "openai");
@@ -484,7 +492,7 @@ export function registerProvisioningDependencyCases({
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-native-containment",
         }),
-        openShell: await openShellDelivery(context, false),
+        openShell: (await openShellDelivery(context, false)).runtime,
       };
       const fixture = await createFixture(context, drivers);
       const { namespaceId, body, provisionPath, workId, url } = await admitPlan(
@@ -569,6 +577,147 @@ export function registerProvisioningDependencyCases({
           message: "containment revalidation test completed without worker dispatch",
         }),
       );
+    },
+  );
+
+  test(
+    "Agent deletion converges through the worker when the managed Workspace is already gone",
+    { ...requiresPostgres, timeout: 120_000 },
+    async (context) => {
+      // The real Sandbox and Proxy pair, with the fixture gateway protocol that owns
+      // the Workspaces, so this case can remove one out of band.
+      const delivery = await openShellDelivery(context, false);
+      const computeDriver = createRuntimeComputeDriver(delivery.runtime);
+      // The transport fixture replaces the production runtime-credential teardown with a
+      // recorder. Restore the real Kubernetes Compute method so the worker's deletion pass
+      // reaches the real Managed Sandbox through the real Harness dispatch, and record only
+      // which Agent it ran for. The controlled API answers hold the cluster reads the method
+      // makes after the Sandbox: the managed Namespace has no live cluster objects, so the
+      // teardown converges on the Sandbox alone (see the managed-cleanup integration cases).
+      const productionTeardown = KubernetesComputeDriver.prototype.deleteAgentRuntimeCredentials;
+      const teardownAgents: string[] = [];
+      computeDriver.deleteAgentRuntimeCredentials = async (binding) => {
+        teardownAgents.push(binding.agent.id);
+        await productionTeardown.call(computeDriver as unknown as KubernetesComputeDriver, binding);
+      };
+      Object.assign(computeDriver, {
+        apiClients: Promise.resolve({
+          core: {
+            async listNamespace() {
+              return { items: [] };
+            },
+            async readNamespace() {
+              throw Object.assign(new Error("Not found"), { statusCode: 404 });
+            },
+          },
+        }),
+      });
+      const workerEvents: WorkerEvent[] = [];
+      const fixture = await createFixture(context, {
+        computeDriver,
+        configurationDriver: createProvisioningConfigurationDriver({
+          id: "configuration-provisioning-openshell-teardown",
+        }),
+        openShell: delivery.runtime,
+        onWorkerEvent: (event) => workerEvents.push(event),
+      });
+      const namespace = await fixture.bootstrapNamespace();
+      // Namespace preparation created the managed Workspace for this tenant.
+      const workspace = openShellWorkspaceName({
+        id: namespace.id,
+        name: kubernetesNamespaceName(namespace.id),
+        status: "ready",
+        createdAt: new Date().toISOString(),
+      });
+      assert.ok(await delivery.gatewayClient.getWorkspace(workspace, context.signal));
+      const sourceId = await createModelSource(fixture, namespace.id, "openai");
+      const body = provisioningBody(sourceId);
+      body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
+      const admitted = await fixture.requestChecked(
+        AgentProvisioningResponse,
+        "POST",
+        `/namespaces/${namespace.id}/agents/provision`,
+        { body },
+      );
+      assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
+      assert.ok(admitted.data);
+      const { url } = admitted.data.provisioning;
+      let agentId: string | undefined;
+      await fixture.startWorker();
+      try {
+        const handed = await waitFor("the first deployment to be admitted", async () => {
+          const observed = await fixture.requestChecked(
+            AgentProvisioningStatusResponse,
+            "GET",
+            url,
+          );
+          assert.equal(observed.status, 200, JSON.stringify(observed.body));
+          return observed.data.revisionId !== undefined ? handedOff(observed.data) : undefined;
+        });
+        agentId = handed.agentId;
+        const agentPath = `/namespaces/${namespace.id}/agents/${handed.agentId}`;
+        // The operator removed the whole Workspace out of band after the deployment. Its
+        // Sandbox and runtime Provider cannot outlive it, so the deletion pass must converge
+        // on its first attempt instead of exhausting its retries against the absent Workspace.
+        await delivery.protocol.deleteWorkspace(workspace, context.signal);
+        assert.equal(
+          await delivery.gatewayClient.getWorkspace(workspace, context.signal),
+          undefined,
+        );
+        const deleting = await fixture.requestChecked(AgentResponse, "DELETE", agentPath);
+        assert.equal(deleting.status, 202, JSON.stringify(deleting.body));
+        assert.equal(deleting.data.status, "deleting");
+        await waitFor(
+          "the Agent deletion to finish",
+          async () => {
+            const observed = await fixture.request("GET", agentPath);
+            if (observed.status === 404) {
+              return true;
+            }
+            assert.equal(observed.status, 200, JSON.stringify(observed.body));
+            assert.equal(fixture.readResponse(AgentReadResponse, observed).data.status, "deleting");
+            return undefined;
+          },
+          { timeoutMs: 45_000 },
+        );
+      } finally {
+        await fixture.stopWorker();
+      }
+      assert.ok(agentId);
+      const deletionWork = `agent:${agentId}:reconcile:deleted`;
+      const passes = workerEvents.filter(
+        (event) => event.event === "worker.completed" && event.workId === deletionWork,
+      );
+      // Every deletion pass converged: a pass may defer while repository cleanup catches up,
+      // but no pass retries the absent Workspace or exhausts its attempts.
+      const outcomes = passes.map((event) => [event.result, event.outcome, event.code]);
+      assert.ok(outcomes.length >= 2, `unexpected deletion passes: ${JSON.stringify(outcomes)}`);
+      for (const [result, outcome] of outcomes.slice(0, -1)) {
+        assert.deepEqual(
+          [result, outcome],
+          [undefined, "pending"],
+          `a deferred deletion pass must have converged: ${JSON.stringify(outcomes)}`,
+        );
+      }
+      assert.deepEqual(outcomes.at(-1), ["success", "success", "AGENT_DELETED"]);
+      // The real runtime-credential teardown ran once per pass and reached the absent
+      // Workspace every time without failing.
+      assert.deepEqual(
+        teardownAgents,
+        passes.map(() => agentId),
+      );
+      const completed = await waitFor("the deletion completion audit record", async () => {
+        const observed = await fixture.pool.query<{ outcome: string; code: string | null }>(
+          `SELECT outcome,
+                  COALESCE(details->>'code', details->>'reasonCode') AS code
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND resource_id = $2
+             AND action = 'agent.deletion.completed'`,
+          [namespace.id, agentId],
+        );
+        return observed.rows.length === 1 ? observed.rows[0] : undefined;
+      });
+      assert.deepEqual(completed, { outcome: "success", code: "AGENT_DELETED" });
     },
   );
 }
