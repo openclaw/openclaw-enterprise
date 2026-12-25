@@ -2854,6 +2854,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   let proxyFailureCode;
   let workspaceRefused = false;
   let started = false;
+  let harnessAnswer = { state: "starting" };
   let provisioned = false;
   let workloadLabels;
   let targetRef;
@@ -2923,7 +2924,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     },
     async harnessStatus() {
       // A native OpenClaw worker connects outward and never serves this inbound handshake.
-      return { state: "starting" };
+      return harnessAnswer;
     },
     async withdrawHarnessExposure() {
       events.push("withdraw");
@@ -3173,6 +3174,24 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   // Later passes find the retained target and bind it for audit again (audit turned on again).
   assert.ok(auditEnrollments.length >= 5);
   assert.ok(auditEnrollments.every((sandboxId) => sandboxId === "sandbox-1"));
+
+  // A provider Harness that failed after preparation is not an ordinary wait.
+  // Activation keeps the held evidence so the worker can fail the deployment at once.
+  const heldActivationFailure = {
+    component: "agent",
+    check: "model-probe",
+    checkedAt: "2026-10-17T12:30:00.000Z",
+    code: "MODEL_PROBE_FAILED",
+    cause: { kind: "PROBE_STATUS", detail: "turn-failed" },
+  };
+  harnessAnswer = { state: "failed", runtimeFailure: heldActivationFailure };
+  await assert.rejects(driver.activateRevision(revision, context), (error) => {
+    assert.equal(error instanceof ActivationPendingError, true);
+    assert.equal(error.runtimeFailure.code, "MODEL_PROBE_FAILED");
+    assert.equal(error.runtimeFailure.cause.detail, "turn-failed");
+    return true;
+  });
+  harnessAnswer = { state: "starting" };
 
   // Activation starts the Harness, but cannot publish until ordinary Harness and node readiness.
   await assert.rejects(driver.activateRevision(revision, context), {

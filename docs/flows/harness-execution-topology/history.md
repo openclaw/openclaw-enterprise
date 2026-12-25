@@ -8,6 +8,7 @@ This record preserves the dated changes to the harness execution topology flow. 
 
 ## Changelog
 
+- 2026-12-16 09:17: Activation keeps a held runtime failure so the deployment fails at once. (authoring-run/138c4862-cbac-410f-a775-de3617c434d3 - 296f1f205ee5c80c00051b1b868a912289da9974)
 - 2026-12-14 15:01: Guard shared Gateway writes during replacement. (authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9 - e924021564)
 - 2026-12-14 12:22: Remove retired Codex startup settings. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 

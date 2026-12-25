@@ -2,6 +2,7 @@ import type {
   AuthorizationEvidence,
   AuthorizationRequest,
   ResourceRef,
+  RuntimeFailureEvidence,
   RuntimeLogSourceId,
 } from "@openclaw-enterprise/contracts";
 
@@ -1083,11 +1084,20 @@ export type ActivationPendingCode =
  */
 export class ActivationPendingError extends Error {
   readonly code: ActivationPendingCode;
+  /** Held startup evidence. The worker fails the deployment at once when the code is held. */
+  readonly runtimeFailure?: RuntimeFailureEvidence;
 
-  constructor(code: ActivationPendingCode, message: string) {
+  constructor(
+    code: ActivationPendingCode,
+    message: string,
+    runtimeFailure?: RuntimeFailureEvidence,
+  ) {
     super(message);
     this.name = "ActivationPendingError";
     this.code = code;
+    if (runtimeFailure !== undefined) {
+      this.runtimeFailure = runtimeFailure;
+    }
   }
 }
 

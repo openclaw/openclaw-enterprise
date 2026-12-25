@@ -767,12 +767,20 @@ function activationPendingResult(error: unknown): {
   readonly outcome: "pending";
   readonly code: string;
   readonly dependencyFailure?: TransientDependencyError;
+  readonly data?: { readonly runtimeFailure: RuntimeFailureEvidence };
 } {
   if (error instanceof TransientDependencyError) {
     return { outcome: "pending", code: error.code, dependencyFailure: error };
   }
   if (error instanceof ActivationPendingError) {
-    return { outcome: "pending", code: error.code };
+    const runtimeFailure = safeRuntimeFailureEvidence(error.runtimeFailure);
+    // Held evidence uses the same pending code as an unready observation.
+    // finalizeRevision then publishes a known held code immediately.
+    return {
+      outcome: "pending",
+      code: runtimeFailure === undefined ? error.code : "REVISION_INCOMPLETE",
+      ...(runtimeFailure === undefined ? {} : { data: { runtimeFailure } }),
+    };
   }
   return { outcome: "pending", code: "REVISION_FINALIZATION_INCOMPLETE" };
 }
@@ -6966,12 +6974,20 @@ export class ControllerWorker {
         return;
       }
       const pending = activationPendingResult(error);
-      await this.finalizeActiveRevision(claim, revision, pending.code, undefined, {
-        ...(pending.dependencyFailure === undefined
-          ? {}
-          : { dependencyFailure: pending.dependencyFailure }),
-        failureLogFields: revisionFailureLogFields(error),
-      });
+      // The active pointer is already published, so this pass is recovery.
+      // Keep held evidence; dropping it hides the cause until the deadline.
+      await this.finalizeActiveRevision(
+        claim,
+        revision,
+        pending.code,
+        pending.data?.runtimeFailure,
+        {
+          ...(pending.dependencyFailure === undefined
+            ? {}
+            : { dependencyFailure: pending.dependencyFailure }),
+          failureLogFields: revisionFailureLogFields(error),
+        },
+      );
       return;
     }
     await this.completeActivatedRevision(
