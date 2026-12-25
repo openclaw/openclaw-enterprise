@@ -8,10 +8,12 @@ import type {
   RuntimeLogStream,
 } from "@openclaw-enterprise/contracts";
 import {
+  MAX_RECOVERY_HASHES,
   newRuntimeLogViewId,
   RUNTIME_LOG_MAX_FRONTIER_HASHES,
   runtimeLogTimeKey,
   validRuntimeLogFrontierTime,
+  type ContainerLogWindowCheckpoint,
   type RuntimeLogCursorBinding,
   type RuntimeLogCursorCodec,
   type RuntimeLogCursorPosition,
@@ -175,6 +177,80 @@ function containerPrefixHash(
   return codec.lineHash(
     JSON.stringify(lines.slice(start, start + count).map(({ time, raw }) => [time, raw])),
   );
+}
+
+// Rounded rereads can gain or lose older rows anywhere. Sign positions in
+// the recovery window, then map them back to the original delivery order.
+function checkpointRows(lines: ContainerLogLine[], floor: string | null) {
+  if (floor === null) {
+    const identity = (index: number) => index;
+    return { stable: lines, end: identity, count: identity };
+  }
+  const stable: ContainerLogLine[] = [];
+  const ends = [0];
+  const counts = [0];
+  for (const [index, line] of lines.entries()) {
+    if (!validRuntimeLogFrontierTime(line.time) || compareRuntimeLogTime(line.time, floor) >= 0) {
+      stable.push(line);
+      ends.push(index + 1);
+    }
+    counts.push(stable.length);
+  }
+  return { stable, end: (count: number) => ends[count]!, count: (end: number) => counts[end]! };
+}
+
+// The Driver filters by timestamp. Between stable rows, keep one keyed
+// digest per time, including repeated occurrences. A match marks the end of
+// that group's delivered prefix even if other groups round out entirely.
+function trailingProgress(
+  codec: RuntimeLogCursorCodec,
+  lines: ContainerLogLine[],
+  start: number,
+  end: number,
+  readFloor: string,
+  prior?: ContainerLogWindowCheckpoint["recovery"],
+) {
+  const groups = new Map<string, string>();
+  const commonFloor = Date.parse(readFloor) - RESUME_OVERLAP_SECONDS * 1000;
+  let common: string | undefined;
+  let matchedLast = false;
+  let skip = start;
+  for (let i = start; i < end; i++) {
+    const line = lines[i]!;
+    const time = line.time!; // Untimed rows are stable, never between anchors.
+    const hash = codec.lineHash(JSON.stringify([time, line.raw, groups.get(time)]));
+    if (prior?.hashes.includes(hash)) {
+      skip = i + 1;
+      matchedLast ||= hash === prior.hashes.at(-1);
+    }
+    if (Date.parse(time) >= commonFloor) {
+      common = hash;
+    }
+    groups.delete(time);
+    groups.set(time, hash);
+  }
+  const hashes = [...groups.values()].slice(-MAX_RECOVERY_HASHES);
+  // Keep the last position visible under either rounding of sinceSeconds.
+  if (common && !hashes.includes(common)) {
+    hashes[0] = common;
+  }
+  // Only the rounding margin can hide a clipped group. Stop withholding at
+  // the first new row in the common interval and remember both endpoints.
+  if (prior?.clipped && !matchedLast) {
+    let uncertain = skip;
+    while (uncertain < end && Date.parse(lines[uncertain]!.time!) < commonFloor) {
+      uncertain++;
+    }
+    if (uncertain > skip) {
+      return {
+        skip: uncertain,
+        hashes: [...prior.hashes.slice(0, -2), hashes.at(-1)!, prior.hashes.at(-1)!],
+        clipped: true,
+        gap: true,
+      };
+    }
+  }
+  return { skip, hashes, clipped: groups.size > MAX_RECOVERY_HASHES, gap: false };
 }
 
 // Save one digest of the entire remaining tail per shift, not individual
@@ -354,9 +430,13 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     Math.min(86_400, Math.max(1, Math.ceil((now() - time) / 1000) + RESUME_OVERLAP_SECONDS));
   // A delivery bound does not require rereading the whole interval. Only an
   // active page or reordered prefix needs a fixed Driver window.
-  const priorFloor = priorWindow?.unbounded ? null : (resume?.sinceTime ?? priorWindow?.sinceTime);
+  const priorFloor = priorWindow?.unbounded
+    ? null
+    : (resume?.sinceTime ?? priorWindow?.recovery?.floor ?? priorWindow?.sinceTime);
   const fixedFloor =
-    priorWindow !== undefined && !advanceCut ? (priorFloor ?? priorWindow.sinceTime) : undefined;
+    priorWindow !== undefined && !advanceCut
+      ? (resume?.sinceTime ?? priorWindow.sinceTime)
+      : undefined;
   const sinceSeconds =
     fixedFloor !== undefined
       ? fixedFloor === null
@@ -459,6 +539,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     eligible.push({ line, index: completeLines.length, sourceIndex });
     completeLines.push(line);
   }
+  const afterCut = advanceCut || chunk.truncated || checkpoint?.recovery !== undefined;
+  const recoveryFloor =
+    afterCut &&
+    originalFloor &&
+    windowSinceTime &&
+    compareRuntimeLogTime(originalFloor, windowSinceTime) < 0
+      ? originalFloor
+      : undefined;
+  const positions = checkpointRows(completeLines, recoveryFloor ? windowSinceTime : null);
+  const { stable } = positions;
   // A quiet poll cannot disprove a signed prefix. Wait for rows from the
   // same instance before deciding whether the window has changed.
   const quietPosition =
@@ -487,8 +577,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     canMatch && (checkpoint.seen > 0 || completeLines.length === 0)
       ? starts.find(
           (start) =>
-            start + checkpoint.seen <= completeLines.length &&
-            checkpoint.hash === containerPrefixHash(codec, completeLines, checkpoint.seen, start),
+            start + checkpoint.seen <= stable.length &&
+            checkpoint.hash === containerPrefixHash(codec, stable, checkpoint.seen, start),
         )
       : undefined;
   const checkpointValid = canMatch && matchedStart !== undefined;
@@ -511,7 +601,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // occurring later cannot vouch for intervening rows.
   let rolled = 0;
   if (checkpointLost && drained && checkpoint.suffix !== undefined) {
-    const digests = overlapDigests(codec, completeLines, checkpoint.seen, "next");
+    const digests = overlapDigests(codec, stable, checkpoint.seen, "next");
     for (const [index, hash] of digests.entries()) {
       if (hash !== "" && hash === checkpoint.suffix.slice(index * 16, (index + 1) * 16)) {
         // The longest verified overlap avoids replay, even if it is ambiguous.
@@ -543,7 +633,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Apply the old time filter only to the original window. A matching
   // nonempty prefix proves later rows were appended, even across more cuts.
   let overlapEnd = checkpointValid
-    ? prefixStart + (checkpoint.overlapEnd ?? checkpoint.seen)
+    ? positions.end(prefixStart + (checkpoint.overlapEnd ?? checkpoint.seen))
     : completeLines.length;
   const dedupResume =
     sameStream &&
@@ -553,7 +643,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     baseline?.lastTime != null
       ? baseline
       : undefined;
-  const windowHash = containerPrefixHash(codec, completeLines, completeLines.length);
+  const windowHash = containerPrefixHash(codec, stable, stable.length);
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
   const earliest =
@@ -701,17 +791,28 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     checkpoint?.truncated === false &&
     chunk.lines.length < query.tailLines &&
     !chunk.truncated &&
-    (recoveredFrontier || (rolled > 0 && !hasShorterOverlap(completeLines, rolled)));
+    (recoveredFrontier || (rolled > 0 && !hasShorterOverlap(stable, rolled)));
   // A matching prefix proves only the complete rows. A narrower reread
   // can clear the byte cut by excluding the partial row altogether.
   const priorCutGap = checkpointValid && checkpoint.truncated && !chunk.truncated;
+  const skipped = checkpointValid ? prefixStart + checkpoint.count : rolled;
+  const boundary = positions.end(skipped);
+  const edge = checkpointValid || rolled ? checkpoint?.recovery : undefined;
+  const stop = skipped < stable.length ? positions.end(skipped + 1) - 1 : completeLines.length;
+  const matchedEdge =
+    edge && checkpoint?.sinceTime && edge.hashes.length > 0
+      ? trailingProgress(codec, completeLines, boundary, stop, checkpoint.sinceTime, edge)
+      : undefined;
+  const skip = matchedEdge?.skip ?? boundary;
   if (
-    (ambiguousStep || priorCutGap || (checkpointLost && !recoveryCoversWindow)) &&
+    (ambiguousStep ||
+      priorCutGap ||
+      matchedEdge?.gap ||
+      (checkpointLost && !recoveryCoversWindow)) &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")
   ) {
     leading.push(runtimeLogGap("window_exceeded", observedStream, earliest));
   }
-  const skip = checkpointValid ? prefixStart + checkpoint.count : rolled;
   const remaining = skip ? eligible.filter(({ index }) => index >= skip) : eligible;
   const progressResume = checkpointValid || rolled ? resume : dedupResume;
   const progressCount = deliveredCount(progressResume);
@@ -931,6 +1032,20 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     // A drained position no longer needs its pre-cut baseline.
     const finished = followPosition && consumed === completeLines.length && lastTime !== null;
     const keepBase = !finished && dedupResume !== undefined;
+    const count = positions.count(consumed);
+    const anchor = positions.end(count);
+    const baseEnd = positions.count(overlapEnd);
+    // A quiet poll may see only part of the trailing run. Preserve its
+    // original witnesses until delivery moves beyond them.
+    let recovery: ContainerLogWindowCheckpoint["recovery"];
+    if (recoveryFloor && windowSinceTime && retainCheckpoint) {
+      const held = matchedEdge?.gap ? matchedEdge : edge;
+      const { hashes, clipped } =
+        held && end === 0
+          ? held
+          : trailingProgress(codec, completeLines, anchor, consumed, windowSinceTime);
+      recovery = { floor: recoveryFloor, hashes, clipped };
+    }
     // A page cut or clock step in a moving read needs both the original
     // delivery bound and the narrower prefix bound until the next match.
     // Never reopen an interval already blocked by the Driver byte limit.
@@ -939,7 +1054,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       !replacedDuringRead &&
       lastTime !== null &&
       floor != null &&
-      (!retainCheckpoint || (!advanceCut && !chunk.truncated && floor !== windowSinceTime));
+      (!retainCheckpoint || (!afterCut && floor !== windowSinceTime));
     const position: RuntimeLogCursorPosition = {
       viewId,
       container: pod.container,
@@ -950,7 +1065,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       lastTime,
       lastHashes: lastHashes.slice(-RUNTIME_LOG_MAX_FRONTIER_HASHES),
       ...(keepFloor ? { sinceTime: floor } : {}),
-      ...(keepFloor && (advanceCut || chunk.truncated) ? { afterCut: true } : {}),
+      ...(keepFloor && afterCut ? { afterCut: true } : {}),
       frontierComplete,
       ...(frontierCount === undefined ? {} : { frontierCount }),
       ...(sanitized.pemOpen === undefined ? {} : { pemOpen: sanitized.pemOpen, pemAfterTime }),
@@ -958,10 +1073,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         ? {
             containerWindow: {
               sinceTime: windowSinceTime,
+              ...(recovery ? { recovery } : {}),
               ...(floor == null && windowSinceTime !== null ? { unbounded: true } : {}),
               tailLines: query.tailLines,
-              count: consumed,
-              seen: completeLines.length,
+              count,
+              seen: stable.length,
               hash: windowHash,
               truncated: chunk.truncated,
               baseTime: !keepBase ? null : (dedupResume?.lastTime ?? null),
@@ -970,19 +1086,21 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
                 : (dedupResume?.lastHashes.slice(-RUNTIME_LOG_MAX_FRONTIER_HASHES) ?? []),
               baseComplete: keepBase && dedupResume?.frontierComplete === true,
               basePositional: keepBase && positional,
-              ...(finished && completeLines.length >= 3 && completeLines.at(-1)?.time === lastTime
+              ...(finished &&
+              stable.length >= 3 &&
+              (recovery || completeLines.at(-1)?.time === lastTime)
                 ? {
                     suffix:
                       checkpointValid &&
-                      checkpoint.seen === completeLines.length &&
+                      checkpoint.seen === stable.length &&
                       checkpoint.suffix
                         ? checkpoint.suffix
-                        : overlapDigests(codec, completeLines, completeLines.length, "prior").join(
-                            "",
-                          ),
+                        : overlapDigests(codec, stable, stable.length, "prior").join(""),
                   }
                 : {}),
-              ...(keepBase && overlapEnd < completeLines.length ? { overlapEnd } : {}),
+              ...(keepBase && baseEnd > 0 && baseEnd < stable.length
+                ? { overlapEnd: baseEnd }
+                : {}),
               ...(!keepBase || dedupResumeCount == null ? {} : { baseCount: dedupResumeCount }),
             },
           }

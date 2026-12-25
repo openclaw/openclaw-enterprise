@@ -383,6 +383,201 @@ test("container checkpoint recovery accounts for prior Driver cuts and full tail
   await t.test("a full frontier reports one gap", () => check(long, 3, 1));
 });
 
+async function boundedByteCut() {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const row = (raw: string, age: number) => ({ raw, time: iso(now - age * 1000) });
+  const prefix = [row("H", 1), row("B", 2)];
+  const first = await reader.poll([...prefix, row("partial", 8)], {
+    query: { sinceSeconds: 60 },
+    truncated: true,
+  });
+  assert.deepEqual(messages(first), ["H", "B"]);
+  return { reader, row, prefix };
+}
+
+test("a bounded Follow preserves the delivery interval when a byte cut clears", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const rows = [...prefix, row("C", 3)];
+  const recovered = await reader.poll(rows);
+  assert.equal(reader.requests.at(-1)?.sinceSeconds, 4);
+  assert.deepEqual(messages(recovered), ["C"]);
+  assert.equal(gapCount(recovered, "window_exceeded"), 1);
+
+  // D is older than the recovery read but still inside the original minute.
+  rows.push(row("D", 5));
+  const appended = await reader.poll(rows);
+  assert.equal(reader.requests.at(-1)?.sinceSeconds, 6);
+  assert.deepEqual(messages(appended), ["D"]);
+  assert.equal(gapCount(appended, "window_exceeded"), 0);
+  assert.deepEqual((await reader.poll(rows)).records, []);
+});
+
+test("a wider post-cut read restores history inside the prefix without replay", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const c = row("C", 3);
+  assert.deepEqual(messages(await reader.poll([...prefix, c])), ["C"]);
+  const restored = [...prefix, row("history", 5), c];
+  assert.deepEqual((await reader.poll(restored)).records, []);
+  restored.push(row("D", 5));
+  assert.deepEqual(messages(await reader.poll(restored)), ["D"]);
+  assert.deepEqual((await reader.poll(restored)).records, []);
+});
+
+test("post-cut Follow tolerates history appearing and disappearing with rounding", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const c = row("C", 3);
+  const d = row("D", 3.5);
+  const e = row("E", 5);
+  const x = row("history", 6.5);
+  assert.deepEqual(await reader.shown([...prefix, c]), ["C"]);
+  assert.deepEqual(await reader.shown([...prefix, x, c, d, e], { elapsed: 250 }), ["D", "E"]);
+  assert.deepEqual((await reader.poll([...prefix, c, d, e], { elapsed: 900 })).records, []);
+  assert.deepEqual((await reader.poll([...prefix, x, c, d, e], { elapsed: 1250 })).records, []);
+});
+
+test("post-cut Follow checks restored history between subsequent appends", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const rows = [...prefix, row("C", 3)];
+  assert.deepEqual(await reader.shown(rows), ["C"]);
+  const d = row("D", 3.5);
+  assert.deepEqual(await reader.shown([...rows, d], { elapsed: 900 }), ["D"]);
+  const restored = [...rows, row("X", 6.5), d];
+  assert.deepEqual((await reader.poll(restored, { elapsed: 1250 })).records, []);
+  assert.deepEqual(await reader.shown([...restored, row("E", 5)], { elapsed: 1260 }), ["E"]);
+});
+
+test("post-cut Follow checks the remaining signed suffix after a roll", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const c = row("C", 3);
+  assert.deepEqual(await reader.shown([...prefix, c]), ["C"]);
+  const rolled = [prefix[1]!, row("X", 5), c, row("D", 3.5)];
+  assert.deepEqual(await reader.shown(rolled, { query: { tailLines: 5 } }), ["D"]);
+  assert.deepEqual((await reader.poll(rolled, { query: { tailLines: 5 } })).records, []);
+});
+
+test("a rounded-out append cannot hide a later clock step or a rolled suffix", async () => {
+  for (const shift of [0, 1]) {
+    const { reader, row, prefix } = await boundedByteCut();
+    const rows = [...prefix, row("C", 3)];
+    assert.deepEqual(await reader.shown(rows), ["C"]);
+    const d = row("D", 6.5);
+    const e = row("E", 0.5);
+    const f = row("F", 3.5);
+    assert.deepEqual(await reader.shown([...rows, d, e], { elapsed: 250 }), ["D", "E"]);
+    const visible = rows.slice(shift);
+    const next = await reader.poll([...visible, e, f], { elapsed: 900 });
+    assert.deepEqual(messages(next), ["F"]);
+    assert.equal(gapCount(next, "window_exceeded"), 0);
+    const restored = await reader.poll([...visible, d, e, f], { elapsed: 1250 });
+    assert.deepEqual(restored.records, []);
+  }
+});
+
+test("post-cut Follow remembers a trailing append while rounding hides it", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const rows = [...prefix, row("C", 3)];
+  const wider = [...rows, row("D", 6.5)];
+  assert.deepEqual(await reader.shown(rows), ["C"]);
+  assert.deepEqual(await reader.shown(wider, { elapsed: 250 }), ["D"]);
+  assert.deepEqual((await reader.poll(rows, { elapsed: 900 })).records, []);
+  assert.deepEqual((await reader.poll(wider, { elapsed: 1250 })).records, []);
+});
+
+test("post-cut Follow keeps a partially visible trailing run across polls", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const core = [...prefix, row("C", 3)];
+  const d = row("D", 6.5);
+  const e = row("E", 5);
+  const f = row("F", 5.5);
+  assert.deepEqual(await reader.shown(core), ["C"]);
+  assert.deepEqual(await reader.shown([...core, d, e], { elapsed: 250 }), ["D", "E"]);
+  // D disappears but E is still present when F is appended.
+  assert.deepEqual(await reader.shown([...core, e, f], { elapsed: 900 }), ["F"]);
+  assert.deepEqual((await reader.poll([...core, d, e, f], { elapsed: 1250 })).records, []);
+});
+
+test("post-cut Follow retains the common boundary across a long rounded tail", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const core = [...prefix, row("C", 3)];
+  await reader.poll(core);
+  const narrow = [...core, row("visible", 5)];
+  const extra = range(12).map((i) => row(`old ${i}`, 6.3 + i / 100));
+  const wide = [...narrow, ...extra];
+  assert.deepEqual(await reader.shown(wide, { elapsed: 250 }), [
+    "visible",
+    ...extra.map(({ raw }) => raw),
+  ]);
+  assert.deepEqual((await reader.poll(narrow, { elapsed: 900 })).records, []);
+  // More distinct times than the cursor retains leave an ambiguous middle.
+  const partial = [...narrow, ...extra.slice(0, 3)];
+  const uncertain = await reader.poll(partial, { elapsed: 1675 });
+  assert.deepEqual(messages(uncertain), []);
+  assert.equal(gapCount(uncertain, "window_exceeded"), 1);
+  assert.deepEqual((await reader.poll(partial, { elapsed: 2675 })).records, []);
+  assert.deepEqual((await reader.poll(wide, { elapsed: 3250 })).records, []);
+});
+
+test("post-cut Follow delivers a new row when a long trailing run rounds out", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const core = [...prefix, row("C", 3)];
+  await reader.poll(core);
+  const extra = range(12).map((i) => row(`old ${i}`, 6.3 + i / 100));
+  await reader.poll([...core, ...extra], { elapsed: 250 });
+  const d = row("D", 5);
+  const next = await reader.poll([...core, d], { elapsed: 900 });
+  assert.deepEqual(messages(next), ["D"]);
+  assert.equal(gapCount(next, "window_exceeded"), 0);
+  assert.deepEqual((await reader.poll([...core, ...extra, d], { elapsed: 1250 })).records, []);
+});
+
+test("post-cut Follow keeps the page position when a pending row rounds out", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const core = [...prefix, row("C", 3)];
+  assert.deepEqual(await reader.shown(core), ["C"]);
+  const rows = range(140).map((i) => row(`row=${i}; ${'"'.repeat(3000)}`, 3 + i / 200));
+  // D is visible beyond the first response cut, but not on the continuation.
+  const wider = [...core, ...rows.slice(0, 110), row("D", 6.5), ...rows.slice(110)];
+  const first = await reader.poll(wider, { elapsed: 250 });
+  assert.ok(first.truncated && rowIds(first).length > 0 && rowIds(first).length < 110);
+  const narrow = [...core, ...rows];
+  const second = await reader.poll(narrow, { elapsed: 900 });
+  assert.deepEqual([...rowIds(first), ...rowIds(second)], range(140));
+  assert.equal(gapCount(second, "window_exceeded"), 0);
+  assert.deepEqual((await reader.poll(narrow, { elapsed: 970 })).records, []);
+});
+
+test("post-cut Follow uses fetched evidence at the original row indices", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const core = [...prefix, row("  false,", 3)];
+  await reader.poll(core);
+  // The restored bracket opens an array before a previously delivered continuation.
+  const page = await reader.poll([
+    ...prefix,
+    row("[", 5),
+    core[2]!,
+    row("  true,", 5),
+    row("]", 5),
+    row("ready", 5),
+  ]);
+  assert.deepEqual(messages(page), ["ready"]);
+  assert.equal(page.withheld, 2);
+});
+
+test("post-cut history cannot displace a pending response page", async () => {
+  const { reader, row, prefix } = await boundedByteCut();
+  const rows = range(140).map((i) => row(`row=${i + 2}; ${'"'.repeat(3000)}`, 3 + i / 200));
+  const first = await reader.poll([...prefix, ...rows]);
+  assert.ok(first.truncated && rowIds(first).length > 0);
+  const wider = [...prefix, row("row=999; history", 5), ...rows];
+  const next = await reader.poll(wider);
+  assert.deepEqual(
+    [...rowIds(first), ...rowIds(next)],
+    range(rows.length).map((i) => i + 2),
+  );
+  assert.deepEqual((await reader.poll(wider)).records, []);
+});
+
 test("container clock rollover retains progress until a Driver byte cut clears", async () => {
   const reader = pollReader();
   const now = Date.parse("2026-09-30T12:10:00Z");

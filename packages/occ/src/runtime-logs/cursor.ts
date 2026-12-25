@@ -13,6 +13,7 @@ const VERSION = "v2";
 const LEGACY_VERSION = "v1";
 export const RUNTIME_LOG_CURSOR_TTL_MS = 60 * 60 * 1000;
 export const RUNTIME_LOG_MAX_FRONTIER_HASHES = 16;
+export const MAX_RECOVERY_HASHES = 8;
 const MAX_HASHES = 48;
 // The request schema accepts 1,900 base64url payload characters.
 const MAX_PAYLOAD_BYTES = 1425;
@@ -36,6 +37,12 @@ export interface SandboxLogWindowCheckpoint {
 
 export interface ContainerLogWindowCheckpoint {
   readonly sinceTime: string | null;
+  /** A byte cut narrowed the read, not the requested delivery interval. */
+  readonly recovery?: {
+    readonly floor: string;
+    readonly hashes: readonly string[];
+    readonly clipped: boolean;
+  };
   /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
   readonly unbounded?: boolean;
   readonly tailLines: number;
@@ -264,6 +271,25 @@ function partialHistoryMinimum(retained: number) {
   return retained < RUNTIME_LOG_MAX_FRONTIER_HASHES ? retained + 1 : undefined;
 }
 
+function containerRecovery(value: unknown, since: string | null | undefined) {
+  if (!since || !Array.isArray(value) || value.length !== 3) {
+    return undefined;
+  }
+  const [floor, packed, clipped] = value as unknown[];
+  const hashes = decodePackedHashes(packed, 16);
+  if (
+    !validRuntimeLogFrontierTime(floor) ||
+    runtimeLogTimeKey(floor) >= runtimeLogTimeKey(since) ||
+    hashes === undefined ||
+    hashes.length > MAX_RECOVERY_HASHES ||
+    typeof clipped !== "boolean" ||
+    (clipped && hashes.length !== MAX_RECOVERY_HASHES)
+  ) {
+    return undefined;
+  }
+  return { floor, hashes, clipped };
+}
+
 function position(value: unknown): RuntimeLogCursorPosition | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
@@ -278,6 +304,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const overlapEnd = record.oe;
   const suffix = record.cs;
   const sinceTime = record.sf;
+  const recovery = containerRecovery(record.rc, container?.sinceTime);
   const frontierComplete = record.fu === undefined ? record.fc : record.fu;
   const frontierCount = record.fu === undefined ? record.fn : null;
   const hasPem = Object.hasOwn(record, "po") || Object.hasOwn(record, "pt");
@@ -285,6 +312,8 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     (record.w !== undefined && window === undefined) ||
     (record.cw !== undefined && container === undefined) ||
     (sinceTime !== undefined && !validRuntimeLogFrontierTime(sinceTime)) ||
+    (record.rc !== undefined &&
+      (recovery === undefined || sinceTime !== undefined || record.ub !== undefined)) ||
     (record.ub !== undefined &&
       (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
     (record.ac !== undefined &&
@@ -349,6 +378,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
       : {
           containerWindow: {
             ...container,
+            ...(recovery === undefined ? {} : { recovery }),
             ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
             ...(suffix === undefined ? {} : { suffix }),
@@ -374,6 +404,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
       return createHmac("sha256", lineKey).update(raw).digest("base64url").slice(0, 16);
     },
     encode(binding: RuntimeLogCursorBinding, value: RuntimeLogCursorPosition): string {
+      const recovery = value.containerWindow?.recovery;
       const serialized = (hashes: string, count = value.frontierCount) =>
         JSON.stringify({
           b: bindingHash(binding),
@@ -412,6 +443,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           ub: value.containerWindow?.unbounded ? 1 : undefined,
           sf: value.sinceTime,
           ac: value.afterCut,
+          rc: recovery && [recovery.floor, recovery.hashes.join(""), recovery.clipped],
           cs: value.containerWindow?.suffix,
           cw:
             value.containerWindow === undefined

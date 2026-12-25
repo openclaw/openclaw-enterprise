@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-16"
-last_updated_session: "authoring-run/a133ee97-0763-4070-a32f-f171faeeabf7"
+updated: "2026-12-25"
+last_updated_session: "authoring-run/8f5e3f2d-4678-4f18-96df-a9ed386e6595"
 ---
 
 # Agent runtime logs flow
@@ -120,30 +120,30 @@ status cannot hide output. Other failures keep their mapping.
 line and converts numeric offsets to UTC while retaining every fractional digit.
 Unknown or malformed offset prefixes remain untimed raw text.
 Ordered polls resume 2 seconds before the last delivery, rounding outward.
-Older appends can go unseen. Only an explicit `sinceSeconds` bounds delivery;
-the checkpoint read floor locates the prefix. Empty views resume from the
-previous read (full or cut tails report `window_exceeded`).
+Older appends can go unseen. Empty views resume from the previous read
+(full or cut tails report `window_exceeded`).
 
-After a 1 MiB Driver cut, reads advance by time. If stalled, OCC resumes from
-this read once all timed rows, including the partial one, exceed 3 seconds
-in age. It dates `window_exceeded` at the cut and keeps open PEM blocks masked.
+A 1 MiB Driver cut narrows reads, not `sinceSeconds` delivery. Earlier returned
+appends still qualify. OCC signs prefix, suffix and page positions within
+the recovery window and remembers eight trailing timestamp groups. Uncertain
+overlap keeps `window_exceeded`. Stalls resume from the current read after all
+timed rows (including partial) age past 3 seconds. Open PEM blocks stay masked.
 
 Signed cursors use keyed hashes, not encryption. Verified `v1` cursors expire
-into new audited views. Only a signed prefix match skips prepended history.
+into new audited views. Only verified prefixes skip prepended history.
 After 1–8 rows roll off, the full suffix (minimum two rows) must match.
-Shorter alternatives retain `window_exceeded`. Empty, uncut polls preserve position.
+Shorter alternatives retain the gap. Empty, uncut polls preserve position.
 
-An earlier timestamp or short uncut page establishes `frontierComplete` for
-ordered rows. Matching groups skip `frontierCount` occurrences. A full tail
-starting at the frontier then stepping backward needs a unique, complete
-group match or OCC reports `window_exceeded`. Hash fallback clears the count;
-new text requires full history, extra copies require completeness. Ambiguous
-omissions trigger a gap when time advances.
+For ordered rows, an earlier timestamp or short uncut page establishes
+`frontierComplete`. Matching groups skip `frontierCount` occurrences. Full tails
+stepping backward need a unique frontier match or report a gap. Hash fallback
+clears the count. New text requires full history; extra copies require
+completeness. Advancing past ambiguous rows reports loss.
 
-`cursor.ts` trims only the latest 16-hash history to fit 1,900 payload characters.
-Compacted `v2` cursors give older readers a lower bound for unknown counts,
-not positional proof. Rollbacks can miss clock steps or reject earlier `null`
-counts. Reopen **Follow** for a fresh tail without the previous position.
+`cursor.ts` trims the latest 16-hash history to fit 1,900 payload characters.
+Compacted `v2` counts give older readers a lower bound, not positional proof.
+Rollbacks can miss clock steps or reject earlier `null` counts. Reopen
+**Follow** for a fresh tail without the previous position.
 
 `runtimeLogEvidence` checks all complete fetched rows before filtering or paging.
 Only `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk` produces `SanitizedRuntimeLogRecord`.
@@ -278,6 +278,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 10:42: Preserve bounded Follow after cuts. (authoring-run/8f5e3f2d-4678-4f18-96df-a9ed386e6595 - 47bd55881a4bd4c57518eb46dbd8970e48d0f882)
 
 - 2026-12-16 18:58: Clarify Follow bounds. (authoring-run/a133ee97-0763-4070-a32f-f171faeeabf7 - ea14fc9300a4bf2bd07a70d45513de6612f8b531)
 
