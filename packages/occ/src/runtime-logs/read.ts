@@ -728,17 +728,24 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     }
   }
   // A roll can leave a suffix before a fresh copy of the whole prefix.
-  // Prefer the earlier verified roll. If only a shorter overlap survives,
-  // replay with a gap so intervening appends are not lost.
-  const ambiguousRestore =
+  // Restored history may precede that suffix too. Any surviving suffix
+  // must end with the last delivered row. Without a proven roll, replay
+  // with a gap if that row appears anywhere before the verified copy.
+  let ambiguousRestore = false;
+  if (
     matchedStart !== undefined &&
     matchedStart > 0 &&
-    checkpoint !== undefined &&
+    checkpoint &&
     drained &&
     !afterCut &&
     !checkpoint.truncated &&
-    !rolled &&
-    hasShorterOverlap(stable, matchedStart + checkpoint.seen);
+    !rolled
+  ) {
+    const last = stable[matchedStart + checkpoint.seen - 1]!;
+    ambiguousRestore = stable
+      .slice(0, matchedStart)
+      .some(({ time, raw }) => time === last.time && raw === last.raw);
+  }
   const checkpointValid = canMatch && matchedStart !== undefined && !rolled && !ambiguousRestore;
   // A wider read can prepend history before the verified prefix. Keep its
   // original match floor even when a shorter tail temporarily hides that

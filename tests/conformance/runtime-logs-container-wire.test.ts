@@ -2119,7 +2119,10 @@ test("container checkpoints preserve the existing overlap through backend proces
   assert.deepEqual([...rowIds(first.data), ...rowIds(next.data)], range(60));
 });
 
-async function filteredContainerLogs(skew: number, cursorSecret = randomBytes(32).toString("hex")) {
+async function filteredContainerLogs(
+  skew: number | (() => number),
+  cursorSecret = randomBytes(32).toString("hex"),
+) {
   const reads: { sinceSeconds: number; count: number }[] = [];
   const route = await logsRoute({
     label: "container-relative-window",
@@ -2134,7 +2137,8 @@ async function filteredContainerLogs(skew: number, cursorSecret = randomBytes(32
           if (request.sinceSeconds === undefined) {
             return chunk;
           }
-          const floor = Date.now() - skew - request.sinceSeconds * 1000;
+          const offset = typeof skew === "number" ? skew : skew();
+          const floor = Date.now() - offset - request.sinceSeconds * 1000;
           const lines = chunk.lines.filter(
             ({ time }) => time === null || Date.parse(time) >= floor,
           );
@@ -2309,33 +2313,43 @@ test("a delayed container poll preserves appends after a competing tail roll", a
 
 test("a delayed container poll retains a new row after a single-row roll", async (t) => {
   freezeClock(t);
-  const route = await filteredContainerLogs(-200);
-  const now = Date.now();
-  const row = (id: number, age: number) => ({
-    time: iso(now - age),
-    raw: `row=${id}; event`,
-  });
-  const h = row(1, 1200);
-  const b = row(2, 2000);
-  const d = row(3, 3800);
-  route.state.lines = [row(0, 3900), h];
-  const first = await readPage(route, { sinceSeconds: 60, tailLines: 5 });
-  t.mock.timers.tick(50);
-  route.state.lines.push(b);
-  const step = await readPage(route, { cursor: first.data.cursor, tailLines: 5 });
-  const wide = await readPage(route, { cursor: step.data.cursor, tailLines: 5 });
-  assert.deepEqual(wide.data.records, []);
-  route.state.lines.push(d);
-  const next = await readPage(route, { cursor: wide.data.cursor, tailLines: 5 });
-  assert.deepEqual(rowIds(next.data), [3]);
+  for (const tailLines of [5, 6]) {
+    let delay = 200;
+    const route = await filteredContainerLogs(() => -delay);
+    const now = Date.now();
+    const row = (id: number, age: number) => ({
+      time: iso(now - age),
+      raw: `row=${id}; event`,
+    });
+    const h = row(1, 1200);
+    const b = row(2, 2000);
+    const d = row(3, 3800);
+    route.state.lines = [row(0, 3900), h];
+    const first = await readPage(route, { sinceSeconds: 60, tailLines });
+    t.mock.timers.tick(50);
+    route.state.lines.push(b);
+    const step = await readPage(route, { cursor: first.data.cursor, tailLines });
+    const wide = await readPage(route, { cursor: step.data.cursor, tailLines });
+    assert.deepEqual(wide.data.records, []);
+    if (tailLines === 6) {
+      // The 63-second read temporarily excludes a backdated write inside
+      // the original minute. The next poll returns it just before D.
+      delay = 3200;
+      route.state.lines.push(row(5, 59900));
+    }
+    route.state.lines.push(d);
+    const next = await readPage(route, { cursor: wide.data.cursor, tailLines });
+    assert.deepEqual(rowIds(next.data), [3]);
 
-  // D survives at the start of D Y H B D. The second H B D is a new copy.
-  route.state.lines.push(row(4, 3600), h, b, d);
-  const roll = await readPage(route, { cursor: next.data.cursor, tailLines: 5 });
-  assert.deepEqual(rowIds(roll.data), [3, 4, 1, 2, 3]);
-  assert.equal(gapCount(roll.data, "window_exceeded"), 1);
-  const quiet = await readPage(route, { cursor: roll.data.cursor, tailLines: 5 });
-  assert.deepEqual(quiet.data.records, []);
+    delay = 200;
+    // The first D survives before Y. The second H B D is a new copy.
+    route.state.lines.push(row(4, 3600), h, b, d);
+    const roll = await readPage(route, { cursor: next.data.cursor, tailLines });
+    assert.deepEqual(rowIds(roll.data), tailLines === 5 ? [3, 4, 1, 2, 3] : [5, 3, 4, 1, 2, 3]);
+    assert.equal(gapCount(roll.data, "window_exceeded"), 1);
+    const quiet = await readPage(route, { cursor: roll.data.cursor, tailLines });
+    assert.deepEqual(quiet.data.records, []);
+  }
 });
 
 test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {
