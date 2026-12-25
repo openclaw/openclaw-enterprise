@@ -727,10 +727,19 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       }
     }
   }
-  // After a roll the original suffix can precede a fresh copy of the
-  // whole prefix. Resume at the earlier verified position so intervening
-  // appends are never mistaken for restored history.
-  const checkpointValid = canMatch && matchedStart !== undefined && rolled === 0;
+  // A roll can leave a suffix before a fresh copy of the whole prefix.
+  // Prefer the earlier verified roll. If only a shorter overlap survives,
+  // replay with a gap so intervening appends are not lost.
+  const ambiguousRestore =
+    matchedStart !== undefined &&
+    matchedStart > 0 &&
+    checkpoint !== undefined &&
+    drained &&
+    !afterCut &&
+    !checkpoint.truncated &&
+    !rolled &&
+    hasShorterOverlap(stable, matchedStart + checkpoint.seen);
+  const checkpointValid = canMatch && matchedStart !== undefined && !rolled && !ambiguousRestore;
   // A wider read can prepend history before the verified prefix. Keep its
   // original match floor even when a shorter tail temporarily hides that
   // history. The delivery bound still applies to every row after the prefix.
@@ -924,6 +933,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     sameStream &&
     !replacedDuringRead &&
     !rolled &&
+    !ambiguousRestore &&
     !(checkpointValid && drained) &&
     baseline?.lastTime != null
       ? baseline
@@ -1136,7 +1146,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     owed + restored > RUNTIME_LOG_MAX_TAIL_LINES + 1
       ? undefined
       : Math.max(remaining.length, owed + restored);
-  const progressResume = checkpointValid || rolled ? resume : dedupResume;
+  const progressResume = checkpointValid || rolled || ambiguousRestore ? resume : dedupResume;
   const progressCount = deliveredCount(progressResume);
   // Each build sanitizes a prefix of the same remaining rows.
   const memo = createRuntimeLogSanitizeMemo();
