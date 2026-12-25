@@ -782,11 +782,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         )));
   const shortResponse = changedRows || (missingRows && !partialPrefix);
   const interruptedPage = earlierCut && checkpointValid && unfinished && !shortResponse;
-  // Hold at most once. Even a widened read can hit a new byte cut
-  // without reaching the rows it requested.
+  // A wider request is not proof of coverage. Only an uncut reread of
+  // just the signed stable rows can fall back to the lost-overlap gap.
+  const lostOverlap =
+    !chunk.truncated &&
+    sinceSeconds !== readSeconds &&
+    matchedEdge === undefined &&
+    signedEnd === completeLines.length;
   const crossesGap =
     checkpoint?.blocked === undefined &&
-    ((shortResponse && (chunk.truncated || sinceSeconds === readSeconds)) ||
+    ((shortResponse && !lostOverlap) ||
       (!chunk.truncated && matchedEdge?.gap && stop < completeLines.length));
   // A short cut proves no roll if it can also begin a longer overlap.
   const blocked =
@@ -1052,14 +1057,15 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   // A cut after the last unread row does not leave the response open.
   // Restored older rows add to the total, not to progress through the old page.
-  // Keep the bounded retry if the prior count or requested rows are missing.
+  // A verified partial cut can hide the entire time hint. Keep the signed
+  // remainder unless the count would declare the missing rows drained.
   const owed = interruptedPage ? checkpoint.responseRemaining : 0;
   const older =
     owed && windowSinceTime ? (pendingOverlap(remaining, 0, windowSinceTime)?.count ?? 0) : 0;
   const restored = Math.max(0, older - (pending?.count ?? 0));
   const responseSize =
     owed === undefined ||
-    (interruptedPage && lostPending) ||
+    (interruptedPage && lostPending && owed + restored <= remaining.length) ||
     owed + restored > RUNTIME_LOG_MAX_TAIL_LINES + 1
       ? undefined
       : Math.max(remaining.length, owed + restored);

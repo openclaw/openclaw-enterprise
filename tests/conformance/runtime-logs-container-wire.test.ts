@@ -946,6 +946,33 @@ test("a new byte cut cannot certify a trailing write as an unread prefix", async
   assert.deepEqual(requests, [60, 4, 7, 7, 8, 8]);
 });
 
+test("a partial delivery retains the unread span across the next short read", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut();
+  const rows = range(140).map((i) => row(i, i < 90 ? 5000 : 6500, '"'.repeat(3000)));
+  rows.splice(90, 0, row(240, 7000, "x".repeat(1024 * 1024)));
+  file.push(...rows);
+  assert.deepEqual(rowIds(await poll(250)), range(83));
+  // The first cut permits seven rows, but hides all 50 timed pending rows.
+  assert.deepEqual(rowIds(await poll(900)), range(90).slice(83));
+  file.push(row(151, 4500), row(241, 5000, "b".repeat(1024 * 1024)));
+  assert.deepEqual(rowIds(await poll(1490, 80)), []);
+  assert.deepEqual(rowIds(await poll(2250)), [...range(140).slice(90), 151]);
+  assert.deepEqual(rowIds(await poll(2450)), []);
+  assert.deepEqual(requests, [60, 4, 7, 8, 8, 9, 9]);
+});
+
+test("a widened uncut read rechecks missing rows before advancing past the anchor", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut();
+  file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 6980, '"'.repeat(3000))));
+  file.push(row(151, 3500));
+  assert.deepEqual(rowIds(await poll(10)), range(83));
+  // Both reads request eight seconds. Only the second reaches the 57 rows.
+  assert.deepEqual((await poll(990, 80)).records, []);
+  assert.deepEqual(rowIds(await poll(1010)), [...range(140).slice(83), 151]);
+  assert.deepEqual((await poll(1015)).records, []);
+  assert.deepEqual(requests, [60, 4, 7, 8, 8, 8]);
+});
+
 test("a pending time hint cannot stand in for unread rows before an existing anchor", async () => {
   for (const [age, blocked, narrow, recheck] of [
     [7150, [810, 1810, 2810], 3900, 3940],
