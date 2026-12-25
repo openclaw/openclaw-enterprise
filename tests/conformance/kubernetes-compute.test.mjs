@@ -35,7 +35,6 @@ import {
   NETWORK_PROFILE_LABEL,
   ORDINARY_NETWORK_PROFILE,
 } from "../../apps/controller/src/drivers/compute/kubernetes/resources/network.ts";
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   ActivationPendingError,
   ConfigurationHarnessError,
@@ -64,6 +63,14 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
+import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
+import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
+import { storedSandbox } from "../integration/sandbox-driver-gateway-response-fixture.ts";
+import {
+  harnessService,
+  runtimeSandboxFixture,
+} from "../integration/sandbox-driver-startup-orchestration.ts";
+import { completeWorkspaceRevision } from "../integration/sandbox-driver-revision-fixture.ts";
 import { FlakyConfigurationCoreV1Api } from "../helpers/kubernetes-configuration-core.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
@@ -78,7 +85,6 @@ import {
   createConfiguration,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
-import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import {
   githubCheckStatusReadRequests,
   githubPullRequestCreationRequest,
@@ -335,6 +341,8 @@ import {
   checkContainmentStopOrder,
   checkForeignWorkloadPodRefusal,
   checkGatewayDrainYield,
+  checkManagedLabeledSandboxStopRefusal,
+  checkManagedLabeledSandboxAdoptedNamespace,
   checkProviderStopTermination,
   checkRefusedCandidateStopOrder,
   checkStopPreservesReplacement,
@@ -7914,8 +7922,8 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
   assert.equal(launch(withoutProjection).workloadIdentity, undefined);
 });
 
-test("the OpenShell gateway allowlist admits every label Compute puts on a Harness Pod", () => {
-  const driver = createKubernetesComputeDriver(
+test("the OpenShell Sandbox Driver renders no client Pod template labels", async () => {
+  const compute = createKubernetesComputeDriver(
     options({
       runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
       servicePrincipalCredentials: {
@@ -7925,31 +7933,70 @@ test("the OpenShell gateway allowlist admits every label Compute puts on a Harne
       },
     }),
   );
-  // Every optional ownership field is set, so the Harness carries the widest label set.
-  const agentId = "agt_00000000-0000-4000-8000-000000000002";
-  const launch = driver.harnessLaunch({
+  // Every optional ownership field is set, so the Harness requirements carry the
+  // widest label set Compute can produce. Build them for the same Agent and
+  // revision the sandbox fixture provisions, so the object-label assertions
+  // describe one coherent ownership identity.
+  const client = workspaceGatewayClient();
+  const driver = new ManagedOpenShellSandbox(
+    buildSandboxInstallation().drivers.sandbox.configuration,
+    { id: "openshell-sandbox", backend: backendFor(client) },
+  );
+  const { context, revision, requirements } = runtimeSandboxFixture(driver);
+  const launch = compute.harnessLaunch({
     name: "agent-label-admission",
     ownership: {
-      namespaceId: tenant.id,
-      agentId,
-      revisionId: "rev_00000000-0000-4000-8000-000000000002",
-      serviceAccountId: "sa_00000000-0000-4000-8000-000000000002",
-      servicePrincipalId: "service-agent-agt_00000000-0000-4000-8000-000000000002",
+      namespaceId: context.namespace.id,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      serviceAccountId: "sa_00000000-0000-4000-8000-000000000003",
+      servicePrincipalId: `service-agent-${revision.agentId}`,
     },
     image: "agent:local",
     serviceAccountName: "agent-label-admission",
     environment: {},
     loggingLevel: "info",
-    auth: preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
+    auth: preparedAuth(compute, kubernetesNamespaceName(context.namespace.id), false),
     program: { kind: "codex-app-server" },
     owner: "sandbox",
   });
   /** @type {unknown} */
-  const requirements = driver.sandboxRequirements(launch, agentId);
-  providerObservation.checkOpenShellHarnessLabelAdmission(
-    requirements,
-    OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST,
+  const widest = compute.sandboxRequirements(launch, revision.agentId);
+  /** @type {{ labels: Record<string, string> }} */
+  const widestLabels = widest;
+  assert.ok(
+    ["openclaw.dev/namespace", "openclaw.dev/agent", "app.kubernetes.io/managed-by"].every((key) =>
+      Object.hasOwn(widestLabels.labels, key),
+    ),
+    "the widest Compute requirements must still carry the full ownership label set",
   );
+  // The gateway's `allowed_pod_labels` gate refuses client-set keys by default, and no
+  // OCE component selects a sandbox Pod by label. The Driver must forward none of the
+  // requirement labels as `template.labels`; ownership stays on the Sandbox object.
+  /** @type {ReturnType<typeof storedSandbox> | undefined} */
+  let request;
+  client.createSandbox = async (value) => {
+    request = structuredClone(storedSandbox(value));
+    return storedSandbox(value);
+  };
+  client.getSandbox = async () => request;
+  client.getService = async () =>
+    harnessService(request?.name ?? "", "", "http://codex.example.test:8080/");
+  requirements.labels = widestLabels.labels;
+  await driver.ensureNamespace(context);
+  await driver.provisionHarness({
+    ...context,
+    revision: completeWorkspaceRevision(revision, requirements),
+    requirements,
+  });
+  assert.ok(request, "the Gateway must have received a Sandbox create request");
+  assert.equal(
+    request.spec?.template?.labels,
+    undefined,
+    "the managed create request must not send client Pod template labels",
+  );
+  // The Sandbox object keeps the full ownership labels the Driver verifies on read-back.
+  assert.deepEqual(request.labels, widestLabels.labels);
 });
 
 /** @type {unknown} */
@@ -8755,6 +8802,16 @@ test(
 test(
   "stopping a Kubernetes revision and retiring its predecessor retains Agent storage",
   checkStopRetainsAgentStorage,
+);
+
+test(
+  "stopping a managed revision whose retained Sandbox still carries client Pod labels refuses before the stop",
+  checkManagedLabeledSandboxStopRefusal,
+);
+
+test(
+  "replacement admission resolves an adopted Kubernetes namespace before checking its Sandbox",
+  checkManagedLabeledSandboxAdoptedNamespace,
 );
 
 for (const cutover of ["already deployed", "during Deployment deletion", "during route deletion"]) {

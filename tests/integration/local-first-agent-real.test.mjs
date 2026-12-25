@@ -30,6 +30,7 @@ import { sha256Hex } from "../../packages/utils/src/index.ts";
 import {
   assertManagedHarnessBinding,
   managedHarnessPodSelector,
+  podsOwnedByManagedSandbox,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { waitForNativeRedeploy } from "../helpers/local-first-agent-native-diagnostics.ts";
@@ -751,19 +752,16 @@ test(
         return proof?.session;
       }
       const readProviderRevision = async (revisionId, stage, requestedAt) => {
-        const pods = await readKubernetesJson(
+        const podList = await readKubernetesJson(
           kube,
-          [
-            "get",
-            "pods",
-            "--all-namespaces",
-            "--selector",
-            managedHarnessPodSelector(nativeNamespace.id, nativeAgent.id),
-          ],
+          ["get", "pods", "--all-namespaces", "--selector", managedHarnessPodSelector()],
           "the native OpenShell Harness",
         );
-        assert.equal(pods.items.length, 1);
-        const pod = pods.items[0];
+        // The workload Pod carries only gateway boundary labels; its deterministic
+        // Sandbox owner binds it to this Agent.
+        const agentPods = podsOwnedByManagedSandbox(podList.items, nativeAgent.id);
+        assert.equal(agentPods.length, 1);
+        const pod = agentPods[0];
         assert.ok(pod.metadata.uid);
         assert.ok(
           pod.status.conditions.some(({ type, status }) => type === "Ready" && status === "True"),

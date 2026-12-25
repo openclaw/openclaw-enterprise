@@ -327,8 +327,7 @@ for (const [driver, name] of [
         );
         const pod = JSON.parse(kube(["get", "pod", agent.pod, "-o", "json"]));
         assert.ok(
-          pod.metadata.labels["openclaw.dev/agent"] === agent.agentId &&
-            pod.metadata.namespace === agent.kubernetesNamespace &&
+          pod.metadata.namespace === agent.kubernetesNamespace &&
             typeof pod.metadata.uid === "string" &&
             pod.metadata.uid.length > 0 &&
             !pod.metadata.deletionTimestamp,
@@ -343,6 +342,11 @@ for (const [driver, name] of [
               entry.controller === true && entry.kind === "Sandbox",
           );
           assert.ok(owner, "The Harness Pod must have a native Sandbox controller.");
+          assert.equal(
+            owner.name,
+            `oc-${createHash("sha256").update(agent.agentId).digest("hex").slice(0, 16)}`,
+            "The managed Sandbox name is derived from the Agent ID.",
+          );
           assert.match(owner.name, /^[a-z0-9][a-z0-9.-]*$/);
           const sandbox = JSON.parse(
             kube(["get", "sandboxes.agents.x-k8s.io", owner.name, "-o", "json"]),
@@ -357,7 +361,10 @@ for (const [driver, name] of [
           assert.equal(pod.metadata.annotations?.["openshell.ai/sandbox-id"], sandboxId);
           assert.equal(pod.metadata.labels["openshell.ai/boundary-pair"], sandboxId.toLowerCase());
           assert.equal(pod.metadata.labels["openshell.ai/boundary-role"], "workload");
-          assert.equal(pod.metadata.labels["openclaw.dev/namespace"], agent.namespaceId);
+          // The managed request sends no client Pod labels; the Pod's identity is the
+          // gateway's boundary labels plus its Sandbox owner.
+          assert.equal(pod.metadata.labels["openclaw.dev/namespace"], undefined);
+          assert.equal(pod.metadata.labels["openclaw.dev/agent"], undefined);
           assert.ok(
             pod.status?.conditions?.some(
               (condition: { type: string; status: string }) =>
@@ -366,6 +373,7 @@ for (const [driver, name] of [
             "Wait for the managed Harness Pod to be ready.",
           );
         } else {
+          assert.equal(pod.metadata.labels["openclaw.dev/agent"], agent.agentId);
           assert.equal(pod.metadata.labels["openclaw.dev/revision"], agent.revisionId);
         }
         return pod.metadata.uid as string;

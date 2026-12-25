@@ -58,8 +58,9 @@ The external gateway must reconcile Workspaces in the launcher's cluster:
 
 1. configure its Kubernetes driver for `workspaceMode: managed`, the same mode
    the [bundled integration](../../reference/drivers/kubernetes-openshell-compute.md)
-   requires, with `allowed_pod_labels` covering `openclaw.dev/*`,
-   `app.kubernetes.io/name`, and `app.kubernetes.io/managed-by`. Give the driver
+   requires. OCE sends no Sandbox Pod template labels, so the gateway's default
+   empty `allowed_pod_labels` admits every request; do not widen it for OCE.
+   Give the driver
    a gateway identity, and export the same value as
    `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID` when it is not the bundled
    `openshell-gateway`, because the workspace namespaces carry it in their names
