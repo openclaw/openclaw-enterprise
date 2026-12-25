@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { closeSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +13,11 @@ export type CodexCatalogPeer =
   | {
       readonly scenario:
         "closed-input" | "rpc-error" | "ignore-term" | "invalid-envelope" | "catalog-file";
+    }
+  | {
+      readonly scenario: "group-descendant";
+      readonly mode: "exit-early" | "serve" | "hold";
+      readonly catalog?: unknown;
     };
 
 function writeResponse(id: number, result: unknown) {
@@ -92,6 +98,63 @@ switch (settings.scenario) {
     process.stdin.resume();
     setInterval(() => {}, 1_000);
     break;
+  case "group-descendant": {
+    if (
+      !("mode" in settings) ||
+      (settings.mode !== "exit-early" && settings.mode !== "serve" && settings.mode !== "hold")
+    ) {
+      throw new Error("Missing catalog descendant mode.");
+    }
+    if (process.env.OCE_CATALOG_DESCENDANT === "1") {
+      process.on("SIGTERM", () => {});
+      const temporary = fileURLToPath(new URL("descendant.pid.tmp", import.meta.url));
+      const ready = fileURLToPath(new URL("descendant.pid", import.meta.url));
+      writeFileSync(temporary, String(process.pid));
+      renameSync(temporary, ready);
+      setInterval(() => {}, 1_000);
+      break;
+    }
+    // Stay in the launcher's process group and inherit the reader's pipes.
+    const descendant = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+      env: { ...process.env, OCE_CATALOG_DESCENDANT: "1" },
+      stdio: "inherit",
+    });
+    descendant.unref();
+    const ready = fileURLToPath(new URL("descendant.pid", import.meta.url));
+    const started = setInterval(() => {
+      if (!existsSync(ready)) {
+        return;
+      }
+      clearInterval(started);
+      if (settings.mode === "exit-early") {
+        process.exit(0);
+      }
+      if (settings.mode === "hold") {
+        process.on("SIGTERM", () => {
+          process.exit(0);
+        });
+        process.stdin.resume();
+        setInterval(() => {}, 1_000);
+        return;
+      }
+      const catalog = "catalog" in settings ? settings.catalog : undefined;
+      serveRequests((method, id) => {
+        if (method === "initialize") {
+          writeResponse(id, {});
+        }
+        if (method === "account/read") {
+          writeResponse(id, {
+            account: { type: "chatgpt", email: "fixture@example.test", planType: "team" },
+          });
+        }
+        if (method === "plugin/list") {
+          writeResponse(id, catalog);
+          process.exit(0);
+        }
+      });
+    }, 10);
+    break;
+  }
   case "invalid-envelope":
     process.stdin.once("data", () => process.stdout.write("null\n"));
     break;
