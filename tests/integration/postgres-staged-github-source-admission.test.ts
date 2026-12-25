@@ -5597,6 +5597,13 @@ test(
     };
     assert.ok((await broader.owner.resolveCredential(sharedSourceInstance, t.signal)).credential);
 
+    const sharedSource = await state.read((view) =>
+      view.credentialSources.findCredentialSource(namespaceId, sharedSourceId),
+    );
+    assert.ok(sharedSource && sharedSource.type === "github-app-installation");
+    const bot = await broader.owner.resolveGitCommitIdentity(sharedSource, t.signal);
+    assert.equal(bot.name, "fixture-app[bot]");
+
     // Tightening the Installation ceiling to remove org-b/other invalidates the shared Source for
     // resolution and renewal, AND forces deployment of an Agent requesting only "app" to skip the
     // over-broad shared Source and enroll a clean single-repository Source instead.
@@ -5655,6 +5662,19 @@ test(
       ["org-b/app"],
     );
     await tightened.owner.assertCurrentGitHubAppSourceScope(cleanSource);
+    // A new owner verifies the App independently. Once warm, the cache cannot
+    // authorize a different Source whose grant exceeds this owner's ceiling.
+    const start = github.trace.length;
+    assert.deepEqual(await tightened.owner.resolveGitCommitIdentity(cleanSource, t.signal), bot);
+    await assert.rejects(
+      tightened.owner.resolveGitCommitIdentity(sharedSource, t.signal),
+      /scope is no longer approved/,
+    );
+    assert.deepEqual(await tightened.owner.resolveGitCommitIdentity(cleanSource, t.signal), bot);
+    assert.deepEqual(
+      github.trace.slice(start).map(({ target }) => target),
+      ["/app", "/users/fixture-app%5Bbot%5D"],
+    );
     assert.ok(
       (
         await tightened.owner.resolveCredential(

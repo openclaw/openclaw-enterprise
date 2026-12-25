@@ -18,6 +18,10 @@ import {
   workspaceSetupVerifier,
 } from "../../compute/workspace-setup-runtime.ts";
 import { nodeProgramArguments } from "../../compute/node-program.ts";
+import {
+  GIT_COMMIT_IDENTITY_ENVIRONMENT,
+  gitCommitIdentityStartup,
+} from "../../compute/runtime-startup.ts";
 import { resolverEgress } from "../../kubernetes/network-policy.ts";
 import { boxConfigFiles, ordinaryPermits } from "./config.ts";
 import { executionGrants } from "./network.ts";
@@ -247,6 +251,7 @@ export function strandsBoxResources(
   gateway: StrandsBoxGateway | undefined,
   { stock, networkPolicy, excludedCidrs }: ReturnType<typeof strandsBoxResourceInputs>,
   endpointEgress: readonly StrandsBoxEndpointEgressRule[],
+  gitCommitIdentity?: string,
 ): readonly KubernetesObject[] {
   const r = context.requirements;
   const library = libraryPath(
@@ -605,6 +610,15 @@ export function strandsBoxResources(
   const workspace = environment.OPENCLAW_WORKSPACE_DIR ?? "/home/node/workspace";
   if (!r.workspaceMounts.some((mount) => mount.mountPath === workspace && !mount.readOnly)) {
     refuse();
+  }
+  if (roles && hasRepository && gitCommitIdentity) {
+    // Prepend to the nested Codex node -e loader. The file node receives
+    // no identity, and Box keeps its scoped global credential configuration.
+    if (seen.has(GIT_COMMIT_IDENTITY_ENVIRONMENT)) {
+      refuse();
+    }
+    environment[GIT_COMMIT_IDENTITY_ENVIRONMENT] = gitCommitIdentity;
+    roles.codex[2] = gitCommitIdentityStartup(false) + roles.codex[2];
   }
   const manifest = {
     port,

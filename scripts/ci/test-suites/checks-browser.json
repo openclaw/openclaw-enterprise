@@ -760,6 +760,7 @@
       "ownership": {
         "cases": {
           "prepared issuer inherits the installation only for its explicit grant; unusable replies stay in custody": "drivers/repo/manage-session",
+          "GitHub commit identity verifies the App and bot without sending the JWT to the public lookup": "drivers/repo/git-access",
           "background issuer records definite non-issuance only for unambiguous token-free refusals": "drivers/repo/manage-session",
           "GitHub App Source rejects and revokes Actions tokens for a transferred repository or an elevated permission": "drivers/token-service/renew",
           "scheduled renewal logs each failed Source with its Namespace and Source IDs": "observability/read-controller-logs"

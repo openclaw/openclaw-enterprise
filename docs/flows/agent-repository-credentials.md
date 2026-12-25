@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-22"
-last_updated_session: "authoring-run/15f11569-0fd8-49d0-a879-f254f8b5d970"
+last_updated_session: "authoring-run/e464c02c2ef70c6f"
 ---
 
 # Agent repository credential flow
@@ -37,6 +37,7 @@ graph TD
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
   Revision -->|Nonempty addition| Prompt["Gateway plugin supplies instructions"]
   Revision --> Git["Worker checks access"]
+  Git -->|Fresh launch| Bot["Optional Git identity"]
   Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
   Revision -->|Access reduced| Remove["Worker withdraws access"]
 ```
@@ -86,6 +87,7 @@ graph TD
   Repair -->|Missing| Refuse
   Refuse --> Close
   Compute --> Pod["<b>Consumer</b><br/>Matching Agent revision ID and material generation"]
+  Pod -->|Fresh launch| Bot["Optional Git identity"]
   Pod --> Command["<b>Git or oce-github</b><br/>Select the repository session"]
   Command -->|Other requests| Gateway["<b>HTTPS gateway</b><br/>Exact repository/profile"]
   Command -->|Managed push with policy| PushRefs["<b>Pre-push</b><br/>Check destination refs"]
@@ -140,8 +142,8 @@ before applying the removal-only exception. A mismatch returns
 `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
 The Console offers **Reload draft** even for identical concurrent removals.
 Deployment rechecks selected IDs, names and permissions even on reuse.
-The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
-With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
+The [Worker](../../apps/controller/src/worker.ts) rechecks membership before activation.
+For OpenShell, the API and Worker read the saved key with [one operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console).
 On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
@@ -250,11 +252,15 @@ retains fences and disposal evidence after pruning. Transport failures prove no 
 Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
 [`sessionQuery`](../../apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts)
-require protocol 3 and an open `git-write` session on the active revision.
+require protocol 3 and an open `git-write` session matching `activeRevisionId`.
 Prepared Git excludes staged delivery, repository network policies and historical
 protected sessions. TokenService handles Source-backed Git.
 
 ### 4. Deliver and retain one complete runtime generation
+
+`apps/controller/src/worker.ts:ControllerWorker.resolveLaunchIdentity`
+rechecks access. The credential owner [caches the verified bot](../../apps/controller/src/drivers/repo/github/commit-identity.ts) per App.
+[Startup](../../apps/controller/src/drivers/compute/runtime-startup.ts) sets [Git defaults](../reference/repository-credentials.md#git-commit-identity).
 
 `apps/controller/src/drivers/compute/kubernetes/repository-material.ts:repositoryMaterialSpec`
 validates version bindings and hashes sorted reference/session pairs.
@@ -292,12 +298,10 @@ For [prepared native Git](../reference/repository-credentials/prepared-native-gi
 requires the peer’s hostname, TLS port and worker selector to match Helm’s
 broker Service. System Git includes `/run/oce/repository-credentials/gitconfig`
 and preserves global settings.
-Compute puts the directory with `oce-github` on the command path.
-`AGENT_RUNTIME_ENTRYPOINT` sets Codex's
-`allow_login_shell=false` and `shell_environment_policy.set.PATH` and retains
-the Pod's `NODE_EXTRA_CA_CERTS` for sandboxed commands. Model authentication
-persists. Consumer material excludes App keys, JWTs, installation tokens and
-the control socket. See the [networking contract](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+Compute adds `oce-github` to PATH. `AGENT_RUNTIME_ENTRYPOINT` sets
+`allow_login_shell=false` and `shell_environment_policy.set.PATH` and preserves
+`NODE_EXTRA_CA_CERTS` and model authentication. Consumers lack App keys,
+JWTs, installation tokens and the [control socket](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
 Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
@@ -392,8 +396,8 @@ Restart cannot prove revocation.
 ## Debugging and Verification
 
 The [installation check](../snippets/openshell-quickstart/verify-github-installation.mts)
-verifies TLS before a signed, bodyless GET. It checks IDs, rejects replies above
-65,536 bytes and reports only status and connection diagnostics.
+checks TLS and IDs, caps signed GET replies at 65,536 bytes and reports only
+status and connection diagnostics.
 
 Before retry, check registry identity, expiry and `activeRevisionId`
 (`occ agent get AGENT_ID --output json`). `processRepositoryCleanup`
@@ -416,6 +420,6 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
-- 2026-12-22 14:31: Document metadata GETs. (authoring-run/15f11569-0fd8-49d0-a879-f254f8b5d970 - 6f49fe760d87386483569c103f1fd57aaa3b8c53)
+- 2026-12-22 15:54: Move bot lookup caching to each owner. (authoring-run/e464c02c2ef70c6f - d074662f03a36423c632dc7a788b79cf40806f47)
 
 [Earlier changes](agent-repository-credentials/history.md)

@@ -22,6 +22,7 @@ import {
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -52,6 +53,7 @@ import {
 import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
+import { stockGitConfig } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import {
   boxWorkspaceProgram,
   managedBoxSelection,
@@ -284,7 +286,12 @@ const boxGitCases = [
   ],
   [
     "Strands Box keeps a released revision active when Git rotation starts after maintenance preparation",
-    { kind: "rotation", during: "activation", reason: "REVISION_FINALIZATION_INCOMPLETE" },
+    {
+      kind: "rotation",
+      during: "activation",
+      reason: "REVISION_FINALIZATION_INCOMPLETE",
+      botUnavailable: true,
+    },
   ],
   [
     "Strands Box with Repository access reads only the OAuth delivery status behind a pending withdrawal",
@@ -310,6 +317,53 @@ const boxGitCases = [
 
 for (const [name, scenario] of boxGitCases) {
   test(name, boxGitOptions, boxGitCase(scenario));
+}
+
+// Execute the Worker's actual Box startup prelude with stock Git in place of
+// the Codex payload. This proves the generated launch inputs, not a live Box.
+async function assertGitIdentity(t: TestContext, workload: string, unavailable: boolean) {
+  const { command, environment, managedGitRepositories } = JSON.parse(workload);
+  assert.deepEqual(command.slice(0, 2), ["node", "-e"]);
+  const directory = await temporaryDirectory(t, "box-identity-");
+  // With or without a bot, the Box launcher must keep its header scoped to the approved repository.
+  const phantom = `strands_box_${"0".repeat(64)}`;
+  const header = `Authorization: Basic ${Buffer.from(`x-access-token:${phantom}`).toString("base64")}`;
+  const config = join(directory, "gitconfig");
+  await writeFile(config, stockGitConfig(phantom, managedGitRepositories));
+  const probe = `
+    const assert = require("node:assert/strict");
+    const { execFileSync, spawnSync } = require("node:child_process");
+    const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
+    git("init", "-q");
+    const match = ["config", "--get-urlmatch", "http.extraHeader"];
+    assert.equal(git(...match, "https://github.com/${fixtureRepository}.git/").trim(), ${JSON.stringify(header)});
+    assert.equal(spawnSync("git", [...match, "https://github.com/fixture/fork.git/"]).status, 1);
+    if (${unavailable}) {
+      assert.doesNotMatch(git("config", "--list"), /^user\\.(name|email)=/m);
+    } else {
+      git("commit", "--allow-empty", "-qm", "identity");
+      process.stdout.write(git("log", "-1", "--format=%an <%ae>|%cn <%ce>"));
+    }
+  `;
+  const output = execFileSync(
+    process.execPath,
+    ["-e", command[2], ...nodeProgramArguments(probe).slice(1)],
+    {
+      cwd: directory,
+      env: {
+        HOME: directory,
+        TMPDIR: directory,
+        PATH: process.env.PATH,
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        GIT_CONFIG_GLOBAL: config,
+        OCE_GIT_COMMIT_IDENTITY: environment.OCE_GIT_COMMIT_IDENTITY,
+      },
+      timeout: 10_000,
+      encoding: "utf8",
+    },
+  );
+  const bot = "fixture-app[bot] <47382+fixture-app[bot]@users.noreply.github.com>";
+  assert.equal(output.trim(), unavailable ? "" : `${bot}|${bot}`);
 }
 
 // OpenClaw discovers the skill in the Gateway. Box must serve the catalog path from its own home.
@@ -543,9 +597,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         statuses: "read",
       };
     }
+    const botUnavailable = "botUnavailable" in scenario;
+    let botLookups = 0;
     const apiOrigin = await listen(
       t,
       createServer(tls, async (request, response) => {
+        if (request.method === "GET" && request.url === "/users/fixture-app%5Bbot%5D") {
+          botLookups++;
+          if (botUnavailable) {
+            request.resume();
+            response.writeHead(503, { "content-type": "application/json" });
+            response.end(JSON.stringify({ message: "bot fixture private error" }));
+            return;
+          }
+        }
         if (request.method === "DELETE" && request.url === "/installation/token") {
           await onRevokeRequest?.();
         }
@@ -1826,9 +1891,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       );
       const withdrawalRelease = callbackGate<Promise<void>>("initial release before withdrawal");
       let draining: Promise<void> | undefined;
+      const identityWarnings: Readonly<Record<string, unknown>>[] = [];
       const worker =
         liveWorker ??
         makeWorker((event) => {
+          if (event.event === "worker.git-identity-warning") {
+            identityWarnings.push(event);
+          }
           if (
             scenario.kind === "withdrawal" &&
             event.event === "worker.completed" &&
@@ -3597,6 +3666,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assertSeed();
           const readConfig = () => harness.getObject<V1ConfigMap>("ConfigMap", name)?.data;
           const config = { ...readConfig() };
+          // A failed public bot lookup leaves the authenticated release usable.
+          assert.equal(botLookups, 1);
+          assert.deepEqual(
+            identityWarnings.map((event) => event.code),
+            botUnavailable ? ["GIT_COMMIT_IDENTITY_UNAVAILABLE"] : [],
+          );
+          assert.doesNotMatch(JSON.stringify(identityWarnings), /bot fixture private error/);
+          await assertGitIdentity(t, config["workload.json"]!, botUnavailable);
           if (gitOnly) {
             assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, undefined);
             // Anonymous metadata must not trigger GitHub API injection or install a REST skill.
@@ -3739,6 +3816,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const next = await runMaintenance();
           assert.equal(next.state, "succeeded");
           assert.equal(next.reasonCode, "REVISION_ALREADY_ACTIVE");
+          assert.equal(
+            botLookups,
+            1,
+            "Token rotation and maintenance must preserve the launch identity",
+          );
           const inventory = await pool.query<{ idempotency_key: string }>(
             `SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND revision_id=$2
              AND ((starts_with(idempotency_key,$3) AND state='queued') OR starts_with(idempotency_key,$4))`,

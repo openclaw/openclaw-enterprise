@@ -143,6 +143,12 @@ export type RepositoryApprovalValue =
   | { readonly [key: string]: RepositoryApprovalValue };
 export type RepositoryApprovalScope = Readonly<Record<string, RepositoryApprovalValue>>;
 
+/** Public attribution defaults for one Agent launch. These grant no repository access. */
+export interface GitCommitIdentity {
+  readonly name: string;
+  readonly email: string;
+}
+
 export interface RepositoryPolicyDriver extends Driver {
   readonly capability: "repo";
   listOptions(input: { readonly namespaceId: string }): Promise<RepositoryOptions>;

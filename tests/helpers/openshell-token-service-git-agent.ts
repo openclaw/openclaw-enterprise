@@ -84,6 +84,36 @@ function refusedRead(url: string) {
   return `code=0; GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code ${url} HEAD >/dev/null 2>&1 || code=$?; test "$code" -eq 128`;
 }
 
+// A new local repository has no approved remote. Inspect the commit itself
+// so a configured name with an environment override cannot pass the proof.
+function commitIdentityScript() {
+  const expected = process.env[`${selection}_EXPECTED_BOT_EMAIL`];
+  if (expected !== undefined) {
+    assert.match(expected, /^[1-9][0-9]*\+[a-z0-9-]+\[bot\]@users\.noreply\.github\.com$/);
+  }
+  return `
+(
+  directory=$(mktemp -d)
+  trap 'rm -rf "$directory"' EXIT
+  cd "$directory"
+  git init -q
+  git -c commit.gpgSign=false commit -q --allow-empty -m default
+  name=$(git log -1 --format=%an)
+  email=$(git log -1 --format=%ae)
+  printf '%s\\n' "$name" | grep -Eq '^[a-z0-9-]+\\[bot\\]$'
+  id=$(printf '%s' "$email" | cut -d+ -f1)
+  printf '%s\\n' "$id" | grep -Eq '^[1-9][0-9]*$'
+  test "$email" = "$id+$name@users.noreply.github.com"
+  ${expected ? `test "$email" = '${expected}'` : ""}
+  test "$(git log -1 --format='%cn <%ce>')" = "$name <$email>"
+  git config --local user.name Override
+  git config --local user.email override@example.invalid
+  git -c commit.gpgSign=false commit -q --allow-empty -m override
+  test "$(git log -1 --format='%an %ae %cn %ce')" = 'Override override@example.invalid Override override@example.invalid'
+)
+`;
+}
+
 function publicReadScript(repository: string) {
   // Deepening through the other URL spelling must transfer a parent commit.
   // Fresh object stores prevent a previous read from satisfying this check.
@@ -638,9 +668,13 @@ export async function verifyNativeGitAgent(
       () =>
         runInHarness(
           modelOnly,
-          publicRepository
-            ? publicReadScript(publicRepository)
-            : refusedRead(`https://github.com/${defaultPublicRepository}.git`),
+          [
+            // A model-only Agent must not inherit another Agent's GitHub App.
+            'case "$(git config --get user.name || :)" in *"[bot]") exit 1 ;; esac',
+            publicRepository
+              ? publicReadScript(publicRepository)
+              : refusedRead(`https://github.com/${defaultPublicRepository}.git`),
+          ].join("\n"),
         ),
     );
     await deleteAgent(modelOnly.agentId);
@@ -1031,6 +1065,11 @@ export async function verifyNativeGitAgent(
     );
   }
   const scripts = gitReadScripts(url, `https://github.com/${deniedName}.git`, publicRepository);
+  if (proof === "git") {
+    const commitIdentity = commitIdentityScript();
+    scripts.reader = commitIdentity + scripts.reader;
+    scripts.contributor = commitIdentity + scripts.contributor;
+  }
   function discoveryAllowed(line: OpenShellSandboxLogLine, repository: string, suffix = ".git") {
     return (
       line.message.startsWith("HTTP:GET [INFO] ALLOWED ") &&
@@ -1153,6 +1192,7 @@ export async function verifyNativeGitAgent(
     200,
   );
   assert.ok(writer.type === "github-app-installation");
+  assert.equal(writer.clientId, clientId);
   assert.equal(writer.scope.permissions.contents, "write");
   assert.deepEqual(writer.scope.repositories, gitSource.scope.repositories);
   const writerProvider = openShellProjectedCredentialProviderName(

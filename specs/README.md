@@ -7,28 +7,28 @@ specs/
   .archive/  Preserved historical specifications
 ```
 
-See the [specification process](../docs/contributing/specifications.md) for
-naming, companion files and review. [Plans](plans/) stand alone or link an
-RFC in `rfc` frontmatter. New RFCs use `yyyymmdd-title`. Numeric RFCs keep
-their names and links.
+See the [specification process](../docs/contributing/specifications.md).
+[Plans](plans/) can link an RFC in `rfc` frontmatter. Use `yyyymmdd-title`
+for new RFCs. Keep existing numeric names.
 
 ## RFCs
 
-The table shows `implementation_status`. Each RFC's `status` records the design decision.
+The table shows implementation progress. Each RFC records its decision.
 
 - ✅ **Implemented**
 - 🟡 **Partially implemented**
 - ❌ **Not implemented**
 
-The original audit covered [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
-on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
+The [2026-10-05 audit](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
+predates the [Credential Design 1.0 and Plugin updates](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
-records the removal of public Namespace Secrets and the remaining runtime checks.
+covers public Namespace Secret removal and remaining runtime checks.
 
-**✅ 48 implemented · 🟡 29 partially implemented · ❌ 15 not implemented.**
+**✅ 49 implemented · 🟡 29 partially implemented · ❌ 15 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261222-git-commit-identity: One Git commit identity per Agent](rfcs/20261222-git-commit-identity.md)                                              | ✅     | [Launch flow](../docs/flows/agent-repository-credentials.md) at [df0e9e8dfa](https://github.com/openclaw/openclaw-enterprise/commit/df0e9e8dfa9bb06476a4e67e07565ef35d83b429). Controlled issuer and runtime checks passed. Live deployment unverified.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | [@kevinlin-openai](https://github.com/kevinlin-openai)   |
 | [RFC-20261221-agent-system-prompts: Installation-managed Agent system prompts](rfcs/20261221-agent-system-prompts.md) | 🟡 | [OpenClaw discovery verified](plans/20261221-agent-system-prompts.md#delivery-record). Live Strands verification remains. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261219-resolved-agent-configuration: Resolved Agent configuration](rfcs/20261219-resolved-agent-configuration.md) | ❌ | Review policies before deployment. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ✅ | [Google service account credentials](../docs/reference/credential-sources.md#register-a-source) for models, direct APIs and Plugins in [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913). [Verification limits](plans/20261218-gcp-workload-identity.md#verification). | [@stevenlee-oai](https://github.com/stevenlee-oai) |

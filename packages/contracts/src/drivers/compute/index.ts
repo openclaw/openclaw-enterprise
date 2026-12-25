@@ -33,6 +33,7 @@ import type {
   SecretBindings,
 } from "../../index.ts";
 import type {
+  GitCommitIdentity,
   RepositoryCredentialMaterialRef,
   RepositoryCredentialRuntimeBinding,
   RepositoryExecutionIdentity,
@@ -63,6 +64,8 @@ interface StartupCredential {
 }
 
 export interface ComputeRevisionContext {
+  /** Optional author and committer defaults for a fresh launch only. */
+  resolveGitCommitIdentity?(signal: AbortSignal): Promise<GitCommitIdentity | undefined>;
   readonly authorizePlatform?: () => Promise<void>;
   readonly platform?: readonly import("../platform/index.ts").GatewayContribution[];
   /** One authorized static model value for the Dedicated Harness reader only. */

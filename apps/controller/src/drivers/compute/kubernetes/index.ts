@@ -345,6 +345,10 @@ import {
 import {
   DELIBERATE_RESTART_EXIT_STATUS,
   DELIBERATE_RESTART_MESSAGE,
+  GIT_COMMIT_IDENTITY_ENVIRONMENT,
+  gitCommitIdentityStartup,
+  gitCommitIdentityValue,
+  validGitCommitIdentityValue,
   UNEXPLAINED_EXITS_MESSAGE,
 } from "../runtime-startup.ts";
 import { failureAfterCleanup, mapPrimaryFailure } from "../cleanup-failure.ts";
@@ -732,6 +736,7 @@ interface ManagedKubernetesObject<Kind extends ReadableResourceKind = ManagedRes
 type GatewayWithdrawal = (resource: ManagedKubernetesObject) => boolean | Promise<boolean>;
 
 interface ReconcilePrecondition {
+  readonly resolveGitCommitIdentity?: ComputeRevisionContext["resolveGitCommitIdentity"];
   // The Service whose selector determined the write. Null means a confirmed 404.
   readonly gatewayService?: ManagedKubernetesObject<"Service"> | null;
   readonly validateConfigMapData?: (data: Readonly<Record<string, string>>) => void;
@@ -4876,8 +4881,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
           namespace,
         ),
       workspaceClaimName: (agentId) => this.harnessWorkspaceClaimName(agentId),
-      reconcileWorkload: ({ revision, namespace }, workload) =>
-        this.reconcile(workload, this.harnessOwnership(revision), namespace),
+      reconcileWorkload: ({ revision, namespace, resolveGitCommitIdentity }, workload) =>
+        this.reconcile(workload, this.harnessOwnership(revision), namespace, {
+          resolveGitCommitIdentity,
+        }),
       readWorkload: ({ revision, namespace }) =>
         this.getOwned(
           "Deployment",
@@ -8600,6 +8607,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
           ...sandboxContext,
           revision,
           requirements,
+          ...(context?.resolveGitCommitIdentity && {
+            resolveGitCommitIdentity: context.resolveGitCommitIdentity,
+          }),
           ...(context?.existingHarnessOnly ? { existingHarnessOnly: true as const } : {}),
           workspaceNodeEnrolled: nodeEnrolled,
         };
@@ -9008,7 +9018,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
         scratch: this.scratchAdmission(revision).binding,
       });
       await context?.harnessStartupCredential?.authorize(this.operationSignal());
-      const workloadState = await harnessRuntime.prepare({ revision, namespace }, agentDeployment);
+      const workloadState = await harnessRuntime.prepare(
+        { revision, namespace, resolveGitCommitIdentity: context?.resolveGitCommitIdentity },
+        agentDeployment,
+      );
       if (workloadState === "missing") {
         await this.lifecycle.beforeWorkloadStop(revision, { cleanup: true });
         return incomplete();
@@ -20743,6 +20756,48 @@ export class KubernetesComputeDriver implements ComputeDriver {
     };
   }
 
+  // A prepared Git Deployment can be reconciled repeatedly, including when
+  // credential material rotates. Keep its original launch input (even absence)
+  // so a transient lookup failure cannot cause another rollout.
+  private async prepareGitCommitIdentity(
+    desired: ManagedKubernetesObject,
+    existing: ManagedKubernetesObject | undefined,
+    resolve: ComputeRevisionContext["resolveGitCommitIdentity"],
+  ): Promise<void> {
+    const key = GIT_COMMIT_IDENTITY_ENVIRONMENT;
+    let value: string | undefined;
+    if (existing) {
+      const pod = asRecord(asRecord(existing.spec?.template)?.spec);
+      const agent = Array.isArray(pod?.containers)
+        ? pod.containers.find((entry) => asRecord(entry)?.name === "agent")
+        : undefined;
+      const env = asRecord(agent)?.env;
+      const retained = Array.isArray(env)
+        ? asRecord(env.find((entry) => asRecord(entry)?.name === key))?.value
+        : undefined;
+      if (validGitCommitIdentityValue(retained)) {
+        value = retained;
+      }
+    } else {
+      const identity = await resolve?.(this.operationSignal());
+      if (identity) {
+        value = gitCommitIdentityValue(identity);
+      }
+    }
+    if (!value) {
+      return;
+    }
+    const pod = asRecord(asRecord(desired.spec?.template)?.spec)!;
+    const container = (pod.containers as KubernetesRecord[])[0]!;
+    const env = container.env as V1EnvVar[];
+    if (env.some(({ name }) => name === key)) {
+      throw new ConfigurationFailure("Git commit identity conflicts with launch environment.");
+    }
+    env.push({ name: key, value });
+    const args = container.args as string[];
+    args[0] = gitCommitIdentityStartup() + args[0];
+  }
+
   private async reconcile(
     desired: ManagedKubernetesObject,
     ownership: Ownership,
@@ -20761,6 +20816,17 @@ export class KubernetesComputeDriver implements ComputeDriver {
       (desired.kind === "Deployment" || desired.kind === "Service") &&
       ownership.agentId !== undefined &&
       desired.metadata.name === this.gatewayRouteName(ownership.agentId);
+    if (
+      desired.kind === "Deployment" &&
+      !gateway &&
+      desired.metadata.annotations?.[REPOSITORY_MATERIAL_GENERATION] !== undefined
+    ) {
+      await this.prepareGitCommitIdentity(
+        desired,
+        existing,
+        precondition?.resolveGitCommitIdentity,
+      );
+    }
     if (gateway && existing) {
       // Older Gateway Services have only Agent ownership. A partial revision
       // annotation or an equal revision number with a different ID is invalid.

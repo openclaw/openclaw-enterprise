@@ -137,15 +137,16 @@ grant. Its create request includes:
 This is a fragment of the Agent request, not a complete request or a model
 credential. Wait for OCC to select the requested version, then send the
 Agent a normal task through the [TUI procedure](../repository-credentials.md#ask-the-agent-to-work-in-the-repository).
-Ask it to use a fresh approved branch and repository-local author identity:
+Ask it to use a fresh approved branch. Check the [Git identity](../../reference/repository-credentials.md#git-commit-identity)
+against the expected App bot before committing.
 
 ```sh
 git clone https://github.com/example/project.git
 cd project
 git fetch origin
 git switch -c agent-repository-check
-git config user.name "Repository Agent"
-git config user.email "agent@example.invalid"
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
 # Make the agreed change, then stage and commit it.
 git add repository-access-check.md
 git commit -m "Verify team repository access"
