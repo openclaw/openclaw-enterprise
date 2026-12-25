@@ -721,18 +721,35 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Even an ordinary filter can run late. The first new stable row and
   // everything after it cannot account for the signed unread remainder.
   const signedEnd = checkpointValid ? prefixStart + checkpoint.seen : stable.length;
-  const missingRows =
-    checkpointValid &&
-    checkpoint.responseRemaining !== undefined &&
-    beforeNextStable(signedEnd) - skip < checkpoint.responseRemaining;
+  const signedRemaining = checkpointValid ? checkpoint.responseRemaining : undefined;
+  const witness = checkpointValid ? checkpoint.responseWitness : undefined;
+  // A wider read can restore older history anywhere in the page. Keep it
+  // in delivery order but compare only rows in the original unread span.
+  const observed = checkpointRows(
+    completeLines,
+    witness && checkpoint?.sinceTime
+      ? new Date(Date.parse(checkpoint.sinceTime) - witness.depthMs).toISOString()
+      : null,
+  );
+  const expectedEnd = observed.count(skip) + (signedRemaining ?? 0);
+  const missingRows = expectedEnd > observed.count(beforeNextStable(signedEnd));
+  // A trailing append can replace exactly as many rows as the filter hid.
+  // Include the consumed prefix after a partial delivery, not later appends.
+  const changedRows =
+    witness !== undefined &&
+    !missingRows &&
+    (expectedEnd < witness.count ||
+      containerPrefixHash(codec, observed.stable, witness.count, expectedEnd - witness.count) !==
+        witness.hash);
   // Narrower reads also need a recheck when coverage cannot be proved.
   const hiddenResponse =
     narrowed &&
     unfinished &&
     (!checkpointValid ||
-      checkpoint.responseRemaining === undefined ||
+      signedRemaining === undefined ||
       completeLines.length > matched.end(signedEnd) ||
-      missingRows);
+      missingRows ||
+      changedRows);
   const recheckOverlap =
     retriesLeft > 0 &&
     !priorWindow?.recheckOverlap &&
@@ -754,7 +771,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
   // A cut can still deliver a prefix and carry the remainder forward.
   // A cut after a new stable row cannot explain a shortage before it.
-  const shortResponse = missingRows && (!earlierCut || signedEnd < stable.length);
+  const shortResponse = changedRows || (missingRows && (!earlierCut || signedEnd < stable.length));
   const interruptedPage = earlierCut && checkpointValid && unfinished && !shortResponse;
   // Hold an ordinary read at most once. A read already widened for the
   // pending bound reports missing rows without another retry.
@@ -1328,6 +1345,27 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         distinctShiftedRolls = overlap.distinctShiftedRolls;
       }
     }
+    // Only a fully visible suffix can replace the original witness. A
+    // shorter physical cut preserves it until the rest of the page returns.
+    let responseWitness: ContainerLogWindowCheckpoint["responseWitness"];
+    if (recovery && windowSinceTime && responseRemaining) {
+      responseWitness = witness;
+      if (responseRemaining === remaining.length - end) {
+        const lines = remaining.slice(end).map(({ line }) => line);
+        const floor = Date.parse(windowSinceTime);
+        let oldest = floor;
+        for (const { time } of lines) {
+          if (validRuntimeLogFrontierTime(time)) {
+            oldest = Math.min(oldest, Date.parse(time));
+          }
+        }
+        responseWitness = {
+          count: responseRemaining,
+          depthMs: floor - oldest,
+          hash: containerPrefixHash(codec, lines, responseRemaining),
+        };
+      }
+    }
     const position: RuntimeLogCursorPosition = {
       viewId,
       container: pod.container,
@@ -1354,6 +1392,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               hash: windowHash,
               truncated: chunk.truncated,
               ...(recovery && responsePending ? { responsePending: true } : {}),
+              ...(responseWitness ? { responseWitness } : {}),
               ...(recovery && (pageCut || interruptedPage) && responseRemaining !== undefined
                 ? { responseRemaining }
                 : {}),

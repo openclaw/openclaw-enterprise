@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/ac913ea6-c5d8-4b18-82c9-6dca593fa662"
+last_updated_session: "authoring-run/d3e0ca1a-e2e4-4320-8404-18870add1980"
 ---
 
 # Agent runtime logs flow
@@ -120,11 +120,11 @@ fractional digits. Unknown or malformed offsets remain untimed raw text.
 Ordered polls round 2-second overlaps outward but can miss older appends.
 Empty views resume from the last read. Full or cut tails report `window_exceeded`.
 
-1 MiB cuts narrow reads, not delivery. OCC signs cuts, times and unread
-counts. New anchors cannot replace unread rows. OCC rechecks shortages
-or clipped endpoints once. If delay hides all eight hashes, OCC withholds
-uncertain rows. Stalls advance when all timestamps (including partials)
-exceed 3 seconds. PEM masking persists.
+1 MiB cuts narrow reads, not delivery. OCC signs cuts, times, unread
+counts and order. It rechecks mismatches or clipped endpoints once.
+If delay hides all eight hashes, OCC withholds uncertain rows.
+Stalls advance when all timestamps (including partials) exceed 3 seconds.
+PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
 view. Verified prefixes skip history. Rolling 1–8 rows requires a full
@@ -137,7 +137,7 @@ stepping backward require unique frontier matches or gaps. Hash fallback
 clears counts. New text requires full history; extra copies require
 completeness. Skipping uncertain rows reports loss.
 
-`cursor.ts` trims 16 hashes to fit 1,900 payload characters.
+`cursor.ts` trims 16 hashes for 1,900-character payloads.
 Compacted `v2` counts give older readers lower bounds. Rollbacks can
 miss clock steps or reject `null` counts. Reopen **Follow** for a
 fresh tail; the position resets.
@@ -274,6 +274,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 16:54: Verify order. (authoring-run/d3e0ca1a-e2e4-4320-8404-18870add1980 - b6cdfc9f7f01aece877052161e6c75a6a063296d)
 
 - 2026-12-25 16:28: Check remainders. (authoring-run/ac913ea6-c5d8-4b18-82c9-6dca593fa662 - b8c2f0a1e5fc1dd0738b99e8d774c65fb36a9220)
 

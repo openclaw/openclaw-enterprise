@@ -913,6 +913,24 @@ test("an ordinary delayed read cannot skip unread rows before a stable anchor", 
   }
 });
 
+test("a delayed read cannot replace unread rows with fresh trailing writes", async () => {
+  for (const anchors of [[150], []]) {
+    const { file, row, poll } = await recoveredByteCut();
+    file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 5990, '"'.repeat(3000))));
+    file.push(...anchors.map((id) => row(id, 3500)));
+    assert.deepEqual(rowIds(await poll(250)), range(83));
+    // The filter hides 83–139. Their replacements neither change the
+    // visible count nor add a stable row to the signed prefix.
+    const fresh = range(57).map((i) => 300 + i);
+    file.push(...fresh.map((id) => row(id, 4500)));
+    assert.deepEqual((await poll(990, 80)).records, []);
+    const restored = await poll(1110);
+    assert.deepEqual(rowIds(restored), [...range(140).slice(83), ...anchors, ...fresh]);
+    assert.equal(gapCount(restored, "window_exceeded"), 0);
+    assert.deepEqual((await poll(1230)).records, []);
+  }
+});
+
 test("a pending time hint cannot stand in for unread rows before an existing anchor", async () => {
   for (const [age, blocked, narrow, recheck] of [
     [7150, [810, 1810, 2810], 3900, 3940],

@@ -51,6 +51,12 @@ export interface ContainerLogWindowCheckpoint {
   readonly responsePending?: boolean;
   /** Known unread rows. Zero marks the Driver cut that completed the response. */
   readonly responseRemaining?: number;
+  /** Original ordered unread span, including any prefix delivered across a later byte cut. */
+  readonly responseWitness?: {
+    readonly count: number;
+    readonly depthMs: number;
+    readonly hash: string;
+  };
   /** How far the final attempt can reach without fetching the same cut again. */
   readonly finalOverlapMs?: number;
   /** Consecutive byte cuts before the signed recovery prefix. */
@@ -331,6 +337,31 @@ function containerRecovery(
   return { floor, hashes, clipped, pending: { oldest, count } };
 }
 
+function responseWitness(
+  value: unknown,
+  since: string | null | undefined,
+  recovery: ContainerLogWindowCheckpoint["recovery"],
+): ContainerLogWindowCheckpoint["responseWitness"] {
+  if (!since || !recovery || !Array.isArray(value) || value.length !== 3) {
+    return undefined;
+  }
+  const [count, depthMs, hash] = value as unknown[];
+  if (
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1001 ||
+    typeof depthMs !== "number" ||
+    !Number.isSafeInteger(depthMs) ||
+    depthMs < 0 ||
+    depthMs > Date.parse(since) - Date.parse(recovery.floor) ||
+    !validLineHash(hash)
+  ) {
+    return undefined;
+  }
+  return { count, depthMs, hash };
+}
+
 function validOverlapMs(value: unknown): value is number {
   return (
     typeof value === "number" &&
@@ -368,6 +399,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const sinceTime = record.sf;
   const recovery = containerRecovery(record.rc, container?.sinceTime, record.rp);
   const responseRemaining = record.rn;
+  const witness = responseWitness(record.rw, container?.sinceTime, recovery);
   const finalOverlapMs = record.rf;
   const blocked = record.rb;
   const frontierComplete = record.fu === undefined ? record.fc : record.fu;
@@ -388,6 +420,8 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
         responseRemaining > 1001 ||
         (responseRemaining > 0) !== (record.rr === 1) ||
         (responseRemaining === 0 && (!container?.truncated || recovery.pending !== undefined)))) ||
+    (record.rw !== undefined &&
+      (witness === undefined || record.rr !== 1 || responseRemaining === undefined)) ||
     (finalOverlapMs !== undefined &&
       (record.rr !== 1 || blocked !== MAX_BLOCKED_REREADS || !validOverlapMs(finalOverlapMs))) ||
     (blocked !== undefined &&
@@ -474,6 +508,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
             ...(recovery === undefined ? {} : { recovery }),
             ...(record.rr === 1 ? { responsePending: true } : {}),
             ...(responseRemaining === undefined ? {} : { responseRemaining }),
+            ...(witness === undefined ? {} : { responseWitness: witness }),
             ...(blocked === undefined ? {} : { blocked }),
             ...(finalOverlapMs === undefined ? {} : { finalOverlapMs }),
             ...(record.rq === 1 || record.ru === 1 ? { recheckOverlap: true } : {}),
@@ -505,6 +540,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
     },
     encode(binding: RuntimeLogCursorBinding, value: RuntimeLogCursorPosition): string {
       const recovery = value.containerWindow?.recovery;
+      const witness = value.containerWindow?.responseWitness;
       const serialized = (hashes: string, count = value.frontierCount) =>
         JSON.stringify({
           b: bindingHash(binding),
@@ -547,6 +583,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           rp: recovery?.pending && [recovery.pending.oldest, recovery.pending.count],
           rr: value.containerWindow?.responsePending ? 1 : undefined,
           rn: value.containerWindow?.responseRemaining,
+          rw: witness && [witness.count, witness.depthMs, witness.hash],
           rb: value.containerWindow?.blocked,
           rf: value.containerWindow?.finalOverlapMs,
           // Older v2 readers require a clipped endpoint for rq.
