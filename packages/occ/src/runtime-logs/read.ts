@@ -492,10 +492,15 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         )
       : undefined;
   const checkpointValid = canMatch && matchedStart !== undefined;
-  // The rounded overlap in an unbounded view can grow or shrink on every
-  // poll. Do not sign this variable leading history into the next checkpoint.
+  // A wider read can prepend history before the verified prefix. Keep its
+  // original match floor even when a shorter tail temporarily hides that
+  // history. The delivery bound still applies to every row after the prefix.
+  const keepOverlap = checkpointValid && matchFloor !== null && !advanceCut && !chunk.truncated;
+  if (keepOverlap) {
+    windowSinceTime = matchFloor;
+  }
   let prefixStart = matchedStart ?? 0;
-  if (checkpoint?.unbounded && prefixStart > 0) {
+  if (prefixStart > 0 && (checkpoint?.unbounded || keepOverlap)) {
     completeLines.splice(0, prefixStart);
     eligible = eligible.slice(prefixStart).map((row, index) => ({ ...row, index }));
     prefixStart = 0;

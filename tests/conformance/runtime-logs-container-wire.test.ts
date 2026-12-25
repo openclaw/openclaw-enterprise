@@ -1305,6 +1305,39 @@ test("container follow separates the checkpoint read floor from the delivery bou
   }
 });
 
+test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {
+  freezeClock(t);
+  const route = await filteredContainerLogs(0);
+  const now = Date.now();
+  const row = (id: number, seconds: number) => ({
+    time: iso(now - seconds * 1000),
+    raw: `row=${id}; event`,
+  });
+  // More history than the eight stored suffixes can recover.
+  route.state.lines = [...range(9).map((i) => row(i, 20 - i)), row(9, 1)];
+  const first = await readPage(route, { sinceSeconds: 60 });
+  assert.deepEqual(rowIds(first.data), range(10));
+  route.state.lines.push(row(10, 2));
+  const step = await readPage(route, { cursor: first.data.cursor });
+  assert.deepEqual(rowIds(step.data), [10]);
+  const wide = await readPage(route, { cursor: step.data.cursor });
+  assert.deepEqual(wide.data.records, []);
+  const short = await readPage(route, { cursor: wide.data.cursor, tailLines: 2 });
+  assert.deepEqual(short.data.records, []);
+  assert.deepEqual(
+    route.reads.map(({ count }) => count),
+    [10, 2, 11, 2],
+  );
+
+  // Restoring history again must not hide a new row older than the overlap.
+  route.state.lines.push(row(11, 30));
+  const restored = await readPage(route, { cursor: short.data.cursor });
+  assert.deepEqual(rowIds(restored.data), [11]);
+  assert.equal(gapCount(restored.data, "window_exceeded"), 0);
+  const same = await readPage(route, { cursor: restored.data.cursor });
+  assert.deepEqual(same.data.records, []);
+});
+
 test("container ordered follow rereads only the overlap after an hour-long query", async () => {
   const route = await filteredContainerLogs(0);
   const now = Date.now();
