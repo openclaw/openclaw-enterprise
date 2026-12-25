@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/bb4546b3-8f56-4591-b6e5-6f2be23963aa"
+last_updated_session: "authoring-run/b2e0a4b3-415c-48c9-b494-94a0b65d2a7b"
 ---
 
 # Agent runtime logs flow
@@ -122,17 +122,17 @@ Ordered polls round the 2-second overlap outward. Older appends can go
 unseen. Empty views resume from the last read; full or cut tails report
 `window_exceeded`.
 
-1 MiB cuts narrow reads, not delivery. OCC signs cuts, pending times
-and unread counts separately. Cut time cannot disprove a short prefix.
-OCC checks up to eight trailing groups. Clearing
-reports `window_exceeded`. After three blocks, retries overlap 2, 1, then 0
-seconds. Stalls advance when all timestamps (partials included) exceed
-3 seconds. Open PEM blocks stay masked.
+Driver cuts (1 MiB) narrow reads, not delivery. OCC signs cuts, pending
+times and unread counts. After three blocks, overlap drops 2→1→0 seconds.
+If narrowing hides the endpoint among eight trailing groups, OCC rechecks
+once within the retry budget. Stalls advance
+when all timestamps (including partials) exceed 3 seconds. Open PEM blocks
+stay masked.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
-view. Verified prefixes skip prepended history. Rolling 1–8 rows requires
-a full suffix match (2+ rows). Shorter alternatives retain the gap. Empty
-uncut polls preserve position.
+view. Verified prefixes skip prepended history. A 1–8-row roll requires
+a full suffix match (2+ rows). Shorter alternatives retain the gap. Short cuts retry
+unless the suffix differs from the original prefix. Empty uncut polls preserve position.
 
 For ordered rows, an earlier timestamp or short uncut page establishes
 `frontierComplete`. Matching groups skip `frontierCount` occurrences. Full tails
@@ -184,12 +184,11 @@ Sandbox pins short/unordered windows, untimed rows and overflowing groups.
 Full timed groups use counted overlap; cuts retain a rollover witness.
 Uncertain context resets with a gap and replay.
 After container checkpoint loss, only proven short overlap between uncut
-Driver reads avoids a gap. A prior cut warns even if its partial row returned.
-All-untimed Driver byte cuts retain progress;
-mixed cuts advance through time with an explicit reset that may replay untimed rows.
-Matching checkpoints retain positional proof. Stable windows drain overflowing groups. UID/restarts reset progress; PEM recovery
-keeps masking. Identical replacements remain unobservable; full checkpoints, missing
-anchors or overflowing timestamp groups report gaps. gRPC `NOT_FOUND` (absent
+reads avoids `window_exceeded`. Prior cuts warn even if the partial row
+returns. All-untimed cuts retain progress. Mixed cuts can replay untimed
+rows after a time reset. Matching checkpoints drain overflowing groups.
+Identical replacements remain undetectable. Full checkpoints, missing
+anchors and overflowing timestamp groups report gaps. gRPC `NOT_FOUND` (absent
 Sandbox, or concealed from a non-member) maps to
 `RUNTIME_LOGS_SANDBOX_NOT_FOUND`, never to an empty page. Lines naming two
 Sandbox IDs are refused; a new Sandbox ID emits `stream_replaced`.
@@ -278,6 +277,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 14:16: Verify shorter reads. (authoring-run/b2e0a4b3-415c-48c9-b494-94a0b65d2a7b - c7162789ab1ebcb329c2fa9bfefb1ba2a672d62a)
 
 - 2026-12-25 13:41: Retry short prefixes. (authoring-run/bb4546b3-8f56-4591-b6e5-6f2be23963aa - e3b3a0abe1cfcd6e7481ee1ea8e90f9f4486fb91)
 

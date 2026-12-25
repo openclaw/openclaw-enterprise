@@ -52,6 +52,8 @@ export interface ContainerLogWindowCheckpoint {
   readonly responseRemaining?: number;
   /** Consecutive byte cuts before the signed recovery prefix. */
   readonly blocked?: number;
+  /** Recheck a hidden trailing boundary before consuming the next retry. */
+  readonly recheckOverlap?: boolean;
   /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
   readonly unbounded?: boolean;
   readonly tailLines: number;
@@ -68,6 +70,8 @@ export interface ContainerLogWindowCheckpoint {
   readonly overlapEnd?: number;
   /** Packed keyed digests of the remaining window after one to eight rows roll off. */
   readonly suffix?: string;
+  /** Bit i marks a suffix at shift i + 1 distinct from the equal-length prefix. */
+  readonly distinctRolls?: number;
 }
 
 export interface RuntimeLogCursorPosition {
@@ -335,6 +339,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   const container = record.cw === undefined ? undefined : containerWindow(record.cw);
   const overlapEnd = record.oe;
   const suffix = record.cs;
+  const distinctRolls = record.rd;
   const sinceTime = record.sf;
   const recovery = containerRecovery(record.rc, container?.sinceTime, record.rp);
   const responseRemaining = record.rn;
@@ -363,6 +368,11 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
         !Number.isSafeInteger(blocked) ||
         blocked < 1 ||
         blocked > MAX_BLOCKED_REREADS)) ||
+    (record.rq !== undefined &&
+      (record.rq !== 1 ||
+        !recovery?.clipped ||
+        typeof blocked !== "number" ||
+        blocked >= MAX_BLOCKED_REREADS)) ||
     (record.ub !== undefined &&
       (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
     (record.ac !== undefined &&
@@ -373,6 +383,13 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
         typeof suffix !== "string" ||
         !/^(?:[A-Za-z0-9_-]{16}){1,8}$/.test(suffix) ||
         suffix.length !== Math.min(8, container.seen - 2) * 16)) ||
+    (distinctRolls !== undefined &&
+      (recovery === undefined ||
+        typeof suffix !== "string" ||
+        typeof distinctRolls !== "number" ||
+        !Number.isSafeInteger(distinctRolls) ||
+        distinctRolls < 0 ||
+        distinctRolls >= 2 ** (suffix.length / 16))) ||
     (overlapEnd !== undefined &&
       (container === undefined ||
         typeof overlapEnd !== "number" ||
@@ -431,9 +448,11 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
             ...(record.rr === 1 ? { responsePending: true } : {}),
             ...(responseRemaining === undefined ? {} : { responseRemaining }),
             ...(blocked === undefined ? {} : { blocked }),
+            ...(record.rq === 1 ? { recheckOverlap: true } : {}),
             ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
             ...(suffix === undefined ? {} : { suffix }),
+            ...(distinctRolls === undefined ? {} : { distinctRolls }),
           },
         }),
     ...(frontierComplete === undefined ? {} : { frontierComplete }),
@@ -500,7 +519,9 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           rr: value.containerWindow?.responsePending ? 1 : undefined,
           rn: value.containerWindow?.responseRemaining,
           rb: value.containerWindow?.blocked,
+          rq: value.containerWindow?.recheckOverlap ? 1 : undefined,
           cs: value.containerWindow?.suffix,
+          rd: value.containerWindow?.distinctRolls,
           cw:
             value.containerWindow === undefined
               ? undefined

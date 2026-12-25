@@ -795,6 +795,58 @@ test("a recovery page can end at its last stable row with trailing rows still un
   assert.deepEqual(rowIds(await poll(1250)), []);
 });
 
+test("a narrowed retry preserves a clipped trailing position through widening", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut(6500);
+  file.push(...range(140).map((i) => row(i, 5000 + i * 5, '"'.repeat(3000))));
+  assert.deepEqual(rowIds(await poll(900)), range(83));
+  assert.deepEqual(rowIds(await poll(970)), range(140).slice(83));
+  // Four blocked reads shorten the overlap. Only IDs 0–20 fit the new
+  // time bound, not the delivered endpoint at 139.
+  for (const elapsed of [1250, 2250, 3250, 4250, 4900, 4950]) {
+    assert.deepEqual(rowIds(await poll(elapsed)), []);
+  }
+  assert.deepEqual(requests, [60, 4, 7, 7, 8, 9, 10, 11, 10, 11]);
+  for (const elapsed of [5250, 6250, 7250, 8250, 8900, 8950]) {
+    assert.deepEqual(rowIds(await poll(elapsed)), []);
+  }
+  file.push(row(151, -9000));
+  assert.deepEqual(rowIds(await poll(9950)), [151]);
+  assert.deepEqual((await poll(9970)).records, []);
+});
+
+test("a new stable row cannot advance past a hidden unfinished page", async () => {
+  const { file, row, poll } = await recoveredByteCut(6500);
+  file.push(...range(140).map((i) => row(i, 5000 + i * 5, '"'.repeat(3000))));
+  assert.deepEqual(rowIds(await poll(900)), range(83));
+  for (const elapsed of [1250, 2250, 3250, 4250]) {
+    assert.deepEqual(rowIds(await poll(elapsed)), []);
+  }
+  // Both appends fit the shorter read, but IDs 83–139 must still precede them.
+  file.push(row(150, 4500), row(151, -4890));
+  assert.deepEqual(rowIds(await poll(4900)), []);
+  assert.deepEqual(rowIds(await poll(4950)), [...range(140).slice(83), 150, 151]);
+  assert.deepEqual((await poll(4970)).records, []);
+});
+
+test("a shortened prefix that also matches the signed suffix does not prove a roll", async () => {
+  const { file, row, poll } = await recoveredByteCut();
+  const copies = [file[0]!, file[1]!, file.at(-1)!];
+  // Restoring the padding leaves 30 bytes of the second 200. The visible
+  // 200/201/203 could be the original prefix, not the rolled suffix.
+  file.splice(-1, 0, row(204, 6990, "x".repeat(1_048_371)));
+  file.push(row(205, 5000), ...copies);
+  assert.deepEqual(rowIds(await poll(250)), [205, 200, 201, 203]);
+  const cut = await poll(1005);
+  assert.equal(cut.truncated, true);
+  assert.deepEqual(rowIds(cut), []);
+  for (const elapsed of [1250, 1320, 1650]) {
+    assert.deepEqual((await poll(elapsed)).records, []);
+  }
+  file.push(row(206, -1700));
+  assert.deepEqual(rowIds(await poll(1780)), [206]);
+  assert.deepEqual((await poll(1990)).records, []);
+});
+
 test("a late Driver cut cannot reopen a drained trailing response", async () => {
   const { file, row, poll } = await recoveredByteCut();
   file.push(...range(140).map((i) => row(i, 5000 + i * 5, '"'.repeat(3000))));
