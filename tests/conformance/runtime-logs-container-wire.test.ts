@@ -2352,6 +2352,31 @@ test("a delayed container poll retains a new row after a single-row roll", async
   }
 });
 
+test("a delayed container poll preserves a hidden append before a full prefix", async (t) => {
+  freezeClock(t);
+  let delay = 0;
+  const route = await filteredContainerLogs(() => -delay);
+  const now = Date.now();
+  const row = (id: number, age: number) => ({
+    time: iso(now - age),
+    raw: `row=${id}; event`,
+  });
+  route.state.lines = [row(0, 1200)];
+  const first = await readPage(route, { sinceSeconds: 60, tailLines: 3 });
+  t.mock.timers.tick(50);
+  route.state.lines.push(row(1, 1000), row(2, 200), row(3, 500));
+  delay = 3200;
+  const step = await readPage(route, { cursor: first.data.cursor, tailLines: 3 });
+  assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: 2 });
+  assert.deepEqual(rowIds(step.data), [2, 3]);
+  delay = 0;
+  const wide = await readPage(route, { cursor: step.data.cursor, tailLines: 3 });
+  assert.deepEqual(rowIds(wide.data), [1, 2, 3]);
+  assert.equal(gapCount(wide.data, "window_exceeded"), 1);
+  const quiet = await readPage(route, { cursor: wide.data.cursor, tailLines: 3 });
+  assert.deepEqual(quiet.data.records, []);
+});
+
 test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {
   freezeClock(t);
   const route = await filteredContainerLogs(0);

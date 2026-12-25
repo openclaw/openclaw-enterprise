@@ -742,9 +742,18 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     !rolled
   ) {
     const last = stable[matchedStart + checkpoint.seen - 1]!;
+    // A late filter may also have hidden an append before the entire
+    // signed block. Its position alone cannot establish prior delivery.
+    const before = checkpoint.baseTime;
     ambiguousRestore = stable
       .slice(0, matchedStart)
-      .some(({ time, raw }) => time === last.time && raw === last.raw);
+      .some(
+        ({ time, raw }) =>
+          (time === last.time && raw === last.raw) ||
+          (before !== null &&
+            validRuntimeLogFrontierTime(time) &&
+            compareRuntimeLogTime(time, before) >= 0),
+      );
   }
   const checkpointValid = canMatch && matchedStart !== undefined && !rolled && !ambiguousRestore;
   // A wider read can prepend history before the verified prefix. Keep its
@@ -1369,9 +1378,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     ) {
       pemAfterTime = null;
     }
-    // A drained position no longer needs its pre-cut baseline.
+    // Drained positions no longer need the pre-cut hashes. Retain the
+    // time before the original signed block across quiet polls and appends.
     const finished = followPosition && !responsePending && lastTime !== null;
     const keepBase = !finished && dedupResume !== undefined;
+    const beforeOverlap = keepOverlap ? checkpoint.baseTime : dedupResume?.lastTime;
     const count = positions.count(consumed);
     const anchor = positions.end(count);
     const baseEnd = positions.count(overlapEnd);
@@ -1496,7 +1507,11 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               ...(recovery && (pageCut || interruptedPage) && responseRemaining !== undefined
                 ? { responseRemaining }
                 : {}),
-              baseTime: !keepBase ? null : (dedupResume?.lastTime ?? null),
+              baseTime: keepBase
+                ? dedupResume.lastTime
+                : finished && oldestTime && (keepFloor || floor == null)
+                  ? (beforeOverlap ?? null)
+                  : null,
               baseHashes: !keepBase
                 ? []
                 : (dedupResume?.lastHashes.slice(-RUNTIME_LOG_MAX_FRONTIER_HASHES) ?? []),
