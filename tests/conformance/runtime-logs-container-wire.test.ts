@@ -564,7 +564,7 @@ async function recoveredByteCut(
   const requests: number[] = [];
   const partialTimestamps: number[] = [];
   let cursor: string | undefined;
-  async function poll(elapsed: number) {
+  async function poll(elapsed: number, filterDelay = 0) {
     const reads = requests.length;
     const now = start + elapsed;
     const page = await readRuntimeLogPage({
@@ -595,7 +595,7 @@ async function recoveredByteCut(
         const lines: LogLine[] = [];
         let left = limitBytes;
         for (const line of file.slice(-tailLines)) {
-          if (Date.parse(line.time) < now - sinceSeconds * 1000) {
+          if (Date.parse(line.time) < now + filterDelay - sinceSeconds * 1000) {
             continue;
           }
           if (left <= line.time.length) {
@@ -794,6 +794,35 @@ test("a recovery page can end at its last stable row with trailing rows still un
   assert.deepEqual(rowIds(await poll(900)), [...range(165).slice(83), 180]);
   assert.deepEqual(rowIds(await poll(970)), range(180).slice(165));
   assert.deepEqual(rowIds(await poll(1250)), []);
+});
+
+test("Driver delay cannot replay a drained clipped tail on the ordinary overlap", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut();
+  file.push(...range(140).map((i) => row(i, 5860 + i, '"'.repeat(3000))));
+  assert.deepEqual(rowIds(await poll(250)), range(83));
+  assert.deepEqual(rowIds(await poll(350)), range(140).slice(83));
+  // Only the Driver filter runs 80 ms later. IDs 0–70 remain, but the
+  // signed trailing endpoint is outside the actual seven-second read.
+  assert.deepEqual(rowIds(await poll(990, 80)), []);
+  for (const elapsed of [1110, 1230]) {
+    assert.deepEqual((await poll(elapsed)).records, []);
+  }
+  assert.deepEqual(requests, [60, 4, 7, 7, 7, 8, 8]);
+  file.push(row(151, -1350));
+  assert.deepEqual(rowIds(await poll(1400)), [151]);
+  assert.deepEqual((await poll(1460)).records, []);
+});
+
+test("a delayed filter cannot skip fresh trailing rows before a new stable row", async () => {
+  const { file, row, poll } = await recoveredByteCut();
+  file.push(...range(12).map((i) => row(i, 5929 + i)));
+  assert.deepEqual(rowIds(await poll(250)), range(12));
+  // The short read mixes two old rows with a new one before the next anchor.
+  file.push(row(151, 5000), row(152, -880));
+  const short = await poll(990, 80);
+  const restored = await poll(1110);
+  assert.deepEqual([...rowIds(short), ...rowIds(restored)], [151, 152]);
+  assert.deepEqual((await poll(1230)).records, []);
 });
 
 test("a narrowed retry preserves a clipped trailing position through widening", async () => {

@@ -259,13 +259,18 @@ function trailingProgress(
     groups.set(time, hash);
   }
   const hashes = [...groups.values()].slice(-MAX_RECOVERY_HASHES);
-  // Keep the last position visible under either rounding of sinceSeconds.
-  if (common && !hashes.includes(common)) {
-    hashes[0] = common;
+  const clipped = groups.size > MAX_RECOVERY_HASHES;
+  // Account for the common interval even when it was empty. A delayed
+  // Driver filter can hide every witness that the planned overlap covered.
+  if (clipped && (!common || !hashes.includes(common))) {
+    hashes[0] = common ?? containerPrefixHash(codec, [], 0);
   }
-  // In the normal overlap only the rounding margin can hide a clipped group.
-  // The caller must check that this overlap is available before using skip.
   if (prior?.clipped && !matchedLast) {
+    // No match is not proof of an empty interval. Keep the original
+    // endpoint rather than signing the shorter run as fresh output.
+    if (skip === start && start < end && prior.hashes[0] !== containerPrefixHash(codec, [], 0)) {
+      return { skip: end, matchedLast, hashes: prior.hashes, clipped: true, gap: true };
+    }
     let uncertain = skip;
     while (uncertain < end && Date.parse(lines[uncertain]!.time!) < commonFloor) {
       uncertain++;
@@ -280,7 +285,7 @@ function trailingProgress(
       };
     }
   }
-  return { skip, matchedLast, hashes, clipped: groups.size > MAX_RECOVERY_HASHES, gap: false };
+  return { skip, matchedLast, hashes, clipped, gap: false };
 }
 
 // Save one digest of the entire remaining tail per shift, not individual
@@ -741,8 +746,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0));
   const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
   const interruptedPage = earlierCut && checkpointValid && unfinished;
+  // A new stable row would retire the trailing hashes. Spend at most the
+  // first blocked read waiting for an uncertain append before that row.
+  const crossesGap =
+    !chunk.truncated &&
+    checkpoint?.blocked === undefined &&
+    matchedEdge?.gap &&
+    stop < completeLines.length;
   // A short cut proves no roll if it can also begin a longer overlap.
   const blocked =
+    crossesGap ||
     (retryableCut && stable.length < checkpoint.seen && (!distinctRoll || earlierCut)) ||
     (trailingCut && matchedEdge?.matchedLast === false) ||
     (interruptedPage && skip === completeLines.length);

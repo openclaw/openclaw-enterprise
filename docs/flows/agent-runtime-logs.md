@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63"
+last_updated_session: "authoring-run/eacfd967-92be-433e-a46f-e87752906800"
 ---
 
 # Agent runtime logs flow
@@ -104,13 +104,12 @@ OCC redacts reasons and Event messages.
 No selectable Pod yields an empty page (`cursor: null`) or header-only download
 before audit or log read.
 
-A missing or expired cursor (one hour) or changed Pod name, container or
-`previous` starts a new view. UID or restart changes, even during a read,
-mark `stream_replaced` and reset the position and bound within the view.
-OCC records the admitting action in
-`openclaw.agents.runtime_logs.view`.
-Continuing polls repeat authorization, admission and Pod checks without another
-access audit. An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
+Missing or expired cursors (one hour) and changes to Pod name, container
+or `previous` start new views. UID or restart changes, even during reads,
+mark `stream_replaced` and reset position and bound within the view.
+OCC records admission in `openclaw.agents.runtime_logs.view`.
+Polls repeat authorization, admission and Pod checks without another access audit.
+An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
 calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
 `previous`, a 1 MiB `limitBytes` and timestamps, and re-reads the Pod. A never-started
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
@@ -118,21 +117,19 @@ container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
 status cannot hide output. Other failures keep their mapping.
 `kubernetesRuntimeLogLine` converts RFC3339 timestamps to UTC without losing
 fractional digits. Unknown or malformed offsets remain untimed raw text.
-Ordered polls round the 2-second overlap outward. Older appends can go
-unseen. Empty views resume from the last read; full or cut tails report
-`window_exceeded`.
+Ordered polls round 2-second overlaps outward but can miss older appends.
+Empty views resume from the last read. Full or cut tails report `window_exceeded`.
 
 1 MiB cuts narrow reads, not delivery. OCC signs cuts, times and unread
-counts. Ordinary retries can miss pending rows.
-Incomplete coverage or clipped endpoints (eight groups) trigger one recheck.
-Stalls advance after all timestamps (including partials)
-exceed 3 seconds. PEM masking persists.
+counts. Incomplete coverage or clipped endpoints trigger one recheck.
+If Driver delay hides all eight hashes, OCC withholds uncertain rows.
+Stalls advance when all timestamps (including partials) exceed 3 seconds.
+PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
-view. Verified prefixes skip history. Rolling 1–8 rows requires
-a full suffix match (2+ rows). Shorter alternatives retain the gap. Short
-cuts retry if any longer overlap starts identically. Empty uncut polls
-preserve position.
+view. Verified prefixes skip history. Rolling 1–8 rows requires a full
+suffix match (2+ rows). Shorter alternatives retain gaps. Cuts retry if
+longer overlaps start identically. Empty uncut polls preserve position.
 
 For ordered rows, an earlier timestamp or short uncut page establishes
 `frontierComplete`. Matching groups skip `frontierCount` occurrences. Full tails
@@ -277,6 +274,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 16:06: Preserve delayed tails. (authoring-run/eacfd967-92be-433e-a46f-e87752906800 - 8a921f4ef49a5770b1a781e0a37f258ca18db131)
 
 - 2026-12-25 15:35: Compare pending bounds. (authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63 - 0b540bab7411bdac768e70aeab5d318d83b7f7b7)
 
