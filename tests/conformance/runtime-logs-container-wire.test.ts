@@ -861,18 +861,23 @@ test("a matching endpoint cannot advance a narrower read past unread rows", asyn
 });
 
 test("a pending time hint cannot stand in for unread rows before an existing anchor", async () => {
-  const { file, row, poll, requests } = await recoveredByteCut(6500);
-  file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 6200, '"'.repeat(3000))));
-  file.push(row(150, 3500));
-  assert.deepEqual(rowIds(await poll(600)), range(83));
-  for (const elapsed of [1250, 2250, 3250, 4250]) {
-    assert.deepEqual(rowIds(await poll(elapsed)), []);
+  for (const [age, blocked, narrow, recheck] of [
+    [7150, [810, 1810, 2810], 3900, 3940],
+    [6500, [1250, 2250, 3250, 4250], 4600, 4650],
+  ] as const) {
+    const { file, row, poll, requests } = await recoveredByteCut(age);
+    file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : 6200, '"'.repeat(3000))));
+    file.push(row(150, 3500));
+    assert.deepEqual(rowIds(await poll(600)), range(83));
+    for (const elapsed of blocked) {
+      assert.deepEqual(rowIds(await poll(elapsed)), []);
+    }
+    // Even the ordinary two-second overlap can omit the 57 rows before the anchor.
+    assert.deepEqual(rowIds(await poll(narrow)), []);
+    assert.deepEqual(rowIds(await poll(recheck)), [...range(140).slice(83), 150]);
+    assert.deepEqual(requests.slice(-2), [10, 11]);
+    assert.deepEqual((await poll(recheck + 30)).records, []);
   }
-  // The shorter read reaches the anchor but none of the 57 rows in the hint.
-  assert.deepEqual(rowIds(await poll(4600)), []);
-  assert.deepEqual(rowIds(await poll(4650)), [...range(140).slice(83), 150]);
-  assert.deepEqual(requests.slice(-2), [10, 11]);
-  assert.deepEqual((await poll(4680)).records, []);
 });
 
 test("a cut after a roll cannot prove a shorter overlapping shift", async () => {

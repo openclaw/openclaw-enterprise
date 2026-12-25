@@ -122,11 +122,11 @@ Ordered polls round the 2-second overlap outward. Older appends can go
 unseen. Empty views resume from the last read; full or cut tails report
 `window_exceeded`.
 
-1 MiB cuts narrow reads, not delivery. OCC signs cuts, times
-and unread counts. After three blocks, overlap shrinks. Incomplete coverage
-or hidden endpoints (eight groups) require one recheck despite cuts.
-Another block limits recovery. Stalls advance when all timestamps
-(including partials) exceed 3 seconds. PEM masking persists.
+1 MiB cuts narrow reads, not delivery. OCC signs cuts, times and unread
+counts. Ordinary retries can miss pending rows.
+Incomplete coverage or clipped endpoints (eight groups) trigger one recheck.
+Stalls advance after all timestamps (including partials)
+exceed 3 seconds. PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
 view. Verified prefixes skip history. Rolling 1–8 rows requires
@@ -277,6 +277,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 15:35: Compare pending bounds. (authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63 - 0b540bab7411bdac768e70aeab5d318d83b7f7b7)
 
 - 2026-12-25 15:17: Verify coverage. (authoring-run/eb210982-7d30-41f3-a93d-b35fa0ec9d63 - 66c41948c5a991b1c13af1f0748382af6aca0fb3)
 

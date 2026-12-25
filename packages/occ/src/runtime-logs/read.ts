@@ -478,8 +478,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     });
   }
   const readStartedAt = now();
-  const secondsSince = (time: number, overlap = RESUME_OVERLAP_SECONDS) =>
-    Math.min(86_400, Math.max(1, Math.ceil((readStartedAt - time) / 1000) + overlap));
+  const secondsSince = (time: number, overlap = RESUME_OVERLAP_SECONDS, at = readStartedAt) =>
+    Math.min(86_400, Math.max(1, Math.ceil((at - time) / 1000) + overlap));
   // A delivery bound does not require rereading the whole interval. Only an
   // active page or reordered prefix needs a fixed Driver window.
   const priorFloor = priorWindow?.unbounded
@@ -503,10 +503,18 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // After three blocked polls try the ordinary overlap, then remove one second
   // per poll down to the signed floor. Keep pending evidence for the loss check.
   const retriesLeft = MAX_BLOCKED_REREADS - (priorWindow?.blocked ?? 0);
-  // A pending recheck retains the time of the last blocked ordinary read.
-  // At the same instant that request has already spent its attempt.
+  const pendingSeconds = pending ? secondsSince(pending.oldest, 0) : 0;
+  // The first fallback drops the pending extension. Its recheck retains the
+  // blocked read's time, so compare absolute cutoffs, not relative seconds.
+  const repeatedBound =
+    prior &&
+    pending &&
+    retriesLeft === RESUME_OVERLAP_SECONDS &&
+    readStartedAt - pendingSeconds * 1000 ===
+      prior.issuedAt - secondsSince(pending.oldest, 0, prior.issuedAt) * 1000;
   const rechecking =
-    priorWindow?.recheckOverlap && (!unfinished || prior?.issuedAt !== readStartedAt);
+    priorWindow?.recheckOverlap &&
+    (!unfinished || (prior?.issuedAt !== readStartedAt && !repeatedBound));
   const retryOverlap = rechecking ? RESUME_OVERLAP_SECONDS : retriesLeft;
   let sinceSeconds = readSeconds;
   if (
@@ -519,7 +527,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       retryOverlap,
     );
   } else if (pending && readSeconds !== undefined) {
-    sinceSeconds = Math.max(readSeconds, secondsSince(pending.oldest, 0));
+    sinceSeconds = Math.max(readSeconds, pendingSeconds);
   } else if (advanceCut && priorWindow?.recovery && readSeconds !== undefined) {
     // Do not reopen an earlier obstruction. A stable anchor needs no extra
     // overlap; trailing groups can occupy the overlap plus one rounded second.
@@ -698,7 +706,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // A shorter retry can hide even the common witness. Do not treat the
   // unverified trailing run as new. Recheck at normal overlap before a new
   // stable row can move past it, without resetting the blocked-read budget.
-  const narrowed = retryOverlap < RESUME_OVERLAP_SECONDS;
+  const narrowed =
+    retryOverlap < RESUME_OVERLAP_SECONDS ||
+    (sinceSeconds !== undefined && sinceSeconds < pendingSeconds);
   const hiddenTail = narrowed && edge?.clipped === true && matchedEdge?.matchedLast === false;
   const skip = hiddenTail ? stop : (matchedEdge?.skip ?? boundary);
   // Neither the delivered endpoint nor a time hint accounts for unread rows.
