@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/eb8a490d-d0a4-44bf-a90d-20c58857efaf"
+last_updated_session: "authoring-run/42f73330-5503-488a-a7e3-7de38bbe191c"
 ---
 
 # Agent runtime logs flow
@@ -122,13 +122,13 @@ Ordered polls use a 2-second overlap, rounded outward. Older appends can
 go unseen. Empty views resume from the previous read; full or cut tails
 report `window_exceeded`.
 
-A 1 MiB Driver cut narrows reads, not delivery. OCC checks the signed
-prefix and up to eight trailing timestamp groups before changing bounds.
-Response cuts widen reads to the oldest pending row. OCC keeps progress
-if an older cut hides the prefix. After three blocks, OCC retries the
-usual overlap, then reduces it by 1 second per poll to zero. Missing rows or uncertain
-overlap report `window_exceeded`. Stalls advance once all timed rows
-(including partial) exceed 3 seconds. Open PEM blocks stay masked.
+Driver cuts (1 MiB) narrow reads, not delivery. OCC checks the signed
+prefix and up to eight trailing timestamp groups. Cuts hiding the prefix
+or final group preserve progress. Response cuts widen rereads to the
+oldest pending row. After three blocks, OCC retries the usual overlap,
+then subtracts 1 second per poll to zero. Possible loss reports
+`window_exceeded`. Stalls advance once all timestamps (including partial)
+exceed 3 seconds. Open PEM blocks stay masked.
 
 Signed cursors use keyed hashes, not encryption. Verified `v1` cursors expire
 into new audited views. Only verified prefixes skip prepended history.
@@ -279,6 +279,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 12:07: Verify trailing groups. (authoring-run/42f73330-5503-488a-a7e3-7de38bbe191c - cc655e66bafcc6d9711723d892a6eeccb3b4ab41)
 
 - 2026-12-25 11:38: Preserve Follow checkpoints. (authoring-run/eb8a490d-d0a4-44bf-a90d-20c58857efaf - f2436d883b3d71f13a94538b4909eb216326fb36)
 

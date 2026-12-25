@@ -269,13 +269,14 @@ function trailingProgress(
     if (uncertain > skip) {
       return {
         skip: uncertain,
+        matchedLast,
         hashes: [...prior.hashes.slice(0, -2), hashes.at(-1)!, prior.hashes.at(-1)!],
         clipped: true,
         gap: true,
       };
     }
   }
-  return { skip, hashes, clipped: groups.size > MAX_RECOVERY_HASHES, gap: false };
+  return { skip, matchedLast, hashes, clipped: groups.size > MAX_RECOVERY_HASHES, gap: false };
 }
 
 // Save one digest of the entire remaining tail per shift, not individual
@@ -558,10 +559,13 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   ) {
     windowSinceTime = originalFloor;
   }
+  // A changed byte cut need not invalidate a pending page: we can still
+  // verify its stable prefix and signed trailing groups independently.
   const canMatch =
     checkpoint !== undefined &&
     (drained ||
-      (checkpoint.tailLines === query.tailLines && checkpoint.truncated === chunk.truncated));
+      (checkpoint.tailLines === query.tailLines &&
+        (checkpoint.truncated === chunk.truncated || pending !== undefined)));
   // Index progress within the query, but look up evidence by fetched position.
   const completeLines: ContainerLogLine[] = [];
   let eligible: { line: ContainerLogLine; index: number; sourceIndex: number }[] = [];
@@ -590,41 +594,6 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const signedFloor = checkpoint?.recovery ? checkpoint.sinceTime : nextFloor;
   const matched = checkpointRows(completeLines, signedFloor);
   const { stable } = matched;
-  // An empty poll or an older partial row can hide a valid prefix. Keep its
-  // evidence until the read reaches it or the retry budget runs out.
-  const cutLine = chunk.truncated ? chunk.lines.at(-1) : undefined;
-  const blocked =
-    retriesLeft > 0 &&
-    checkpoint?.recovery !== undefined &&
-    checkpoint.tailLines === query.tailLines &&
-    stable.length < checkpoint.seen &&
-    validRuntimeLogFrontierTime(cutLine?.time) &&
-    compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0;
-  if (
-    prior &&
-    checkpoint &&
-    (blocked || (checkpoint.count > 0 && !chunk.truncated && completeLines.length === 0))
-  ) {
-    input.signal.throwIfAborted();
-    return boundedRuntimeLogPage(0, () =>
-      Object.freeze({
-        revisionId: description.revisionId,
-        source: query.source,
-        stream: Object.freeze(observedStream),
-        observedAt,
-        records: Object.freeze(blocked ? [runtimeLogGap("truncated", observedStream)] : []),
-        withheld: 0,
-        truncated: blocked,
-        cursor: codec.encode(binding, {
-          ...prior,
-          containerWindow: blocked
-            ? { ...checkpoint, blocked: (checkpoint.blocked ?? 0) + 1 }
-            : checkpoint,
-          issuedAt: readStartedAt,
-        }),
-      }),
-    );
-  }
   // Returning from a moving overlap to the original window can prepend older
   // history. Skip it only if the entire previously seen prefix still matches.
   const matchFloor =
@@ -675,6 +644,55 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         break;
       }
     }
+  }
+  const skipped = checkpointValid ? prefixStart + checkpoint.count : rolled;
+  const boundary = matched.end(skipped);
+  const edge = checkpointValid || rolled ? checkpoint?.recovery : undefined;
+  const stop = skipped < stable.length ? matched.end(skipped + 1) - 1 : completeLines.length;
+  const matchedEdge =
+    edge && checkpoint?.sinceTime && edge.hashes.length > 0
+      ? trailingProgress(codec, completeLines, boundary, stop, checkpoint.sinceTime, edge)
+      : undefined;
+  const skip = matchedEdge?.skip ?? boundary;
+  // A cut can hide the end of a delivered timestamp group even after all
+  // stable rows. Once its last digest matches, later occurrences are new.
+  const cutLine = chunk.truncated ? chunk.lines.at(-1) : undefined;
+  const earlierCut =
+    retriesLeft > 0 &&
+    checkpoint?.recovery !== undefined &&
+    checkpoint.tailLines === query.tailLines &&
+    validRuntimeLogFrontierTime(cutLine?.time) &&
+    compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0;
+  const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
+  const interruptedPage = trailingCut && pending !== undefined && !checkpoint.truncated;
+  const blocked =
+    (earlierCut && stable.length < checkpoint.seen) ||
+    (trailingCut && matchedEdge?.matchedLast === false) ||
+    (interruptedPage && skip === completeLines.length);
+  if (
+    prior &&
+    checkpoint &&
+    (blocked || (checkpoint.count > 0 && !chunk.truncated && completeLines.length === 0))
+  ) {
+    input.signal.throwIfAborted();
+    return boundedRuntimeLogPage(0, () =>
+      Object.freeze({
+        revisionId: description.revisionId,
+        source: query.source,
+        stream: Object.freeze(observedStream),
+        observedAt,
+        records: Object.freeze(blocked ? [runtimeLogGap("truncated", observedStream)] : []),
+        withheld: 0,
+        truncated: blocked,
+        cursor: codec.encode(binding, {
+          ...prior,
+          containerWindow: blocked
+            ? { ...checkpoint, blocked: (checkpoint.blocked ?? 0) + 1 }
+            : checkpoint,
+          issuedAt: readStartedAt,
+        }),
+      }),
+    );
   }
   // A drained window has no outstanding suffix. Even when the tail rolls to a
   // single timestamp, its delivered hashes can still identify overlapping rows.
@@ -863,15 +881,6 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // A matching prefix proves only the complete rows. A narrower reread
   // can clear the byte cut by excluding the partial row altogether.
   const priorCutGap = checkpointValid && checkpoint.truncated && !chunk.truncated;
-  const skipped = checkpointValid ? prefixStart + checkpoint.count : rolled;
-  const boundary = matched.end(skipped);
-  const edge = checkpointValid || rolled ? checkpoint?.recovery : undefined;
-  const stop = skipped < stable.length ? matched.end(skipped + 1) - 1 : completeLines.length;
-  const matchedEdge =
-    edge && checkpoint?.sinceTime && edge.hashes.length > 0
-      ? trailingProgress(codec, completeLines, boundary, stop, checkpoint.sinceTime, edge)
-      : undefined;
-  const skip = matchedEdge?.skip ?? boundary;
   const remaining = skip ? eligible.filter(({ index }) => index >= skip) : eligible;
   // Extra history from widening the read cannot account for missing rows.
   const returned =
@@ -1122,7 +1131,19 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         held && end === 0 && anchor === boundary
           ? held
           : trailingProgress(codec, completeLines, anchor, consumed, windowSinceTime);
-      const unread = pageCut ? pendingOverlap(remaining, end, windowSinceTime) : undefined;
+      let unread = pageCut ? pendingOverlap(remaining, end, windowSinceTime) : undefined;
+      // A cut beyond the verified edge can expose only part of a pending page.
+      // Advance through those rows without dropping the unread time bound.
+      if (interruptedPage) {
+        const covered = pendingOverlap(selected, 0, windowSinceTime, pending.oldest);
+        const left = pending.count - (covered?.count ?? 0);
+        if (left > 0) {
+          unread = {
+            oldest: Math.min(pending.oldest, unread?.oldest ?? pending.oldest),
+            count: Math.max(left, unread?.count ?? 0),
+          };
+        }
+      }
       recovery = { floor: recoveryFloor, hashes, clipped, ...(unread ? { pending: unread } : {}) };
     }
     // A page cut or clock step in a moving read needs both the original
@@ -1158,7 +1179,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
               count,
               seen: nextStable.length,
               hash: windowHash,
-              truncated: chunk.truncated,
+              // Continue the verified page instead of advancing past its unseen tail.
+              truncated: chunk.truncated && !interruptedPage,
               baseTime: !keepBase ? null : (dedupResume?.lastTime ?? null),
               baseHashes: !keepBase
                 ? []

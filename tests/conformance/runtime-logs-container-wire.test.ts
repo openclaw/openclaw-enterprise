@@ -720,6 +720,84 @@ test("post-cut Follow resumes with a gap if every pending reread is blocked", as
   assert.deepEqual((await poll(7900)).records, []);
 });
 
+test("a rounded byte cut inside a delivered trailing group does not replay its prefix", async () => {
+  const { file, row, poll, requests } = await recoveredByteCut();
+  // Only the wider read includes the padding. Its byte limit splits the pair at 5000 ms.
+  file.push(
+    row(204, 6990, "b".repeat(1_048_000)),
+    row(205, 3500),
+    row(206, 5000),
+    row(207, 5000, "c".repeat(600)),
+  );
+  assert.deepEqual(rowIds(await poll(250)), [205, 206, 207]);
+  const blocked = await poll(1005);
+  assert.equal(blocked.truncated, true);
+  assert.deepEqual(rowIds(blocked), []);
+  assert.equal(gapCount(blocked, "window_exceeded"), 0);
+  for (const elapsed of [1250, 1320, 1650]) {
+    assert.deepEqual((await poll(elapsed)).records, []);
+  }
+  assert.deepEqual(requests, [60, 4, 7, 8, 8, 8, 8]);
+});
+
+test("a byte cut after a verified trailing group still delivers a new copy", async () => {
+  const { file, row, poll } = await recoveredByteCut();
+  file.push(row(204, 6990, "b".repeat(1_048_000)), row(205, 3500), row(206, 5000));
+  assert.deepEqual(rowIds(await poll(250)), [205, 206]);
+  // The earlier copy proves the delivered boundary before the cut in row 207.
+  file.push(row(206, 5000), row(207, 5000, "c".repeat(600)));
+  const cut = await poll(1005);
+  assert.equal(cut.truncated, true);
+  assert.deepEqual(rowIds(cut), [206]);
+  assert.deepEqual(rowIds(await poll(1250)), []);
+});
+
+async function trailingPage(cutAt: number) {
+  const reader = await recoveredByteCut();
+  const { file, row, poll } = reader;
+  // The obstruction follows the entire stable prefix. All numbered rows are trailing.
+  const rows = range(140).map((i) => row(i, 5000 + i * 5, '"'.repeat(3000)));
+  rows.splice(110, 0, row(150, 6500));
+  rows.splice(cutAt, 0, row(204, 7000, "x".repeat(1024 * 1024)));
+  file.push(...rows);
+  const first = await poll(250);
+  assert.equal(first.truncated, true);
+  assert.deepEqual(rowIds(first), range(83));
+  const expected = range(140);
+  expected.splice(110, 0, 150);
+  return { ...reader, expected };
+}
+
+test("a byte cut can hide a pending trailing page without hiding any stable row", async () => {
+  const { file, row, poll, requests, expected } = await trailingPage(0);
+  for (const elapsed of [900, 970]) {
+    const blocked = await poll(elapsed);
+    assert.equal(blocked.truncated, true);
+    assert.deepEqual(rowIds(blocked), []);
+    assert.equal(gapCount(blocked, "window_exceeded"), 0);
+  }
+  const resumed = await poll(1250);
+  assert.deepEqual(rowIds(resumed), expected.slice(83));
+  assert.equal(resumed.truncated, false);
+  assert.equal(gapCount(resumed, "window_exceeded"), 0);
+  assert.deepEqual((await poll(1320)).records, []);
+  assert.deepEqual(requests, [60, 4, 7, 8, 8, 8, 8]);
+  file.push(row(151, -1400));
+  assert.deepEqual(rowIds(await poll(1450)), [151]);
+  assert.deepEqual((await poll(1650)).records, []);
+});
+
+test("a cut past the verified edge advances only through reachable pending rows", async () => {
+  const { poll, expected } = await trailingPage(90);
+  // The cut exposes seven unread rows but still hides the older row at offset 110.
+  const partial = await poll(900);
+  assert.equal(partial.truncated, true);
+  assert.deepEqual(rowIds(partial), expected.slice(83, 90));
+  assert.deepEqual(rowIds(await poll(970)), []);
+  assert.deepEqual(rowIds(await poll(1250)), expected.slice(90));
+  assert.deepEqual((await poll(1320)).records, []);
+});
+
 test("post-cut Follow keeps the page position when a pending row is unavailable", async () => {
   const { reader, row, prefix } = await boundedByteCut();
   const core = [...prefix, row("C", 3)];
