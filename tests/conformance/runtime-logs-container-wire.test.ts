@@ -666,13 +666,10 @@ test("post-cut Follow refetches older pending rows in file order", async () => {
   const first = await poll(250);
   assert.ok(first.truncated && rowIds(first).length < 110);
   const next = await poll(900);
-  assert.deepEqual([...rowIds(first), ...rowIds(next)], [
-    ...range(110),
-    150,
-    151,
-    152,
-    ...range(30).map((i) => i + 110),
-  ]);
+  assert.deepEqual(
+    [...rowIds(first), ...rowIds(next)],
+    [...range(110), 150, 151, 152, ...range(30).map((i) => i + 110)],
+  );
   assert.equal(next.truncated, false);
   assert.equal(gapCount(next, "window_exceeded"), 0);
   for (const elapsed of [970, 1250, 1320]) {

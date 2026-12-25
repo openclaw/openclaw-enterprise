@@ -418,7 +418,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
         !Number.isSafeInteger(responseRemaining) ||
         responseRemaining < 0 ||
         responseRemaining > 1001 ||
-        (responseRemaining > 0) !== (record.rr === 1) ||
+        responseRemaining > 0 !== (record.rr === 1) ||
         (responseRemaining === 0 && (!container?.truncated || recovery.pending !== undefined)))) ||
     (record.rw !== undefined &&
       (witness === undefined || record.rr !== 1 || responseRemaining === undefined)) ||
