@@ -301,8 +301,8 @@ requires a deliberate later deployment through ordinary `deploy`, not a blind re
 `internal/occcli/cli.go:application.firstDeploymentRecoveryNotice` prints a
 read-only recovery command for uncertain transport results, invalid receipts,
 HTTP `408`, `5xx` or unreadable `2xx` responses. It preserves the POST error.
-`internal/occclient/client.go:Client.postCreation` retains the HTTP status,
-`Retry-After` delay and read error without advising a retry. A typed dial
+`internal/occclient/client.go:Client.postCreation` preserves status,
+`Retry-After` and read or receipt errors without recommending retries. A typed dial
 failure omits the hint. `internal/occclient/client.go:validateFirstDeploymentReceipt`
 validates the receipt's
 six fields and matches its Namespace, Agent, Configuration, and generation to the

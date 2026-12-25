@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
 updated: 2026-12-25
-last_updated_session: authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1
+last_updated_session: authoring-run/f02c7b52-2b14-4406-b85c-34cc4e3cd8db
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -18,10 +18,9 @@ credential references. This flow ends at the handoff to reconciliation.
 
 ## Entry Points
 
-- Startup: [controller server](../../apps/controller/src/server.mjs) and
-  [controller worker](../../apps/controller/src/worker.mjs) read the absolute
-  `OCC_CONFIG_PATH`; production requires the file, while development may use
-  its explicit development defaults.
+- [Controller server](../../apps/controller/src/server.mjs) and
+  [worker](../../apps/controller/src/worker.mjs) read absolute `OCC_CONFIG_PATH`.
+  Production requires the file. Development allows defaults.
 - Source: `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
   and `packages/occ/src/configuration-operations.ts:createConfiguration`.
 - Requests: [Configuration routes](../../packages/contracts/src/api/routes.ts)
@@ -166,7 +165,7 @@ intact until rename succeeds, and other writers' temporary files remain untouche
 and cleanup failures propagate to the caller; this does not add automatic retries
 or alter OCC's metadata transaction and compensation boundary.
 
-[Configuration persistence and version snapshots](configuration-driver/persistence-and-revisions.md) traces metadata locking, Driver effects, Agent reference resolution, and snapshot validation after request authorization.
+[Configuration persistence and version snapshots](configuration-driver/persistence-and-revisions.md) covers metadata locks, Driver effects, Agent references and snapshot validation after authorization.
 
 Ordinary deployment retains validated Configuration and Driver identities.
 Admission rejects changed Agent bindings, Configuration content or generation,
@@ -225,6 +224,8 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 08:03: Preserve delays on invalid receipts. (authoring-run/f02c7b52-2b14-4406-b85c-34cc4e3cd8db - 7c08432b9f5172e2a2b553485edf089b37b11f4c)
 
 - 2026-12-25 02:10: Cover unreadable admission responses. (authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1 - d862635ec1c1ad9a298fe53614818bc5bcd83287)
 

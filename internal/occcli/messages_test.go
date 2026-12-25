@@ -495,6 +495,41 @@ func TestNamespaceCreateHTTPFailure(t *testing.T) {
 func testUnreadableCreation(t *testing.T, path string, successStatus int, args []string, guidance ...string) {
 	t.Helper()
 	const id = "req_11111111-1111-4111-8111-111111111111"
+	invalid := map[string]string{
+		"invalid JSON":  `{"data":{`,
+		"empty receipt": `{"data":{},"meta":{"requestId":"test"}}`,
+	}
+	if path == "/namespaces" {
+		invalid["null receipt"] = `{"data":null,"meta":{"requestId":"test"}}`
+		invalid["invalid ID"] = `{"data":{"id":"untrusted-value","name":"team-support"},"meta":{"requestId":"test"}}`
+		invalid["wrong name"] = `{"data":{"id":"` + testNamespaceID + `","name":"untrusted-value"},"meta":{"requestId":"test"}}`
+		invalid["wrong placement"] = `{"data":{"id":"` + testNamespaceID + `","name":"team-support","existingNamespace":"untrusted-value"},"meta":{"requestId":"test"}}`
+	}
+	for name, body := range invalid {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Retry-After", "7")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(successStatus)
+				_, _ = io.WriteString(w, body)
+			})
+			out, notices, err := runOCCAgainst(t, handler, append([]string{"--ca-bundle="}, args...)...)
+			assertMutationDelay(t, err, successStatus)
+			if calls.Load() != 1 || out != "" || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", successStatus)) || strings.Contains(err.Error()+notices, "untrusted-value") {
+				t.Fatalf("unexpected result: %d requests, %q, %q, %v", calls.Load(), out, notices, err)
+			}
+			for _, want := range guidance {
+				if !strings.Contains(notices, want) {
+					t.Errorf("missing %q in recovery guidance: %q", want, notices)
+				}
+			}
+		})
+	}
 	for _, test := range []struct {
 		name   string
 		status int

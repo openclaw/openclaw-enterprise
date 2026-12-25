@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: 2026-12-25
-last_updated_session: authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1
+last_updated_session: authoring-run/f02c7b52-2b14-4406-b85c-34cc4e3cd8db
 ---
 
 # Existing Kubernetes Namespace Placement Flow
@@ -63,9 +63,11 @@ value, including an empty string, must be a DNS-1123 label of 1 through 63
 characters. Invalid values return a local error without a request. Omitting
 the flag retains managed placement; an empty adoption flag cannot select it.
 `internal/occclient/client.go:Client.CreateNamespace` sends an admitted nonempty
-selection to the same API operation below. On HTTP `408`, `5xx`, or an unreadable
-`2xx` response, `Client.postCreation` preserves the status, any `Retry-After`
-delay and any body read error. Creation may have succeeded. The CLI tells
+selection to the same API operation below. The reply must identify a Namespace
+with a valid ID, the requested name and the requested placement. On HTTP
+`408`, `5xx`, or an unreadable or mismatched success reply, `Client.postCreation`
+preserves the status, any `Retry-After` delay and any body read error.
+Creation may have succeeded. The CLI tells
 the operator to list and inspect Namespaces and avoid resending the request.
 
 `POST /namespaces` accepts `{ "name": "support", "existingNamespace":
@@ -239,6 +241,8 @@ complete-deletion lifecycle.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 08:03: Check the returned Namespace identity before reporting success. (authoring-run/f02c7b52-2b14-4406-b85c-34cc4e3cd8db - 7c08432b9f5172e2a2b553485edf089b37b11f4c)
 
 - 2026-12-25 02:10: Cover unreadable creation responses. (authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1 - d862635ec1c1ad9a298fe53614818bc5bcd83287)
 

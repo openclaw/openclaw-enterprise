@@ -1166,9 +1166,17 @@ func TestNamespaceCreateRejectsExistingNamespacesTheAPIRefuses(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
+		var input map[string]string
+		if err := json.UnmarshalRead(request.Body, &input); err != nil {
+			t.Error(err)
+		}
 		writer.Header().Set("content-type", "application/json")
 		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(`{"data":{"id":"ns_11111111-1111-4111-8111-111111111111","name":"support","status":"provisioning","existingNamespace":"customer-support-prod"},"meta":{"requestId":"r"}}`))
+		data := map[string]string{"id": testNamespaceID, "name": "support", "status": "provisioning", "createdAt": "2026-10-30T00:00:00.000Z"}
+		if _, adopted := input["existingNamespace"]; adopted {
+			data["existingNamespace"] = "customer-support-prod"
+		}
+		_ = json.MarshalWrite(writer, map[string]any{"data": data, "meta": map[string]string{"requestId": "r"}})
 	}))
 	defer server.Close()
 	directory := t.TempDir()

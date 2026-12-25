@@ -56,7 +56,14 @@ func (client *Client) CreateNamespace(name, existingNamespace string) (any, erro
 	if existingNamespace != "" {
 		body["existingNamespace"] = existingNamespace
 	}
-	return client.postCreation([]string{"namespaces"}, body)
+	return client.postCreation([]string{"namespaces"}, body, func(data any) error {
+		ns, _ := data.(map[string]any)
+		id, _ := ns["id"].(string)
+		if !IsTypedID(id, "ns_") || ns["name"] != name || ns["existingNamespace"] != body["existingNamespace"] {
+			return errors.New("OCC returned an invalid Namespace receipt")
+		}
+		return nil
+	})
 }
 
 // ListNamespaces lists Namespaces visible to the caller.
@@ -359,23 +366,38 @@ var ErrInvalidDeploymentResponse = errors.New("OCC returned an invalid deploymen
 // Namespace or Agent revision. A server delay alone cannot make a retry safe.
 type UnconfirmedMutationError struct {
 	// RequestID is an optional audit lookup hint for ordinary deployments.
-	RequestID string
-	response  *APIError
-	readErr   error
-	creation  bool
+	RequestID  string
+	response   *APIError
+	readErr    error
+	receiptErr error
+	creation   bool
 }
 
 func uncertainMutationResponse(status int, readErr error) bool {
 	return status == http.StatusRequestTimeout || status/100 == 5 || (status/100 == 2 && readErr != nil)
 }
 
-func (client *Client) postCreation(segments []string, body any) (any, error) {
+func (client *Client) postCreation(segments []string, body any, validate func(any) error) (any, error) {
 	status, header, responseBody, err := client.execute(http.MethodPost, segments, body)
 	// A proxy can forward the POST and send the status and delay before the body read fails.
 	if uncertainMutationResponse(status, err) {
 		return nil, &UnconfirmedMutationError{response: client.apiError(status, header, responseBody), readErr: err, creation: true}
 	}
-	return client.handleResponse(status, header, responseBody, err)
+	if err != nil || status/100 != 2 {
+		return client.handleResponse(status, header, responseBody, err)
+	}
+	// A complete HTTP body can still lack a usable receipt. Do not interpret
+	// malformed success data as an API error or print it in the diagnostic.
+	data, err := decodeResponseData(status, responseBody)
+	if err != nil {
+		err = errors.New("OCC returned an invalid response")
+	} else {
+		err = validate(data)
+	}
+	if err != nil {
+		return nil, &UnconfirmedMutationError{response: client.responseError(status, header, errorMessage{}, nil), receiptErr: err}
+	}
+	return data, nil
 }
 
 func (client *Client) unconfirmedDeploy(status int, header http.Header, body []byte, readErr error) *UnconfirmedMutationError {
@@ -405,6 +427,9 @@ func (client *Client) unconfirmedDeploy(status int, header http.Header, body []b
 }
 
 func (err *UnconfirmedMutationError) Unwrap() []error {
+	if err.receiptErr != nil {
+		return []error{err.response, err.receiptErr}
+	}
 	if err.readErr != nil {
 		return []error{err.response, err.readErr}
 	}
@@ -437,7 +462,9 @@ func creationReadDetail(err error) string {
 
 func (err *UnconfirmedMutationError) Error() string {
 	var message string
-	if err.readErr != nil && !err.creation {
+	if err.receiptErr != nil {
+		message = fmt.Sprintf("%s (HTTP %d)", err.receiptErr, err.response.Status)
+	} else if err.readErr != nil && !err.creation {
 		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
 	} else if err.readErr != nil {
 		message = fmt.Sprintf("Could not read the OCC response (HTTP %d)%s.", err.response.Status, creationReadDetail(err.readErr))
@@ -521,14 +548,9 @@ func (client *Client) DeployAgentFirst(namespaceID, agentID string, intent First
 	if err := intent.Validate(); err != nil {
 		return nil, err
 	}
-	receipt, err := client.postCreation([]string{"namespaces", namespaceID, "agents", agentID, "deploy-first"}, intent)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateFirstDeploymentReceipt(receipt, namespaceID, agentID, intent); err != nil {
-		return nil, err
-	}
-	return receipt, nil
+	return client.postCreation([]string{"namespaces", namespaceID, "agents", agentID, "deploy-first"}, intent, func(receipt any) error {
+		return validateFirstDeploymentReceipt(receipt, namespaceID, agentID, intent)
+	})
 }
 
 // RecoverAgentFirstDeployment only reads the original admission. A nil result is
