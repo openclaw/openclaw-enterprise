@@ -702,6 +702,13 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       starts.push(start);
     }
   }
+  // During pagination a delayed filter can hide rows *inside* the
+  // requested overlap. Try the end-aligned block as well. Its length
+  // only selects a candidate. The signed hash must still match.
+  const pendingOverlapRead = matchFloor !== null && !drained && !afterCut;
+  if (pendingOverlapRead && checkpoint && stable.length > checkpoint.seen) {
+    starts.push(stable.length - checkpoint.seen);
+  }
   const matchedStart =
     canMatch && (checkpoint.seen > 0 || completeLines.length === 0)
       ? starts.find(
@@ -1137,6 +1144,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // withheld occurrence at the frontier was already delivered.
   const recoveredFrontier =
     recoverDelivered &&
+    // Covering the last timestamp cannot account for rows restored
+    // before a partially delivered overlap that no longer matches.
+    !pendingOverlapRead &&
     dedupResume !== undefined &&
     !frontierAmbiguous &&
     (positional ||

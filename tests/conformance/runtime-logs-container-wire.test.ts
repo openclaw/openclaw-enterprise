@@ -2474,8 +2474,7 @@ test("a delayed container poll reports a restored append before an unfinished re
     assert.deepEqual(delivered, ids.slice(0, delivered.length));
     delay = 0;
     const wide = await readPage(route, { cursor: step.data.cursor, tailLines });
-    // With a 102-row tail the earlier delivery A also returns. The block
-    // no longer aligns, so the lost-checkpoint fallback must report a gap.
+    // A wider tail can also restore A ahead of the late append.
     assert.equal(route.reads[2]?.count, tailLines);
     assert.equal(gapCount(wide.data, "window_exceeded"), witnessed ? 0 : 1);
     const rest = await readPage(route, { cursor: wide.data.cursor, tailLines });
@@ -2485,7 +2484,7 @@ test("a delayed container poll reports a restored append before an unfinished re
     } else if (tailLines === 101) {
       assert.deepEqual(returned, [1, ...ids]);
     } else {
-      assert.deepEqual(returned.slice(delivered.length - ids.length), ids.slice(delivered.length));
+      assert.deepEqual(returned, [0, 1, ...ids]);
     }
     let cursor = rest.data.cursor;
     if (sameTime) {
@@ -2496,6 +2495,46 @@ test("a delayed container poll reports a restored append before an unfinished re
       cursor = next.data.cursor;
     }
     const quiet = await readPage(route, { cursor, tailLines });
+    assert.deepEqual(quiet.data.records, []);
+  }
+});
+
+test("a delayed container poll flags restored rows inside an unfinished overlap", async (t) => {
+  freezeClock(t);
+  for (const appended of [false, true]) {
+    let delay = 0;
+    const route = await filteredContainerLogs(() => -delay);
+    const now = Date.now();
+    const row = (id: number, age: number, padding = "") => ({
+      time: iso(now - age),
+      raw: `row=${id}; event${padding}`,
+    });
+    const tailLines = 110;
+    route.state.lines = [row(0, 1400)];
+    const first = await readPage(route, { sinceSeconds: 60, tailLines });
+    assert.deepEqual(rowIds(first.data), [0]);
+    const ids = range(100).map((i) => i + 2);
+    route.state.lines.push(row(1, 1300), ...ids.map((id) => row(id, 500 - id, '"'.repeat(3000))));
+    delay = 3200;
+    const step = await readPage(route, { cursor: first.data.cursor, tailLines });
+    assert.ok(step.data.truncated);
+    assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: 100 });
+    if (appended) {
+      route.state.lines.push(row(102, 300));
+    }
+    delay = 0;
+    const wide = await readPage(route, { cursor: step.data.cursor, tailLines });
+    assert.equal(route.reads[2]?.count, appended ? 103 : 102);
+    assert.equal(gapCount(wide.data, "window_exceeded"), 1);
+    const rest = await readPage(route, { cursor: wide.data.cursor, tailLines });
+    if (appended) {
+      // Neither end aligns. Report the uncertainty and finish the unread rows.
+      assert.deepEqual([...rowIds(step.data), ...rowIds(wide.data)], [...ids, 102]);
+      assert.deepEqual(rest.data.records, []);
+    } else {
+      assert.deepEqual([...rowIds(wide.data), ...rowIds(rest.data)], [0, 1, ...ids]);
+    }
+    const quiet = await readPage(route, { cursor: rest.data.cursor, tailLines });
     assert.deepEqual(quiet.data.records, []);
   }
 });
