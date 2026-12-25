@@ -1361,7 +1361,15 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
             ]
           : []),
     ];
-    const kept = progressResume !== undefined && !replacedDuringRead && !skipStalled;
+    // An ambiguous restore replays from the first row. When an ordered
+    // prefix includes the start of its final timestamp group, rebuild its
+    // count from that replay instead of counting earlier deliveries twice.
+    const recount =
+      ambiguousRestore &&
+      ordered &&
+      last !== undefined &&
+      compareRuntimeLogTime(prefix[0]!.time!, last.time!) < 0;
+    const kept = progressResume !== undefined && !replacedDuringRead && !skipStalled && !recount;
     let lastTime = kept ? progressResume.lastTime : null;
     let lastHashes = kept ? [...progressResume.lastHashes] : [];
     let frontierComplete = kept ? progressResume.frontierComplete === true : false;

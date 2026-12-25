@@ -2441,10 +2441,11 @@ test("an unbounded Follow stays quiet when a delayed poll temporarily hides hist
 
 test("a delayed container poll reports a restored append before an unfinished response", async (t) => {
   freezeClock(t);
-  for (const [witnessed, tailLines] of [
-    [false, 101],
-    [false, 102],
-    [true, 102],
+  for (const [witnessed, tailLines, sameTime] of [
+    [false, 101, false],
+    [false, 101, true],
+    [false, 102, false],
+    [true, 102, false],
   ] as const) {
     let delay = 0;
     const route = await filteredContainerLogs(() => -delay);
@@ -2462,7 +2463,8 @@ test("a delayed container poll reports a restored append before an unfinished re
       route.state.lines.push(older);
     }
     const ids = range(100).map((i) => i + 2);
-    route.state.lines.push(...ids.map((id) => row(id, 500 - id, '"'.repeat(3000))));
+    const age = (id: number) => (sameTime ? (id === 2 ? 600 : 500) : 500 - id);
+    route.state.lines.push(...ids.map((id) => row(id, age(id), '"'.repeat(3000))));
     delay = witnessed ? 0 : 3200;
     const step = await readPage(route, { cursor: first.data.cursor, tailLines });
     assert.deepEqual(route.reads[1], { sinceSeconds: 4, count: witnessed ? 101 : 100 });
@@ -2485,7 +2487,15 @@ test("a delayed container poll reports a restored append before an unfinished re
     } else {
       assert.deepEqual(returned.slice(delivered.length - ids.length), ids.slice(delivered.length));
     }
-    const quiet = await readPage(route, { cursor: rest.data.cursor, tailLines });
+    let cursor = rest.data.cursor;
+    if (sameTime) {
+      // More same-time lines than the cursor can store as individual hashes.
+      route.state.lines.push(row(102, 500));
+      const next = await readPage(route, { cursor, tailLines });
+      assert.deepEqual(rowIds(next.data), [102]);
+      cursor = next.data.cursor;
+    }
+    const quiet = await readPage(route, { cursor, tailLines });
     assert.deepEqual(quiet.data.records, []);
   }
 });
