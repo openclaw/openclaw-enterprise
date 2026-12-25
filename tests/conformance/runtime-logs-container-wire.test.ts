@@ -2379,6 +2379,39 @@ test("a delayed container poll preserves a hidden append before a full prefix", 
   }
 });
 
+for (const scenario of ["pagination", "untimed row"]) {
+  test(`container Follow keeps a verified delivery across ${scenario}`, async (t) => {
+    freezeClock(t);
+    const route = await filteredContainerLogs(0);
+    const now = Date.now();
+    const row = (id: number, age: number, padding = "") => ({
+      time: iso(now - age),
+      raw: `row=${id}; event${padding}`,
+    });
+    route.state.lines = [row(0, 5000), row(1, 1200)];
+    const first = await readPage(route, { sinceSeconds: 60 });
+    route.state.lines.push(row(2, 2000));
+    if (scenario === "untimed row") {
+      route.state.lines.push({ time: null, raw: "row=3; untimed" });
+    }
+    const step = await readPage(route, { cursor: first.data.cursor });
+    assert.deepEqual(rowIds(step.data), scenario === "pagination" ? [2] : [2, 3]);
+    let cursor = step.data.cursor;
+    if (scenario === "pagination") {
+      const ids = range(140).map((i) => i + 3);
+      route.state.lines.push(...ids.map((id) => row(id, 3000 + id, '"'.repeat(3000))));
+      const page = await readPage(route, { cursor });
+      assert.ok(page.data.truncated);
+      const rest = await readPage(route, { cursor: page.data.cursor });
+      assert.deepEqual([...rowIds(page.data), ...rowIds(rest.data)], ids);
+      cursor = rest.data.cursor;
+    }
+    const quiet = await readPage(route, { cursor });
+    assert.equal(gapCount(quiet.data, "window_exceeded"), 0);
+    assert.deepEqual(rowIds(quiet.data), []);
+  });
+}
+
 test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {
   freezeClock(t);
   const route = await filteredContainerLogs(0);

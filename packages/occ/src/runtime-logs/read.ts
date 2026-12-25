@@ -938,7 +938,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       ? prior
       : {
           ...prior!,
-          lastTime: checkpoint.baseTime,
+          // A time without pre-cut hashes witnesses continuity only.
+          // It must never filter out undelivered rows on a later page.
+          lastTime: checkpoint.baseHashes.length ? checkpoint.baseTime : null,
           lastHashes: checkpoint.baseHashes,
           frontierComplete: checkpoint.baseComplete,
           frontierCount: checkpoint.baseCount ?? null,
@@ -979,16 +981,18 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   // Only retain a delivery bound witnessed in the signed window. A
   // different row at the same timestamp cannot establish continuity.
-  const beforeOverlap = keepOverlap
-    ? checkpoint.baseTime
-    : oldestTime &&
-        dedupResume?.lastTime != null &&
-        nextStable.some(
-          ({ time, raw }) =>
-            time === dedupResume.lastTime && codec.lineHash(raw) === dedupResume.lastHashes.at(-1),
-        )
-      ? dedupResume.lastTime
-      : null;
+  const beforeOverlap =
+    keepOverlap && !checkpoint.baseHashes.length
+      ? checkpoint.baseTime
+      : !afterCut &&
+          dedupResume?.lastTime != null &&
+          nextStable.some(
+            ({ time, raw }) =>
+              time === dedupResume.lastTime &&
+              codec.lineHash(raw) === dedupResume.lastHashes.at(-1),
+          )
+        ? dedupResume.lastTime
+        : null;
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
   const earliest =
@@ -1394,7 +1398,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       pemAfterTime = null;
     }
     // Drained positions no longer need the pre-cut hashes. Retain the
-    // time before the original signed block across quiet polls and appends.
+    // verified time across quiet polls, appends and response pages.
     const finished = followPosition && !responsePending && lastTime !== null;
     const keepBase = !finished && dedupResume !== undefined;
     const count = positions.count(consumed);
@@ -1523,7 +1527,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
                 : {}),
               baseTime: keepBase
                 ? dedupResume.lastTime
-                : finished && oldestTime && (keepFloor || floor == null)
+                : (finished || keepOverlap) && !afterCut && (keepFloor || floor == null)
                   ? beforeOverlap
                   : null,
               baseHashes: !keepBase
