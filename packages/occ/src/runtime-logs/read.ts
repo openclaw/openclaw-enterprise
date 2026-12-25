@@ -703,7 +703,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const skipped = checkpointValid ? prefixStart + checkpoint.count : rolled;
   const boundary = matched.end(skipped);
   const edge = checkpointValid || rolled ? checkpoint?.recovery : undefined;
-  const stop = skipped < stable.length ? matched.end(skipped + 1) - 1 : completeLines.length;
+  const beforeNextStable = (count: number) =>
+    count < stable.length ? matched.end(count + 1) - 1 : completeLines.length;
+  const stop = beforeNextStable(skipped);
   const matchedEdge =
     edge && checkpoint?.sinceTime && edge.hashes.length > 0
       ? trailingProgress(codec, completeLines, boundary, stop, checkpoint.sinceTime, edge)
@@ -716,16 +718,21 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     (sinceSeconds !== undefined && sinceSeconds < pendingSeconds);
   const hiddenTail = narrowed && edge?.clipped === true && matchedEdge?.matchedLast === false;
   const skip = hiddenTail ? stop : (matchedEdge?.skip ?? boundary);
-  // Neither the delivered endpoint nor a time hint accounts for unread rows.
-  // A narrower read must cover the whole signed remainder before advancing,
-  // even if the Driver also cut a newer row.
+  // Even an ordinary filter can run late. The first new stable row and
+  // everything after it cannot account for the signed unread remainder.
+  const signedEnd = checkpointValid ? prefixStart + checkpoint.seen : stable.length;
+  const missingRows =
+    checkpointValid &&
+    checkpoint.responseRemaining !== undefined &&
+    beforeNextStable(signedEnd) - skip < checkpoint.responseRemaining;
+  // Narrower reads also need a recheck when coverage cannot be proved.
   const hiddenResponse =
     narrowed &&
     unfinished &&
     (!checkpointValid ||
       checkpoint.responseRemaining === undefined ||
-      completeLines.length > matched.end(prefixStart + checkpoint.seen) ||
-      completeLines.length - skip < checkpoint.responseRemaining);
+      completeLines.length > matched.end(signedEnd) ||
+      missingRows);
   const recheckOverlap =
     retriesLeft > 0 &&
     !priorWindow?.recheckOverlap &&
@@ -745,14 +752,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       (validRuntimeLogFrontierTime(cutLine?.time) &&
         compareRuntimeLogTime(cutLine.time, checkpoint.sinceTime!) < 0));
   const trailingCut = earlierCut && checkpointValid && skipped === stable.length;
-  const interruptedPage = earlierCut && checkpointValid && unfinished;
-  // A new stable row would retire the trailing hashes. Spend at most the
-  // first blocked read waiting for an uncertain append before that row.
+  // A cut can still deliver a prefix and carry the remainder forward.
+  // A cut after a new stable row cannot explain a shortage before it.
+  const shortResponse = missingRows && (!earlierCut || signedEnd < stable.length);
+  const interruptedPage = earlierCut && checkpointValid && unfinished && !shortResponse;
+  // Hold an ordinary read at most once. A read already widened for the
+  // pending bound reports missing rows without another retry.
   const crossesGap =
-    !chunk.truncated &&
     checkpoint?.blocked === undefined &&
-    matchedEdge?.gap &&
-    stop < completeLines.length;
+    ((shortResponse && sinceSeconds === readSeconds) ||
+      (!chunk.truncated && matchedEdge?.gap && stop < completeLines.length));
   // A short cut proves no roll if it can also begin a longer overlap.
   const blocked =
     crossesGap ||
@@ -1008,6 +1017,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       priorCutGap ||
       (checkpoint !== undefined && narrowed) ||
       lostPending ||
+      shortResponse ||
       matchedEdge?.gap ||
       (checkpointLost && !recoveryCoversWindow)) &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")

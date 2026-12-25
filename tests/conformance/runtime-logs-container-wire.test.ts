@@ -889,6 +889,30 @@ test("a matching endpoint cannot advance a narrower read past unread rows", asyn
   }
 });
 
+test("an ordinary delayed read cannot skip unread rows before a stable anchor", async () => {
+  // At 6001 ms the unread rows have a time hint, but it still requests seven seconds.
+  for (const [age, freshCount] of [
+    [5990, 0],
+    [5990, 57],
+    [6001, 0],
+  ] as const) {
+    const { file, row, poll, requests } = await recoveredByteCut();
+    file.push(...range(140).map((i) => row(i, i < 83 ? 5000 : age, '"'.repeat(3000))));
+    file.push(row(150, 3500));
+    assert.deepEqual(rowIds(await poll(250)), range(83));
+    // Only the Driver filter runs late. It still sees 150 but misses the
+    // 57 preceding rows. New rows after 150 can restore the count, not the page.
+    const fresh = range(freshCount).map((i) => 300 + i);
+    file.push(...fresh.map((id) => row(id, -980)));
+    assert.deepEqual((await poll(990, 80)).records, []);
+    const restored = await poll(1110);
+    assert.deepEqual(rowIds(restored), [...range(140).slice(83), 150, ...fresh]);
+    assert.equal(gapCount(restored, "window_exceeded"), 0);
+    assert.deepEqual((await poll(1230)).records, []);
+    assert.deepEqual(requests, [60, 4, 7, 7, 8, 8]);
+  }
+});
+
 test("a pending time hint cannot stand in for unread rows before an existing anchor", async () => {
   for (const [age, blocked, narrow, recheck] of [
     [7150, [810, 1810, 2810], 3900, 3940],

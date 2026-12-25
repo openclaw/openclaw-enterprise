@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-25"
-last_updated_session: "authoring-run/eacfd967-92be-433e-a46f-e87752906800"
+last_updated_session: "authoring-run/ac913ea6-c5d8-4b18-82c9-6dca593fa662"
 ---
 
 # Agent runtime logs flow
@@ -121,25 +121,25 @@ Ordered polls round 2-second overlaps outward but can miss older appends.
 Empty views resume from the last read. Full or cut tails report `window_exceeded`.
 
 1 MiB cuts narrow reads, not delivery. OCC signs cuts, times and unread
-counts. Incomplete coverage or clipped endpoints trigger one recheck.
-If Driver delay hides all eight hashes, OCC withholds uncertain rows.
-Stalls advance when all timestamps (including partials) exceed 3 seconds.
-PEM masking persists.
+counts. New anchors cannot replace unread rows. OCC rechecks shortages
+or clipped endpoints once. If delay hides all eight hashes, OCC withholds
+uncertain rows. Stalls advance when all timestamps (including partials)
+exceed 3 seconds. PEM masking persists.
 
 Cursors use keyed hashes, not encryption. Verified `v1` starts an audited
 view. Verified prefixes skip history. Rolling 1–8 rows requires a full
 suffix match (2+ rows). Shorter alternatives retain gaps. Cuts retry if
 longer overlaps start identically. Empty uncut polls preserve position.
 
-For ordered rows, an earlier timestamp or short uncut page establishes
-`frontierComplete`. Matching groups skip `frontierCount` occurrences. Full tails
-stepping backward need a unique frontier match or report a gap. Hash fallback
-clears the count. New text requires full history; extra copies require
-completeness. Advancing past ambiguous rows reports loss.
+Earlier timestamps or short uncut pages establish `frontierComplete` for
+ordered rows. Matching groups skip `frontierCount` occurrences. Full tails
+stepping backward require unique frontier matches or gaps. Hash fallback
+clears counts. New text requires full history; extra copies require
+completeness. Skipping uncertain rows reports loss.
 
-`cursor.ts` trims its 16-hash history to fit 1,900 payload characters.
-Compacted `v2` counts give older readers only lower bounds. Rollbacks can
-miss clock steps or reject earlier `null` counts. Reopen **Follow** for a
+`cursor.ts` trims 16 hashes to fit 1,900 payload characters.
+Compacted `v2` counts give older readers lower bounds. Rollbacks can
+miss clock steps or reject `null` counts. Reopen **Follow** for a
 fresh tail; the position resets.
 
 `runtimeLogEvidence` checks all complete fetched rows before filtering or paging.
@@ -274,6 +274,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-25 16:28: Check remainders. (authoring-run/ac913ea6-c5d8-4b18-82c9-6dca593fa662 - b8c2f0a1e5fc1dd0738b99e8d774c65fb36a9220)
 
 - 2026-12-25 16:06: Preserve delayed tails. (authoring-run/eacfd967-92be-433e-a46f-e87752906800 - 8a921f4ef49a5770b1a781e0a37f258ca18db131)
 
