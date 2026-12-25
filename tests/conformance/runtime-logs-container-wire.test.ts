@@ -2412,6 +2412,33 @@ for (const scenario of ["pagination", "untimed row"]) {
   });
 }
 
+test("an unbounded Follow stays quiet when a delayed poll temporarily hides history", async (t) => {
+  freezeClock(t);
+  let delay = 0;
+  const route = await filteredContainerLogs(() => -delay);
+  const now = Date.now();
+  const row = (id: number, age: number) => ({
+    time: iso(now - age),
+    raw: `row=${id}; event`,
+  });
+  route.state.lines = [row(0, 3000), row(1, 1200)];
+  const first = await readPage(route, {});
+  assert.deepEqual(rowIds(first.data), [0, 1]);
+  route.state.lines.push(row(2, 2000));
+  const step = await readPage(route, { cursor: first.data.cursor });
+  assert.deepEqual(rowIds(step.data), [2]);
+  delay = 3200;
+  const short = await readPage(route, { cursor: step.data.cursor });
+  assert.deepEqual(
+    route.reads.map(({ count }) => count),
+    [3, 2],
+  );
+  assert.deepEqual(short.data.records, []);
+  delay = 0;
+  const wide = await readPage(route, { cursor: short.data.cursor });
+  assert.deepEqual(wide.data.records, []);
+});
+
 test("a bounded Follow keeps its overlap when older history leaves the tail", async (t) => {
   freezeClock(t);
   const route = await filteredContainerLogs(0);

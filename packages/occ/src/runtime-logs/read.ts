@@ -981,17 +981,21 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   // Only retain a delivery bound witnessed in the signed window. A
   // different row at the same timestamp cannot establish continuity.
+  // A shorter verified suffix can also witness the last delivery.
+  // Rows appended after that suffix cannot supply this evidence.
+  const delivery = rolled ? resume : dedupResume;
   const beforeOverlap =
     keepOverlap && !checkpoint.baseHashes.length
       ? checkpoint.baseTime
       : !afterCut &&
-          dedupResume?.lastTime != null &&
+          delivery?.lastTime != null &&
           nextStable.some(
-            ({ time, raw }) =>
-              time === dedupResume.lastTime &&
-              codec.lineHash(raw) === dedupResume.lastHashes.at(-1),
+            ({ time, raw }, index) =>
+              (!rolled || index < rolled) &&
+              time === delivery.lastTime &&
+              codec.lineHash(raw) === delivery.lastHashes.at(-1),
           )
-        ? dedupResume.lastTime
+        ? delivery.lastTime
         : null;
   const untimedPrefix = completeLines.every(({ time }) => time === null);
   // A line longer than the byte limit fills the page alone; its leading time is intact.
