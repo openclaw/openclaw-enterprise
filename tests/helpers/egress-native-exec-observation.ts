@@ -8,14 +8,30 @@ import {
 } from "./egress-observation-values.ts";
 
 export const nativeFailureMarker = "OCC_NATIVE_FAILURE_V1 ";
-const phases = ["connect", "initialize", "thread/start", "turn/start", "turn"] as const;
-const requests = ["initialize", "thread/start", "turn/start"] as const;
+const phases = [
+  "connect",
+  "initialize",
+  "thread/start",
+  "configRequirements/read",
+  "thread/settings/update",
+  "turn/start",
+  "turn",
+] as const;
+const requests = [
+  "initialize",
+  "thread/start",
+  "configRequirements/read",
+  "thread/settings/update",
+  "turn/start",
+] as const;
 type Request = (typeof requests)[number];
 const acknowledgementsByPhase = new Map<(typeof phases)[number], readonly (Request | null)[]>([
   ["connect", [null]],
   ["initialize", [null, "initialize"]],
   ["thread/start", [null, "initialize", "thread/start"]],
-  ["turn/start", ["thread/start"]],
+  ["configRequirements/read", ["thread/start", "configRequirements/read"]],
+  ["thread/settings/update", ["configRequirements/read", "thread/settings/update"]],
+  ["turn/start", ["thread/settings/update"]],
   ["turn", ["turn/start"]],
 ]);
 

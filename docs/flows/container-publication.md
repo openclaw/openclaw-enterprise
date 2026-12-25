@@ -150,14 +150,13 @@ under the Sandbox workspace. Existing parent permissions and filesystem admissio
 checks remain unchanged. The final image records the patch checksums in its
 provenance.
 
-The [Codex profile patch](../../deploy/runtime/openclaw-codex-full-access-profile.patch)
-requires the requested named profile before returning a thread. Non-full-access
-refusals report fixed request-source, selector-agreement and response-comparison
-categories, omitting profile names and configuration. Missing metadata or a
-different returned ID fails. The message asks administrators to check profile
-availability and runtime compatibility before retrying. Full-access refusals
-classify sandbox or response-shape mismatches; acceptance still requires
-`sandbox.type` equal to `dangerFullAccess`.
+The [Codex provider patch](../../deploy/runtime/openclaw-codex-provider-sandbox.patch)
+confirms external policy before returning a provider thread for use. It verifies
+the settings notification on the same connection and thread, including network
+access, approval policy and reviewer. Errors identify the failed step without
+peer payloads. Native named profiles still require the requested profile ID;
+missing or different metadata fails. See the
+[Sandbox transport contract](../reference/drivers/sandbox.md#harness-transport).
 
 The runtime disables npm background update checks. See the
 [runtime defaults](../../deploy/runtime/README.md).

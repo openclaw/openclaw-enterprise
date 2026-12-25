@@ -2861,7 +2861,7 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
           url: "${APP_SERVER_URL}",
           authToken: "${APP_SERVER_TOKEN}",
           tlsPeerCertificate: "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}",
-          sandbox: "danger-full-access",
+          sandbox: "read-only",
           approvalsReviewer: "user",
         },
       ],

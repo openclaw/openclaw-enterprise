@@ -1,9 +1,8 @@
 # Environment variables cheat sheet
 
-The controller reads its process environment and does not load `.env` automatically.
-See [Settings](../settings.md) for configuration precedence and
-[Testing](../../testing/README.md) for test-only variables. This list omits
-undocumented variables generated for Agent containers and development tools.
+The controller reads process variables and ignores `.env`. See [Settings](../settings.md)
+for precedence and [Testing](../../testing/README.md) for test variables.
+Undocumented Agent and development variables are omitted.
 
 ## CLI
 
@@ -129,7 +128,8 @@ These settings belong to the checkout's development stack. See
 [development settings](../settings/development.md#required-development-controller-environment)
 for supported engines, images, and security restrictions.
 
-- `OCC_DEVELOPMENT_COMPUTE_DRIVER` — `kubernetes` (default) or `docker`; the Docker preview cannot deploy Agents.
+- `OCC_DEVELOPMENT_COMPUTE_DRIVER` — `kubernetes` (default) or `docker`. Docker preview cannot deploy Agents.
+- `OPENCLAW_CODEX_PROVIDER_SANDBOX` — Only Compute sets `external` for [dedicated Codex Gateways](../drivers/sandbox.md#harness-transport).
 - `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` — `workspace-write` (default) or explicit `danger-full-access`; controls [workspace-write startup verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification), without changing Agent presets.
 - `OCC_DEVELOPMENT_SANDBOX_DRIVER` — `none` (default) or `openshell`; OpenShell requires Kubernetes Compute.
 - `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver. Kubernetes control plane requires Kubernetes Compute; Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.

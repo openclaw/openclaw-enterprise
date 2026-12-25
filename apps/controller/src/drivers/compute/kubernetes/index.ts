@@ -311,6 +311,7 @@ import {
   OPENCLAW_GATEWAY_PASSWORD,
   requireChannelTopology,
   requireChannelProxyEnvironment,
+  requireProviderSandboxEnvironment,
   requireCodexPlugin,
   refuseInvalidTrustedProxyIdentities,
   refuseKubernetesPluginEntryKeyVariants,
@@ -5775,6 +5776,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (providers.length > 0) {
       requireChannelProxyEnvironment(configuration, callerSettingError);
     }
+    requireProviderSandboxEnvironment(configuration, callerSettingError);
     requireHarnessCredentialBinding(configuration, callerSettingError, options);
     // Every OpenClaw topology applies the tool policy, embedded too (findings 2688, 2689), and the
     // plugin entry key rule (finding 3077). Preparation and activation skip them: an active
@@ -20306,10 +20308,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
                   ? `ws://agent-${suffix}.${required(configuration?.harnessNamespace?.name, "Harness namespace")}.svc:${AGENT_TRANSPORT_PORT}`
                   : `wss://${this.options.executionCluster.harnessRouting.hostname}${this.harnessRoutePath(ownership)}`,
           });
-          if (providerEndpoint?.codexPermissionProfile !== undefined) {
+          if (providerEndpoint?.codexSandbox !== undefined) {
+            if (providerEndpoint.codexSandbox !== "external") {
+              throw new Error("Unsupported provider Codex sandbox selection.");
+            }
             variables.push({
-              name: "OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE",
-              value: providerEndpoint.codexPermissionProfile,
+              name: "OPENCLAW_CODEX_PROVIDER_SANDBOX",
+              value: providerEndpoint.codexSandbox,
             });
           }
           if (providerEndpoint?.workspaceRoot !== undefined) {

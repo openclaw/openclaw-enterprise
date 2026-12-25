@@ -211,7 +211,10 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)
   with HTTP chat. Supply the loopback OCC URL (`127.0.0.1` or `[::1]`),
-  Namespace and Agent IDs, and a service key for Agent read and chat.
+  Namespace and Agent IDs, and a service key for Agent read, chat and
+  workspace file reads and writes. Keep the Agent idle during the test.
+  The test appends a unique comment to `USER.md`, reads it through OCC and
+  restores the file if no other contents changed.
   Set `OCC_TEST_STRANDS_STOCK_SOURCE_ID` for managed delivery. Omit it for
   the dedicated-key interceptor. The test verifies Sandbox identity and an
   exact reply in a new conversation on the same revision. Provider charges
@@ -219,6 +222,8 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   to an authenticated Responses request at a controlled TLS origin with
   a synthetic key.
 
+  - Select the stock Harness Pod to verify a native shell read and its output
+    against a separate file with random contents. OCC alone cannot prove shell execution.
   - To test GitHub reads, use a dedicated, idle test Agent with a staged Source. Select **Read** on one private test repository. Leave a second test repository in the same App installation outside the selection. Verify both issues exist. Use real GitHub or a controlled HTTPS origin that requires the expected credential.
   - After deployment, give the selected issue a fresh title of `BOX_READ_` followed by 32 random lowercase hexadecimal digits. Keep it out of prompts, the workspace and prior conversations. Set `OCC_TEST_STRANDS_STOCK_WITNESS_SHA256` to the SHA-256 of those title bytes without a newline. Set `OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE` and `OCC_TEST_STRANDS_STOCK_DENIED_ISSUE` to the respective lowercase `https://github.com/owner/repo/issues/number` URLs.
   - Use an operator already authorized to read the Harness Pod and run `kubectl exec` in its trusted launcher on this disposable installation. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_PROVIDER_TENANT` (Kubernetes namespace) and `OCC_TEST_STRANDS_STOCK_POD`. Keep this access outside the Agent.

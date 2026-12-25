@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { once } from "node:events";
 import { write } from "node:fs";
 import { createRequire } from "node:module";
@@ -53,7 +54,6 @@ function requirementsSummary(value: unknown) {
     return {
       present: false,
       modeAllowed: null,
-      profileAllowed: null,
       reviewerAllowed: null,
       approvalAllowed: null,
     };
@@ -79,9 +79,8 @@ function requirementsSummary(value: unknown) {
   return {
     present: true,
     modeAllowed: Array.isArray(policy.allowedSandboxModes)
-      ? policy.allowedSandboxModes.includes("danger-full-access")
+      ? policy.allowedSandboxModes.includes("read-only")
       : null,
-    profileAllowed: profiles ? profiles[":danger-full-access"] === true : null,
     reviewerAllowed: Array.isArray(policy.allowedApprovalsReviewers)
       ? policy.allowedApprovalsReviewers.includes("user")
       : null,
@@ -213,7 +212,10 @@ async function diagnose(options: DiagnosticOptions) {
         reject: (error: Error) => void;
       }
     | undefined;
-  const reject = () =>
+  let settings:
+    { threadId: string; resolve: () => void; reject: (error: Error) => void } | undefined;
+  const reject = () => {
+    settings?.reject(new Error(String(abort.signal.reason)));
     pending?.reject(
       new Error(
         failures.includes(String(abort.signal.reason))
@@ -221,6 +223,7 @@ async function diagnose(options: DiagnosticOptions) {
           : "unavailable",
       ),
     );
+  };
   abort.signal.addEventListener("abort", reject);
   socket.on("error", (error: unknown) => {
     if (observing) {
@@ -247,6 +250,24 @@ async function diagnose(options: DiagnosticOptions) {
       const message = binary ? undefined : record(JSON.parse(data.toString()));
       if (!message) {
         throw new Error("invalid-response");
+      }
+      if (message.method === "thread/settings/updated" && settings) {
+        const params = record(message.params);
+        if (params?.threadId === settings.threadId) {
+          const value = record(params.threadSettings);
+          if (
+            isDeepStrictEqual(value?.sandboxPolicy, {
+              type: "externalSandbox",
+              networkAccess: "restricted",
+            }) &&
+            value?.approvalPolicy === "on-request" &&
+            value.approvalsReviewer === "user"
+          ) {
+            settings.resolve();
+          } else {
+            settings.reject(new Error("mismatch"));
+          }
+        }
       }
       if (typeof message.method === "string") {
         if (message.id !== undefined) {
@@ -328,7 +349,7 @@ async function diagnose(options: DiagnosticOptions) {
       model: options.model,
       approvalPolicy: "on-request",
       approvalsReviewer: "user",
-      permissions: ":danger-full-access",
+      sandbox: "read-only",
       ephemeral: true,
     });
     const sandbox = record(granted.sandbox)?.type;
@@ -352,21 +373,38 @@ async function diagnose(options: DiagnosticOptions) {
       sandbox,
       reviewer,
       onRequestApproval: granted.approvalPolicy === "on-request",
-      requestedProfile: profile === undefined ? null : profile.id === ":danger-full-access",
       ephemeral: thread.ephemeral,
     };
     receipt.grant = grant;
     abort.signal.throwIfAborted();
     if (
-      sandbox !== "dangerFullAccess" ||
+      sandbox !== "readOnly" ||
       reviewer !== "user" ||
       !grant.onRequestApproval ||
-      !grant.ephemeral ||
-      grant.requestedProfile === false
+      !grant.ephemeral
     ) {
       receipt.outcome = "mismatch";
     } else {
-      receipt.outcome = grant.requestedProfile === null ? "unconfirmed" : "accepted";
+      // Drain pre-update notifications before subscribing to the new confirmation.
+      receipt.requirements = requirementsSummary(
+        (await request("configRequirements/read", null)).requirements,
+      );
+      // Subscribe before the update; its reply confirms only that the operation was queued.
+      const confirmed = new Promise<void>((resolve, reject) => {
+        settings = { threadId: thread.id as string, resolve, reject };
+      });
+      await Promise.all([
+        request("thread/settings/update", {
+          threadId: thread.id,
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandboxPolicy: { type: "externalSandbox", networkAccess: "restricted" },
+        }),
+        confirmed,
+      ]);
+      abort.signal.throwIfAborted();
+      receipt.grant = { ...grant, sandbox: "externalSandbox", networkAccess: "restricted" };
+      receipt.outcome = "accepted";
     }
   } catch (error) {
     let code: unknown = abort.signal.reason;
@@ -374,7 +412,9 @@ async function diagnose(options: DiagnosticOptions) {
       code = error.message;
     }
     receipt.outcome =
-      typeof code === "string" && failures.includes(code) ? code : "invalid-response";
+      typeof code === "string" && (failures.includes(code) || code === "mismatch")
+        ? code
+        : "invalid-response";
   } finally {
     // Later close-handshake events are cleanup, not part of the observed RPC exchange.
     observing = false;

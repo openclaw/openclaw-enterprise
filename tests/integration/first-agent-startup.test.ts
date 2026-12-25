@@ -10,7 +10,6 @@ import { runInNewContext } from "node:vm";
 
 import {
   FirstAgentModelError,
-  firstAgentPriorPatPolicy,
   firstAgentPriorPatPolicyWarning,
   firstAgentRevisionValuesMatch,
   verifyFirstAgentModel,
@@ -305,7 +304,7 @@ test("first-Agent requires dedicated Codex for OpenShell before external calls",
   await assert.rejects(readFile(engineLog), { code: "ENOENT" });
 });
 
-test("first-Agent recognizes the prior OpenShell PAT policy only on an identified revision", () => {
+test("first-Agent recognizes prior OpenShell policies only on identified revisions", () => {
   const savedRecord = {
     name: "first-agent",
     harness: "codex",
@@ -326,27 +325,45 @@ test("first-Agent recognizes the prior OpenShell PAT policy only on an identifie
     return record(withGatewaySecurityDefaults(snapshot, defaults));
   };
   const configured = settings("read-only");
-  const matches = (snapshot: Fields, priorRevisionId?: string) =>
-    firstAgentRevisionValuesMatch(snapshot, configured, savedRecord, "rev_saved", priorRevisionId);
+  const matches = (snapshot: Fields, priorId?: string, saved = savedRecord) =>
+    firstAgentRevisionValuesMatch(snapshot, configured, saved, "rev_saved", priorId);
 
+  const legacy = values("danger-full-access");
+  for (const authMethod of ["api_key", "codex_pat"]) {
+    const saved = { ...savedRecord, authMethod };
+    assert.equal(
+      matches(legacy, "rev_saved", saved),
+      true,
+      "allow replacing the former OpenShell policy",
+    );
+    assert.equal(matches(legacy, "rev_other", saved), false, "another revision is not trusted");
+    assert.equal(
+      matches(legacy, undefined, saved),
+      false,
+      "a new deployment cannot select full access",
+    );
+  }
+  for (const other of [{ sandboxDriver: "none" }, { harness: "openclaw" }]) {
+    assert.equal(matches(legacy, "rev_saved", { ...savedRecord, ...other }), false);
+  }
+  assert.equal(
+    matches(values("danger-full-access", "auto_review"), "rev_saved"),
+    false,
+    "reviewer drift",
+  );
+  assert.equal(matches({ ...legacy, tools: { allow: ["*"] } }, "rev_saved"), false, "tool drift");
   const prior = values("workspace-write");
   assert.equal(matches(prior, "rev_saved"), true, "read the saved or active prior revision");
   assert.equal(matches(prior, "rev_other"), false, "do not adopt another obsolete revision");
   assert.equal(matches(prior), false, "a new deployment cannot freeze the obsolete policy");
-  assert.equal(matches(values("danger-full-access")), true, "a new deployment uses current policy");
+  assert.equal(matches(values("read-only")), true, "a new deployment uses current policy");
   assert.equal(
     matches(values("workspace-write", "auto_review"), "rev_saved"),
     false,
     "reviewer drift",
   );
   assert.equal(
-    firstAgentRevisionValuesMatch(
-      prior,
-      configured,
-      { ...savedRecord, authMethod: "api_key" },
-      "rev_saved",
-      "rev_saved",
-    ),
+    matches(prior, "rev_saved", { ...savedRecord, authMethod: "api_key" }),
     false,
     "the historical exception is exclusive to PAT revisions",
   );
@@ -359,15 +376,14 @@ test("first-Agent recognizes the prior OpenShell PAT policy only on an identifie
   // defaults (finding 2770). Only the identified prior revision gets them filled before comparing.
   // The defaults that apply here: this Configuration enables no channel, so admission fills no
   // session.dmScope (finding 3191).
-  const unfilled = values("danger-full-access", undefined, []);
+  const unfilled = values("read-only", undefined, []);
   const applicable = GATEWAY_SECURITY_DEFAULTS.filter(
-    (row) =>
-      JSON.stringify(values("danger-full-access", undefined, [row])) !== JSON.stringify(unfilled),
+    (row) => JSON.stringify(values("read-only", undefined, [row])) !== JSON.stringify(unfilled),
   );
   assert.ok(!applicable.some(({ path }) => path.join(".") === "session.dmScope"));
   for (let mask = 0; mask < 2 ** applicable.length - 1; mask += 1) {
     const filled = applicable.filter((_, index) => mask & (1 << index));
-    const snapshot = values("danger-full-access", undefined, filled);
+    const snapshot = values("read-only", undefined, filled);
     const missing = `without ${applicable
       .filter((row) => !filled.includes(row))
       .map(({ path }) => path.join("."))
@@ -380,12 +396,12 @@ test("first-Agent recognizes the prior OpenShell PAT policy only on an identifie
   for (const { path, explicit } of GATEWAY_SECURITY_DEFAULTS) {
     const [first, ...rest] = path;
     assert.ok(first !== undefined);
-    const snapshot = record(withSetting(values("danger-full-access"), [first, ...rest], explicit));
+    const snapshot = record(withSetting(values("read-only"), [first, ...rest], explicit));
     assert.equal(matches(snapshot, "rev_saved"), false, `an explicit ${path.join(".")}`);
   }
   assert.equal(
     matches({
-      ...values("danger-full-access"),
+      ...values("read-only"),
       messages: { queue: { allowCollaborativeSteering: false } },
     }),
     false,
@@ -395,41 +411,13 @@ test("first-Agent recognizes the prior OpenShell PAT policy only on an identifie
   assert.deepEqual(configured, settings("read-only"), "reading never rewrites configured settings");
 });
 
-test("first-Agent flags a prior OpenShell PAT revision and points at --replace-key", () => {
-  const values = (sandbox: string) => ({
-    plugins: {
-      entries: { codex: { config: { appServer: { sandbox, approvalsReviewer: "user" } } } },
-    },
-  });
-  const record = { harness: "codex", sandboxDriver: "openshell", authMethod: "codex_pat" };
-  const prior = values("workspace-write");
-  assert.equal(firstAgentPriorPatPolicy(prior, record, "rev_saved", "rev_saved"), true);
-  for (const sandbox of ["danger-full-access", "read-only"]) {
-    assert.equal(
-      firstAgentPriorPatPolicy(values(sandbox), record, "rev_saved", "rev_saved"),
-      false,
-      sandbox,
-    );
-  }
-  assert.equal(firstAgentPriorPatPolicy(prior, record, "rev_saved"), false, "a new deployment");
-  assert.equal(firstAgentPriorPatPolicy(prior, record, "rev_saved", "rev_other"), false);
-  assert.equal(
-    firstAgentPriorPatPolicy(prior, { ...record, authMethod: "api_key" }, "rev_saved", "rev_saved"),
-    false,
-  );
-  for (const other of [{ sandboxDriver: undefined }, { harness: "openclaw" }]) {
-    assert.equal(
-      firstAgentPriorPatPolicy(prior, { ...record, ...other }, "rev_saved", "rev_saved"),
-      false,
-      JSON.stringify(other),
-    );
-  }
+test("first-Agent gives recovery instructions for a prior OpenShell PAT revision", () => {
   const warning = firstAgentPriorPatPolicyWarning("rev_saved");
   assert.match(warning, /rev_saved/);
   assert.match(warning, /workspace-write/);
   assert.match(warning, /shell tools fail/);
   assert.match(warning, /--replace-key/);
-  assert.match(warning, /current sandbox mode \(danger-full-access/);
+  assert.match(warning, /current external sandbox policy/);
 });
 
 test("first-Agent admits dedicated Codex Control UI with OpenShell development state", async (t) => {

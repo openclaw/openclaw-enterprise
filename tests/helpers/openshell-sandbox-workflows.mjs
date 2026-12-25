@@ -38,6 +38,7 @@ import { promisify } from "node:util";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { createGatewaySessionEvidence } from "./plugin-gateway-session-evidence.ts";
 import { assertNativeCronRunSucceeded } from "./native-cron-evidence.ts";
 import {
   assertNoSecretMaterial,
@@ -1739,7 +1740,7 @@ async function prepareProductionInstallation(
   if (harnessId === "codex") {
     assert.equal(
       deployed.data.configuration.plugins.entries.codex.config.appServer.sandbox,
-      "danger-full-access",
+      "read-only",
       "OpenShell must own isolation for both API-key and PAT sources.",
     );
   } else {
@@ -4872,6 +4873,25 @@ export async function runPrivateModelTest(testContext) {
   assert.ok(privateModel);
   const connect = await createGatewayConnector(teardown.context, topology, controlUiOrigin);
   const stop = () => stopOpenShellTestAgent(topology, { agent, path: agentPath });
+  async function assertWorkspaceMarker(baseUrl, caller, pod = topology.harnessPod) {
+    const marker = await privateModel.assertToolRoundTrip(baseUrl, caller);
+    if (selectedHarness === "codex") {
+      // Read the provider workspace independently of the model's reported tool output.
+      const content = await kubectl(
+        "exec",
+        pod.metadata.name,
+        "--namespace",
+        topology.harnessNamespace,
+        "--container",
+        "agent",
+        "--",
+        "cat",
+        "/sandbox/oce/workspace/" + marker.name,
+      );
+      assert.equal(content.trim(), marker.content);
+    }
+    return marker;
+  }
   async function sendTurn(sessionKey = `agent:main:private-model-${randomUUID()}`, waitForDenial) {
     // Use an authenticated Gateway session so the Harness advertises its tools.
     const client = await connect();
@@ -4916,8 +4936,45 @@ export async function runPrivateModelTest(testContext) {
     return pending.data;
   }
 
-  await sendTurn();
-  await privateModel.assertToolRoundTrip(privateModel.ipUrl, "static");
+  // The Gateway can reconstruct a session on a different native thread. Verify
+  // its current binding against the completed command in Codex itself.
+  async function nativeThread(sessionKey, marker) {
+    if (selectedHarness !== "codex") {
+      return;
+    }
+    const gatewayPod = await currentGatewayPod(topology);
+    const namespace = topology.gatewayPlacement;
+    const { readCodexSessionBinding } = createGatewaySessionEvidence({
+      proofMode: "codex",
+      execGateway: async (_agent, args) => ({
+        label: gatewayPod,
+        stdout: await kubectl("exec", gatewayPod, "-n", namespace, "-c", "gateway", "--", ...args),
+      }),
+    });
+    const { threadId } = await readCodexSessionBinding(agent, { sessionKey });
+    const thread = await readCodexThreadFromGatewayPod({ namespace, gatewayPod, threadId });
+    assert.ok(
+      thread.turns.some(
+        (turn) =>
+          turn.status === "completed" &&
+          turn.items.some(
+            (item) =>
+              item.type === "commandExecution" &&
+              item.status === "completed" &&
+              item.exitCode === 0 &&
+              item.aggregatedOutput?.trim() === marker.content,
+          ),
+      ),
+      "The bound Codex thread must contain this turn's successful shell command.",
+    );
+    return thread.id;
+  }
+
+  const resumedSession = `agent:main:private-model-${randomUUID()}`;
+  await sendTurn(resumedSession);
+  const firstMarker = await assertWorkspaceMarker(privateModel.ipUrl, "static");
+  const firstThread = await nativeThread(resumedSession, firstMarker);
+  const firstHarnessUid = topology.harnessPod?.metadata.uid;
   await stop();
 
   // Both Harnesses use the same OpenShell proxy. Split the failure cases so each
@@ -4941,8 +4998,44 @@ export async function runPrivateModelTest(testContext) {
   const assertPlaceholder = (token) =>
     assertModelKeyIsPlaceholderOnly(topology.harnessNamespace, pod, token, "OPENAI_API_KEY");
   await assertPlaceholder(account.access);
-  await sendTurn();
-  await privateModel.assertToolRoundTrip(privateModel.serviceUrl, "access");
+  if (selectedHarness === "codex") {
+    assert.notEqual(
+      pod.metadata.uid,
+      firstHarnessUid,
+      "Stop and deploy must start a fresh Harness process.",
+    );
+    const retained = await kubectl(
+      "exec",
+      pod.metadata.name,
+      "--namespace",
+      topology.harnessNamespace,
+      "--container",
+      "agent",
+      "--",
+      "cat",
+      "/sandbox/oce/workspace/" + firstMarker.name,
+    );
+    assert.equal(
+      retained.trim(),
+      firstMarker.content,
+      "The provider must retain the shell-written workspace.",
+    );
+  }
+  await sendTurn(resumedSession);
+  const resumedMarker = await assertWorkspaceMarker(privateModel.serviceUrl, "access", pod);
+  assert.notEqual(
+    resumedMarker.name,
+    firstMarker.name,
+    "Resume must execute a fresh shell command.",
+  );
+
+  if (selectedHarness === "codex") {
+    assert.equal(
+      await nativeThread(resumedSession, resumedMarker),
+      firstThread,
+      "The replacement Harness must resume the same native Codex thread.",
+    );
+  }
 
   // Wait for the proxy to install the renewed token in this exact running Sandbox.
   const {
@@ -4965,7 +5058,7 @@ export async function runPrivateModelTest(testContext) {
   await assertPlaceholder(account.renewed);
   const session = `agent:main:private-model-${randomUUID()}`;
   await sendTurn(session);
-  await privateModel.assertToolRoundTrip(privateModel.serviceUrl, "renewed");
+  await assertWorkspaceMarker(privateModel.serviceUrl, "renewed", pod);
 
   // Revoking access removes the Provider from the same live Harness.
   await withdraw();

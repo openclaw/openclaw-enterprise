@@ -9,12 +9,11 @@ specs/
 
 See the [specification process](../docs/contributing/specifications.md) for
 naming, companion files and review. [Plans](plans/) stand alone or link an
-RFC in `rfc` frontmatter. New RFCs use `yyyymmdd-title`. Numeric RFCs keep
-their names and links.
+RFC in `rfc` frontmatter. New RFCs use `yyyymmdd-title`. Numeric names stay.
 
 ## RFCs
 
-The table shows `implementation_status`. Each RFC's `status` records the design decision.
+Rows show `implementation_status`. RFC `status` records decisions.
 
 - ✅ **Implemented**
 - 🟡 **Partially implemented**
@@ -25,10 +24,11 @@ on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0c
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 48 implemented · 🟡 29 partially implemented · ❌ 15 not implemented.**
+**✅ 48 implemented · 🟡 30 partially implemented · ❌ 15 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261222-codex-external-sandbox](rfcs/20261222-codex-external-sandbox.md) | 🟡 | Provider qualification pending; [plan](plans/0060-codex-external-sandbox.md#delivery-record). | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261221-agent-system-prompts: Installation-managed Agent system prompts](rfcs/20261221-agent-system-prompts.md) | 🟡 | [OpenClaw discovery verified](plans/20261221-agent-system-prompts.md#delivery-record). Live Strands verification remains. | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261219-resolved-agent-configuration: Resolved Agent configuration](rfcs/20261219-resolved-agent-configuration.md) | ❌ | Review policies before deployment. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ✅ | [Google service account credentials](../docs/reference/credential-sources.md#register-a-source) for models, direct APIs and Plugins in [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913). [Verification limits](plans/20261218-gcp-workload-identity.md#verification). | [@stevenlee-oai](https://github.com/stevenlee-oai) |

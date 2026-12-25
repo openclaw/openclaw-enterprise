@@ -220,11 +220,17 @@ function answerEvents(model, text, tag) {
 function privateModelEvents(model, { input, messages, tools }, host, caller) {
   const answer = (text, id) => (messages ? { content: text } : answerEvents(model, text, id));
   const items = Array.isArray(input) ? input : [];
-  const result = messages
-    ? messages.findLast(
+  // A resumed conversation includes earlier tool results. Only this user turn can
+  // complete the new command; otherwise a retained reply could hide a failed resume.
+  const currentItems = items.slice(items.findLastIndex((item) => item.role === "user") + 1);
+  const currentMessages = messages?.slice(
+    messages.findLastIndex((item) => item.role === "user") + 1,
+  );
+  const result = currentMessages
+    ? currentMessages.findLast(
         (item) => item.role === "tool" && item.tool_call_id?.startsWith("call_private_"),
       )
-    : items.findLast(
+    : currentItems.findLast(
         (item) =>
           (item.type === "function_call_output" || item.type === "custom_tool_call_output") &&
           item.call_id?.startsWith("call_private_"),
@@ -253,7 +259,10 @@ function privateModelEvents(model, { input, messages, tools }, host, caller) {
     return answer("PRIVATE_TOOL_MISSING");
   }
   const callId = `call_private_${randomUUID()}`;
-  const command = `printf '%s%s' executed- ${callId}`;
+  const output = `printf '%s%s' executed- ${callId}`;
+  const command = codex
+    ? `${output} > .oce-private-tool-${callId}; cat .oce-private-tool-${callId}`
+    : output;
   emit({ event: "private-call", host, callId, caller });
   if (messages) {
     return {
