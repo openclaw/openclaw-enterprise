@@ -1,6 +1,6 @@
 ---
 created: 2026-08-31
-updated: 2026-12-09
+updated: 2026-12-20
 last_updated_session: authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f
 ---
 
@@ -188,11 +188,11 @@ reconnecting token-only. `src/gateway/server-methods/nodes.read.ts` reports
 current session and pairing generation. Promotion requires true; live
 approval invalidates proof and forces reauthentication.
 
-After OCC retains a receipt, expired status cannot trigger fresh credentials.
-First reconciliation after Gateway's 20-minute retention can renew setup without
-recovering its receipt (readiness TODO).
+Preparation renews an expired setup at start: it records a remembered redemption,
+or mints a fresh code and replaces the Secret. A still-expired setup fails
+with `WORKSPACE_NODE_SETUP_EXPIRED` only from a post-deadline read; the
 [Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
-owns recovery. Native provisioning requires Sandbox; expired unpaired setup awaits Gateway.
+recovery removes the Secret.
 
 - Before pairing, the Gateway admits the seven workspace and file commands,
   subject to explicit denies. `addNodeEnrollmentState` preserves

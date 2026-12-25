@@ -1057,6 +1057,17 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
       message: cause.message,
     };
   }
+  if (cause instanceof ActivationFailedError && cause.code === "WORKSPACE_NODE_SETUP_EXPIRED") {
+    // The recovery names the exact node Secret to delete, so the message is the
+    // operator's pointer to it and stays in the prepare-failed event.
+    return {
+      code: cause.code,
+      stage: failure.stage,
+      // The same class the worker's completion logs as its cause.
+      errorClass: "ActivationFailedError",
+      ...(diagnosticMessage(cause.message) ? { message: cause.message } : {}),
+    };
+  }
   if (cause instanceof OwnershipFailure) {
     return {
       code: "KUBERNETES_OWNERSHIP_CONFLICT",
@@ -14185,7 +14196,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
       // An expired setup may already have been redeemed before readiness
       // recorded its device. Re-minting would drop that completion, so record
-      // the device from the old setup first.
+      // the device from the old setup first. Only a server-confirmed absence
+      // re-mints below: the Gateway answers a successful empty status for an
+      // unknown or expired setup, so absence arrives as `undefined` rather than
+      // an error. Observation errors (a timeout, a cancelled pass, a malformed
+      // answer) are preserved, because replacing the setup could drop a
+      // redeemed-but-unrecorded completion (#8886).
       const observed =
         receiptDeviceId !== undefined
           ? { deviceId: receiptDeviceId }
@@ -14639,11 +14655,28 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (observation === undefined) {
       // No completion is visible: the setup was never redeemed, or its
       // completion aged out of native status retention. Preparation renews an
-      // expired setup; readiness does not.
+      // expired setup; readiness does not. An empty answer is terminal evidence
+      // only when its read began at or after the expiry: the Gateway can sample
+      // an empty status just before the boundary while the node redeems right
+      // after, and that sample can reach this check after the boundary, so a
+      // read that began before the expiry leaves the pass pending for the next
+      // one, which either sees the receipt or re-reads after the expiry (#8889).
       // TODO(workspace-node-enrollment): reconcile a completion missed beyond
-      // native status retention before enabling this path in published images.
-      if (Number(read("expiresAtMs")) <= Date.now()) {
-        throw new Error("Workspace node setup expired without an observed enrollment.");
+      // native status retention before treating this expiry as terminal.
+      if (Number(read("expiresAtMs")) <= started) {
+        // The message is the operator's only pointer to the Secret, because the
+        // worker logs it through the prepare-failed diagnostic alone, and that
+        // path drops any message longer than 256 printable characters. A
+        // supported 63-character adopted namespace plus the 40-character hashed
+        // node Secret name leave 152 characters for this text, so keep the
+        // wording compact; the stop-first recovery lives in the deployment
+        // status and the storage reference (#8889).
+        throw new ActivationFailedError(
+          "WORKSPACE_NODE_SETUP_EXPIRED",
+          `Workspace node setup expired before the runtime enrolled. ` +
+            `Delete only node Secret ${namespace.name}/${name}, then redeploy; ` +
+            `preserve node identity and workspace storage.`,
+        );
       }
       recordWorkspaceNodeObservation("no confirmed device");
       return false;

@@ -158,6 +158,8 @@ import {
   checkPairingBudgetCarryover,
   checkIndependentAgentPairing,
   checkPairingYieldsToDueWork,
+  checkExpiredSetupRenewalDeliversFreshSetup,
+  checkExpiryRaceKeepsLateReceipt,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 import {
   checkFirstDeployWorkloadStarts,
@@ -366,7 +368,11 @@ import {
   checkAgentScopedWorkspaceNodeIdentity,
   checkEnrolledWorkspaceNodePreservation,
   checkExpiredWorkspaceNodeSetup,
+  checkExpiredWorkspaceNodeSetupFailsReadiness,
+  checkExpiredWorkspaceNodeSetupObservationFailure,
   checkLegacyWorkspaceNodeRetirement,
+  checkWorkspaceNodeReadinessExpiryRaceStaysPending,
+  checkWorkspaceNodeReadinessPreservesObservationFailure,
 } from "./kubernetes-workspace-node-cases.ts";
 import {
   checkGatewayPrivateStateClaimOwnership,
@@ -518,6 +524,26 @@ test(
 test(
   "preparation records an expired setup's redeemed device and renews only unredeemed setups",
   checkExpiredWorkspaceNodeSetup,
+);
+
+test(
+  "preparation preserves an observation failure and renews only a confirmed absent setup",
+  checkExpiredWorkspaceNodeSetupObservationFailure,
+);
+
+test(
+  "readiness fails an expired unrenewed setup with a named permanent code",
+  checkExpiredWorkspaceNodeSetupFailsReadiness,
+);
+
+test(
+  "an empty status read begun before expiry stays pending for a late receipt",
+  checkWorkspaceNodeReadinessExpiryRaceStaysPending,
+);
+
+test(
+  "readiness preserves an observation failure instead of naming an expiry",
+  checkWorkspaceNodeReadinessPreservesObservationFailure,
 );
 
 test(
@@ -4959,6 +4985,12 @@ test("a second Agent's deploy pass is not held up by another Agent's unpaired no
 
 test("another Agent's due Work ends a first deploy's pairing wait at once", () =>
   checkPairingYieldsToDueWork(dedicatedFirstDeployFixture));
+
+test("a workspace node that starts after its setup expired pairs with the renewed setup", () =>
+  checkExpiredSetupRenewalDeliversFreshSetup(dedicatedFirstDeployFixture));
+
+test("a workspace node that redeems across its setup's TTL boundary still enrolls", () =>
+  checkExpiryRaceKeepsLateReceipt(dedicatedFirstDeployFixture));
 
 test("another Agent's due Work ends an activation's ack wait at once", () =>
   checkAcknowledgementYieldsToDueWork(dedicatedFirstDeployFixture));

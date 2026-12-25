@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
 import { withComputeWorkWaiting } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
-import { digest, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  authContext as activationContext,
+  digest,
+  tenant,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { DedicatedDeployFixture } from "./kubernetes-dedicated-deploy-fixture.ts";
 import {
   assertExecStringsWithinBudget,
@@ -590,4 +596,140 @@ export async function checkPairingYieldsToDueWork(createFixture: DedicatedDeploy
   assert.equal(clock.now, 6_000);
   assert.deepEqual(first.state.observeWaits, [8_000, 7_000]);
   assert.equal(first.state.gatewayWorkspaceNodeId, "node-1");
+}
+
+// Issue 8886: the Sandbox can start long after the setup's TTL. The next pass
+// must read the Gateway's confirmed absence (its successful empty status for an
+// expired, unredeemed setup), mint a fresh setup — the renewal reaches the
+// provider — and deliver it without restarting any workload. The late node then
+// enrolls with the renewed code and the deploy completes.
+export async function checkExpiredSetupRenewalDeliversFreshSetup(
+  createFixture: DedicatedDeployFixtureFactory,
+) {
+  const clock: { now: number } = { now: 0 };
+  const fixture = createFixture({ clock });
+  const { state, driver, revision, objects, templates, podPatches, read, save, prepare } = fixture;
+  await prepareAndMarkWorkloadsReady(fixture);
+  // The first ready pass mints the setup and spends its pairing wait on it.
+  assert.equal((await prepare()).ready, false);
+  assert.equal(state.setupCalls, 1);
+  assert.deepEqual(state.observeWaits, [8_000]);
+  // The Sandbox never started, so the setup aged past its TTL unredeemed.
+  const secret = workspaceSetupSecret(objects);
+  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  save({
+    ...secret,
+    data: {
+      setupId: encode("setup-0"),
+      setupCode: encode("delayed-code"),
+      expiresAtMs: encode(String(Date.now() - 1)),
+    },
+  });
+  // The next pass observes the confirmed absence and renews once. Only the
+  // Gateway wire is faked: the preparation state machine is the real one, so
+  // the observation, the re-mint and the Secret replacement all run in order.
+  assert.equal((await prepare()).ready, false);
+  assert.equal(state.setupCalls, 2, "the renewal reached the provider exactly once");
+  assert.deepEqual(state.observeWaits, [8_000, 0, 0]);
+  const nodeName = secret.metadata.name;
+  const decode = (value: unknown) =>
+    Buffer.from(renderedString(value, "renewed Secret data"), "base64").toString("utf8");
+  const renewed = renderedRecord(read("Secret", nodeName).data, "renewed Secret data");
+  assert.equal(decode(renewed.setupId), "setup-1");
+  assert.ok(Number(decode(renewed.expiresAtMs)) > Date.now());
+  assert.equal(renewed.deviceId, undefined, "the renewed setup is unredeemed");
+  assert.equal(
+    templates.length,
+    2,
+    "the renewal delivered a fresh setup without restarting a workload",
+  );
+  // The refreshed file nudge names the renewed setup on the running Harness Pod.
+  assert.ok(
+    podPatches.some(({ name, body }) => {
+      if (name !== "agent-pod") {
+        return false;
+      }
+      const metadata = renderedRecord(renderedRecord(body, "Pod patch").metadata, "patch metadata");
+      return (
+        asRecord(metadata.annotations)?.["openclaw.dev/workspace-node-setup"] ===
+        digest("setup-1", 12)
+      );
+    }),
+    "the renewed setup file was nudged onto the Harness Pod",
+  );
+  // The Sandbox finally starts and pairs with the renewed code.
+  state.connected = true;
+  assert.equal((await prepare()).ready, true);
+  assert.equal(state.setupCalls, 2, "the pairing setup is not re-minted");
+  const enrolled = renderedRecord(read("Secret", nodeName).data, "enrolled Secret data");
+  assert.equal(decode(enrolled.deviceId), "node-1");
+  assert.equal(
+    enrolled.setupCode,
+    undefined,
+    "the enrolled node's setup code is dropped from the file-delivered Secret",
+  );
+  assert.equal(state.gatewayWorkspaceNodeId, "node-1", "the paired node reaches the Gateway");
+  assert.equal(templates.length, 2, "enrollment replaced no workload");
+  // The deployment completes on the renewed enrollment.
+  await driver.activateRevision(revision, activationContext(revision));
+}
+
+// Issue 8889 review: the Gateway can sample an empty status just before a
+// setup's TTL boundary while the node redeems right after it, and that earlier
+// empty sample reaches OCC after the boundary. Through the deployment path the
+// observing pass must stay pending — no permanent WORKSPACE_NODE_SETUP_EXPIRED —
+// and the next pass must find the redeemed receipt and complete enrollment
+// without re-minting, so the completion is never dropped.
+export async function checkExpiryRaceKeepsLateReceipt(
+  createFixture: DedicatedDeployFixtureFactory,
+) {
+  const fixture = createFixture();
+  const { state, driver, revision, objects, read, save, prepare } = fixture;
+  await prepareAndMarkWorkloadsReady(fixture);
+  assert.equal((await prepare()).ready, false);
+  assert.equal(state.setupCalls, 1);
+  // The setup expires while the pass is already reading its status.
+  const secret = workspaceSetupSecret(objects);
+  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  const expiryBoundaryMs = Date.now() + 2_000;
+  save({
+    ...secret,
+    data: {
+      setupId: encode("setup-race"),
+      setupCode: encode("race-code"),
+      expiresAtMs: encode(String(expiryBoundaryMs)),
+    },
+  });
+  const enrollment: GatewayNodeEnrollment | undefined = driver["nodeEnrollment"];
+  assert.ok(enrollment, "expected the fixture's node enrollment client");
+  const realObserveSetup = enrollment.observeSetup.bind(enrollment);
+  // The Gateway's empty sample predates the boundary but its answer arrives
+  // only after it: the read began before the expiry, so it is not terminal
+  // evidence even though the pass sees it past the boundary.
+  enrollment.observeSetup = async (url, setupId, signal, options) => {
+    while (Date.now() < expiryBoundaryMs + 100) {
+      await setTimeout(25);
+    }
+    return realObserveSetup(
+      url,
+      setupId,
+      signal,
+      options === undefined ? undefined : { ...options, waitMs: 0 },
+    );
+  };
+  // The observing pass stays pending: the node may have redeemed in the window.
+  assert.equal((await prepare()).ready, false);
+  // The node redeemed across the boundary, so the next pass finds its receipt,
+  // confirms enrollment, and never re-mints the setup.
+  state.connected = true;
+  assert.equal((await prepare()).ready, true);
+  assert.equal(state.setupCalls, 1, "the redeemed completion was never replaced");
+  const nodeName = secret.metadata.name;
+  const decode = (value: unknown) =>
+    Buffer.from(renderedString(value, "enrolled Secret data"), "base64").toString("utf8");
+  const enrolled = renderedRecord(read("Secret", nodeName).data, "enrolled Secret data");
+  assert.equal(decode(enrolled.deviceId), "node-1");
+  assert.equal(state.gatewayWorkspaceNodeId, "node-1");
+  // The deployment completes on the enrollment the race guard preserved.
+  await driver.activateRevision(revision, activationContext(revision));
 }
