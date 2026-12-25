@@ -8,6 +8,8 @@ This record preserves the dated changes to the platform console request flow. Se
 
 ## Changelog
 
+- 2026-12-21 11:48: Preserve an Agent ID selected while a clipboard write is pending and keep its copy guidance consistent. (authoring-run/3e7436f0-8ad7-40fd-85a8-c7dc64249dd2 - 0c6863611f70572cbb6de8866702f5118b70a8b6)
+
 - 2026-11-24 10:55: Trace Secret consumer return. (authoring-run/98a91bb0-a61e-44aa-99a8-48df79e1e388 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
 
 - 2026-11-22 11:39: Trace Namespace cleanup and keyboard focus. (authoring-run/7befa996-8a20-4b54-9c7c-5d7d18dd0095 - 5768ebdac724be812904dba59ae1c31f749f6bec)

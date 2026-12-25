@@ -9,7 +9,7 @@ interface FrameScenarioBase {
   storageUnavailable?: boolean;
   buildRevision?: string | undefined;
   path?: string | undefined;
-  clipboard?: string | undefined;
+  clipboard?: "unavailable" | "delayed-reject" | undefined;
   actions?: readonly StoryAction[] | undefined;
   scrollToTabs?: boolean | undefined;
 }
@@ -109,6 +109,18 @@ history.replaceState(
 if (scenario.clipboard === "unavailable") {
   Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
 }
+if (scenario.clipboard === "delayed-reject") {
+  Object.defineProperty(navigator, "clipboard", {
+    value: {
+      writeText: () => {
+        const { promise, reject } = Promise.withResolvers<void>();
+        setTimeout(() => reject(new DOMException("", "NotAllowedError")), 1000);
+        return promise;
+      },
+    },
+    configurable: true,
+  });
+}
 // Focus the isolated preview before the console registers its focus-refresh handler.
 // Otherwise the first interaction can reset a preselected Preset before it becomes a form.
 window.focus();
@@ -178,6 +190,16 @@ try {
         throw new Error(`Story action cannot click its target: ${JSON.stringify(action)}`);
       }
       node.click();
+    }
+    if (action.select) {
+      const selection = document.getSelection();
+      if (!selection) {
+        throw new Error(`Story action cannot select its target: ${JSON.stringify(action)}`);
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      selection.removeAllRanges();
+      selection.addRange(range);
     }
     if (action.value !== undefined) {
       if (!hasValue(node)) {
