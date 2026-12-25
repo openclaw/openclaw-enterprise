@@ -63,7 +63,7 @@ value, including an empty string, must be a DNS-1123 label of 1 through 63
 characters. Invalid values return a local error without a request. Omitting
 the flag retains managed placement; an empty adoption flag cannot select it.
 `internal/occclient/client.go:Client.CreateNamespace` sends an admitted nonempty
-selection to the same API operation below. The reply must identify a Namespace
+selection to the same API operation below. The HTTP `201` reply must identify a Namespace
 with a valid ID, the requested name and the requested placement. On HTTP
 `408`, `5xx`, or an unreadable or mismatched success reply, `Client.postCreation`
 preserves the status, any `Retry-After` delay and any body read error.

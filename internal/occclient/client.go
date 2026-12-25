@@ -56,10 +56,11 @@ func (client *Client) CreateNamespace(name, existingNamespace string) (any, erro
 	if existingNamespace != "" {
 		body["existingNamespace"] = existingNamespace
 	}
-	return client.postCreation([]string{"namespaces"}, body, func(data any) error {
+	return client.postCreation([]string{"namespaces"}, body, http.StatusCreated, func(data any) error {
 		ns, _ := data.(map[string]any)
 		id, _ := ns["id"].(string)
-		if !IsTypedID(id, "ns_") || ns["name"] != name || ns["existingNamespace"] != body["existingNamespace"] {
+		placement, adopted := ns["existingNamespace"]
+		if !IsTypedID(id, "ns_") || ns["name"] != name || adopted != (existingNamespace != "") || (adopted && placement != existingNamespace) {
 			return errors.New("OCC returned an invalid Namespace receipt")
 		}
 		return nil
@@ -377,7 +378,7 @@ func uncertainMutationResponse(status int, readErr error) bool {
 	return status == http.StatusRequestTimeout || status/100 == 5 || (status/100 == 2 && readErr != nil)
 }
 
-func (client *Client) postCreation(segments []string, body any, validate func(any) error) (any, error) {
+func (client *Client) postCreation(segments []string, body any, expectedStatus int, validate func(any) error) (any, error) {
 	status, header, responseBody, err := client.execute(http.MethodPost, segments, body)
 	// A proxy can forward the POST and send the status and delay before the body read fails.
 	if uncertainMutationResponse(status, err) {
@@ -389,7 +390,7 @@ func (client *Client) postCreation(segments []string, body any, validate func(an
 	// A complete HTTP body can still lack a usable receipt. Do not interpret
 	// malformed success data as an API error or print it in the diagnostic.
 	data, err := decodeResponseData(status, responseBody)
-	if err != nil {
+	if err != nil || status != expectedStatus {
 		err = errors.New("OCC returned an invalid response")
 	} else {
 		err = validate(data)
@@ -548,7 +549,7 @@ func (client *Client) DeployAgentFirst(namespaceID, agentID string, intent First
 	if err := intent.Validate(); err != nil {
 		return nil, err
 	}
-	return client.postCreation([]string{"namespaces", namespaceID, "agents", agentID, "deploy-first"}, intent, func(receipt any) error {
+	return client.postCreation([]string{"namespaces", namespaceID, "agents", agentID, "deploy-first"}, intent, http.StatusAccepted, func(receipt any) error {
 		return validateFirstDeploymentReceipt(receipt, namespaceID, agentID, intent)
 	})
 }

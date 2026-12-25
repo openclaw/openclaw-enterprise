@@ -495,18 +495,30 @@ func TestNamespaceCreateHTTPFailure(t *testing.T) {
 func testUnreadableCreation(t *testing.T, path string, successStatus int, args []string, guidance ...string) {
 	t.Helper()
 	const id = "req_11111111-1111-4111-8111-111111111111"
-	invalid := map[string]string{
-		"invalid JSON":  `{"data":{`,
-		"empty receipt": `{"data":{},"meta":{"requestId":"test"}}`,
+	type badResponse struct {
+		name   string
+		status int
+		body   string
+	}
+	invalid := []badResponse{
+		{"invalid JSON", successStatus, `{"data":{`},
+		{"empty receipt", successStatus, `{"data":{},"meta":{"requestId":"test"}}`},
 	}
 	if path == "/namespaces" {
-		invalid["null receipt"] = `{"data":null,"meta":{"requestId":"test"}}`
-		invalid["invalid ID"] = `{"data":{"id":"untrusted-value","name":"team-support"},"meta":{"requestId":"test"}}`
-		invalid["wrong name"] = `{"data":{"id":"` + testNamespaceID + `","name":"untrusted-value"},"meta":{"requestId":"test"}}`
-		invalid["wrong placement"] = `{"data":{"id":"` + testNamespaceID + `","name":"team-support","existingNamespace":"untrusted-value"},"meta":{"requestId":"test"}}`
+		const namespace = `{"id":"` + testNamespaceID + `","name":"team-support","status":"provisioning","createdAt":"2026-10-30T00:00:00.000Z"`
+		const meta = `,"meta":{"requestId":"test"}}`
+		invalid = append(invalid,
+			badResponse{"null receipt", successStatus, `{"data":null` + meta},
+			badResponse{"invalid ID", successStatus, `{"data":{"id":"untrusted-value","name":"team-support"}` + meta},
+			badResponse{"wrong name", successStatus, `{"data":{"id":"` + testNamespaceID + `","name":"untrusted-value"}` + meta},
+			badResponse{"wrong placement", successStatus, `{"data":` + namespace + `,"existingNamespace":"untrusted-value"}` + meta},
+			badResponse{"null placement", successStatus, `{"data":` + namespace + `,"existingNamespace":null}` + meta},
+			badResponse{"accepted but not created", http.StatusAccepted, `{"data":` + namespace + `}` + meta},
+		)
 	}
-	for name, body := range invalid {
-		t.Run(name, func(t *testing.T) {
+	for _, test := range invalid {
+		t.Run(test.name, func(t *testing.T) {
+			status, body := test.status, test.body
 			var calls atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -515,12 +527,12 @@ func testUnreadableCreation(t *testing.T, path string, successStatus int, args [
 				}
 				w.Header().Set("Retry-After", "7")
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(successStatus)
+				w.WriteHeader(status)
 				_, _ = io.WriteString(w, body)
 			})
 			out, notices, err := runOCCAgainst(t, handler, append([]string{"--ca-bundle="}, args...)...)
-			assertMutationDelay(t, err, successStatus)
-			if calls.Load() != 1 || out != "" || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", successStatus)) || strings.Contains(err.Error()+notices, "untrusted-value") {
+			assertMutationDelay(t, err, status)
+			if calls.Load() != 1 || out != "" || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", status)) || strings.Contains(err.Error()+notices, "untrusted-value") {
 				t.Fatalf("unexpected result: %d requests, %q, %q, %v", calls.Load(), out, notices, err)
 			}
 			for _, want := range guidance {
