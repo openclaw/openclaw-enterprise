@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
-updated: 2026-12-25
-last_updated_session: authoring-run/f02c7b52-2b14-4406-b85c-34cc4e3cd8db
+updated: 2026-12-15
+last_updated_session: authoring-run/8d6a24d5-3f80-4f2e-ae0f-3c1d20c92bbb
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -18,9 +18,10 @@ credential references. This flow ends at the handoff to reconciliation.
 
 ## Entry Points
 
-- [Controller server](../../apps/controller/src/server.mjs) and
-  [worker](../../apps/controller/src/worker.mjs) read absolute `OCC_CONFIG_PATH`.
-  Production requires the file. Development allows defaults.
+- Startup: [controller server](../../apps/controller/src/server.mjs) and
+  [controller worker](../../apps/controller/src/worker.mjs) read the absolute
+  `OCC_CONFIG_PATH`; production requires the file, while development may use
+  its explicit development defaults.
 - Source: `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
   and `packages/occ/src/configuration-operations.ts:createConfiguration`.
 - Requests: [Configuration routes](../../packages/contracts/src/api/routes.ts)
@@ -165,7 +166,7 @@ intact until rename succeeds, and other writers' temporary files remain untouche
 and cleanup failures propagate to the caller; this does not add automatic retries
 or alter OCC's metadata transaction and compensation boundary.
 
-[Configuration persistence and version snapshots](configuration-driver/persistence-and-revisions.md) covers metadata locks, Driver effects, Agent references and snapshot validation after authorization.
+[Configuration persistence and version snapshots](configuration-driver/persistence-and-revisions.md) traces metadata locking, Driver effects, Agent reference resolution, and snapshot validation after request authorization.
 
 Ordinary deployment retains validated Configuration and Driver identities.
 Admission rejects changed Agent bindings, Configuration content or generation,
@@ -176,12 +177,16 @@ and the [rendered Gateway ConfigMap size](../reference/drivers/compute-admission
 
 ## Debugging and Verification
 
-`tests/integration/occ-api.test.mjs` checks Slack validation, one revision/work/success
-audit, receipt recovery without extra calls, ordinary and disabled-Slack deployment,
-Secret authority, Configuration/Driver drift and late dependency failures on loopback.
+`tests/integration/occ-api.test.mjs` listens on loopback and uses Slack validation
+with a synthetic sender. It covers one revision/work/success audit,
+receipt recovery without extra calls, ordinary and disabled-Slack deployment,
+Secret authority, Configuration/Driver drift, and late dependency failures.
 
-`tests/integration/postgres-platform-state.test.ts` checks recovery after reopening the adapter,
-reconcile counts and one successful deploy audit. Both use synthetic senders.
+`tests/integration/postgres-platform-state.test.ts` separately proves persisted
+recovery through a reopened adapter, reconcile counts, and one successful deploy
+audit. Its sender is synthetic.
+
+Run focused Configuration conformance and integration checks:
 
 ```bash
 node --test tests/conformance/configuration-occ.test.ts tests/conformance/kubernetes-configuration.test.ts tests/conformance/filesystem-configuration.test.ts
@@ -189,9 +194,10 @@ node --test tests/integration/configuration-controller.test.mjs tests/integratio
 node --test tests/integration/postgres-platform-state-kubernetes.test.ts
 ```
 
-PostgreSQL tests need database URLs. Skipped tests cannot prove persistence.
-ConfigMap and least-privilege RBAC checks require a disposable Kubernetes cluster and
-tenant credentials. Client fixtures cannot prove either. Startup emits structured
+PostgreSQL integration requires configured database URLs; skipped cases do not
+prove live persistence. Live ConfigMap and least-privilege RBAC proof requires
+a disposable Kubernetes cluster and tenant credentials; client fixtures do not
+replace that evidence. Startup emits structured
 `startup-error` or `worker.startup-error` events for invalid YAML and
 unavailable dependencies. Verify missing or unknown kinds are rejected,
 creation starts at generation `1`, updates advance it once without permitting a
@@ -224,14 +230,6 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
-
-- 2026-12-25 08:03: Preserve delays on invalid receipts. (authoring-run/f02c7b52-2b14-4406-b85c-34cc4e3cd8db - 7c08432b9f5172e2a2b553485edf089b37b11f4c)
-
-- 2026-12-25 02:10: Cover unreadable admission responses. (authoring-run/583b6bf2-c500-4101-bdb3-c4b2578712d1 - d862635ec1c1ad9a298fe53614818bc5bcd83287)
-
-- 2026-12-16 19:05: Trace unreadable `deploy-first` responses. (authoring-run/7adf458e-df22-43f0-b282-18faae15dd1f - 6888942ec998ee2d36a9a07c50f3cf9685403d28)
-
-- 2026-12-16 18:51: Clarify `deploy-first` recovery. (authoring-run/19109c61-856d-4482-bf44-80d2c9bb903f - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-15 13:12: Trace Gateway tool and skill checks alongside the ConfigMap size check. (authoring-run/8d6a24d5-3f80-4f2e-ae0f-3c1d20c92bbb - dfbe49060e45028d003b3bb3c64d1045cbb5637f)
 - 2026-12-05 05:42: Record the model Source owner in the revision trace. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
