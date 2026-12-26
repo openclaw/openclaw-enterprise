@@ -46,12 +46,10 @@ requires the same absolute `OCC_CONFIG_PATH` startup YAML as the API.
 Development omits `OCC_CONFIG_PATH` to select the bundled Docker Compute
 Driver; the default filesystem Configuration Driver is API-only and uses the
 controller's `OCC_DEVELOPMENT_CONFIGURATION_ROOT`. Set `OCC_CONFIG_PATH` only to
-choose another trusted Driver set explicitly. The worker resolves the singleton
-Installation internally. Driver IDs,
-implementations, and closed-schema settings come from the YAML; worker
-environment variables can tune the poll interval, claim lease, maximum
-attempts, and optional readiness-marker path. Defaults and validation are
-defined in the [worker configuration reference](settings/operations.md#controller-worker-environment).
+choose another trusted Driver set explicitly. The YAML specifies Driver IDs,
+implementations, and closed-schema settings.
+[Worker environment variables](settings/operations.md#controller-worker-environment)
+set the poll interval, claim lease, maximum attempts, and optional health marker paths.
 
 The API's listener and Better Auth settings are not worker inputs. Both
 processes must use the same migrated PostgreSQL database.
@@ -273,9 +271,9 @@ A prepared repository App key that cannot sign stops the worker with
   spaces (a trailing newline counts). Native admin without the path reports
   this code too. Helm mounts the file from `gatewayRouting.private.apiKeySecretName`;
   see [gateway routing](gateway-routing.md#service-key-and-native-identity).
-- **`WORKER_READINESS_PATH_INVALID` or `WORKER_LIVENESS_PATH_INVALID` at startup:**
-  The worker refuses an `OCC_WORKER_READINESS_PATH` or `OCC_WORKER_LIVENESS_PATH`
-  that is relative, names a directory, or cannot be written.
+- **`WORKER_READINESS_PATH_INVALID` or `WORKER_LIVENESS_PATH_INVALID`:**
+  Set `OCC_WORKER_READINESS_PATH` and `OCC_WORKER_LIVENESS_PATH` to separate,
+  writable files with absolute paths. A shared marker triggers `WORKER_LIVENESS_PATH_INVALID`.
 - **`EXTERNAL_SIGN_IN_NATIVE_ADMIN_UNSUPPORTED` at startup:** Google does not support
   native access. OIDC supports shared cookies or the
   [host-only exchange](agent-native-admin.md#host-only-session-exchange).
