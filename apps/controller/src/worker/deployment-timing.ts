@@ -45,21 +45,21 @@ export class DeploymentTimings {
       timing.channel = {};
     }
     timing.passes += 1;
-    timing.passStartedAt = Date.now();
+    timing.passStartedAt = performance.now();
     timing.readyAt = undefined;
   }
 
   beginPreparation(key: string) {
     // Keep the same record across async preparation, even if newer work evicts it.
     const timing = this.timings.get(key);
-    const started = Date.now();
+    const started = performance.now();
     if (timing === undefined) {
       return undefined;
     }
     return {
       channel: timing.channel,
       observeReadiness(observation: { readonly ready: boolean }): void {
-        const now = Date.now();
+        const now = performance.now();
         if (!observation.ready) {
           timing.firstUnreadyAt ??= now;
         } else {
@@ -68,7 +68,7 @@ export class DeploymentTimings {
         }
       },
       finish(): void {
-        timing.prepareMs += Date.now() - started;
+        timing.prepareMs += performance.now() - started;
       },
     };
   }
@@ -94,18 +94,18 @@ export class DeploymentTimings {
     if (timing === undefined) {
       return {};
     }
-    const now = Date.now();
+    const now = performance.now();
     if (terminal) {
       this.timings.delete(key);
     }
-    // Phase intervals use the worker wall clock; elapsed time advances database claim age with the worker monotonic clock.
+    // Keep fractional intervals across passes. The log fields use whole milliseconds.
     return {
-      durationMs: now - timing.passStartedAt,
+      durationMs: Math.round(now - timing.passStartedAt),
       deployPasses: timing.passes,
-      prepareMs: timing.prepareMs,
+      prepareMs: Math.round(timing.prepareMs),
       ...timing.channel,
-      readinessWaitMs: readinessWait(timing, now) ?? 0,
-      ...(timing.readyAt === undefined ? {} : { activationMs: now - timing.readyAt }),
+      readinessWaitMs: Math.round(readinessWait(timing, now) ?? 0),
+      ...(timing.readyAt === undefined ? {} : { activationMs: Math.round(now - timing.readyAt) }),
       ...(timing.predecessorStoppingAtMs === undefined
         ? {}
         : { predecessorStoppingAtMs: timing.predecessorStoppingAtMs }),
