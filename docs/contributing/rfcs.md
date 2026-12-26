@@ -81,3 +81,30 @@ Before requesting review, read the RFC as a new reader, then compare it with the
 source and selected requirements. Check that the proposal answers the caller's
 task, identifies its owners and limits, and preserves material decisions. Keep
 private context and credentials out of the PR.
+
+## Document Driver contract changes
+
+Account for every Driver interface addition, change, or removal under
+**Interface changes → Driver contracts**. Cover methods, configuration, inputs,
+return data, error contracts, and required behavior, including changes that keep
+the same signature. Distinguish public contract changes from internal adapter
+changes.
+
+For each affected member:
+
+- Show its exact signature and complete request and response structures. Include
+  nested fields, required and optional fields, union variants, and result outcomes.
+- Explain method semantics, including asynchronous results (`Promise<T>`),
+  methods that return no value (`void` or `Promise<void>`), and error behavior.
+  State validation rules and defaults when they are part of the contract.
+- Identify additions, changes, and removals explicitly. Show removed signatures
+  and identify their replacement or migration when applicable.
+
+Include the actual TypeScript declarations or an equivalent schema representation
+in the RFC, or in a clearly linked companion within the same RFC. A field-summary
+table, an example, or an opaque type name or link is insufficient for a new or
+changed type. Link the canonical validation schema when one exists.
+
+Link unchanged, independently defined types to their authoritative definitions
+when their shapes are not part of the change. This keeps the full interface
+traceable without copying unrelated contracts.
