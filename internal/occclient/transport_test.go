@@ -1,7 +1,10 @@
 package occclient
 
 import (
+	"compress/flate"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,5 +86,28 @@ func TestUnauthorizedDiagnostic(t *testing.T) {
 				t.Errorf("requests = %d, want 1", got)
 			}
 		})
+	}
+}
+
+func TestCreationReadDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{context.DeadlineExceeded, ": context deadline exceeded"},
+		{os.ErrDeadlineExceeded, ": read timed out"},
+		{context.Canceled, ": context canceled"},
+		{flate.CorruptInputError(12), ": corrupt compressed data"},
+		{errors.New("untrusted-value"), ""},
+	} {
+		err := &UnconfirmedMutationError{
+			creation: true,
+			response: &APIError{Status: http.StatusAccepted, RetryAfter: 7 * time.Second},
+			readErr:  fmt.Errorf("untrusted wrapper: %w", tc.cause),
+		}
+		want := "Could not read the OCC response (HTTP 202)" + tc.want + ".\nThe server reported a Retry-After delay of 7s."
+		if got := err.Error(); got != want || !errors.Is(err, tc.cause) {
+			t.Errorf("cause %T: got %q, want %q with original cause", tc.cause, got, want)
+		}
 	}
 }

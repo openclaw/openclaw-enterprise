@@ -1166,9 +1166,17 @@ func TestNamespaceCreateRejectsExistingNamespacesTheAPIRefuses(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
+		var input map[string]string
+		if err := json.UnmarshalRead(request.Body, &input); err != nil {
+			t.Error(err)
+		}
 		writer.Header().Set("content-type", "application/json")
 		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(`{"data":{"id":"ns_11111111-1111-4111-8111-111111111111","name":"support","status":"provisioning","existingNamespace":"customer-support-prod"},"meta":{"requestId":"r"}}`))
+		data := map[string]string{"id": testNamespaceID, "name": "support", "status": "provisioning", "createdAt": "2026-10-30T00:00:00.000Z"}
+		if _, adopted := input["existingNamespace"]; adopted {
+			data["existingNamespace"] = "customer-support-prod"
+		}
+		_ = json.MarshalWrite(writer, map[string]any{"data": data, "meta": map[string]string{"requestId": "r"}})
 	}))
 	defer server.Close()
 	directory := t.TempDir()
@@ -1739,6 +1747,7 @@ func TestFirstDeploymentRecoveryGuidanceDistinguishesRefusals(t *testing.T) {
 		{"malformed accepted reply", http.StatusAccepted, `{`, true},
 		{"unavailable", http.StatusServiceUnavailable, `{"error":{"code":"UNAVAILABLE","message":"unavailable"}}`, true},
 		{"request timeout", http.StatusRequestTimeout, ``, true},
+		{"rate limit", http.StatusTooManyRequests, ``, false},
 		{"forbidden", http.StatusForbidden, `{"error":{"code":"FORBIDDEN","message":"The operation is not permitted."}}`, false},
 		{"precondition", http.StatusConflict, `{"error":{"code":"FIRST_DEPLOYMENT_PRECONDITION_FAILED","message":"review configuration"}}`, false},
 		{"unsupported server", http.StatusNotFound, ``, false},
@@ -1746,6 +1755,7 @@ func TestFirstDeploymentRecoveryGuidanceDistinguishesRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
+			withDelay := tc.status == http.StatusServiceUnavailable || tc.status == http.StatusTooManyRequests
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if r.URL.Path == redirectTarget {
@@ -1754,6 +1764,9 @@ func TestFirstDeploymentRecoveryGuidanceDistinguishesRefusals(t *testing.T) {
 				}
 				if tc.status == http.StatusTemporaryRedirect {
 					w.Header().Set("Location", redirectTarget)
+				}
+				if withDelay {
+					w.Header().Set("Retry-After", "7")
 				}
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
@@ -1765,11 +1778,17 @@ func TestFirstDeploymentRecoveryGuidanceDistinguishesRefusals(t *testing.T) {
 			if strings.Contains(notices, "agent recover-first-deployment") != tc.hint {
 				t.Fatalf("recovery hint = %q, want present = %t", notices, tc.hint)
 			}
+			if withDelay {
+				assertMutationDelay(t, err, tc.status)
+			}
 			if tc.hint && !strings.Contains(notices, "--ca-bundle ''") {
 				t.Fatalf("recovery command must preserve explicit empty trust setting: %s", notices)
 			}
 		})
 	}
+	testUnreadableCreation(t, "/namespaces/"+testNamespaceID+"/agents/"+testAgentID+"/deploy-first", http.StatusAccepted,
+		firstDeploymentArgs("deploy-first", "3", "--namespace", testNamespaceID),
+		"read the original receipt", "agent recover-first-deployment "+testAgentID, "--key review-1", "--generation 3")
 }
 
 func TestFirstDeploymentDoesNotFallBackOnOlderServer(t *testing.T) {
