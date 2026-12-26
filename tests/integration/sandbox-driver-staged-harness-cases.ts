@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -2044,20 +2044,11 @@ ${NATIVE_WORKER_ENTRYPOINT}
     }
   };
 
-  // The controlled gateway runs the exact rendered programs as local subprocesses. It adapts
-  // the unavailable container init binary and Sandbox HOME; it does not emulate their logic.
-  gateway.createSandbox = async (request) => {
-    const command = request.spec.command as readonly string[];
-    const environment = request.spec.environment as Record<string, string>;
-    // The pinned OpenShell server validates these limits before it creates a Sandbox.
-    assert.ok(Object.values(environment).every((value) => Buffer.byteLength(value) <= 8192));
-    assert.ok(command.length <= 256 && command[0] !== "");
-    assert.ok(
-      command.every((argument) => Buffer.byteLength(argument) <= 32768 && !argument.includes("\0")),
-    );
-    assert.ok(command.reduce((size, argument) => size + Buffer.byteLength(argument), 0) <= 262144);
-    validateBindings(request.spec.policy, (request.spec.providers ?? []) as string[]);
-    events.push("create-idle");
+  // Start the Sandbox's main process, as OpenShell does at creation and at each restart.
+  const startSupervisor = async (
+    command: readonly string[],
+    environment: Record<string, string>,
+  ): Promise<void> => {
     const local = localNodeCommand(command);
     supervisor = spawn(local[0]!, local.slice(1), {
       env: {
@@ -2068,13 +2059,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
       stdio: ["ignore", "ignore", "inherit"],
     });
     exited = once(supervisor, "exit");
-    const record = storedSandbox(request, {
-      id: SANDBOX_FIXTURE_ID,
-      resourceVersion: "1",
-      phase: "SANDBOX_PHASE_PROVISIONING",
-      serviceUrls: {},
-    });
-    gateway.sandboxes.set(request.name, record);
     await waitFor(
       "staged supervisor socket",
       () => existsSync(join(home, ".oce-staged-harness.sock")),
@@ -2092,6 +2076,30 @@ ${NATIVE_WORKER_ENTRYPOINT}
     assert.ok(Buffer.byteLength(JSON.stringify(plan.command)) > 8192);
     // The child was packed inside the supervisor command; adapt its decoded paths too.
     writeFileSync(planPath, JSON.stringify({ ...plan, command: localNodeCommand(plan.command) }));
+  };
+
+  // The controlled gateway runs the exact rendered programs as local subprocesses. It adapts
+  // the unavailable container init binary and Sandbox HOME; it does not emulate their logic.
+  gateway.createSandbox = async (request) => {
+    const command = request.spec.command as readonly string[];
+    const environment = request.spec.environment as Record<string, string>;
+    // The pinned OpenShell server validates these limits before it creates a Sandbox.
+    assert.ok(Object.values(environment).every((value) => Buffer.byteLength(value) <= 8192));
+    assert.ok(command.length <= 256 && command[0] !== "");
+    assert.ok(
+      command.every((argument) => Buffer.byteLength(argument) <= 32768 && !argument.includes("\0")),
+    );
+    assert.ok(command.reduce((size, argument) => size + Buffer.byteLength(argument), 0) <= 262144);
+    validateBindings(request.spec.policy, (request.spec.providers ?? []) as string[]);
+    events.push("create-idle");
+    const record = storedSandbox(request, {
+      id: SANDBOX_FIXTURE_ID,
+      resourceVersion: "1",
+      phase: "SANDBOX_PHASE_PROVISIONING",
+      serviceUrls: {},
+    });
+    gateway.sandboxes.set(request.name, record);
+    await startSupervisor(command, environment);
     return record;
   };
   gateway.execSandbox = async (request) => {
@@ -2601,6 +2609,26 @@ ${NATIVE_WORKER_ENTRYPOINT}
   delete fixture.requirements.workspaceSetup;
   await driver.prepareStagedHarness(context, projections);
   await driver.activateStagedHarness(context);
+
+  // Issue 8240: OpenShell restarts a runtime that ended (an OOM kill) in the same Sandbox,
+  // so the staged Sandbox asks for that. The new runtime has a fresh HOME and its
+  // supervisor idles; the next preparation and activation launch the Harness again.
+  const restarted = gateway.sandboxes.get(sandbox.name)!;
+  assert.equal(restarted.spec!.restart_policy, "SANDBOX_RESTART_POLICY_ALWAYS");
+  supervisor!.kill("SIGTERM");
+  await exited;
+  rmSync(home, { recursive: true });
+  rmSync(marker);
+  await startSupervisor(
+    restarted.spec!.command as readonly string[],
+    restarted.spec!.environment as Record<string, string>,
+  );
+  assert.equal(existsSync(marker), false, "a restarted supervisor must not run the Harness");
+  await driver.prepareStagedHarness(context, projections);
+  assert.equal(existsSync(marker), false, "preparation must not run the restarted Harness");
+  await driver.activateStagedHarness(context);
+  await waitFor("restarted Harness marker", () => existsSync(marker), 5000, { interval: 10 });
+  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), launch);
 
   // Revocation leaves the model and unrelated network grants active. Replay
   // must avoid another UpdateConfig.
