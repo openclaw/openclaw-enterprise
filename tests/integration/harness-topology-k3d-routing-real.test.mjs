@@ -49,11 +49,12 @@ test(
       context.diagnostic(
         "Compute enrollment observed native pairing and reconnect; missing attachment upload support failed readiness. Forged proxy identity and operator escalation were denied.",
       );
-      await connection.rotateApiKey(() => assertRoutedWorkspaceFileReads(topology, proof.files));
-      await assertRoutedWorkspaceFileReads(topology, proof.files);
-      const certificates = await connection.renewCertificate();
+      const verifyFiles = () => assertRoutedWorkspaceFileReads(topology, proof.files);
+      await connection.rotateApiKey(verifyFiles);
+      await verifyFiles();
+      const certificates = await connection.renewCertificate(verifyFiles);
       assert.notEqual(certificates.previous.serialNumber, certificates.next.serialNumber);
-      await assertRoutedWorkspaceFileReads(topology, proof.files);
+      await verifyFiles();
       context.diagnostic(
         "Real Envoy rejected missing/invalid credentials and direct peers; key rotation and served certificate renewal preserved OCC access without restart.",
       );
