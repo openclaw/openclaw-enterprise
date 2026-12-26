@@ -111,8 +111,7 @@ async function deliver(
   const pending = claim.items.filter(
     (item) => item.current && ACTIONS.has(item.action) && !interruptedSet.has(item.id),
   );
-  const unconfirmed = interrupted.length;
-  const cancelled: AuditOtlpSettlement = { sent: interrupted, unconfirmed };
+  const cancelled: AuditOtlpSettlement = { sent: interrupted, unconfirmedIds: interrupted };
   if (!pending.length || !(await authorize(claim))) {
     await outbox.settle(claim, cancelled);
     return "continue";
@@ -181,12 +180,17 @@ async function deliver(
   const sent = [...affectedIds, ...interrupted];
   const settlement: AuditOtlpSettlement = match(result)
     .with({ status: "cancelled" }, () => cancelled)
-    .with({ status: "accepted" }, () => ({ sent, accepted: true, unconfirmed, ...exclude }))
+    .with({ status: "accepted" }, () => ({
+      sent,
+      accepted: true,
+      unconfirmedIds: interrupted,
+      ...exclude,
+    }))
     .with({ status: "rejected" }, ({ reason, count }) => ({
       sent,
       failed: true,
       rejected: reason === "permanent" ? affectedIds.length : count,
-      unconfirmed: unconfirmed + (reason === "unconfirmed" ? affectedIds.length : 0),
+      unconfirmedIds: reason === "unconfirmed" ? sent : interrupted,
       ...exclude,
     }))
     .with({ status: "retry" }, ({ ambiguous, delayMs }) => {
@@ -204,7 +208,7 @@ async function deliver(
         receiverDelayMs: delayMs ?? 0,
         failed: true,
         rejected: ambiguous ? 0 : affectedIds.length - retriable.length,
-        unconfirmed: unconfirmed + (ambiguous ? affectedIds.length : 0),
+        unconfirmedIds: ambiguous ? sent : interrupted,
         ...exclude,
       };
     })

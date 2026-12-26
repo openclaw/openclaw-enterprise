@@ -876,6 +876,7 @@
       "expectedTests": [
         "Agent audit export transmits only approved allowlisted metadata in the OTLP JSON envelope",
         "Collector retries, warnings, partial rejections, interrupted sends, and certificate pin mismatch settle accurately",
+        "Audit export counts an interrupted send once after a partial lease handoff",
         "Audit writes and queued exports survive concurrent approval rollback and revocation",
         "Slow IAM cannot discard an unsent audit event",
         "Collector Retry-After covers new audit work across replicas and restart",
