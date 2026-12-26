@@ -775,6 +775,10 @@
                     "label": "SCIM Provisioning"
                   },
                   {
+                    "page": "guides/deploy/scim-group-allowlist",
+                    "label": "SCIM Group Allowlist"
+                  },
+                  {
                     "page": "guides/deploy/oidc-keycloak",
                     "label": "Keycloak Sign-in"
                   },

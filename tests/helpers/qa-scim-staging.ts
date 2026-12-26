@@ -6,6 +6,7 @@ import type {
   ScimTokenResult,
 } from "@openclaw-enterprise/contracts";
 import { cookieHeaderFromSetCookie } from "../../packages/utils/src/index.ts";
+import { qaGroupFromValues } from "./qa-scim-group-values.ts";
 import { protectedText, registerQaSecret } from "./qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "./qa-selection.mjs";
 
@@ -29,6 +30,14 @@ export async function verifyQaScimStaging(): Promise<void> {
   const selection = selectQaMatrix(env);
   assert.ok(selection.scimStaging, "explicit staging selection required");
   validateQaInputs(selection, env);
+  const file = env.OCC_TEST_QA_SCIM_GROUP_VALUES_FILE;
+  const pinned =
+    file === undefined
+      ? undefined
+      : qaGroupFromValues(await protectedText(file, "QA Group values", { exactMode: 0o600 }));
+  if (pinned) {
+    registerQaSecret(pinned.externalId);
+  }
   const origin = env.OCC_TEST_QA_SCIM_ORIGIN!;
   const headers = { origin, "content-type": "application/json" };
   const password = await protectedText(env.OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE, "admin password", {
@@ -115,17 +124,28 @@ export async function verifyQaScimStaging(): Promise<void> {
   }
 
   async function exerciseDirectory(bearer: string) {
+    const externalId = pinned?.externalId;
+    const sourcePatch = externalId
+      ? [{ op: "replace", path: "externalId", value: externalId }]
+      : [];
     const scimHeaders = {
       authorization: "Bearer " + bearer,
       "content-type": "application/scim+json",
     };
     async function scim(path: string, method = "GET", expected = 200, body?: object) {
-      const response = await request("/scim/v2/" + path, scimHeaders, method, expected, body);
+      const headers =
+        externalId && method === "DELETE" && path.startsWith("Groups/")
+          ? { ...scimHeaders, "X-OCC-SCIM-External-Id": externalId }
+          : scimHeaders;
+      const response = await request("/scim/v2/" + path, headers, method, expected, body);
       return (
         expected === 204
           ? {}
           : await response.json().catch(() => assert.fail(`invalid JSON from ${path}`))
       ) as Resource;
+    }
+    function groupProfile(displayName: string, members: { value: string; type?: "value" }[]) {
+      return { displayName, members, externalId };
     }
     async function empty() {
       for (const kind of ["Users", "Groups"]) {
@@ -133,8 +153,9 @@ export async function verifyQaScimStaging(): Promise<void> {
       }
     }
     await empty();
-    const name = "scim-qa-" + randomUUID();
-    const userName = name + "@example.test";
+    const login = "scim-qa-" + randomUUID();
+    const name = pinned?.displayName ?? login;
+    const userName = login + "@example.test";
     const profile = { userName, externalId: randomUUID(), name: { formatted: "QA Tester" } };
     const user = await scim("Users", "POST", 201, profile);
     assert.ok(user.userName === userName, "unexpected user");
@@ -143,7 +164,7 @@ export async function verifyQaScimStaging(): Promise<void> {
     try {
       assert.equal(user.displayName, "QA Tester");
       await scim("Users", "POST", 409, profile);
-      const group = await scim("Groups", "POST", 201, { displayName: name, members: [] });
+      const group = await scim("Groups", "POST", 201, groupProfile(name, []));
       assert.ok(group.displayName === name, "unexpected group");
       groupPath = "Groups/" + id(group);
       const renamed = name + "-renamed";
@@ -160,20 +181,31 @@ export async function verifyQaScimStaging(): Promise<void> {
           (await scim(userPath)).groups.map((entry) => entry.value),
           present ? [group.id] : [],
         );
+        return saved;
       }
 
       // PingFederate sends type "value" by default. A rejected replacement must
       // leave both the previous name and the member's reverse link intact.
-      const replacement = { displayName: renamed, members: [{ value: user.id, type: "value" }] };
+      const replacement = groupProfile(renamed, [{ value: user.id, type: "value" }]);
       await scim(path, "PUT", 200, replacement);
-      await scim(path, "PUT", 400, { displayName: name, members: [{ value: randomUUID() }] });
+      await scim(path, "PUT", 400, groupProfile(name, [{ value: randomUUID() }]));
       await verifyMembership(true);
+
+      if (externalId) {
+        // Try the approved name and the source ID separately. Neither request
+        // may rename the Group or remove its member.
+        await scim(path, "PUT", 403, groupProfile(name + "-unlisted", []));
+        await verifyMembership(true);
+        await scim(path, "PUT", 403, { displayName: name, members: [] });
+        const saved = await verifyMembership(true);
+        assert.ok(!Object.hasOwn(saved, "externalId"), "Group read disclosed the pin");
+      }
 
       // Replay empty and populated pushes, then repeat incremental membership
       // changes. Check both views after each delivery, including duplicates.
       for (const members of [[], [{ value: user.id }]]) {
         for (let delivery = 0; delivery < 2; delivery++) {
-          await scim(path, "PUT", 200, { displayName: renamed, members });
+          await scim(path, "PUT", 200, groupProfile(renamed, members));
           await verifyMembership(members.length > 0);
         }
       }
@@ -181,7 +213,7 @@ export async function verifyQaScimStaging(): Promise<void> {
         for (let delivery = 0; delivery < 2; delivery++) {
           await scim(path, "PATCH", 200, {
             schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-            Operations: [{ op, path: "members", value: [{ value: user.id }] }],
+            Operations: [...sourcePatch, { op, path: "members", value: [{ value: user.id }] }],
           });
           await verifyMembership(op === "add");
         }
@@ -200,13 +232,23 @@ export async function verifyQaScimStaging(): Promise<void> {
       await scim(path, "GET", 404);
       assert.deepEqual((await scim(userPath)).groups, []);
 
-      // A late delivery for the old ID must not affect a same-name replacement.
-      const next = await scim("Groups", "POST", 201, { displayName: renamed, members: [] });
-      groupPath = "Groups/" + id(next);
-      assert.notEqual(next.id, group.id);
+      if (pinned) {
+        // Deletion reserves both the original name and the last display name.
+        for (const label of [name, renamed]) {
+          await scim("Groups", "POST", 409, groupProfile(label, []));
+        }
+      } else {
+        const next = await scim("Groups", "POST", 201, groupProfile(renamed, []));
+        groupPath = "Groups/" + id(next);
+        assert.notEqual(next.id, group.id);
+      }
+
+      // Late deliveries must leave the User and any replacement untouched.
       await scim(path, "PUT", 404, replacement);
       await scim(path, "DELETE", 404);
-      assert.deepEqual((await scim(groupPath)).members, []);
+      if (groupPath) {
+        assert.deepEqual((await scim(groupPath)).members, []);
+      }
       assert.deepEqual((await scim(userPath)).groups, []);
     } finally {
       await scim(userPath, "DELETE", 204);

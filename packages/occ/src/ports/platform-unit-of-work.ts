@@ -52,7 +52,10 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly workspaceSetups: WorkspaceSetupRepository;
   readonly revisions: AgentRevisionRepository;
   readonly iamPolicy: Omit<IAMPolicyRepository, "listRoles" | "listAccessBindings"> &
-    PlatformReadView["iamPolicy"];
+    PlatformReadView["iamPolicy"] & {
+      /** Among the supplied IAM Groups, return the IDs whose roster SCIM still owns. */
+      scimLinkedGroupIds(groupIds: readonly string[]): Promise<readonly string[]>;
+    };
   readonly repositorySessions: RepositorySessionRepository;
   readonly provisioning: AgentProvisioningRepository;
   readonly audit: PlatformAuditRepository;
@@ -236,6 +239,7 @@ export function bindPlatformUnitOfWork(
       "deleteConfiguredRole",
       "createConfiguredGroup",
       "deleteConfiguredGroup",
+      "scimLinkedGroupIds",
       "createOCCBinding",
       "deleteConfiguredBinding",
     ]),

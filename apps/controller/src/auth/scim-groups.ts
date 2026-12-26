@@ -9,9 +9,11 @@ import {
   entraGroup,
   groupRequestBytes,
   includesGroupMembers,
+  scimGroupDeleteId,
   scimGroupInput,
   scimGroupPage,
   scimGroupPatch,
+  scimGroupPut,
   scimGroupRead,
   type ScimGroupProjection,
 } from "./scim-group-profile.ts";
@@ -28,7 +30,7 @@ interface ScimGroupRouteService {
   ): Promise<T>;
 }
 
-export function scimGroupDiscovery(baseUrl: string) {
+export function scimGroupDiscovery(baseUrl: string, displayNameCaseExact: boolean) {
   const schema = {
     schemas: [schemaPrefix + "Schema"],
     id: coreGroup,
@@ -36,7 +38,11 @@ export function scimGroupDiscovery(baseUrl: string) {
     description: "Directory-owned Group of directly provisioned human users",
     attributes: [
       ...identifiers,
-      attr("displayName", "string", { required: true, uniqueness: "server" }),
+      attr("displayName", "string", {
+        required: true,
+        uniqueness: "server",
+        caseExact: displayNameCaseExact,
+      }),
       attr("members", "complex", {
         multiValued: true,
         subAttributes: [
@@ -154,6 +160,11 @@ function view(
 
 export function scimGroupHandlers(service: ScimGroupRouteService) {
   const { groups, baseUrl } = service;
+  // A name or target-ID lookup must not supply the pin for a later write.
+  function readView(record: ScimGroupRecord, selection: ScimGroupProjection, externalId?: string) {
+    const hideId = groups.isPinned(record.profile.displayName) && externalId !== record.externalId;
+    return view(hideId ? { ...record, externalId: null } : record, baseUrl, selection);
+  }
   const list = async (request: FastifyRequest) => {
     const page = scimGroupPage(request.query);
     const result = await service.authorized(request, (context) =>
@@ -165,7 +176,8 @@ export function scimGroupHandlers(service: ScimGroupRouteService) {
         includesGroupMembers(page.projection),
       ),
     );
-    const resources = result.records.map((record) => view(record, baseUrl, page.projection));
+    const externalId = page.filter?.find((term) => term.attribute === "externalId")?.value;
+    const resources = result.records.map((record) => readView(record, page.projection, externalId));
     return listResponse(resources, result.total, page.start);
   };
   const create = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -182,23 +194,30 @@ export function scimGroupHandlers(service: ScimGroupRouteService) {
     const record = await service.authorized(request, (context) =>
       groups.get(context, request.params.id, includesGroupMembers(selection)),
     );
-    return view(record, baseUrl, selection);
+    return readView(record, selection);
   };
   const change = async (
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply,
   ) => {
-    const record = await service.authorized(request, (context) =>
-      groups.change(context, request.params.id, (current) => {
-        if (request.method === "DELETE") {
-          return null;
-        }
-        if (request.method === "PATCH") {
-          return scimGroupPatch(request.body, current, service.memberBaseUrls);
-        }
-        return scimGroupInput(request.body, service.memberBaseUrls, current);
-      }),
-    );
+    const record = await service.authorized(request, (context) => {
+      const header = request.headers["x-occ-scim-external-id"];
+      if (request.method === "DELETE") {
+        return groups.change(context, request.params.id, {
+          delete: () => ({
+            suppliedExternalId: scimGroupDeleteId(header),
+            removalWithoutId: header === undefined && request.body === undefined,
+          }),
+        });
+      }
+      const parse = request.method === "PATCH" ? scimGroupPatch : scimGroupPut;
+      return groups.change(context, request.params.id, {
+        update(current) {
+          const change = parse(request.body, current, service.memberBaseUrls);
+          return { ...change, removalWithoutId: header === undefined && change.removalWithoutId };
+        },
+      });
+    });
     if (record === null) {
       return reply.code(204).send();
     }

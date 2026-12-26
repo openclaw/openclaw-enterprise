@@ -45,6 +45,7 @@
     "integration/sandbox-driver-hook-probe-cases.ts",
     "**/*.test.ts",
     "helpers/qa-http-chat.ts",
+    "helpers/qa-scim-group-values.ts",
     "helpers/qa-scim-staging.ts",
     "helpers/qa-sandbox-network-policy.ts",
     "helpers/kubernetes-two-cluster-inputs.ts",

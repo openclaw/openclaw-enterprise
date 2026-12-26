@@ -56,6 +56,8 @@ export type {
 } from "./state/scim-configuration.ts";
 export { PostgresScimGroups, scimGroupMemberLimit } from "./state/scim-groups.ts";
 export type {
+  ScimGroupAllowlist,
+  ScimGroupPin,
   ScimGroupFilter,
   ScimGroupInput,
   ScimGroupMember,

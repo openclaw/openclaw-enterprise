@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537"
+updated: "2026-12-22 21:59"
+last_updated_session: "authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557"
 ---
 
 # Namespace IAM Policy Flow
@@ -189,18 +189,20 @@ selected account, session, and policy writers join the same protocol.
 
 See [Default users](../reference/authorization/default-users.md).
 
-- **Configured policy.** At startup and after bootstrap, `applyIAMConfiguration`
-  holds the exclusive IAM lock. `configuredPolicy` derives Roles, Groups and
-  bindings from `iam`. If `consumeAgentInteractCheck` clears
-  `installation.agent_interact_pending`, these rows must match the migrated
-  `listConfiguredPolicy` result. A mismatch rolls back the transaction, including
-  the flag. Later startups can remove `interact` independently. The Driver creates
-  missing rows, updates Roles and removes unlisted rows unless still bound.
-  `createNamespace` fills gaps. `auditConfiguredPolicy` records changes.
-- **Membership.** The `createAuthAccount` route adds
-  `controller.defaultUserGroupIds` to the account seed and its audit event as
-  `groupIds`. `insertNativeIAMPrincipal` takes the IAM configuration lock shared
-  and inserts each membership with the account.
+- **Configured policy.** `applyIAMConfiguration` locks IAM exclusively at
+  startup and after bootstrap. Clearing `installation.agent_interact_pending`
+  with `consumeAgentInteractCheck` requires `configuredPolicy` to match the
+  migrated `listConfiguredPolicy`. A mismatch rolls back the transaction,
+  including the flag. Later startups can revoke `interact` independently.
+  The Driver inserts missing `iam` rows, updates Roles and removes unlisted
+  rows. A binding that still uses an unlisted Role or local Group blocks
+  startup. [SCIM-owned Groups](./scim-provisioning.md) keep their rosters
+  after revocation. `createNamespace` fills gaps. `auditConfiguredPolicy`
+  records changes.
+- **Membership.** `createAuthAccount` records `controller.defaultUserGroupIds`
+  as `groupIds` in the account seed and audit event. `insertNativeIAMPrincipal`
+  inserts these memberships with the account under a shared IAM configuration
+  lock.
 - **Authority fence.** `performFenced` runs each session request inside
   `controller.withAuthorityFence`. The four Namespace Role and AccessBinding
   mutations, the create paths below, and `deployAgentWithAuthorization` call
@@ -291,6 +293,7 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-22 21:59: Trace SCIM grant revocation. (authoring-run/13277f5d-79f7-4d5e-b0aa-59beb0b07557 - abb2c254be772cd07fdfdd248cbd2bc01a771f40)
 - 2026-12-16 15:07: Trace the first startup check and Owner chat grants. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-14 18:49: Trace provisioning grant audits. (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 2045b64290ef1b771bd5530ed88b718d414086b0)
 - 2026-12-14 23:41: Trace filtered AccessBinding and Role lists. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
