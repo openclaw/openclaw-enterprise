@@ -177,6 +177,58 @@ fi
 	}
 }
 
+func TestDownDockerComposeRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		outcome, want string
+		exitCode      int
+	}{
+		{"volume", "Compose project recorded still has volumes", 0},
+		{"container", "Compose project recorded still has containers", 0},
+		{"unconfirmed", "cannot confirm network removal for Compose project recorded", 9},
+		{"failed", "docker Compose failed", 7},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			directory, log, _ := downVolumeFixture(t, "docker", "", "success")
+			t.Setenv("OCC_DEVELOPMENT_COMPOSE_PROJECT", "unrelated")
+			t.Setenv("DOWN_VOLUME", "")
+			t.Setenv("DOWN_COMPOSE", tc.outcome)
+			var output bytes.Buffer
+			opts := Options{Repository: filepath.Dir(directory), Out: &output}
+			err := Down(t.Context(), opts)
+			if err == nil || !strings.Contains(err.Error(), "cleanup incomplete; preserving "+directory) ||
+				!strings.Contains(err.Error(), tc.want) || strings.Contains(output.String(), "Stopped Kubernetes") {
+				t.Fatalf("want incomplete cleanup (%s), got %v, output %q", tc.want, err, output.String())
+			}
+			if tc.outcome != "failed" && (!strings.Contains(err.Error(), "unix:///recorded-engine.sock") || !strings.Contains(err.Error(), "retry occ dev down")) {
+				t.Errorf("missing recovery advice: %v", err)
+			}
+			if tc.exitCode != 0 {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != tc.exitCode {
+					t.Errorf("lost command failure: %v", err)
+				}
+			}
+			if _, err := readState(directory); err != nil {
+				t.Fatalf("lost recovery state: %v", err)
+			}
+
+			// The cluster is already gone. Only a confirmed empty project releases state.
+			t.Setenv("DOWN_COMPOSE", "")
+			if err := Down(t.Context(), opts); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(directory); !os.IsNotExist(err) {
+				t.Fatalf("state remains after retry: %v", err)
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil || bytes.Count(calls, []byte(" down --volumes\n")) != 2 || bytes.Count(calls, []byte("cluster delete occ-dev-recorded")) != 1 ||
+				bytes.Contains(calls, []byte(" rm ")) || bytes.Contains(calls, []byte("prune")) {
+				t.Errorf("unexpected cleanup commands: %s, %v", calls, err)
+			}
+		})
+	}
+}
+
 func TestDownRetriesOriginalDefaultStateAfterUnsafeDeleteTempDirectory(t *testing.T) {
 	directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success")
 	root := filepath.Dir(directory)
@@ -269,29 +321,38 @@ func downVolumeFixture(t *testing.T, engine, mode, cluster string) (string, stri
 	state.DeploymentMode = mode
 	cleanupCases := ""
 	if mode == "" {
+		t.Setenv("DOWN_COMPOSE", "")
 		state.ComposeProject = "recorded"
 		if err := os.WriteFile(filepath.Join(directory, "compose.yaml"), []byte("services: {}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if engine == "podman" {
-			// Compose resources are already absent; the leftover image volume
-			// belongs to k3d and must remain outside the Compose inventory.
 			cleanupCases = `
 'ps --all --quiet --filter label=com.docker.compose.project=recorded --filter label=com.docker.compose.service=controller'|\
 'ps --all --quiet --filter label=com.docker.compose.project=recorded --filter label=com.docker.compose.service=worker-kubernetes'|\
 'container ls --quiet --all --filter label=com.docker.compose.project=recorded'|\
-'container ls --quiet --all --filter label=io.podman.compose.project=recorded'|\
-'volume ls --quiet --filter label=com.docker.compose.project=recorded'|\
-'volume ls --quiet --filter label=io.podman.compose.project=recorded'|\
-'network ls --quiet --filter label=com.docker.compose.project=recorded'|\
-'network ls --quiet --filter label=io.podman.compose.project=recorded') ;;
+'container ls --quiet --all --filter label=io.podman.compose.project=recorded') ;;
 `
 		} else {
 			prefix := strings.Join(state.composeCommand(), " ")
 			cleanupCases = shellQuote(prefix+" stop controller worker-kubernetes") + `)
   if [ -n "$DOWN_STOP_DELAY" ]; then /bin/sleep "$DOWN_STOP_DELAY"; fi ;;
-` + shellQuote(prefix+" down --volumes") + ") ;;\n"
+` + shellQuote(prefix+" down --volumes") + `)
+  [ "$DOWN_COMPOSE" != failed ] || exit 7 ;;
+'ps --all --quiet --filter label=com.docker.compose.project=recorded') ;;
+'ps --all --quiet --filter label=io.podman.compose.project=recorded')
+  if [ "$DOWN_COMPOSE" = container ]; then echo 0123456789ab; fi ;;
+`
 		}
+		// Compose can exit zero while an exact project query still finds resources.
+		cleanupCases += `
+'volume ls --quiet --filter label=com.docker.compose.project=recorded')
+  if [ "$DOWN_COMPOSE" = volume ]; then echo recorded_occ_postgres_data; fi ;;
+'volume ls --quiet --filter label=io.podman.compose.project=recorded') ;;
+'network ls --quiet --filter label=com.docker.compose.project=recorded') ;;
+'network ls --quiet --filter label=io.podman.compose.project=recorded')
+  if [ "$DOWN_COMPOSE" = unconfirmed ]; then exit 9; fi ;;
+`
 	}
 	if err := rewriteState(state); err != nil {
 		t.Fatal(err)

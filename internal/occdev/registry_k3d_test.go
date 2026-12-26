@@ -1058,6 +1058,9 @@ func TestComposeRegistryRecoveryDetachesOnlyItsRecordedNetwork(t *testing.T) {
 	commands := fakeProfileCommands(t, map[string]string{
 		"docker": `"container inspect --format {{if index .NetworkSettings.Networks \"` + network + `\"}}present{{end}} ` + registryTestContainer + `") echo present ;;
 "network disconnect ` + network + ` ` + registryTestContainer + `") ;;
+"ps --all --quiet --filter label="*".project=` + project + `"|\
+"volume ls --quiet --filter label="*".project=` + project + `"|\
+"network ls --quiet --filter label="*".project=` + project + `") ;;
 "compose "*) ;;`,
 		"k3d": `"cluster list -o json") echo '[]' ;;`,
 	})
