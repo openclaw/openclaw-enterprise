@@ -2081,7 +2081,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           driver,
           lockedAgent.plugins,
           lockedAgent.pluginApprovers,
-          admittedConfiguration,
+          { harnessId: configuredHarnessId, values: admittedConfiguration },
           "deployment",
           releases,
         );

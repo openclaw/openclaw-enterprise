@@ -684,6 +684,7 @@
         "a provisioning failure takes the Namespace lock before its claimed work row",
         "provisioning worker reauthorizes after admission and revoked authority creates no backend effects",
         "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover",
+        "provisioning replay checks the current Sandbox plugin policy even when the Harness stays Codex",
         "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
         "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
       ],
@@ -706,6 +707,7 @@
           "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover": "agent/first-start",
           "provisioning worker reauthorizes after admission and revoked authority creates no backend effects": "agent/first-start",
           "disabling gatewayManagedMode during provisioning requires Installation administer": "drivers/iam/grant-access",
+          "provisioning replay checks the current Sandbox plugin policy even when the Harness stays Codex": "agent/first-start",
           "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan": "agent/first-start",
           "a Plugin Driver switch before the worker runs rejects the provisioning work without retrying": "agent/first-start",
           "a new dedicated OpenClaw request without a provisioning Sandbox Driver is refused with a 409 naming it": "agent/first-start",
