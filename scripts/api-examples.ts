@@ -471,6 +471,7 @@ export const parameterExamples = {
   expectedActiveRevisionId: revisionId,
   expectedPlatformDrivers: '["reports"]',
   expectedGeneration: "1",
+  view: "configuration",
   development: "true",
   harnessOverrides: "{}",
   namespaceId,
