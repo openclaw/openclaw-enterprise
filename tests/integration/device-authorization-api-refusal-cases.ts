@@ -3,7 +3,11 @@ import test from "node:test";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { InMemoryAuditSink, type AuditEvent } from "../../packages/audit/src/index.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
-import { CredentialSourceListResponse } from "../../packages/contracts/src/api/resources.ts";
+import {
+  AgentDeviceAuthorizationResponse,
+  CredentialSourceListResponse,
+} from "../../packages/contracts/src/api/resources.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
@@ -11,6 +15,7 @@ import {
   assertNoCredentials,
   createFixture,
   deviceTestSandbox,
+  readyLogin,
 } from "./device-authorization-api-fixture.ts";
 
 export function registerDeviceAuthorizationRefusalCases(): void {
@@ -91,10 +96,12 @@ export function registerDeviceAuthorizationRefusalCases(): void {
     assertNoCredentials(fixture);
   });
 
-  test("device start fails closed when its session audit cannot commit", async (t) => {
+  test("a permitted device start remains pending when session auditing fails", async (t) => {
+    let failed = false;
     class FailingAuditSink extends InMemoryAuditSink {
       override async append(event: AuditEvent) {
         if (event.action === "openclaw.agents.device_authorization.start") {
+          failed = true;
           throw new Error("audit unavailable");
         }
         await super.append(event);
@@ -103,10 +110,11 @@ export function registerDeviceAuthorizationRefusalCases(): void {
     const fixture = await createFixture(t, {
       auditSink: new FailingAuditSink(),
     });
-    const reply = await fixture.request("POST", fixture.path, {
-      body: { harnessId: "codex" },
-    });
-    assert.equal(reply.status, 503);
+    const login = await fixture.start();
+    await waitUntil("failed session audit write", () => failed);
+    assert.equal((await fixture.stored(login)).phase, "pending");
+    assert.deepEqual(fixture.issuer.operations, ["start"]);
+    assertNoCredentials(fixture);
     assert.deepEqual(
       fixture.fixtureResponse(
         await fixture.request("GET", fixture.sourcesPath),
@@ -118,30 +126,39 @@ export function registerDeviceAuthorizationRefusalCases(): void {
     );
   });
 
-  test("a Source completion audit failure cannot report a successful device login", async (t) => {
+  test("an approved login completes once when Source auditing fails", async (t) => {
+    let failed = false;
     class FailingAuditSink extends InMemoryAuditSink {
       override async append(event: AuditEvent) {
         if (
           event.action === "openclaw.agents.device_authorization.poll" &&
           event.resource.kind === "credential_source"
         ) {
+          failed = true;
           throw new Error("audit unavailable");
         }
         await super.append(event);
       }
     }
     const fixture = await createFixture(t, { auditSink: new FailingAuditSink() });
-    const login = await fixture.start();
-    await fixture.clock.advance(5000);
-    assert.equal((await fixture.poll(login)).status, 503);
-    assert.equal((await fixture.stored(login)).phase, "cancelled");
+    const login = await readyLogin(fixture);
+    await waitUntil("failed Source audit write", () => failed);
+    assert.equal((await fixture.stored(login)).phase, "ready");
+    const again = fixture.fixtureResponse(
+      await fixture.poll(login),
+      200,
+      AgentDeviceAuthorizationResponse,
+      "repeat approved poll",
+    ).data;
+    assert.equal(again.status, "ready");
+    assert.equal(again.source?.id, login.source.id);
+    assert.deepEqual(fixture.issuer.operations, ["start", "poll", "exchange"]);
     const sources = await fixture.controller.transact((unit) =>
       unit.credentialSources.listCredentialSources(fixture.namespace.id),
     );
-    assert.equal(
-      sources.length,
-      1,
-      "the issuer grant was committed before audit settlement failed",
+    assert.deepEqual(
+      sources.map((source) => source.id),
+      [login.source.id],
     );
     assertNoCredentials(fixture);
   });

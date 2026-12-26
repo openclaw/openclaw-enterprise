@@ -167,14 +167,6 @@ test("preset workspace files render editable seed text and enforce create-time l
       { content: "x".repeat(16 * 1024 + 1) },
       /16 KiB/,
     ],
-    [
-      {
-        variables: { secret: { type: "password" } },
-        agent: { initialWorkspaceFiles: { "AGENTS.md": "{{ vars.secret }}" } },
-      },
-      { secret: "raw" },
-      /password variables/,
-    ],
   ] satisfies Array<
     [PresetDraftTemplate, NonNullable<Parameters<typeof renderPresetTemplate>[1]>, RegExp]
   >) {
@@ -415,21 +407,21 @@ test("preset admission preserves credential structure and literal and default sc
   assert.notEqual(normalized.configuration.secretBindings, template.configuration.secretBindings);
   assert.equal(Object.isFrozen(normalized.configuration.secretBindings.BOT_TOKEN.source), true);
   assert.equal(Object.isFrozen(template.configuration.secretBindings.BOT_TOKEN.source), false);
-  const scopedVariable = {
-    variables: { scope: { type: "string" } },
-    agent: {
-      harnessAuth: {
-        method: "api_key",
-        source: { kind: "secret", namespaceId: "{{ vars.scope }}", id: secretId },
-      },
-    },
-  };
-  assert.deepEqual(normalizePresetTemplate(scopedVariable, namespaceId), scopedVariable);
-  const patTemplate = structuredClone(scopedVariable);
-  patTemplate.agent.harnessAuth.method = "codex_pat";
-  assert.deepEqual(normalizePresetTemplate(patTemplate, namespaceId), patTemplate);
-  patTemplate.agent.harnessAuth.source.namespaceId = otherNamespaceId;
-  assert.throws(() => normalizePresetTemplate(patTemplate, namespaceId), PresetValidationError);
+  assert.throws(
+    () =>
+      normalizePresetTemplate(
+        {
+          agent: {
+            harnessAuth: {
+              method: "api_key",
+              source: { kind: "secret", namespaceId, id: secretId },
+            },
+          },
+        },
+        namespaceId,
+      ),
+    PresetValidationError,
+  );
   assert.deepEqual(
     normalizePresetTemplate({ agent: { harnessAuth: { method: "api_key" } } }, namespaceId),
     { agent: { harnessAuth: { method: "api_key" } } },
@@ -708,19 +700,13 @@ async function bundledPresetArchiveProblems(presetDirectory: URL): Promise<strin
 test("every superseded bundled default Preset is archived as a valid template", async () => {
   const presetDirectory = new URL("../../deploy/presets/", import.meta.url);
   assert.deepEqual(await bundledPresetArchiveProblems(presetDirectory), []);
-  const versions = await readVersions(new URL("archive/versions.json", presetDirectory));
-  // Startup refreshes and deletes copies by comparing them with these templates,
-  // so each must still pass the current Preset admission.
-  for (const [file, history] of Object.entries(versions)) {
-    for (const version of history.slice(0, -1)) {
-      const document = record(
-        await readJson(
-          new URL(`archive/${file.replace(/\.json$/, "")}/${version}.json`, presetDirectory),
-        ),
-      );
-      assert.deepEqual(Object.keys(document).sort(), ["name", "template"]);
-      normalizePresetTemplate(document.template, namespaceId);
-    }
+  // Compare the shapes used by the real startup refresh. Historical bytes
+  // keep their original digest even after a retired prompt leaves the API.
+  const { loadInstallationPresets } =
+    await import("../../apps/controller/src/composition/installation-presets.ts");
+  const { bundledPresetVersions } = await loadInstallationPresets({}, undefined);
+  for (const { template } of bundledPresetVersions) {
+    normalizePresetTemplate(template, namespaceId);
   }
 });
 

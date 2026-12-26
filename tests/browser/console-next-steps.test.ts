@@ -311,13 +311,13 @@ test("a rejected model credential tells a member without Agent update which gran
   const namespace = await fixture.createNamespace("Rejected for operator", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Rejected Agent", nativeValues("rej"));
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  // An operator who may deploy and use the Agent's Secret, but not change the Agent.
+  // An operator who may deploy and use the Agent's Source, but not change the Agent.
   const operator = await fixture.createNamespaceMember("rejected-operator", namespace.id, [
     ...AGENT_READ,
     ["operate", "agent"],
     ["deploy", "agent"],
-    ["read", "secret"],
-    ["operate", "secret"],
+    ["read", "credential_source"],
+    ["operate", "credential_source"],
   ]);
   const { page } = await newPage(t, fixture);
   await routeFailedDeployment(page, fixture, {
@@ -334,10 +334,10 @@ test("a rejected model credential tells a member without Agent update which gran
     operator.credentials,
   );
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
-  // The Agent's credential is a Secret, so the text names both grants that fix it: Secret update
-  // replaces the value in place, which the permission answer does not cover.
-  assert.equal(record(record(agent.harnessAuth).source).kind, "secret");
-  const access: CredentialRejectionAccess = { secretBacked: true, gap: "update", deploy: true };
+  // The Agent's credential is a Source; the advice must name only the Agent/Source
+  // authority needed to choose another credential and deploy.
+  assert.equal(record(agent.harnessAuth).method, "credential_source");
+  const access: CredentialRejectionAccess = { gap: "update", deploy: true };
   await recovery.getByText(modelCredentialRejectedAsk(access)).waitFor();
   await page.getByText(modelCredentialRejectedReadOnly(access), { exact: true }).waitFor();
   // No step the operator cannot take: neither "update or replace" nor a link to Credentials.
@@ -394,9 +394,9 @@ test("a rejected model credential tells a member without Agent update which gran
   await advice(true).waitFor();
 });
 
-// The answer allows Agent update but not the Secret grant each Agent update checks, or denies
+// The answer allows Agent update but not the Source grant each Agent update checks, or denies
 // Agent deploy: the text names the grant the member lacks and does not tell her to deploy when
-// she cannot (finding D752). A member without Secret read cannot see the bound Secret, so no
+// she cannot (finding D752). A member without Source read cannot see the bound Source, so no
 // text names it, and one who holds every grant the fix needs deploys it.
 test("a rejected credential names the grant a member lacks and what deploying needs", async (t) => {
   const fixture = await createConsoleAppFixture(t);
@@ -404,34 +404,44 @@ test("a rejected credential names the grant a member lacks and what deploying ne
   const namespace = await fixture.createNamespace("Rejected grants", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Rejected grants", nativeValues("grants"));
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  assert.equal(record(record(agent.harnessAuth).source).kind, "secret");
-  // The fixture names the Agent's model credential Secret "Auth <Agent name>".
-  const secretId = record(record(agent.harnessAuth).source).id;
-  assert.ok(typeof secretId === "string");
-  const hidden = ["Auth Rejected grants", secretId].filter(Boolean);
+  assert.equal(record(agent.harnessAuth).method, "credential_source");
+  // The fixture names the Agent's model Credential Source "Auth <Agent name>".
+  const sourceId = record(agent.harnessAuth).sourceId;
+  assert.ok(typeof sourceId === "string");
+  const hidden = ["Auth Rejected grants", sourceId].filter(Boolean);
   const members: Record<
     string,
     Parameters<Awaited<ReturnType<typeof createConsoleAppFixture>>["createNamespaceMember"]>[2]
   > = {
-    // Agent update, and Secret update in place, but no Secret operate on the bound Secret.
+    // Agent update, and Source update in place, but no Source operate on the bound Source.
     editor: [
       ...AGENT_READ,
       ["update", "agent"],
       ["update", "configuration"],
       ["deploy", "agent"],
-      ["update", "secret"],
+      ["update", "credential_source"],
     ],
     // The binding can be saved even though a deployment would be refused.
-    bindingEditor: [...AGENT_READ, ["update", "agent"], ["read", "secret"], ["operate", "secret"]],
-    // Secret update in place, without Agent deploy.
-    updater: [...AGENT_READ, ["operate", "agent"], ["update", "secret"]],
+    bindingEditor: [
+      ...AGENT_READ,
+      ["update", "agent"],
+      ["read", "credential_source"],
+      ["operate", "credential_source"],
+    ],
+    // Source update in place, without Agent deploy.
+    updater: [...AGENT_READ, ["operate", "agent"], ["update", "credential_source"]],
     // Every grant replacing the value in place and deploying it needs.
-    deployer: [...AGENT_READ, ["deploy", "agent"], ["update", "secret"], ["operate", "secret"]],
+    deployer: [
+      ...AGENT_READ,
+      ["deploy", "agent"],
+      ["update", "credential_source"],
+      ["operate", "credential_source"],
+    ],
   };
   const expected: Record<"editor" | "updater" | "deployer", CredentialRejectionAccess> = {
-    editor: { secretBacked: true, gap: "sources", deploy: true },
-    updater: { secretBacked: true, gap: "update", deploy: false },
-    deployer: { secretBacked: true, gap: "update", deploy: true },
+    editor: { gap: "sources", deploy: true },
+    updater: { gap: "update", deploy: false },
+    deployer: { gap: "update", deploy: true },
   };
   for (const [label, grants] of Object.entries(members)) {
     const member = await fixture.createNamespaceMember(`rejected-${label}`, namespace.id, grants);
@@ -481,7 +491,7 @@ test("a rejected credential names the grant a member lacks and what deploying ne
     assert.equal(await recovery.getByRole("link", { name: "Open Credentials" }).count(), 0);
     const text = await recovery.innerText();
     for (const value of hidden) {
-      assert.ok(!text.includes(value), `${label}: the hidden Secret is not named`);
+      assert.ok(!text.includes(value), `${label}: the hidden Source is not named`);
     }
     if (label === "editor") {
       assert.doesNotMatch(text, /Agent update on this Agent, which your access does not include/);
@@ -507,6 +517,7 @@ test("a rejected credential names the grant a member lacks and what deploying ne
             `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deploy` &&
           response.request().method() === "POST",
       );
+      await page.getByLabel("Development mode").check();
       await deploy.click();
       assert.equal((await deployResponse).status(), 202);
     }
@@ -515,7 +526,7 @@ test("a rejected credential names the grant a member lacks and what deploying ne
 
 // The deployment record keeps the API's next step for a caller who may change the credential.
 // Once the Agent binds another credential, the failure no longer asks for anything: it is not an
-// alert next to "Ready to deploy." (finding D752).
+// alert next to "Credentials ready." (finding D752).
 test("a rejected credential's record stops alerting once the Agent binds another credential", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
@@ -538,12 +549,16 @@ test("a rejected credential's record stops alerting once the Agent binds another
     .getByText(recorded, { exact: true })
     .waitFor({ state: "attached" });
 
-  // The administrator binds another Secret; the next deployment uses it.
-  const replacement = await fixture.createSecret(namespace.id, "rebound-key", "test-api-key-2");
-  await fixture.grantAgentSecretOperate(agent, replacement.ref);
+  // The administrator binds another Source; the next deployment uses it.
+  const replacement = await fixture.createStaticSource(
+    namespace.id,
+    "rebound-key",
+    "synthetic-replacement",
+  );
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: replacement.ref },
+    harnessAuth: { method: "credential_source", sourceId: replacement.id },
+    credentialSources: [{ sourceId: replacement.id }],
   });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await activity
@@ -571,6 +586,7 @@ test("a rejected credential's record stops alerting once the Agent binds another
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
     harnessAuth: agent.harnessAuth,
+    credentialSources: agent.credentialSources,
   });
   await refreshDeploymentWithBinding(agent.harnessAuth);
   await activity
@@ -584,7 +600,8 @@ test("a rejected credential's record stops alerting once the Agent binds another
 
   const rebound = await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: replacement.ref },
+    harnessAuth: { method: "credential_source", sourceId: replacement.id },
+    credentialSources: [{ sourceId: replacement.id }],
   });
   await refreshDeploymentWithBinding(rebound.harnessAuth);
   await activity
@@ -596,6 +613,7 @@ test("a rejected credential's record stops alerting once the Agent binds another
   const detached = await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
     harnessAuth: null,
+    credentialSources: [],
   });
   assert.equal(detached.harnessAuth, null);
   await refreshDeploymentWithBinding(null);
@@ -658,6 +676,7 @@ test("a member's own deploy of a version she cannot read is accepted, not possib
     detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
     deployer.credentials,
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   await page.waitForURL(/revision=rev_/);
   const [id] = deployed;
@@ -770,6 +789,7 @@ async function redeployUnreadable(t: TestContext, name: string, { paged = false 
   );
   await waitForEnabled(stop);
 
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   await page.waitForURL(/revision=rev_/);
   const [id] = deployed;

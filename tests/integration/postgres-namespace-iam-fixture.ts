@@ -7,7 +7,6 @@ import type {
   Installation,
   Namespace,
   ResourceRef,
-  Secret,
 } from "../../packages/contracts/src/index.ts";
 import {
   createAuthPrincipalSeed,
@@ -60,19 +59,6 @@ export async function createNamespaceAgentState(
     status: "ready",
     createdAt,
   };
-  const secret: Secret = {
-    id: identifier("sec"),
-    namespaceId: namespace.id,
-    name: `Model secret ${randomUUID()}`,
-    driverId: "secret-postgres-namespace-iam",
-    backendRef: {
-      namespaceName: "namespace-iam",
-      name: "model-secret",
-      key: "value",
-      uid: randomUUID(),
-    },
-    createdAt,
-  };
   const configuration: ConfigurationOwnership = {
     id: identifier("cfg"),
     namespaceId: namespace.id,
@@ -80,6 +66,8 @@ export async function createNamespaceAgentState(
     generation: 1,
     createdAt,
   };
+  // IAM deletion tests need a target independent of the Agent's own Configuration.
+  const unbound = { ...configuration, id: identifier("cfg") };
   const agent: Agent = {
     id: identifier("agt"),
     namespaceId: namespace.id,
@@ -100,7 +88,7 @@ export async function createNamespaceAgentState(
       await unit.installations.createInstallation(installation);
     }
     await unit.namespaces.createNamespace(namespace);
-    await unit.secrets.createSecret(secret);
+    await unit.configurations.createConfiguration(unbound);
     await unit.configurations.createConfiguration(configuration);
     await unit.agents.createAgent(agent);
   });
@@ -126,7 +114,7 @@ export async function createNamespaceAgentState(
     });
   }
 
-  return { installation, namespace, secret, configuration, agent };
+  return { installation, namespace, unbound, configuration, agent };
 }
 
 export async function createNamespaceServicePrincipal(

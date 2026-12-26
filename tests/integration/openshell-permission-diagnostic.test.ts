@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -341,15 +342,14 @@ async function fixture(t: TestContext, options: Options = {}) {
       advertisedUrl: serviceUrl,
     };
   };
-  const driver = new OpenShellSandboxDriver(
+  const driver = new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
@@ -394,10 +394,8 @@ async function fixture(t: TestContext, options: Options = {}) {
     },
     {
       method: "credential_source",
-      loginMode: "codex_pat",
+      startup: { delivery: "direct", loginMode: "codex_pat" },
       sourceId: "cs_00000000-0000-4000-8000-000000000001",
-      credentialGatewayId: "openshell-credentials",
-      sourceType: "codex-pat",
     },
   );
   return {

@@ -100,7 +100,7 @@ if GATEWAY_POD="$(find_gateway_for_revision)"; then
   kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n "$GATEWAY_NAMESPACE" \
     exec -it "$GATEWAY_POD" -c gateway -- env -u OPENAI_API_KEY \
     OPENCLAW_STATE_DIR=/tmp/occ-tui-client node /app/openclaw.mjs tui \
-    --session "$TUI_SESSION" --message "Reply exactly: $NONCE"
+    --session "$TUI_SESSION" --message "Reply with exactly $NONCE and no other text."
 else
   false
 fi

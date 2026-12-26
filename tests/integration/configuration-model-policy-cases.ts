@@ -83,7 +83,12 @@ interface ModelPolicyFixtures {
     values: OpenClawConfigurationDocument,
     label?: string,
   ): Promise<HttpResponse>;
-  request(app: ControllerApp, method: string, pathname: string): Promise<HttpResponse>;
+  request(
+    app: ControllerApp,
+    method: string,
+    pathname: string,
+    options?: { body: { development: boolean } },
+  ): Promise<HttpResponse>;
   assertRefused(response: HttpResponse, message: string, options?: { label?: string }): void;
   writePastOcc(
     store: ConfigurationStore,
@@ -214,7 +219,9 @@ export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtu
         keepRuntime("codex", "openclaw"),
       ),
     );
-    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
   });
 
@@ -483,7 +490,9 @@ export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtu
         const label = JSON.stringify(values);
         await createAgentConfiguration(context, values, label);
         await updateSaved(context, agent.item, values, label);
-        const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+        const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+          body: { development: true },
+        });
         assertRefused(deployed, deployMessage, { label });
         await writePastOcc(configurationDriver, agent.configurationId, runtimeSelected);
       });

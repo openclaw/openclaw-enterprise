@@ -6,8 +6,12 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2];
+const mode = process.argv[3];
 if (root === undefined) {
   throw new TypeError("Output directory argument is required");
+}
+if (mode !== undefined && mode !== "bootstrap") {
+  throw new TypeError("Unknown quickstart setup mode");
 }
 
 function step(file: string, command: string): string {
@@ -45,20 +49,21 @@ const before = [
   step(local, './bin/occ dev up --sandbox-network-policy-file "$RUN_DIR/artifacts.yaml"'),
   step(local, 'node "$RUN_DIR/configure-installation.mts"'),
   step(local, "PLATFORM=local-k3d"),
-  step(agent, 'resource_prefix="$name-$(date +%s)"'),
-  codexPatSource(),
-  step(agent, 'agent=$(jq -er .data.id "$RUN_DIR/agent")'),
-  step(agent, 'cfg=$(jq -er .data.id "$RUN_DIR/configuration")'),
-  step(agent, "# Provision transport once, before the first revision."),
-  // Failure recovery must know the new Agent even if its first deployment fails.
-  "save_session",
-  step(agent, "deploy_and_wait"),
 ];
-const after = [step(agent, "save_session")];
-const outputs: [string, string[]][] = [
-  ["setup-before-browser.sh", before],
-  ["setup-after-browser.sh", after],
-];
+const outputs: [string, string[]][] = [["setup-before-browser.sh", before]];
+if (mode !== "bootstrap") {
+  before.push(
+    step(agent, 'resource_prefix="$name-$(date +%s)"'),
+    codexPatSource(),
+    step(agent, 'agent=$(jq -er .data.id "$RUN_DIR/agent")'),
+    step(agent, 'cfg=$(jq -er .data.id "$RUN_DIR/configuration")'),
+    step(agent, "# Provision transport once, before the first revision."),
+    // Failure recovery must know the new Agent even if its first deployment fails.
+    "save_session",
+    step(agent, "deploy_and_wait"),
+  );
+  outputs.push(["setup-after-browser.sh", [step(agent, "save_session")]]);
+}
 for (const [file, blocks] of outputs) {
   writeFileSync(join(root, file), blocks.join("\n"), { mode: 0o600, flag: "wx" });
 }

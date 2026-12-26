@@ -13,6 +13,7 @@ const CONFIG_BLOCKED_KEYS: readonly string[] = [
   "OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS",
   "OPENCLAW_DISABLE_CRON_HOST_EXECUTION",
   "OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS",
+  "OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR",
 ];
 
 // isDangerousHostEnvOverrideVarName's pattern beside the policy's lists.

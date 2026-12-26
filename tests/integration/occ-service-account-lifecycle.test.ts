@@ -136,7 +136,6 @@ test("a forced ServiceAccount delete without a ChatGPT Backend removes an accoun
       name: "Retained issued PAT",
       type: "static",
       config: { provider_preset: "codex-pat" },
-      ownerCapability: "token_service",
       tokenServiceInstanceId: instance.id,
       state: "ready",
       createdAt: new Date().toISOString(),

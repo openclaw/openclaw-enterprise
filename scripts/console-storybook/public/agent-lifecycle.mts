@@ -24,6 +24,7 @@ type StoredAgent = {
   executionMode?: unknown;
   gatewayManagedMode?: unknown;
   networkProxy?: unknown;
+  modelProviderId?: unknown;
   harnessAuth?: unknown;
   credentialSources?: unknown;
   plugins?: unknown;
@@ -51,6 +52,7 @@ export type CreatedRevision = {
   namespaceId: string;
   agentId: unknown;
   revision: number;
+  development: boolean;
   backendId: unknown;
   gatewayManagedMode: unknown;
   networkProxy?: unknown;
@@ -85,7 +87,7 @@ export type CreatedRevision = {
 };
 type UnreadableRevision = Pick<
   CreatedRevision,
-  "id" | "namespaceId" | "agentId" | "revision" | "backendId" | "createdAt"
+  "id" | "namespaceId" | "agentId" | "revision" | "development" | "backendId" | "createdAt"
 > & {
   configurationReadError: { code: "SAVED_CONFIGURATION_UNREADABLE"; field: string };
   configurationId?: never;
@@ -95,12 +97,14 @@ type UnreadableRevision = Pick<
 type StoredRevision = CreatedRevision | UnreadableRevision;
 type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   agentNetworkProxy?: AgentWire["networkProxy"];
+  modelProviderId?: string;
   harnessOverrides?: Record<string, unknown>;
   candidateSuperseded?: boolean;
   candidateSelected?: boolean;
   agentId?: string;
   agentName?: string;
   agentExecutionMode?: "embedded";
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
   deleting?: boolean;
   stopped?: boolean;
   deployed?: boolean;
@@ -121,6 +125,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
     >
   >;
   agentPlugins?: AgentWire["plugins"];
+  additionalAgents?: readonly Pick<AgentWire, "name" | "plugins">[];
   agentPluginApprovers?: AgentWire["pluginApprovers"];
   repositoryAccess?: AgentWire["repositoryAccess"];
   repositoryAssignmentVersion?: string;
@@ -277,6 +282,7 @@ export function createAgentLifecycle(
     ...(scenario.agentNetworkProxy === undefined
       ? {}
       : { networkProxy: structuredClone(scenario.agentNetworkProxy) }),
+    ...(scenario.modelProviderId && { modelProviderId: scenario.modelProviderId }),
     harnessAuth: selectedAuth,
     credentialSources: structuredClone(
       scenario.credentialSources ??
@@ -323,6 +329,8 @@ export function createAgentLifecycle(
       namespaceId,
       agentId: owner.id,
       revision,
+      development:
+        owner.executionMode === "embedded" || scenario.dedicatedModelDelivery === "direct",
       backendId: owner.backendId ?? null,
       gatewayManagedMode: owner.gatewayManagedMode,
       ...(owner.networkProxy === undefined
@@ -500,6 +508,10 @@ export function createAgentLifecycle(
     } else {
       agents.set(seedAgentId, agent);
       agents.set(otherAgent.id, otherAgent);
+      for (const extra of scenario.additionalAgents ?? []) {
+        const id = nextId("agt");
+        agents.set(id, { ...otherAgent, ...extra, id });
+      }
     }
   }
   if (scenario.unreadableAgentConfiguration) {
@@ -522,6 +534,7 @@ export function createAgentLifecycle(
       namespaceId: saved.namespaceId,
       agentId: saved.agentId,
       revision: saved.revision,
+      development: saved.development,
       backendId: saved.backendId,
       createdAt: saved.createdAt,
       configurationReadError: {
@@ -700,6 +713,21 @@ export function createAgentLifecycle(
       return response(saved, 202);
     }
     if (suffix === "/deploy" && method === "POST") {
+      const development = optionalProperty(body, "development") === true;
+      if (
+        !development &&
+        (saved.executionMode === "embedded" || scenario.dedicatedModelDelivery === "direct")
+      ) {
+        const reason =
+          saved.executionMode === "embedded"
+            ? "Embedded Agents share the Gateway and its startup credentials."
+            : "The Agent runs without an execution Sandbox.";
+        return error(
+          409,
+          "RESOURCE_CONFLICT",
+          `${reason} For testing, select Development mode or send development: true for this deployment.`,
+        );
+      }
       const lastRevision = Math.max(
         0,
         ...[...revisions.values()]
@@ -707,6 +735,7 @@ export function createAgentLifecycle(
           .map((item) => item.revision),
       );
       const next = snapshot(saved, nextId("rev"), lastRevision + 1);
+      next.development = development;
       next.harness.overrides = spreadProperties(optionalProperty(body, "harnessOverrides") ?? {});
       next.harness.configuration = {
         modelProvider: next.harness.overrides.modelProvider ?? {
@@ -756,6 +785,7 @@ export function createAgentLifecycle(
           namespaceId: item.namespaceId,
           agentId: item.agentId,
           revision: item.revision,
+          development: item.development,
           backendId: item.backendId,
           configurationId: item.configurationId,
           configurationGeneration: item.configurationGeneration,
@@ -792,6 +822,7 @@ export function createAgentLifecycle(
           namespaceId: revision.namespaceId,
           agentId: revision.agentId,
           revision: revision.revision,
+          development: revision.development,
           backendId: revision.backendId,
           createdAt: revision.createdAt,
           configurationReadError: {

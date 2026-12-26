@@ -645,8 +645,11 @@ export function registerFilesystemConfigurationCredentialCase(
     // replaced, and a shortened path never ends in half of a surrogate pair, as for other
     // contract messages that name submitted keys.
     for (const [providerName, field] of [
-      ["evil\u001b[2J\u202Ename", "/models/providers/evil?[2J?name/apiKey"],
-      ["\u{1F600}".repeat(150), `/models/providers/${"\u{1F600}".repeat(72)}…`],
+      [
+        "evil\u001b[2J\u202Ename",
+        /^Configuration field \/models\/providers\/evil\?\[2J\?name\/apiKey holds/u,
+      ],
+      ["\u{1F600}".repeat(150), /^Configuration field \/models\/providers\/\u{1F600}+… holds/u],
     ] as const) {
       const named = await request(context.app, "PATCH", `${collection}/${id}`, {
         body: { values: { models: { providers: { [providerName]: { apiKey: sentinel } } } } },
@@ -654,7 +657,7 @@ export function registerFilesystemConfigurationCredentialCase(
       assert.equal(named.status, 400);
       assert.ok(Check(ErrorResponse, named.body));
       const { message } = named.body.error;
-      assert.equal(message.startsWith(`Configuration field ${field} holds`), true, message);
+      assert.match(message, field);
       assert.equal(/[\p{Cc}\p{Cf}]/u.test(message), false);
       assert.equal(message.isWellFormed(), true);
       assert.ok(Array.from(message).length <= 256);

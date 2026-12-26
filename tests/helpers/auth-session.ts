@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import type { ControllerAuthOptions } from "../../apps/controller/src/auth/index.ts";
 import type { ControllerApp, createFastifyApp } from "../../apps/controller/src/index.ts";
 import { cookieHeaderFromSetCookie } from "../../packages/utils/src/index.ts";
-import { createControllerAuth } from "./password-hasher.ts";
 
 export { cookieHeaderFromSetCookie };
 
@@ -154,6 +153,7 @@ export async function createTestAuthPrincipal({
   secret = `test-auth-secret-${randomUUID()}-${randomUUID()}`,
   agentDomain = "agents.oce.localhost",
 }: TestAuthPrincipalOptions = {}) {
+  const { createControllerAuth } = await import("./password-hasher.ts");
   const auth = createControllerAuth({
     mode,
     installationId,

@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { managedGatewayConfiguration } from "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts";
 import type {
-  CredentialSourceReference,
   OpenClawConfigurationDocument,
   PresetDraftTemplate,
   SecretBindings,
-  SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 
@@ -163,24 +161,17 @@ type TopologyLaunchValues = Readonly<Record<string, unknown>> & {
   };
 };
 
-export function topologyModelBindings(
-  ref: SecretReference | CredentialSourceReference,
-  method: "api_key" | "codex_pat" = "api_key",
-) {
-  return ref.kind === "credential_source"
-    ? {
-        harnessAuth: { method: "credential_source" as const, sourceId: ref.id },
-        credentialSources: [{ sourceId: ref.id }],
-      }
-    : { harnessAuth: { method, source: ref } };
+export function topologyModelBindings(sourceId: string) {
+  return {
+    harnessAuth: { method: "credential_source" as const, sourceId },
+    credentialSources: [{ sourceId }],
+  };
 }
 
 export function createTopologyPresetTemplate(
   launchValues: TopologyLaunchValues,
   mode: "embedded" | "dedicated",
-  model: SecretReference | CredentialSourceReference,
   secretBindings: SecretBindings,
-  modelAuthenticationMethod: "api_key" | "codex_pat" = "api_key",
 ) {
   const templateValues = structuredClone(launchValues);
   const modelReference = templateValues.agents.defaults.model;
@@ -198,10 +189,7 @@ export function createTopologyPresetTemplate(
     agent: {
       name: "{{ vars.name }}",
       executionMode: mode,
-      ...topologyModelBindings(
-        { ...model, id: "{{ vars.credentialId }}" },
-        modelAuthenticationMethod,
-      ),
+      ...topologyModelBindings("{{ vars.credentialId }}"),
     },
     configuration: {
       values: templateValues,

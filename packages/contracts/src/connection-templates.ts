@@ -12,16 +12,17 @@ export interface ConnectionEndpoint {
   readonly host: string;
   readonly port: number;
   readonly path: string;
-  readonly methods?: readonly StandardHttpMethod[];
+  /** Omitted for plugin-defined requests only. */
+  readonly methods?: readonly string[];
 }
 
-/** An allowed HTTP request that can receive a static credential. */
-export interface StaticKeyDestination extends Omit<ConnectionEndpoint, "methods"> {
+/** A single HTTP operation, not a Template policy. */
+export interface HttpRequestDestination extends Omit<ConnectionEndpoint, "methods"> {
   readonly method: string;
 }
 
 /** Uppercase HTTP token syntax, bounded for credential request policy. */
-export const staticKeyHttpMethodPattern = /^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$/;
+export const explicitHttpMethodPattern = /^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$/;
 
 /** Public metadata observed during MCP discovery. The administrator selects a subset. */
 export interface McpAuthorizationMetadata {
@@ -40,8 +41,10 @@ export interface McpAuthorizationMetadata {
   readonly tokenEndpointAuthMethods?: readonly string[];
 }
 
-export interface ConnectionTemplateValues {
-  readonly mode: "manual" | "mcp_discovery";
+/** How an administrator configures OAuth, independent of where an Agent can use it. */
+export interface OAuthTemplateMetadata {
+  readonly grantType: "authorization_code";
+  readonly setup: "manual" | "mcp_discovery";
   readonly issuer: string;
   readonly authorizationUrl: string;
   readonly tokenUrl: string;
@@ -49,35 +52,84 @@ export interface ConnectionTemplateValues {
   /** Fixed scopes for manual Templates or a selection limit for MCP. An empty list sets no limit. */
   readonly scopes: readonly string[];
   readonly authorizationParameters: Readonly<Record<string, string>>;
-  readonly destinations: readonly ConnectionEndpoint[];
   readonly mcp?: { readonly serverUrl: string; readonly resource: string };
+  /** All MCP resources in a shared grant, including the first resource in mcp. */
+  readonly mcpServers?: readonly {
+    readonly serverUrl: string;
+    readonly resource: string;
+    readonly scopes: readonly string[];
+    readonly requestedScopes: readonly string[];
+  }[];
   readonly observed?: McpAuthorizationMetadata;
   /** Manual Templates choose the callback. MCP discovery derives it from issuer metadata. */
   readonly useSharedCallback: boolean;
   /** False when an administrator must save the settings before consent can start. */
   readonly configured: boolean;
+  /** OCC supplies this for configured Templates when it has a public origin. */
+  readonly redirectUri?: string;
 }
 
-export interface StaticKeyTemplateValues {
-  readonly mode: "static";
-  readonly destinations: readonly StaticKeyDestination[];
+interface TemplateBase {
+  readonly destinations: readonly ConnectionEndpoint[];
 }
-export type ConnectionTemplateSettings = ConnectionTemplateValues | StaticKeyTemplateValues;
-export type ConnectionTemplateVersion =
-  | OAuthConnectionTemplateVersion
-  | (StaticKeyTemplateValues & {
-      readonly templateId: string;
-      readonly version: number;
-      readonly createdAt: string;
-    });
-export interface OAuthConnectionTemplateVersion extends ConnectionTemplateValues {
-  /** OCC supplies the callback for a configured Template when it has a public origin. */
-  readonly redirectUri?: string;
+
+export interface StaticTemplateSettings extends TemplateBase {
+  readonly mode: "static";
+}
+
+export interface GcpWorkloadIdentityTemplateSettings extends TemplateBase {
+  readonly mode: "gcp-workload-identity";
+}
+
+export interface OAuthTemplateSettings extends TemplateBase {
+  readonly mode: "oauth";
+  readonly oauthMetadata: OAuthTemplateMetadata;
+}
+
+export interface JwtBearerTemplateMetadata {
+  readonly grantType: "jwt_bearer";
+  readonly setup: "manual";
+  readonly tokenUrl: string;
+  readonly scopes: readonly string[];
+  readonly audience: string;
+  readonly subjectMode: "client" | "omit";
+  readonly scopePlacement: "form" | "jwt";
+}
+
+export interface JwtBearerTemplateSettings extends TemplateBase {
+  readonly mode: "oauth";
+  readonly oauthMetadata: JwtBearerTemplateMetadata;
+}
+
+export type ConnectionTemplateSettings =
+  | StaticTemplateSettings
+  | GcpWorkloadIdentityTemplateSettings
+  | OAuthTemplateSettings
+  | JwtBearerTemplateSettings;
+
+export function isAuthorizationCodeTemplate(
+  template: ConnectionTemplateSettings,
+): template is OAuthTemplateSettings {
+  return template.mode === "oauth" && template.oauthMetadata.grantType === "authorization_code";
+}
+
+export function isJwtBearerTemplate(
+  template: ConnectionTemplateSettings,
+): template is JwtBearerTemplateSettings {
+  return template.mode === "oauth" && template.oauthMetadata.grantType === "jwt_bearer";
+}
+
+interface VersionFields {
   readonly templateId: string;
   readonly version: number;
   readonly createdAt: string;
 }
 
+export type ConnectionTemplateVersion = ConnectionTemplateSettings & VersionFields;
+export type JwtBearerConnectionTemplateVersion = JwtBearerTemplateSettings & VersionFields;
+export type OAuthConnectionTemplateVersion = OAuthTemplateSettings & VersionFields;
+
+/** Names and availability belong to the Template; credentials refer to versioned settings. */
 export interface ConnectionTemplate {
   readonly id: string;
   readonly namespaceId?: string;
@@ -144,7 +196,7 @@ export function validateOAuthUrl(
 
 export function validateConnectionTemplateAuthorization(
   values: Pick<
-    ConnectionTemplateValues,
+    OAuthTemplateMetadata,
     "issuer" | "authorizationUrl" | "tokenUrl" | "revocationUrl" | "authorizationParameters"
   >,
 ): void {
@@ -243,21 +295,36 @@ function validEndpoint(port: number, path: string): boolean {
   );
 }
 
+type DestinationProfile = "static" | "gcp-workload-identity" | OAuthTemplateMetadata["setup"];
+
+function requiresExplicitMethods(profile: DestinationProfile): boolean {
+  return profile === "static" || profile === "gcp-workload-identity";
+}
+
 function normalizeEndpointMethods(
-  methods: readonly string[],
-  allowMethods: boolean,
-): StandardHttpMethod[] {
-  if (!allowMethods) {
+  methods: readonly string[] | undefined,
+  profile: DestinationProfile,
+): readonly string[] | undefined {
+  if (methods === undefined && !requiresExplicitMethods(profile)) {
+    return;
+  }
+  if (!Array.isArray(methods) || !methods.length || profile === "mcp_discovery") {
     throw new ConnectionTemplateValidationError(
       "destinations",
-      "HTTP methods are supported only on manual OAuth connection templates.",
+      "Specify HTTP methods unless OAuth uses MCP discovery.",
     );
   }
-  if (
-    !Array.isArray(methods) ||
-    methods.length === 0 ||
-    !Array.from(methods).every(isStandardHttpMethod)
-  ) {
+  if (requiresExplicitMethods(profile)) {
+    if (
+      !Array.from(methods).every(
+        (method) => typeof method === "string" && explicitHttpMethodPattern.test(method),
+      )
+    ) {
+      throw new ConnectionTemplateValidationError("destinations", "Use uppercase HTTP methods.");
+    }
+    return [...new Set<string>(methods)].sort();
+  }
+  if (!Array.from(methods).every(isStandardHttpMethod)) {
     throw new ConnectionTemplateValidationError(
       "destinations",
       "Choose one or more standard uppercase HTTP methods (GET, POST, PUT, PATCH, DELETE, HEAD).",
@@ -274,7 +341,7 @@ export function normalizeConnectionDestinations(
     readonly path?: string;
     readonly methods?: readonly string[];
   }[],
-  options?: { readonly allowMethods?: boolean },
+  profile: DestinationProfile = "manual",
 ): ConnectionEndpoint[] {
   if (!rows.length) {
     throw new ConnectionTemplateValidationError(
@@ -282,27 +349,30 @@ export function normalizeConnectionDestinations(
       "Choose at least one HTTPS destination.",
     );
   }
-  const allowMethods = options?.allowMethods ?? true;
+  const explicit = requiresExplicitMethods(profile);
   const destinations: ConnectionEndpoint[] = rows
-    .map(({ host, port = 443, path = "/**", methods }) => {
-      host = host.toLowerCase();
-      if (host.length > 253 || !dnsHostPattern.test(host) || !validEndpoint(port, path)) {
+    .map((row) => {
+      const host = row.host.toLowerCase();
+      const { port = 443, path = "/**" } = row;
+      const validHost = explicit ? isApprovedDestinationHost(host) : isDirectTemplateDnsHost(host);
+      if (
+        !validHost ||
+        !validEndpoint(port, path) ||
+        (explicit && (row.port === undefined || row.path === undefined))
+      ) {
         throw new ConnectionTemplateValidationError(
           "destinations",
-          "Choose a DNS host, HTTPS port and request path for each destination.",
+          "Choose a valid host, HTTPS port and request path for each destination.",
         );
       }
-      if (methods !== undefined) {
-        const normalizedMethods = normalizeEndpointMethods(methods, allowMethods);
-        if (!validRequestPath(path, true)) {
-          throw new ConnectionTemplateValidationError(
-            "destinations",
-            "Destinations with HTTP methods require a canonical request path.",
-          );
-        }
-        return { host, port, path, methods: normalizedMethods };
+      const methods = normalizeEndpointMethods(row.methods, profile);
+      if (methods && !validRequestPath(path, true)) {
+        throw new ConnectionTemplateValidationError(
+          "destinations",
+          "Destinations with HTTP methods require a canonical request path.",
+        );
       }
-      return { host, port, path };
+      return { host, port, path, ...(methods && { methods }) };
     })
     .sort(compareEndpoint);
   const unique: ConnectionEndpoint[] = [];
@@ -319,79 +389,36 @@ export function normalizeConnectionDestinations(
     }
     unique.push(row);
   }
-  return unique;
-}
-
-function compareStaticDestination(left: StaticKeyDestination, right: StaticKeyDestination): number {
-  return compareEndpoint(left, right) || compareText(left.method, right.method);
-}
-
-/** Canonicalize the configured HTTP destination set, including each method. */
-export function normalizeStaticKeyDestinations(
-  rows: readonly StaticKeyDestination[],
-): StaticKeyDestination[] {
-  if (!rows.length || rows.length > 128) {
+  if (explicit && unique.reduce((count, row) => count + (row.methods?.length ?? 0), 0) > 128) {
     throw new ConnectionTemplateValidationError(
       "destinations",
-      "Choose 1 to 128 HTTP destinations.",
+      "Choose at most 128 HTTP requests.",
     );
   }
-  const destinations = rows
-    .map(({ host, port, path, method }) => {
-      host = host.toLowerCase();
-      if (
-        !isApprovedDestinationHost(host) ||
-        !validEndpoint(port, path) ||
-        !validRequestPath(path, true) ||
-        !staticKeyHttpMethodPattern.test(method)
-      ) {
-        throw new ConnectionTemplateValidationError(
-          "destinations",
-          "Choose an exact DNS host or private IPv4 address, port, request path and uppercase HTTP method for each destination.",
-        );
-      }
-      return { host, port, path, method };
-    })
-    .sort(compareStaticDestination);
-  return destinations.filter(
-    (row, index) => index === 0 || compareStaticDestination(row, destinations[index - 1]!) !== 0,
-  );
+  return unique;
 }
 
 /** The in-memory repository mirrors the persisted version's nonempty, canonical destination set. */
 export function validateConnectionTemplateDestinations(values: ConnectionTemplateSettings): void {
-  if (values.mode === "static") {
-    const canonical = normalizeStaticKeyDestinations(values.destinations);
-    if (
-      values.destinations.length !== canonical.length ||
-      values.destinations.some(
-        (row, index) => compareStaticDestination(row, canonical[index]!) !== 0,
-      )
-    ) {
-      throw new ConnectionTemplateValidationError(
-        "destinations",
-        "The saved static destinations must be canonical.",
-      );
-    }
-    return;
-  }
-  const canonical = normalizeConnectionDestinations(values.destinations, {
-    allowMethods: values.mode === "manual",
-  });
+  const { destinations } = values;
+  const profile = values.mode === "oauth" ? values.oauthMetadata.setup : values.mode;
+  const canonical = normalizeConnectionDestinations(destinations, profile);
   if (
-    !sameDestinations(values.destinations, canonical) ||
-    (values.mode === "mcp_discovery" && canonical.length !== 1)
+    !sameDestinations(destinations, canonical) ||
+    (values.mode === "oauth" &&
+      values.oauthMetadata.setup === "mcp_discovery" &&
+      canonical.length !== (values.oauthMetadata.mcpServers?.length ?? 1))
   ) {
     throw new ConnectionTemplateValidationError(
       "destinations",
-      "The saved destinations must be canonical. An MCP template requires exactly one server destination.",
+      "The saved destinations must be canonical. An MCP template requires one destination per server.",
     );
   }
 }
 
 function sameMethods(
-  left: readonly StandardHttpMethod[] | undefined,
-  right: readonly StandardHttpMethod[] | undefined,
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
 ): boolean {
   if (left === undefined || right === undefined) {
     return left === right;
@@ -415,44 +442,67 @@ function sameDestinations(
 
 /** True when `next` changes settings that require a new template version. */
 export function connectionValuesChanged(
-  current: Readonly<ConnectionTemplateSettings>,
-  next: Readonly<ConnectionTemplateSettings>,
+  saved: Readonly<ConnectionTemplateSettings>,
+  proposed: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (current.mode === "static" || next.mode === "static") {
+  if (!sameDestinations(saved.destinations, proposed.destinations)) {
+    return true;
+  }
+  switch (saved.mode) {
+    case "static":
+    case "gcp-workload-identity":
+      return proposed.mode !== saved.mode;
+    case "oauth":
+      return (
+        proposed.mode !== "oauth" ||
+        oauthSettingsChanged(saved.oauthMetadata, proposed.oauthMetadata)
+      );
+  }
+}
+
+function oauthSettingsChanged(
+  current: OAuthTemplateMetadata | JwtBearerTemplateMetadata,
+  next: OAuthTemplateMetadata | JwtBearerTemplateMetadata,
+): boolean {
+  if (
+    current.tokenUrl !== next.tokenUrl ||
+    current.scopes.length !== next.scopes.length ||
+    current.scopes.some((scope, index) => scope !== next.scopes[index])
+  ) {
+    return true;
+  }
+  if (current.grantType === "jwt_bearer") {
     return (
-      current.mode !== "static" ||
-      next.mode !== "static" ||
-      !sameStaticDestinations(current.destinations, next.destinations)
+      next.grantType !== "jwt_bearer" ||
+      current.audience !== next.audience ||
+      current.subjectMode !== next.subjectMode ||
+      current.scopePlacement !== next.scopePlacement
     );
   }
   return (
-    current.mode !== next.mode ||
+    next.grantType !== "authorization_code" ||
+    current.setup !== next.setup ||
+    current.mcpServers?.length !== next.mcpServers?.length ||
+    current.mcpServers?.some((row, i) => {
+      const other = next.mcpServers?.[i];
+      return (
+        !other ||
+        row.serverUrl !== other.serverUrl ||
+        row.resource !== other.resource ||
+        row.scopes.join(" ") !== other.scopes.join(" ") ||
+        row.requestedScopes.join(" ") !== other.requestedScopes.join(" ")
+      );
+    }) === true ||
     current.mcp?.serverUrl !== next.mcp?.serverUrl ||
     current.mcp?.resource !== next.mcp?.resource ||
     current.issuer !== next.issuer ||
     current.authorizationUrl !== next.authorizationUrl ||
-    current.tokenUrl !== next.tokenUrl ||
     current.revocationUrl !== next.revocationUrl ||
     current.configured !== next.configured ||
     current.useSharedCallback !== next.useSharedCallback ||
     current.observed?.tokenEndpointAuthMethods?.join(",") !==
       next.observed?.tokenEndpointAuthMethods?.join(",") ||
-    !sameDestinations(current.destinations, next.destinations) ||
-    current.scopes.length !== next.scopes.length ||
-    current.scopes.some((scope, index) => scope !== next.scopes[index]) ||
     !sameParameters(current.authorizationParameters, next.authorizationParameters)
-  );
-}
-
-function sameStaticDestinations(
-  left: readonly StaticKeyDestination[],
-  right: readonly StaticKeyDestination[],
-): boolean {
-  const canonicalLeft = normalizeStaticKeyDestinations(left);
-  const canonicalRight = normalizeStaticKeyDestinations(right);
-  return (
-    canonicalLeft.length === canonicalRight.length &&
-    canonicalLeft.every((row, index) => compareStaticDestination(row, canonicalRight[index]!) === 0)
   );
 }
 

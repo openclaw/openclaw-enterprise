@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { Check } from "typebox/value";
-import { SecretReference } from "../../packages/contracts/src/api/common.ts";
 import { isArray, isRecord, record } from "./egress-observation-values.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 
@@ -107,31 +105,6 @@ export function assertNoConnectedAssistantOutput(result) {
     false,
     "a failed delivery must not expose partial assistant output",
   );
-}
-
-/**
- * @param {unknown} value
- * @returns {asserts value is { ref: import("../../packages/contracts/src/index.ts").SecretReference }}
- */
-export function assertSecretReference(value) {
-  assert.ok(
-    isRecord(value) && Check(SecretReference, value.ref),
-    "expected the OCC Secret reference",
-  );
-}
-
-/**
- * @param {string} name
- * @param {import("../../packages/contracts/src/index.ts").SecretReference} secretRef
- * @param {string} origin
- */
-export function protectedSourceBody(name, secretRef, origin) {
-  return {
-    name,
-    type: "openai",
-    config: { authorized_base_url: origin },
-    secrets: { api_key: secretRef },
-  };
 }
 
 /** @param {string} name @param {string} configurationId @param {string} sourceId */

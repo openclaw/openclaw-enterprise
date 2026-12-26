@@ -229,6 +229,7 @@ the API's migrated PostgreSQL database, not its listener or authentication setti
 | `NODE_ENV`                          | `development` or `production`. | Both modes process Namespace and selected AgentRevision work through the selected Compute Driver.                                                                                |
 | `OCC_DATABASE_URL`                  | Required application-role URL. | Must use a `postgresql:` or `postgres:` connection to the API's PostgreSQL database.                                                                                             |
 | `OCC_CONFIG_PATH`                   | Required in production.        | Absolute startup YAML shared with the API; development omits it to use the Docker Compute default or sets it to explicitly select another trusted Driver set.                    |
+| `OCC_INSTALLATION_CHECKSUM`         | Optional.                      | Use the same [startup file checksum](../configuration.md#installation-startup-configuration) as the API.                                                                         |
 | `OCC_WORKER_POLL_INTERVAL_MS`       | `250`.                         | Positive integer controlling the delay between idle polling attempts; at most `2147483647`.                                                                                      |
 | `OCC_WORKER_LEASE_DURATION_MS`      | `5000`.                        | Positive integer controlling the claim lease in milliseconds; at most `2147483647`.                                                                                              |
 | `OCC_WORKER_MAX_ATTEMPTS`           | `5`.                           | Positive safe integer limiting attempts before permanent failure.                                                                                                                |
@@ -300,9 +301,10 @@ Development logging override variables:
 | `OTEL_COLLECTOR_METRICS_PORT`      | `8888`.                                        | Publishes Collector self-metrics on `127.0.0.1:<port>`.                                                          |
 | `OCC_DOCKER_LOGGING_ADDRESS`       | `127.0.0.1:24224` when the override is active. | Tells Docker Compute where the Engine should forward managed gateway and Codex container logs; keep it loopback. |
 
-Both Compose files publish PostgreSQL on `127.0.0.1`. Set `OCC_POSTGRES_PORT`
-(default `55432`) to change the port for host connections. Services in the
-root Compose stack still connect to `postgres:5432`.
+Both development Compose files publish PostgreSQL on `127.0.0.1`. Set
+`OCC_POSTGRES_PORT` to change the port for host connections. If the variable
+is unset or empty, the port is `55432`. Services in the root Compose stack
+still connect to `postgres:5432`.
 
 For a second Compose project, set `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR` to an
 unused range. It sets both the network range and the controller's trust range.

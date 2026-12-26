@@ -22,7 +22,6 @@ import { assertApiError } from "../helpers/api-error.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 import { CODEX_PLACEMENT_REFUSAL, EMBEDDED_API_KEY_REQUIRED } from "../helpers/refusal-text.mjs";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
@@ -291,7 +290,7 @@ export function registerWorkspaceSetupAdmissionCases({
 
     // A pending setup whose Configuration changes after the Agent saved still reads; its next
     // update and its deployment are refused with the same message.
-    const key = await f.createSecret(
+    const key = await f.createStaticSource(
       f.namespace.id,
       "Pending setup key",
       "workspace-setup-model-key",
@@ -299,7 +298,8 @@ export function registerWorkspaceSetupAdmissionCases({
     const created = await f.create("Pending setup", {
       configurationId: valid.id,
       initialWorkspaceFiles: files,
-      harnessAuth: { method: "api_key", source: key.ref },
+      harnessAuth: { method: "credential_source", sourceId: key.id },
+      credentialSources: [{ sourceId: key.id }],
     });
     const { data: pending } = f.fixtureResponse(
       created,
@@ -307,7 +307,7 @@ export function registerWorkspaceSetupAdmissionCases({
       AgentResponse,
       "create pending Agent",
     );
-    await f.grantAgentSecretOperate(pending, key.ref, { listed: false });
+    await f.grantAgentSourceOperate(pending, key.id, { listed: false });
     await f.updateConfiguration(
       f.namespace.id,
       valid.id,
@@ -318,7 +318,9 @@ export function registerWorkspaceSetupAdmissionCases({
     const updated = await f.request("PATCH", agentPath, { body: { configurationId: valid.id } });
     const updateError = f.fixtureResponse(updated, 400, ErrorResponse, "refuse Agent update").error;
     assert.equal(updateError.message, workspace);
-    const deployed = await f.request("POST", `${agentPath}/deploy`);
+    const deployed = await f.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     const deployError = f.fixtureResponse(deployed, 400, ErrorResponse, "refuse deployment").error;
     assert.equal(deployError.message, workspace);
     const revisions = await f.request("GET", `${agentPath}/revisions`);
@@ -344,7 +346,8 @@ export function registerWorkspaceSetupAdmissionCases({
       configurationId: dedicatedOnly.id,
       executionMode: "dedicated",
       initialWorkspaceFiles: files,
-      harnessAuth: { method: "api_key", source: key.ref },
+      harnessAuth: { method: "credential_source", sourceId: key.id },
+      credentialSources: [{ sourceId: key.id }],
     });
     const { data: completed } = f.fixtureResponse(
       dedicated,
@@ -417,9 +420,7 @@ export function registerWorkspaceSetupAdmissionCases({
   test("Agent save refuses initial workspace files in a Sandbox with a 409 that names the Sandbox", async (t) => {
     // A provider without an initializer must remain unsupported even when its configuration
     // hook moves the workspace. Report the missing capability, not a caller path error.
-    const { sandboxDriver: openShell } = openShellSandbox(t, {
-      sandboxDataMount: { subPath: "workspace", mountPath: "/sandbox/data", readOnly: false },
-    });
+    const { sandboxDriver: openShell } = openShellSandbox(t);
     const sandboxDriver: SandboxDriver = {
       id: "workspace-setup-sandbox",
       capability: "sandbox",
@@ -494,67 +495,6 @@ export function registerWorkspaceSetupAdmissionCases({
   });
 }
 
-export function registerProjectedIdentityAdmissionCase({ setup }: Pick<Fixtures, "setup">): void {
-  test("Agent admission refuses projected identity only for OpenShell-owned Harnesses", async (t) => {
-    for (const selected of [true, false]) {
-      const sandbox = selected ? openShellSandbox(t) : undefined;
-      const computeDriver = createTestKubernetesComputeDriver("identity-admission", {
-        ...(sandbox === undefined ? {} : { sandboxDriver: sandbox.sandboxDriver }),
-        servicePrincipalCredentials: {
-          mode: "projectedServiceAccountToken",
-          audience: "occ",
-          expirationSeconds: 600,
-        },
-      });
-      const f = await setup(t, sandbox);
-      // Namespace setup uses the fixture lifecycle. Agent admission then uses the real
-      // Compute validator without provisioning Kubernetes resources or contacting OpenShell.
-      f.controller.registerDriver(computeDriver);
-      f.controller.selectDriver("compute", computeDriver.id);
-      const key = await f.createSecret(f.namespace.id, "model-key", "test-api-key");
-      for (const { runtime, providerModel } of [
-        { runtime: "openclaw", providerModel: "gpt-4.1" },
-        { runtime: "codex", providerModel: "gpt-5.1" },
-      ]) {
-        // Native dedicated OpenClaw requires a provider. The no-provider control uses Codex.
-        if (!selected && runtime === "openclaw") {
-          continue;
-        }
-        const configuration = await f.createConfiguration(
-          f.namespace.id,
-          createHarnessConfiguration(runtime, providerModel),
-        );
-        const result = await f.create(`Projected ${runtime}`, {
-          configurationId: configuration.id,
-          executionMode: "dedicated",
-          harnessAuth: { method: "api_key", source: key.ref },
-        });
-        if (selected) {
-          const { error } = f.fixtureResponse(
-            result,
-            400,
-            ErrorResponse,
-            `refuse ${runtime} Agent`,
-          );
-          assert.equal(error.code, "INVALID_REQUEST");
-          assert.match(error.message, /OpenShell cannot preserve an Agent ServiceAccount/);
-          assert.match(error.message, /servicePrincipalCredentials\.mode to disabled/);
-          // Refuse before creating an Agent or staging a revision that can stop a predecessor.
-          assert.deepEqual(await listAgents(f), []);
-        } else {
-          const { data: agent } = f.fixtureResponse(
-            result,
-            201,
-            AgentResponse,
-            `save ${runtime} Agent`,
-          );
-          assert.equal(agent.name, "Projected codex");
-        }
-      }
-    }
-  });
-}
-
 export function registerHarnessPlacementAdmissionCases({
   setup,
   storeConfiguration,
@@ -575,8 +515,15 @@ export function registerHarnessPlacementAdmissionCases({
         agentProvisioning: true,
         configurationDriver: createTestConfigurationDriver({ exact: true }),
       });
-      const secret = await f.createSecret(f.namespace.id, `model-key-${routed}`, "test-api-key");
-      const harnessAuth = { method: "api_key", source: secret.ref };
+      const source = await f.createStaticSource(
+        f.namespace.id,
+        `model-key-${routed}`,
+        "test-api-key",
+      );
+      const model = {
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
+      };
       const codex = await storeConfiguration(f, "codex", "codex/gpt-5.1");
       const openclaw = await storeConfiguration(f, "openclaw", "openai/gpt-4.1");
       const validate = (fields: CreateFields) =>
@@ -593,7 +540,7 @@ export function registerHarnessPlacementAdmissionCases({
       for (const [fields, refused] of [
         [{ harnessAuth: { method: "api_key" } }, !routed],
         [{ harnessAuth: { method: "codex_pat" } }, !routed],
-        [{ harnessAuth }, !routed],
+        [{ harnessAuth: model.harnessAuth }, !routed],
         [{}, false],
         [{ harnessAuth: null }, false],
       ] as const) {
@@ -616,10 +563,11 @@ export function registerHarnessPlacementAdmissionCases({
         const provisioned = await f.request("POST", `${f.path}/provision`, {
           body: {
             requestId,
+            development: true,
             name: "Provisioned Codex",
             executionMode: "dedicated",
             configuration: { kind: "agent", values: codex.data.values },
-            harnessAuth,
+            harnessAuth: model.harnessAuth,
           },
         });
         assertApiError(provisioned, 400, "INVALID_REQUEST");
@@ -643,7 +591,7 @@ export function registerHarnessPlacementAdmissionCases({
             name: "Provisioned OpenClaw",
             executionMode: "dedicated",
             configuration: { kind: "agent", values: gemini.data.values },
-            harnessAuth,
+            harnessAuth: model.harnessAuth,
           },
         });
         assertApiError(otherProvider, 409, "RESOURCE_CONFLICT");
@@ -651,11 +599,11 @@ export function registerHarnessPlacementAdmissionCases({
       const dedicated = await f.create("Codex", {
         configurationId: codex.data.id,
         executionMode: "dedicated",
-        harnessAuth,
+        ...model,
       });
       const embedded = await f.create("Embedded", {
         configurationId: openclaw.data.id,
-        harnessAuth,
+        ...model,
       });
       const { data: agent } = f.fixtureResponse(
         embedded,
@@ -685,7 +633,7 @@ export function registerHarnessPlacementAdmissionCases({
       }
       // A draft Configuration that selects no model has nothing to check Harness authentication
       // against, so save accepts it; deployment refuses it.
-      const draft = await f.create("Draft", { executionMode: "dedicated", harnessAuth });
+      const draft = await f.create("Draft", { executionMode: "dedicated", ...model });
       assert.equal(draft.status, 201, JSON.stringify(draft.body));
       const stored = await listAgents(f);
       assert.deepEqual(stored.map(({ name, executionMode }) => [name, executionMode]).sort(), [
@@ -695,25 +643,18 @@ export function registerHarnessPlacementAdmissionCases({
     }
   });
 
-  // Create Agent's preflight builds the planned binding's snapshot without reading a Secret, so it
-  // must still refuse what Agent save refuses. A Secret in another Namespace is refused before any
-  // lookup, with one message whether or not that Secret exists, so the preflight reveals nothing
-  // about another Namespace. A method the Agent's topology cannot use is refused by name, the
-  // operator-managed runtime included.
+  // Preflight checks placement for planned enrollment and the exact Namespace for saved Sources.
   test("Create Agent's preflight refuses a planned Harness authentication that Agent save refuses", async (t) => {
     const f = await setup(t, { channelRuntime: true, routed: true });
     const openclaw = await storeConfiguration(f, "openclaw", "openai/gpt-4.1");
     const other = await f.createNamespace("Other workspace", { ready: true });
-    const foreign = await f.createSecret(other.id, "foreign-model-key", "test-api-key");
-    const missing = { ...foreign.ref, id: `sec_${randomUUID()}` };
-    const crossNamespace = "Secret references cannot cross Namespaces.";
+    const foreign = await f.createStaticSource(other.id, "foreign-model-key", "test-api-key");
+    const missing = `cs_${randomUUID()}`;
     const embeddedMethod = EMBEDDED_API_KEY_REQUIRED;
     for (const [harnessAuth, message] of [
       [{ method: "api_key" }, undefined],
       [{ method: "codex_pat" }, embeddedMethod],
       [{ method: "runtime" }, embeddedMethod],
-      [{ method: "api_key", source: foreign.ref }, crossNamespace],
-      [{ method: "api_key", source: missing }, crossNamespace],
     ]) {
       const response = await f.request("POST", `${f.path}/validate`, {
         body: { configuration: { kind: "agent", values: openclaw.data.values }, harnessAuth },
@@ -727,6 +668,15 @@ export function registerHarnessPlacementAdmissionCases({
         f.fixtureResponse(response, 400, ErrorResponse, "refuse placement").error.message,
         message,
       );
+    }
+    for (const sourceId of [foreign.id, missing]) {
+      const response = await f.request("POST", `${f.path}/validate`, {
+        body: {
+          configuration: { kind: "agent", values: openclaw.data.values },
+          harnessAuth: { method: "credential_source", sourceId },
+        },
+      });
+      assertApiError(response, 404, "NOT_FOUND");
     }
   });
 }

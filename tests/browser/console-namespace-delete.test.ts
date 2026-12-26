@@ -185,6 +185,19 @@ test("Namespace deletion blockers name real Agent resources and keep cleanup nav
   await blocked.getByRole("button", { name: "View Agents", exact: true }).click();
   await page.locator(settledView).getByRole("link", { name: agent.name, exact: true }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("namespace"), namespace.id);
+
+  // The Agent's model Source is another real blocker. Its cleanup link opens the
+  // Credentials inventory for the same Namespace, both before and after Secret retirement.
+  await page.goto(`${fixture.origin}/console/namespaces?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Delete Occupied team", exact: true }).click();
+  await page.getByRole("button", { name: "Delete Namespace", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Namespace still contains resources", exact: true })
+    .getByRole("button", { name: "View credential sources", exact: true })
+    .click();
+  await page.getByRole("heading", { name: "Credentials", exact: true }).waitFor();
+  await page.getByRole("region", { name: "Credential Sources", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("namespace"), namespace.id);
 });
 
 test("a lost Namespace deletion response requires a status read without automatically replaying DELETE", async (t) => {
@@ -298,6 +311,7 @@ test("Namespace deletion permission is advisory and a later revocation is enforc
   assert.equal(await remove.getAttribute("aria-disabled"), "true");
   await remove.focus();
   assert.equal(await hasFocus(remove), true);
+  await page.getByRole("tooltip").getByText(NAMESPACE_DELETE_DENIED, { exact: true }).waitFor();
   // Each is checked on its own: a click on the modal's backdrop would close a dialog Enter opened.
   await page.keyboard.press("Enter");
   assert.equal(await page.locator("dialog[open]").count(), 0);
@@ -306,6 +320,7 @@ test("Namespace deletion permission is advisory and a later revocation is enforc
   role.permissions.push({ action: "delete", resourceKind: "namespace" });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await remove.click();
+  assert.equal(await page.getByRole("tooltip").count(), 0);
   // Revocation after the advisory answer must prevent any lifecycle transition.
   role.permissions = [{ action: "read", resourceKind: "namespace" }];
   await page.getByRole("button", { name: "Delete Namespace", exact: true }).click();
@@ -360,7 +375,18 @@ test("a Restriction on Namespace delete gives an Installation administrator the 
     description: NAMESPACE_DELETE_ACCESS_CHECK,
   });
   await remove.waitFor();
-  assert.equal(await page.getByText(NAMESPACE_DELETE_DENIED, { exact: true }).count(), 0);
+  // The permission hint takes no row space and opens at the disabled icon on hover.
+  const tooltip = page.getByRole("tooltip");
+  assert.equal(
+    await page.getByText(NAMESPACE_DELETE_ACCESS_CHECK, { exact: true }).isVisible(),
+    false,
+  );
+  await remove.hover();
+  await tooltip.getByText(NAMESPACE_DELETE_ACCESS_CHECK, { exact: true }).waitFor();
+  await tooltip.hover();
+  assert.equal(await tooltip.isVisible(), true);
+  await page.getByRole("heading", { name: "Namespaces", exact: true }).hover();
+  await tooltip.waitFor({ state: "hidden" });
   // A keyboard user reaches the refused icon, and its focus ring is not faded with it.
   await remove.focus();
   await page.keyboard.press("Shift+Tab");
@@ -372,6 +398,10 @@ test("a Restriction on Namespace delete gives an Installation administrator the 
     ring: "solid 2px true",
     faded: 0.6,
   });
+  await tooltip.waitFor();
+  await page.keyboard.press("Escape");
+  await tooltip.waitFor({ state: "hidden" });
+  assert.equal(await hasFocus(remove), true);
   await page.keyboard.press("Enter");
   assert.equal(await page.locator("dialog[open]").count(), 0);
 });

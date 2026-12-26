@@ -14,6 +14,7 @@ import {
   carriesFakeCredential,
   CREDENTIAL_SHAPE_TEXTS,
 } from "../fixtures/logged-error-text-cases.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
@@ -243,27 +244,23 @@ export function registerDependencyUnavailableHttpCases(clientText: string) {
     });
   });
 
-  test("a dependency 503 that no dependency error raised logs no dependency warning", async (t) => {
+  test("a failed denial audit leaves the 403 intact with no dependency warning", async (t) => {
     const auditSink = new InMemoryAuditSink();
     const { fixture, lines, namespace } = await configurationFixture(t, undefined, { auditSink });
     const limited = await fixture.createAccountWithPolicy("dependency-log-member", () => {});
     const session = await fixture.signIn(limited.credentials);
-    // The denial's audit write fails, so the denial answers a dependency 503 of its own.
     const append = t.mock.method(auditSink, "append", async () => {
       throw new DependencyUnavailableError("The platform audit repository is unavailable.");
     });
     const response = await fixture.request("GET", `/namespaces/${namespace.id}`, { session });
-    const body = errorResponse(fixture, response);
-    assert.deepEqual(body.error, {
-      code: "DEPENDENCY_UNAVAILABLE",
-      message: DEPENDENCY_UNAVAILABLE,
-    });
-    assert.equal(append.mock.callCount(), 1);
-    const [attempt] = append.mock.calls;
-    assert.ok(attempt);
-    const [event] = attempt.arguments;
-    assert.equal(event?.kind, "authorization_denial");
-    assert.equal(event?.requestId, body.meta.requestId);
+    const body = fixture.fixtureResponse(response, 403, ErrorResponse, "denied namespace read");
+    assert.equal(body.error.code, "FORBIDDEN");
+    await waitUntil("failed namespace denial audit", () =>
+      append.mock.calls.some(
+        ({ arguments: [event] }) =>
+          event?.kind === "authorization_denial" && event.requestId === body.meta.requestId,
+      ),
+    );
     assert.deepEqual(dependencyWarnings(lines), []);
   });
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -107,13 +107,24 @@ export function registerOpenShellAdmissionCases() {
         HOME: process.env.HOME,
         NODE_COMPILE_CACHE: cache.path,
       };
-      const file = join(repositoryRoot, `tests/integration/openshell-${workflow}-real.test.ts`);
+      const path = `tests/integration/openshell-${workflow}-real.test.ts`;
+      const file = join(repositoryRoot, path);
+      const registration = readSelectedOpenShellLane("openshell").files.find(
+        (entry) => entry.path === path,
+      );
+      assert.ok(registration?.expectedTests.length);
       const discovery = spawnSync(process.execPath, ["--test", file], {
         env: baseEnv,
         encoding: "utf8",
       });
       assert.equal(discovery.status, 0, discovery.stdout + discovery.stderr);
-      assert.match(discovery.stdout, /skipped 1/u);
+      assert.match(
+        discovery.stdout,
+        new RegExp(`skipped ${registration.expectedTests.length}\\b`, "u"),
+      );
+      for (const name of registration.expectedTests) {
+        assert.ok(discovery.stdout.includes(name), name);
+      }
       for (const enabled of ["", "1"]) {
         // Partial configuration also imports the real shared parser. It must not
         // echo a malformed private endpoint before prerequisite diagnostics run.
@@ -434,10 +445,12 @@ export function registerOpenShellAdmissionCases() {
       await writeFile(
         join(root, file.path),
         `import assert from "node:assert/strict"; import test from "node:test";
-    test(${JSON.stringify(file.expectedTests[0])}, () => {
-      assert.equal(process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL, ${JSON.stringify(endpoint)});
-      assert.equal(process.env.OPENAI_API_KEY, "synthetic-provider-key");
-    });`,
+    for (const name of ${JSON.stringify(file.expectedTests)}) {
+      test(name, () => {
+        assert.equal(process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL, ${JSON.stringify(endpoint)});
+        assert.equal(process.env.OPENAI_API_KEY, "synthetic-provider-key");
+      });
+    }`,
       );
       const env = Object.fromEntries(
         [...lane.requiredEnv, ...file.requiredEnv].map((name) => [name, "synthetic-prerequisite"]),
@@ -454,7 +467,10 @@ export function registerOpenShellAdmissionCases() {
       );
       assert.equal(result.status, 0, result.stderr);
       const receipt = await readSummary(resultsPath);
-      assert.equal(jsonObjects(receipt.files[0]?.tests)[0]?.status, "passed");
+      assert.partialDeepStrictEqual(receipt, {
+        status: "passed",
+        counts: { passed: file.expectedTests.length, failed: 0, skipped: 0 },
+      });
     });
   }
 
@@ -578,50 +594,6 @@ export function registerOpenShellSelectionCases() {
           assert.doesNotMatch(message, /requires the public OpenAI endpoint/);
         }
       });
-    }
-  });
-
-  test("OpenShell Compose rejects an empty prepared selector before Local Setup", async (t) => {
-    for (const selected of [true, false]) {
-      await t.test(
-        selected ? "empty selector" : "absent selector with prepared runtime",
-        async (t) => {
-          const root = await fixture(t);
-          await copyBrowserFixture(root);
-          // Satisfy the test's CLI presence check, but leave the launcher absent.
-          // The real input guard must run before startup, without creating a cluster.
-          await mkdir(join(root, "bin"));
-          await writeFile(join(root, "bin/occ"), "");
-          const env: NodeJS.ProcessEnv = {
-            ...process.env,
-            OCC_TEST_DEV_UP_OPENSHELL_REAL: "",
-            OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL: "1",
-            OCC_TEST_DEV_UP_CONTAINER_ENGINE: "docker",
-            OCC_KUBERNETES_RUNTIME_IMAGE: `runtime.example.test/image@sha256:${"a".repeat(64)}`,
-          };
-          delete env.NODE_TEST_CONTEXT;
-          delete env.OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE;
-          if (selected) {
-            env.OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE = "";
-          }
-          const result = spawnSync(process.execPath, ["--test", join(root, browserFile)], {
-            cwd: root,
-            env,
-            encoding: "utf8",
-            timeout: 30_000,
-          });
-          assert.equal(result.error, undefined);
-          assert.equal(result.status, 1, result.stdout + result.stderr);
-          const output = result.stdout + result.stderr;
-          if (selected) {
-            assert.match(output, /Prepared Compose controller requires an owned immutable image/);
-            assert.doesNotMatch(output, /OpenShell development startup failed/);
-          } else {
-            assert.match(output, /OpenShell development startup failed/);
-            assert.doesNotMatch(output, /requires an owned immutable image/);
-          }
-        },
-      );
     }
   });
 

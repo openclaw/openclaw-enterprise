@@ -107,6 +107,23 @@ export const channelEgressConfigurationSchema: JSONSchema = {
   },
 };
 
+/** Pod, Service and node ranges used by Kubernetes NetworkPolicy exclusions. */
+export function validateClusterExclusions(cidrs: unknown): asserts cidrs is readonly string[] {
+  if (!Array.isArray(cidrs) || cidrs.length === 0 || new Set(cidrs).size !== cidrs.length) {
+    throw new Error("Supply unique installation Pod, Service and node CIDR exclusions.");
+  }
+  normalizeNetworkDestinationRules(
+    cidrs.map((cidr: unknown) => ({ destination: { kind: "cidr", cidr }, ports: [1] })),
+  );
+  // An ipBlock exception must be a strict subset of its parent range.
+  // Kubernetes treats mapped IPv6 CIDRs as IPv4, so use IPv4 notation for them.
+  if (
+    cidrs.some((cidr: string) => cidr.endsWith("/0") || /^::ffff:[\da-f]+:[\da-f]+\//u.test(cidr))
+  ) {
+    throw new Error("Use scoped CIDRs and express IPv4 addresses in IPv4 notation.");
+  }
+}
+
 export function validateChannelEgressOptions(options: ChannelEgressOptions): void {
   for (const name of [
     options.gatewayName,
@@ -140,12 +157,7 @@ export function validateChannelEgressOptions(options: ChannelEgressOptions): voi
       "Channel egress requires at most 62 distinct Agent ports and separate OCC and inspection ports.",
     );
   }
-  if (!Array.isArray(options.excludedCidrs) || options.excludedCidrs.length === 0) {
-    throw new Error("Channel egress requires installation Pod, Service and node CIDR exclusions.");
-  }
-  normalizeNetworkDestinationRules(
-    options.excludedCidrs.map((cidr) => ({ destination: { kind: "cidr", cidr }, ports: [1] })),
-  );
+  validateClusterExclusions(options.excludedCidrs);
   const endpoints = new Set<string>();
   if ((options.upstreamProxies?.length ?? 0) > 32) {
     throw new Error("Channel upstream proxies accept at most 32 endpoints.");

@@ -286,7 +286,8 @@ export function registerCodexPluginPolicyCases(configuredController: ConfiguredC
       const stored = savedConfiguration(configurationDriver, namespace.id, configuration.id);
       await configurationDriver.update({ ...stored, values: codexConfiguration(approvalPolicy) });
     };
-    const deploy = () => controller.request("POST", `${agentPath}/deploy`);
+    const deploy = () =>
+      controller.request("POST", `${agentPath}/deploy`, { body: { development: true } });
     // A later Configuration save can still drop the policy under a saved Agent, so deployment
     // checks the admitted pair again.
     for (const [approvalPolicy, fix] of [
@@ -425,7 +426,8 @@ export function registerOpenClawPluginPolicyCases(
       const stored = savedConfiguration(configurationDriver, namespace.id, configuration.id);
       await configurationDriver.update({ ...stored, values });
     };
-    const deploy = () => controller.request("POST", `${agentPath}/deploy`);
+    const deploy = () =>
+      controller.request("POST", `${agentPath}/deploy`, { body: { development: true } });
     // A later Configuration save can still deny every tool under a saved Agent, so deployment
     // checks the admitted pair again and creates no revision.
     await store({ tools: { deny: ["*"] } });
@@ -586,7 +588,9 @@ export function registerOpenClawPluginPolicyCases(
     await bindHarnessKey(controller.fixture, namespace.id, agent);
     const stored = savedConfiguration(configurationDriver, namespace.id, agent.configurationId);
     await configurationDriver.update({ ...stored, values: { plugins: { allow: ["codex"] } } });
-    const refusedDeploy = await controller.request("POST", `${agentPath}/deploy`);
+    const refusedDeploy = await controller.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(
       apiError(refusedDeploy, 400, "INVALID_REQUEST", "deploy").message,
       managedPluginSettingRefusal("plugins.allow", "must list diffs", diffsPluginId, step.allow),
@@ -596,7 +600,9 @@ export function registerOpenClawPluginPolicyCases(
       ...stored,
       values: { plugins: { allow: ["codex", "diffs"] } },
     });
-    const deployed = await controller.request("POST", `${agentPath}/deploy`);
+    const deployed = await controller.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     checkedInjectedBody(deployed, 202, AgentRevisionResponse);
   });
 }

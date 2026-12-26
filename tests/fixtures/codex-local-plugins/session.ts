@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
@@ -8,24 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const websocket = () => createRequire("/app/package.json")("ws");
 
-async function waitForReady() {
-  // Do not mistake the temporary enrollment listener's 401 for native authentication.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      assert.equal(await fs.readFile("/tmp/ready", "utf8"), "ready\n");
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || attempt >= 100) {
-        throw error;
-      }
-      await delay(100);
-    }
-  }
-}
-
 async function refuseWrongBearer() {
   const WebSocket = websocket();
-  // Enrollment has completed; retry only the native listener's connection-refused window.
   for (let attempt = 0; ; attempt++) {
     const status = await new Promise<number>((resolve, reject) => {
       const wrong = new WebSocket("ws://127.0.0.1:4500", {
@@ -63,7 +46,6 @@ async function refuseWrongBearer() {
 
 async function authenticatedSession(messages: PassThrough, bearer: string) {
   const WebSocket = websocket();
-  await waitForReady();
   await refuseWrongBearer();
   const socket = new WebSocket("ws://127.0.0.1:4500", {
     headers: { authorization: `Bearer ${bearer}` },

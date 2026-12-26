@@ -195,6 +195,10 @@ type WireMethods = {
     { imported?: boolean; profiles?: ProviderProfile[] },
   ];
   GetProviderProfile: [Scoped & { id?: string }, { profile?: ProviderProfile }];
+  ListProviders: [
+    Scoped & { page_size?: number; page_token?: string },
+    { providers?: Provider[]; next_page_token?: string },
+  ];
   ListProviderProfiles: [
     Scoped & { page_token?: string },
     { profiles?: ProviderProfile[]; next_page_token?: string },

@@ -9,7 +9,32 @@
       "expectedTests": [
         "Docker runtime image inspection follows attached images and rejects foreign revisions",
         "runtime image metadata endpoint validates Enterprise and OpenClaw provenance independently"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "runtime image fixture": "delivery/verify-artifact",
+          "runtime image test routes only to its dedicated hosted job": "tooling/select-tests",
+          "runtime fixture completes an acknowledged container-only lifecycle": "delivery/verify-artifact",
+          "runtime fixture removes its exact retargeted tags and images": "delivery/verify-artifact",
+          "runtime fixture removes its images under Docker's containerd image store": "delivery/verify-artifact",
+          "runtime fixture preserves primary and cleanup failures": "delivery/verify-artifact",
+          "runtime fixture preserves an undefined rejection with and without cleanup errors": "delivery/verify-artifact",
+          "runtime fixture reports a lost build response without deleting or replaying": "delivery/verify-artifact",
+          "runtime fixture retains resources when create or retag response is lost": "delivery/verify-artifact",
+          "runtime fixture does not remove a tag changed by another writer": "delivery/verify-artifact",
+          "runtime fixture does not replay a lost image removal response": "delivery/verify-artifact",
+          "runtime fixture blocks later operations after an unknown effect": "delivery/verify-artifact",
+          "runtime fixture records pending effects and successful cleanup": "delivery/verify-artifact",
+          "runtime fixture retains images when Docker omits reference information": "delivery/verify-artifact",
+          "runtime fixture refuses existing tags and foreign image references": "delivery/verify-artifact",
+          "runtime fixture CLI binds the driver's socket without inherited endpoint overrides": "delivery/verify-artifact",
+          "runtime fixture refuses further Docker commands after an unsettled group": "delivery/verify-artifact",
+          "process group observation preserves thrown value property access": "delivery/verify-artifact",
+          "process group observation detects a surviving descendant": "delivery/verify-artifact",
+          "Docker runtime image inspection follows attached images and rejects foreign revisions": "delivery/verify-artifact",
+          "runtime image metadata endpoint validates Enterprise and OpenClaw provenance independently": "delivery/verify-artifact"
+        }
+      }
     }
   ]
 }

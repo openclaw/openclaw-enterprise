@@ -1,7 +1,7 @@
 ---
 created: "2026-09-17"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/5194ccb8-f974-4652-8ac7-e2105cfc780f"
 ---
 
 # Repository credential service flow
@@ -190,6 +190,17 @@ blocks the send. The broker cannot mint a token. For a draft, the Worker
 records the claim against the grant before dispatch. An existing receipt
 can answer the request without a second send.
 
+Before token preparation and each use, the Worker checks earlier admissions
+for this Agent. An unsettled token from a different sender blocks Git across
+revisions. Standing sessions also wait for earlier broker tokens on the same
+revision. [`preparedAttemptSettled`](../../apps/controller/src/drivers/repo/github/access/prepared-postgres.ts)
+requires an uncertain attempt to pass both the issuance bound and any verified
+provider expiry plus clock skew. Time alone cannot settle current custody.
+
+During the wait, the Worker keeps the live session's token family but blocks
+issuance and sends. After settlement, the session can reuse its token if both
+are still valid. Withdrawal permanently retires the family, even during the wait.
+
 Handler and sender each capture allowed origins.
 `apps/controller/src/drivers/repo/access/transport/request-headers.ts:createUpstreamHeaders`
 enforces adapter header byte and count limits, rejects duplicates case-insensitively,
@@ -287,6 +298,10 @@ client and alternate-adapter checks; qualify live providers separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 15:49: Explain broker session recovery after earlier tokens settle. (authoring-run/5194ccb8-f974-4652-8ac7-e2105cfc780f - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
+
+- 2026-12-14 14:50: Explain when an earlier sender blocks prepared Git. (authoring-run/c9074682-8165-4135-8495-1fda6bf68548 - e9240215647902877d8a6f11d06a493aeec48037)
 
 - 2026-12-04 22:37: Require the saved admission ID and remove the broker GitHub CLI launcher. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-12-04 19:56: Trace broker admission, requests and cleanup through the prepared GitHub App sender. (authoring-run/d27859e2-5586-41e1-afe3-c56623e8bd9b - 8975bbd33f05d4b18a6c6a86b4460a25454ff94a)

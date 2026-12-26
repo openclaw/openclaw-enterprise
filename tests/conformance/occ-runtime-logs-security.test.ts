@@ -388,6 +388,7 @@ test("an Agent-level read_logs grant covers every revision, including later depl
   const redeployed = await fixture.request(
     "POST",
     `/namespaces/${target.namespace.id}/agents/${target.agent.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(redeployed.status, 202, redeployed.text);
   assert.ok(
@@ -864,7 +865,7 @@ test("log polls describe only the requested source and skip Event lists", async 
   );
 });
 
-test("runtime log failures are fixed, content-free and never read after an audit failure", async () => {
+test("permitted runtime log reads survive audit failure and keep driver errors private", async () => {
   class UnavailableLogAuditSink extends InMemoryAuditSink {
     failLogAccess = true;
 
@@ -881,21 +882,15 @@ test("runtime log failures are fixed, content-free and never read after an audit
   const auditSink = new UnavailableLogAuditSink();
   const fixture = await createSecurityFixture({ auditSink });
   const target = await fixture.deployAgent();
-  const refusedContent = "must not be returned";
-  fixture.computeDriver.state.lines = [runtimeLogLine(1, refusedContent)];
+  const line = "authorized runtime output";
+  fixture.computeDriver.state.lines = [runtimeLogLine(1, line)];
 
-  const unaudited = await fixture.request("GET", target.logsPath());
-  assertSensitiveValuesAbsent(unaudited.text, "refusedPage", { REFUSED_CONTENT: refusedContent });
-  apiError(unaudited, 503, "RUNTIME_LOGS_AUDIT_UNAVAILABLE");
-  const undownloaded = await fixture.request(
-    "GET",
-    target.logsPath("source=gateway&download=true"),
-  );
-  assertSensitiveValuesAbsent(undownloaded.text, "refusedDownload", {
-    REFUSED_CONTENT: refusedContent,
-  });
-  apiError(undownloaded, 503, "RUNTIME_LOGS_AUDIT_UNAVAILABLE");
-  assert.equal(driverReads(fixture).length, 0);
+  for (const path of [target.logsPath(), target.logsPath("source=gateway&download=true")]) {
+    const response = await fixture.request("GET", path);
+    assert.equal(response.status, 200);
+    assert.ok(response.text.includes(line));
+  }
+  assert.equal(driverReads(fixture).length, 2);
   auditSink.failLogAccess = false;
 
   const marker = `private-driver-detail-${randomUUID()}`;

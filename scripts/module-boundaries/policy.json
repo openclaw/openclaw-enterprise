@@ -78,6 +78,13 @@
       "message": "The OCC root may re-export adapters; its service imports must use neutral contracts, ports and errors."
     },
     {
+      "rule": "gateway-client-import",
+      "from": ["**"],
+      "exceptFrom": ["apps/controller/src/gateway/**"],
+      "specifiers": ["@openclaw/gateway-client", "@openclaw/gateway-client/**"],
+      "message": "Import @openclaw/gateway-client only in apps/controller/src/gateway/. Use a Gateway adapter for controller operations."
+    },
+    {
       "rule": "http-to-provider",
       "from": [
         "apps/controller/src/index.ts",

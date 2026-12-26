@@ -229,7 +229,7 @@ export function registerQueueLeaseRecoveryCases() {
     "terminal metadata is allowlisted and retry exhaustion preserves a safe reason",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context, { maxAttempts: 1 });
+      const { pool, queue, waitForAudit } = await dependencies(context, { maxAttempts: 1 });
       const {
         namespaceId,
         agents: [firstAgent, secondAgent],
@@ -307,6 +307,7 @@ export function registerQueueLeaseRecoveryCases() {
         runtimeFailure: { ...runtimeFailure, check: "UNRECOGNIZED", code: "UNRECOGNIZED" },
       });
       // A permanent failure ends the work item on its first attempt; its evidence says so.
+      await waitForAudit();
       const deadlineEvidence = await pool.query<{ final: boolean | null }>(
         `SELECT details->'final' AS final FROM occ.audit_events
          WHERE action = 'reconcile' AND details->>'workId' = $1`,
@@ -346,7 +347,7 @@ export function registerQueueLeaseRecoveryCases() {
     "Namespace convergence and admitted revision work share one durable queue with exact resource ownership",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context, { maxAttempts: 5 });
+      const { pool, queue, waitForAudit } = await dependencies(context, { maxAttempts: 5 });
       const {
         namespaceId: revisionNamespaceId,
         agents: [firstAgent],
@@ -400,6 +401,7 @@ export function registerQueueLeaseRecoveryCases() {
       );
       assert.deepEqual(completed.rows, [{ state: "succeeded", attempt_count: 1 }]);
 
+      await waitForAudit();
       const evidence = await pool.query<{ count: number }>(
         `SELECT count(*)::integer AS count
          FROM occ.audit_events
@@ -482,7 +484,7 @@ export function registerQueueLeaseRecoveryCases() {
     "stale and exhausted recovery includes admitted revisions and Namespace lifecycle work",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context, { maxAttempts: 2 });
+      const { pool, queue, waitForAudit } = await dependencies(context, { maxAttempts: 2 });
       const {
         namespaceId: revisionNamespaceId,
         agents: [firstAgent, secondAgent],
@@ -592,6 +594,7 @@ export function registerQueueLeaseRecoveryCases() {
         },
       ]);
 
+      await waitForAudit();
       const revisionEvidence = await pool.query<{ id: string }>(
         `SELECT id FROM occ.audit_events
          WHERE resource_id = ANY($1::text[])
@@ -611,6 +614,7 @@ export function registerQueueLeaseRecoveryCases() {
       assert.notEqual(recoveredRevision.claimToken, staleRevision.claimToken);
       await queue.complete(recoveredRevision);
       // A completion also ends the work, but only a failure that ends it has a final field.
+      await waitForAudit();
       const completion = await pool.query<{ final: boolean }>(
         `SELECT details ? 'final' AS final FROM occ.audit_events
          WHERE resource_id = $1 AND details->>'reasonCode' = 'RECONCILE_SUCCEEDED'`,
@@ -630,9 +634,10 @@ export function registerQueueLeaseRecoveryCases() {
       `exhausted ${source} recovery fails provisioning Namespaces atomically with work and audit`,
       requiresPostgres,
       async (context) => {
-        const { pool, queue, PostgresWorkQueue, WorkClaimLostError } = await dependencies(context, {
-          maxAttempts: 1,
-        });
+        const { pool, queue, waitForAudit, PostgresWorkQueue, WorkClaimLostError } =
+          await dependencies(context, {
+            maxAttempts: 1,
+          });
         const namespaceId = await createNamespace(pool, "provisioning");
         const idempotencyKey = `queue-exhausted-${source}:${randomUUID()}`;
         await queue.enqueue(namespaceWork(namespaceId, idempotencyKey));
@@ -708,15 +713,16 @@ export function registerQueueLeaseRecoveryCases() {
           await new PostgresWorkQueue(client, { maxAttempts: 1 }).recoverStale();
           const { completed_at, ...recovered } = await snapshot(client);
           assert.ok(completed_at instanceof Date);
-          assert.deepEqual(recovered, expected);
+          assert.deepEqual(recovered, { ...expected, evidence: 0, final_evidence: 0 });
         } finally {
           await client.query<never>("ROLLBACK");
           client.release();
         }
         assert.deepEqual(await snapshot(pool), before);
 
-        // A standalone pool call must publish all three effects together as well.
+        // Standalone recovery commits the business change, then publishes its evidence.
         await queue.recoverStale();
+        await waitForAudit();
         const { completed_at, ...recovered } = await snapshot(pool);
         assert.ok(completed_at instanceof Date);
         assert.deepEqual(recovered, expected);
@@ -776,7 +782,7 @@ export function registerQueueLeaseRecoveryCases() {
     "transaction-scoped queue fencing rolls back Namespace mutation, completion, and audit together",
     requiresPostgres,
     async (context) => {
-      const { pool, queue, WorkClaimLostError } = await dependencies(context);
+      const { pool, queue, waitForAudit, WorkClaimLostError } = await dependencies(context);
       const { PostgresPlatformState } =
         await import("../../packages/occ/src/state/postgres-state.ts");
       const state = new PostgresPlatformState(pool);
@@ -814,6 +820,7 @@ export function registerQueueLeaseRecoveryCases() {
       }>("SELECT state, claim_token FROM occ.controller_work WHERE idempotency_key = $1", [
         idempotencyKey,
       ]);
+      await waitForAudit();
       const audit = await pool.query<{ id: string }>(
         `SELECT id FROM occ.audit_events
          WHERE resource_id = $1 AND details->>'reasonCode' = 'RECONCILE_SUCCEEDED'`,
@@ -949,10 +956,13 @@ export function registerQueueLeaseRecoveryCases() {
     "a restarted queue recovers expired claims, fences old tokens, and persists exhausted failures",
     requiresPostgres,
     async (context) => {
-      const { pool, queue, PostgresWorkQueue, WorkClaimLostError } = await dependencies(context, {
-        leaseDurationMs: 40,
-        maxAttempts: 2,
-      });
+      const { pool, queue, waitForAudit, createQueue, WorkClaimLostError } = await dependencies(
+        context,
+        {
+          leaseDurationMs: 40,
+          maxAttempts: 2,
+        },
+      );
       const {
         namespaceId,
         agents: [firstAgent],
@@ -967,7 +977,7 @@ export function registerQueueLeaseRecoveryCases() {
       assert.equal(original.attemptCount, 1);
       await delay(80);
 
-      const restarted = new PostgresWorkQueue(pool, {
+      const restarted = createQueue({
         leaseDurationMs: 1_000,
         maxAttempts: 2,
         random: () => 0,
@@ -1005,6 +1015,7 @@ export function registerQueueLeaseRecoveryCases() {
       assert.equal(work.lease_expires_at, null);
       assert.notEqual(work.completed_at, null);
 
+      await waitForAudit();
       const evidence = await pool.query<AuditEvidenceRow & { actor_id: string; outcome: string }>(
         `SELECT actor_id, outcome, details->>'reasonCode' AS reason, details->'final' AS final
        FROM occ.audit_events
@@ -1024,7 +1035,7 @@ export function registerQueueLeaseRecoveryCases() {
       assert.ok(evidence.rows.every(({ actor_id }) => actor_id === original.actorId));
       assert.ok(evidence.rows.every(({ outcome }) => outcome === "failure"));
 
-      const afterRestart = new PostgresWorkQueue(pool, { maxAttempts: 2, random: () => 0 });
+      const afterRestart = createQueue({ maxAttempts: 2, random: () => 0 });
       const receipt = await afterRestart.enqueue(candidateWork);
       assert.equal(receipt.state, "failed_permanent");
       assert.equal(receipt.attemptCount, 2);
@@ -1035,7 +1046,7 @@ export function registerQueueLeaseRecoveryCases() {
     "batch stale recovery reports each expired claim once and writes one audit event per item",
     requiresPostgres,
     async (context) => {
-      const { pool, queue, PostgresWorkQueue } = await dependencies(context, {
+      const { pool, queue, waitForAudit, PostgresWorkQueue } = await dependencies(context, {
         leaseDurationMs: 35,
       });
       const { namespaceId, agents } = await createResources(pool, 2);
@@ -1063,6 +1074,7 @@ export function registerQueueLeaseRecoveryCases() {
       assert.equal(recovery.requeued, 2);
       assert.equal(recovery.failedPermanent, 0);
 
+      await waitForAudit();
       const audits = await pool.query<{ resource_id: string; events: number }>(
         `SELECT resource_id, count(*)::integer AS events
        FROM occ.audit_events
@@ -1137,7 +1149,10 @@ export function registerPredecessorStopRecoveryCases() {
     "an expired last claim of a deployment whose predecessor stop yielded gets one more attempt, once",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context, { leaseDurationMs: 200, maxAttempts: 2 });
+      const { pool, queue, waitForAudit } = await dependencies(context, {
+        leaseDurationMs: 200,
+        maxAttempts: 2,
+      });
       const {
         namespaceId,
         agents: [firstAgent, secondAgent, thirdAgent],
@@ -1164,6 +1179,7 @@ export function registerPredecessorStopRecoveryCases() {
         attempt_count: 1,
         reason_code: null,
       });
+      await waitForAudit();
       assert.deepEqual((await workEvidence(pool, yielded)).slice(-1), [
         ["PREDECESSOR_STOP_RECOVERY", null],
       ]);
@@ -1175,6 +1191,7 @@ export function registerPredecessorStopRecoveryCases() {
         attempt_count: 2,
         reason_code: "LEASE_EXPIRED",
       });
+      await waitForAudit();
       assert.deepEqual((await workEvidence(pool, yielded)).slice(-2), [
         ["PREDECESSOR_STOP_RECOVERY", null],
         ["LEASE_EXPIRED", true],
@@ -1187,12 +1204,8 @@ export function registerPredecessorStopRecoveryCases() {
         failures: 1,
       });
       await pool.query<never>(
-        `INSERT INTO occ.audit_events (id, occurred_at, kind, actor_id, action, namespace_id,
-           resource_kind, resource_id, outcome, details)
-         SELECT 'aud_' || gen_random_uuid()::text, clock_timestamp(), 'mutation', actor_id,
-           'reconcile', namespace_id, 'agent_revision', revision_id, 'failure',
-           jsonb_build_object('reasonCode', 'ACTIVE_REVISION_RECOVERY', 'workId', idempotency_key)
-         FROM occ.controller_work WHERE idempotency_key = $1`,
+        `INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome)
+         VALUES (gen_random_uuid()::text, $1, clock_timestamp(), 'ACTIVE_REVISION_RECOVERY', 'failure')`,
         [activated],
       );
       assert.ok(failedOn(await crash(activated), activated));
@@ -1209,6 +1222,7 @@ export function registerPredecessorStopRecoveryCases() {
         attempt_count: 2,
         reason_code: "LEASE_EXPIRED",
       });
+      await waitForAudit();
       assert.deepEqual(await workEvidence(pool, plain), [
         ["DEPENDENCY_UNAVAILABLE", null],
         ["LEASE_EXPIRED", true],
@@ -1221,7 +1235,9 @@ export function registerPredecessorStopRecoveryCases() {
     requiresPostgres,
     async (context) => {
       // A lower attempt limit after a restart leaves queued work at the limit.
-      const { pool, queue, PostgresWorkQueue } = await dependencies(context, { maxAttempts: 3 });
+      const { pool, queue, waitForAudit, createQueue } = await dependencies(context, {
+        maxAttempts: 3,
+      });
       const {
         namespaceId,
         agents: [firstAgent, secondAgent],
@@ -1238,7 +1254,7 @@ export function registerPredecessorStopRecoveryCases() {
         failures: 2,
       });
       await defer(plain);
-      const restarted = new PostgresWorkQueue(pool, { maxAttempts: 2, random: () => 0 });
+      const restarted = createQueue({ maxAttempts: 2, random: () => 0 });
       // Parked rows sort last in the sweep; the limit keeps other tests' leftovers from crowding
       // them out.
       const recovery = await restarted.recoverStale({ limit: 1_000 });
@@ -1249,6 +1265,7 @@ export function registerPredecessorStopRecoveryCases() {
         attempt_count: 1,
         reason_code: null,
       });
+      await waitForAudit();
       assert.deepEqual((await workEvidence(pool, yielded)).slice(-1), [
         ["PREDECESSOR_STOP_RECOVERY", null],
       ]);

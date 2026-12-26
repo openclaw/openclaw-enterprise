@@ -200,25 +200,29 @@ export async function runAuthMaintenanceLifecycle(
     // Google alone is such a provider: it composes the guarded profile without OIDC.
     await withApplicationPool(async (pool) => {
       const state = new PostgresPlatformState(pool);
-      const google = await createPostgresControllerAuth({
-        ...authOptions,
-        installationId,
-        pool,
-        state,
-        iamDriver: new NativeIAMDriver(state, { id: "native-iam", implementation: "native" }),
-        google: {
-          clientId: "google-client",
-          clientSecret: "google-secret",
-          allowedDomains: [],
-          recoveryUserId,
-        },
-      });
-      assert.equal(google.humanProfile, "guarded");
-      assert.equal(google.googleEnabled, true);
-      assert.equal(google.oidcEnabled, false);
-      assert.ok(typeof google.googleProviderId === "string", "Expected the Google provider ID");
-      assert.match(google.googleProviderId, /^google:[0-9a-f]{64}$/);
-      assert.equal(typeof google.attachGoogle, "function");
+      try {
+        const google = await createPostgresControllerAuth({
+          ...authOptions,
+          installationId,
+          pool,
+          state,
+          iamDriver: new NativeIAMDriver(state, { id: "native-iam", implementation: "native" }),
+          google: {
+            clientId: "google-client",
+            clientSecret: "google-secret",
+            allowedDomains: [],
+            recoveryUserId,
+          },
+        });
+        assert.equal(google.humanProfile, "guarded");
+        assert.equal(google.googleEnabled, true);
+        assert.equal(google.oidcEnabled, false);
+        assert.ok(typeof google.googleProviderId === "string", "Expected the Google provider ID");
+        assert.match(google.googleProviderId, /^google:[0-9a-f]{64}$/);
+        assert.equal(typeof google.attachGoogle, "function");
+      } finally {
+        await state.auditDelivery.close();
+      }
     });
   });
 

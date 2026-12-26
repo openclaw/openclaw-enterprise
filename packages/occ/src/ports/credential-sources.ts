@@ -1,35 +1,25 @@
-import type { CredentialPolicyReductionState } from "./credential-policy-reduction.ts";
-import type {
-  StoredCredentialSource as CredentialSource,
-  CredentialSource as TokenServiceCredentialSource,
-  CredentialWithdrawal,
-  EgressInstallation,
-  EgressMaterialEvidence,
-  ProtectedEgressSource,
-  SecretReference,
-} from "@openclaw-enterprise/contracts";
+import type { CredentialSource, CredentialWithdrawal } from "@openclaw-enterprise/contracts";
 
 /** Allow deployment to save its first reference, or interrupted registration to finish. */
 export const GIT_SOURCE_GRACE_MS = 5 * 60_000;
 
 export type StoredCredentialWithdrawal = CredentialWithdrawal;
 
+export type RepositoryTokenCopyRef = {
+  readonly namespaceId: string;
+  readonly credentialSourceId: string;
+  readonly agentId: string;
+  readonly revisionId: string;
+};
+
 export interface CredentialSourceReadRepository {
-  listCredentialPolicyReductions(
+  repositoryTokenCopyCanWrite(ref: RepositoryTokenCopyRef): Promise<boolean>;
+  listInactiveRepositoryTokenCopies(limit: number): Promise<readonly RepositoryTokenCopyRef[]>;
+  findRepositoryTokenCopy(
     namespaceId: string,
-    revisionId: string,
-  ): Promise<readonly CredentialPolicyReductionState[]>;
-  isEgressMaterialRejected(evidence: EgressMaterialEvidence): Promise<boolean>;
-  findEgressInstallation(
-    senderId: string,
-    sandboxId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
-  findRevisionEgressInstallation(
-    namespaceId: string,
-    revisionId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
+    sourceId: string,
+    onlyUnsettled: boolean,
+  ): Promise<RepositoryTokenCopyRef | undefined>;
   findCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
@@ -38,7 +28,7 @@ export interface CredentialSourceReadRepository {
   listCredentialSources(namespaceId: string): Promise<readonly Readonly<CredentialSource>[]>;
   /** Page across ready Namespaces by Source ID for maintenance by the selected owner. */
   scanReadyTokenServiceSourceIds(
-    type: TokenServiceCredentialSource["type"],
+    type: CredentialSource["type"],
     tokenServiceInstanceId: string,
     limit: number,
     afterId?: string,
@@ -57,25 +47,17 @@ export interface CredentialSourceReadRepository {
 export type CredentialSourceBlockingReference = "reference" | "withdrawal_work";
 
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
+  beginRepositoryTokenWrite(ref: RepositoryTokenCopyRef, version: string): Promise<boolean>;
+  settleRepositoryTokenWrite(
+    ref: RepositoryTokenCopyRef,
+    version: string,
+    provider?: string,
+  ): Promise<boolean>;
+  confirmRepositoryTokenCopy(ref: RepositoryTokenCopyRef, version: string): Promise<boolean>;
+  deferRepositoryTokenRetirement(ref: RepositoryTokenCopyRef): Promise<void>;
+  retireRepositoryTokenCopy(ref: RepositoryTokenCopyRef): Promise<boolean>;
   requestOAuthRevocation(namespaceId: string, sourceId: string, principalId: string): Promise<void>;
   confirmOAuthRevocation(namespaceId: string, sourceId: string, at: string): Promise<void>;
-  rejectEgressMaterial(evidence: EgressMaterialEvidence): Promise<void>;
-  recordEgressInstallation(installation: EgressInstallation): Promise<void>;
-  retireEgressInstallation(namespaceId: string, revisionId: string): Promise<void>;
-  saveCredentialPolicyReduction(
-    namespaceId: string,
-    revisionId: string,
-    sourceId: string,
-    expected: CredentialPolicyReductionState | undefined,
-    next: CredentialPolicyReductionState,
-  ): Promise<boolean>;
-  admitEgressSource(
-    namespaceId: string,
-    sourceId: string,
-    expectedGeneration: number,
-    egress: ProtectedEgressSource,
-  ): Promise<Readonly<CredentialSource> | undefined>;
-
   lockCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
@@ -97,15 +79,6 @@ export interface CredentialSourceRepository extends CredentialSourceReadReposito
     source: CredentialSource,
     deployment?: boolean,
   ): Promise<Readonly<CredentialSource>>;
-  /**
-   * Points each existing Secret input field at a replacement same-Namespace Secret. The field
-   * set is fixed by the source type; only the referenced Secret IDs change.
-   */
-  replaceCredentialSourceSecrets(
-    namespaceId: string,
-    credentialSourceId: string,
-    secrets: Readonly<Record<string, SecretReference>>,
-  ): Promise<Readonly<CredentialSource> | undefined>;
   /** Moves a registering source to `ready` after the owner confirms registration. */
   markCredentialSourceReady(
     namespaceId: string,

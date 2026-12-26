@@ -7,6 +7,7 @@ import {
   readPreparedSigninCluster,
   readStagedSignin,
 } from "../../tests/helpers/signin/staged.ts";
+import { runEnd2EndTest } from "./direct-tests.ts";
 import { restrictStagingProcess } from "./prepare-staged-signin.ts";
 import type { PreparedSigninRunFile } from "./run-tests.ts";
 
@@ -58,7 +59,7 @@ export async function runPreparedSigninCase(root: string, runFile: PreparedSigni
       OCC_TEST_SIGNIN_PREPARED_SHA256: preparedHash,
     },
   };
-  const result = await runFile(root, lane, file);
+  const result = await runEnd2EndTest("staging-signin", () => runFile(root, lane, file));
   const [test] = result.tests;
   const ok =
     result.status === "passed" &&

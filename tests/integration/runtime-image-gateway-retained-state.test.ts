@@ -66,6 +66,7 @@ test(
         id: `rev-replacement-${number}-${randomUUID()}`,
         namespaceId: namespace.id,
         agentId,
+        development: true,
         revision: number,
         backendId: null,
         configurationId: `cfg-replacement-${randomUUID()}`,
@@ -84,7 +85,6 @@ test(
           configuration: {},
         },
         compute: { id: driver.id, implementation: driver.implementation },
-        executionAdmission: { version: 2, mode: "unprotected" },
         servicePrincipalId: `sp-replacement-${randomUUID()}`,
         createdAt,
       };

@@ -140,6 +140,32 @@ export function button(
   return node;
 }
 
+export function collectionSearch(attributes: Attributes, clearIcon: SVGElement) {
+  const search = element("input", { ...attributes, type: "search" });
+  const refocusKey = search.dataset.refocusKey;
+
+  function clear() {
+    search.value = "";
+    search.focus();
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  const clearButton = button(clearIcon, clear, {
+    tone: "ghost",
+    "aria-label": "Clear search",
+    title: "Clear search",
+    ...(refocusKey && {
+      "data-refocus-key": `${refocusKey}-clear`,
+      "data-refocus-fallback": refocusKey,
+    }),
+  });
+  return {
+    search,
+    clear,
+    field: element("div", { className: "collection-search" }, search, clearButton),
+  };
+}
+
 export function dismissOnBackdrop(dialog: HTMLDialogElement) {
   let startedOnBackdrop = false;
   const isBackdrop = (event: MouseEvent) => {

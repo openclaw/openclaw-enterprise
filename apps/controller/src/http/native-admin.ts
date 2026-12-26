@@ -21,6 +21,7 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { AdmissionFailure, type AdmittedCaller } from "../admission/admission-verifier.ts";
 import { hostnameMatchesSharedCookieDomain, type ControllerAuth } from "../auth/index.ts";
+import { nativeAdminGitCoauthor } from "../gateway/native-admin-git-coauthor.ts";
 import {
   proxyNativeAdminWebSocket,
   proxyNativeAdminHttp as streamNativeAdminHttp,
@@ -93,6 +94,7 @@ interface NativeAdminProxyResolution {
   readonly target: NativeAdminTarget;
   readonly gatewayBase: string;
   readonly trustedHeaders: Readonly<Record<string, string>>;
+  readonly gitCoauthorHeadersToStrip: readonly string[];
   readonly nativeSubject: string;
 }
 
@@ -176,11 +178,11 @@ export const nativeAdminStatusSchema = {
   operationId: nativeAdminStatusOperation.operationId,
   summary: nativeAdminStatusOperation.summary,
   description:
-    "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
+    "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Service API keys cannot launch or inspect native admin UI access.",
   tags: [...nativeAdminStatusOperation.tags],
   security: [{ sessionCookie: [] }],
   "x-openclaw-permissions": [
-    { action: "operate", resourceKind: "agent", scope: "requested", condition: "native_chat" },
+    { action: "interact", resourceKind: "agent", scope: "requested", condition: "native_chat" },
     {
       action: "administer",
       resourceKind: "agent",
@@ -208,11 +210,11 @@ export const nativeAdminReturnSchema = {
   operationId: nativeAdminReturnOperation.operationId,
   summary: nativeAdminReturnOperation.summary,
   description:
-    "Requires a human session with operate or administer permission on the exact Agent. Operate grants chat access; administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.",
+    "Requires a human session with interact or administer permission on the exact Agent. Interact grants chat access. Administer grants full native administration. Unknown and inaccessible Agents both return 404. This lookup does not launch or start the Agent.",
   tags: [...nativeAdminReturnOperation.tags],
   security: [{ sessionCookie: [] }],
   "x-openclaw-permissions": [
-    { action: "operate", resourceKind: "agent", scope: "requested", condition: "native_chat" },
+    { action: "interact", resourceKind: "agent", scope: "requested", condition: "native_chat" },
     {
       action: "administer",
       resourceKind: "agent",
@@ -557,7 +559,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         iamDriverId: selectedIAMDriver().id,
         authorization: {
           principalId: resolution.actorId,
-          action: resolution.mode === "admin" ? "administer" : "operate",
+          action: resolution.mode === "admin" ? "administer" : "interact",
           resource: {
             kind: "agent",
             id: resolution.agentId,
@@ -830,6 +832,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         agentOrigin: resolution.target.origin,
         apiKey,
         trustedHeaders: resolution.trustedHeaders,
+        gitCoauthorHeadersToStrip: resolution.gitCoauthorHeadersToStrip,
       };
     } catch {
       return undefined;
@@ -857,6 +860,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         readonly gatewayBase: string;
         readonly trustedHeaders: Readonly<Record<string, string>>;
         readonly nativeSubject: string;
+        readonly managedConfig: boolean;
       } & NativeAdminTargetStatus);
 
   // An exclusive Compute Driver stops the active revision's workload before a newer
@@ -972,6 +976,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
       mode,
       trustedHeaders: transport.headers,
       nativeSubject: transport.subject,
+      managedConfig: revision.gatewayManagedMode && compute.supportsGatewayManagedMode === true,
     };
   }
 
@@ -1529,6 +1534,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
             id: access.parent.id,
             userId: access.parent.userId,
             expiresAt: access.parent.expiresAt.toISOString(),
+            accountProfile: access.parent.accountProfile,
           },
         };
       } else {
@@ -1536,6 +1542,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
           requestId: `nar_${randomUUID()}`,
           method: request.method ?? "GET",
           routeId: "nativeAdminProxy",
+          includeAccountProfile: true,
           requestedScope: { installationId },
           transport: {
             remoteAddress: request.socket.remoteAddress ?? "127.0.0.1",
@@ -1630,6 +1637,11 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
       if (requestAuthority !== new URL(resolved.target.origin).host.toLowerCase()) {
         return nativeAdminProxyDenial("session_invalid");
       }
+      const gitCoauthor = nativeAdminGitCoauthor(resolved.revision, session.accountProfile, {
+        subject: resolved.nativeSubject,
+        headers: resolved.trustedHeaders,
+        managedConfig: resolved.managedConfig,
+      });
       return {
         parentSessionId: session.id,
         mode: resolved.mode,
@@ -1641,7 +1653,8 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         revisionId: resolved.revision.id,
         target: resolved.target,
         gatewayBase: resolved.gatewayBase,
-        trustedHeaders: resolved.trustedHeaders,
+        trustedHeaders: { ...resolved.trustedHeaders, ...gitCoauthor.headers },
+        gitCoauthorHeadersToStrip: gitCoauthor.strip,
         nativeSubject: resolved.nativeSubject,
       };
     } catch (error) {

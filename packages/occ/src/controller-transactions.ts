@@ -13,6 +13,16 @@ import type {
 } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
+function cleanupOutcomeUnknown(failure: unknown): boolean {
+  try {
+    return failure instanceof PostgresCommitOutcomeUnknownError;
+  } catch {
+    // Even inspecting an opaque rejection can throw. Continue the remaining
+    // callbacks without exposing that failure or assuming a definite outcome.
+    return true;
+  }
+}
+
 interface TransactionScope {
   readonly state: PlatformUnitOfWork;
   readonly rollbacks: (() => Promise<void>)[];
@@ -69,12 +79,19 @@ export function createControllerTransactions({
         throw error;
       }
       let rollbackFailed = false;
+      let rollbackUncertain = false;
       for (const rollback of rollbacks.reverse()) {
         try {
           await rollback();
-        } catch {
+        } catch (failure) {
           rollbackFailed = true;
+          rollbackUncertain ||= cleanupOutcomeUnknown(failure);
         }
+      }
+      // A compensating write can lose its own COMMIT reply. Keep that
+      // uncertainty across enclosing transactions without exposing Driver text.
+      if (rollbackUncertain) {
+        throw new PostgresCommitOutcomeUnknownError();
       }
       if (rollbackFailed) {
         throw new DependencyUnavailableError(

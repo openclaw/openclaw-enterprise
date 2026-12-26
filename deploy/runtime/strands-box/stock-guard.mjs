@@ -105,3 +105,36 @@ export function requireStockMasks() {
     throw new Error("Missing stock Strands Box kernel path masks");
   }
 }
+
+// The Git global config inner.mjs writes. With the repository phantom, the
+// Basic header goes only to the selected repositories, or to all of
+// github.com when the manifest names none (revisions without public reads).
+export function stockGitConfig(phantom, repositories) {
+  const lines = [
+    "[credential]",
+    "\thelper =",
+    "[http]",
+    "\tsslVerify = true",
+    "\tfollowRedirects = false",
+  ];
+  if (phantom !== undefined) {
+    const basicAuth = Buffer.from(`x-access-token:${phantom}`).toString("base64");
+    const scopes =
+      Array.isArray(repositories) && repositories.length > 0
+        ? repositories.map((repo) => {
+            if (
+              typeof repo !== "string" ||
+              !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/u.test(repo)
+            ) {
+              throw new Error("Invalid Strands Box managed Git repository");
+            }
+            return `https://github.com/${repo}.git`;
+          })
+        : ["https://github.com/"];
+    for (const scope of scopes) {
+      lines.push(`[http "${scope}"]`, `\textraHeader = Authorization: Basic ${basicAuth}`);
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}

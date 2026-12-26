@@ -223,7 +223,12 @@ async function exerciseDraftAndRevisionAssociations({
       200,
       AgentResponse,
     );
-  const deploy = () => checked(request("POST", `${target}/deploy`), 202, AgentRevisionResponse);
+  const deploy = () =>
+    checked(
+      request("POST", `${target}/deploy`, { body: { development: true } }),
+      202,
+      AgentRevisionResponse,
+    );
 
   assert.equal((await patch({})).data.backendId, "openai");
   await fixture.markNamespaceReady(namespaceId);

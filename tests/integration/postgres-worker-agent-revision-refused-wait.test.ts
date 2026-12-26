@@ -623,7 +623,10 @@ async function refusedStopRestarts(
     await stopped;
     if (restart === "lost") {
       // The next controller's recovery, run here so status shows it before the next claim.
-      const recovery = new fixture.PostgresWorkQueue(fixture.observerPool, { maxAttempts: 2 });
+      const recovery = new fixture.PostgresWorkQueue(fixture.observerPool, {
+        observeAudit: (observation) => fixture.state.observeWorkAudit(observation),
+        maxAttempts: 2,
+      });
       assert.equal((await recovery.recoverStale()).recovered, 1);
       const status = await fixture.deploymentStatus(owner, candidate);
       assert.ok(status.progress?.lastAttempt);
@@ -657,11 +660,17 @@ async function refusedStopRestarts(
     failedStops + restarts + 1,
     "the refusal was recorded after the stop succeeded",
   );
+  // A lost claimant may still write after the stop. Only the clean retry can
+  // certify retirement for another deployment waiting to use startup credentials.
+  const queue = new fixture.PostgresWorkQueue(fixture.observerPool);
+  const terminal = await queue.findWorkAttempt(candidate.idempotencyKey);
+  assert.equal(terminal?.candidateStopped, restart === "lost" ? undefined : true);
   // A shutdown's deferral logs why the stop ended, not a lost claim.
   assert.deepEqual(
     refusedStopWaits(events, candidate).map(({ cause }: WorkerEvent) => cause),
     restart === "lost" ? ["Error"] : Array.from({ length: restarts }, () => "WorkerStopping"),
   );
+  await fixture.waitForAudit();
   const evidence = await fixture.observerPool.query(
     `SELECT details->>'reasonCode' AS code, details->>'refusal' AS refusal FROM occ.audit_events
      WHERE details->>'workId' = $1 AND details->>'reasonCode' IN ('LEASE_EXPIRED',

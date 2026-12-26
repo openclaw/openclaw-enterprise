@@ -43,11 +43,15 @@ type PluginRuntimeStatus = {
 };
 
 async function appServerToken(dependencies: PluginRuntimeStatus) {
-  // Plugin-enabled peers rotate their token per startup. The production status
-  // reader verifies that it belongs to the selected peer.
+  // Match the Gateway. OpenShell prepares plugins before startup and keeps
+  // the original transport token. Only a rotating peer publishes a new one.
   const runtime = dependencies.readRuntime();
   const manifest = observationFields(observationFields(runtime)?.manifest);
-  if (manifest?.kind === "codex" && dependencies.hasEnabledSelections(runtime)) {
+  if (
+    manifest?.kind === "codex" &&
+    dependencies.hasEnabledSelections(runtime) &&
+    process.env.OPENCLAW_CODEX_PLUGINS_PREPARED !== "true"
+  ) {
     const status = observationFields(await dependencies.readStatus());
     if (typeof status?.startupId !== "string") {
       throw new Error("missing native startup ID");

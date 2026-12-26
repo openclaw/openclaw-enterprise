@@ -21,6 +21,7 @@ import { isIP, type LookupFunction } from "node:net";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
 import { createOAuthRefreshDispatcher } from "./oauth-refresh-transport.ts";
+import { validMcpTarget } from "./mcp-endpoint.ts";
 
 export type ResolveHost = (host: string) => Promise<LookupAddress[]>;
 
@@ -64,19 +65,6 @@ function oauthHttpsEndpoint(value: string | URL, mode: OAuthTransportMode): URL 
 
 function mcpHttpsEndpoint(value: string | URL): URL {
   return oauthHttpsEndpoint(value, "mcp");
-}
-
-/** The MCP transport URL determines where a worker may present a credential. */
-function mcpCredentialEndpoint(serverUrl: string | URL) {
-  const server = mcpHttpsEndpoint(serverUrl);
-  // OpenShell represents the path as a glob without a query. It must match literally.
-  if (server.href.includes("?") || !/^\/[A-Za-z0-9/._~-]{0,255}$/u.test(server.pathname)) {
-    throw new ConnectionTemplateValidationError(
-      "serverUrl",
-      "Use an exact MCP server path without wildcards or a query.",
-    );
-  }
-  return { host: server.hostname, port: Number(server.port || 443), path: server.pathname };
 }
 
 const oauthUnavailable = (mode: OAuthTransportMode) =>
@@ -241,11 +229,18 @@ export async function withOAuthTransport<T>(
   }
 }
 
+// A bare origin and its root URL locate the same discovery document. The SDK
+// accepts either issuer spelling when given the root URL. Keep tenant paths exact.
+function issuerDiscoveryUrl(issuer: string): string {
+  return /^https:\/\/[^/\\?#]+$/u.test(issuer) ? issuer + "/" : issuer;
+}
+
 /** Use the same issuer metadata checks when saving a Template and exchanging a code. */
 export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: OAuthTransport) {
   validateOAuthUrl("issuer", issuer);
   await pinEndpoint(issuer);
-  const metadata = await discoverAuthorizationServerMetadata(issuer, {
+  const discoveryUrl = issuerDiscoveryUrl(issuer);
+  const metadata = await discoverAuthorizationServerMetadata(discoveryUrl, {
     async fetchFn(url, init) {
       const response = await fetch(url, init);
       if (
@@ -264,7 +259,7 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
   if (
     !metadata?.authorization_endpoint ||
     !metadata.token_endpoint ||
-    metadata.issuer !== issuer ||
+    issuerDiscoveryUrl(metadata.issuer) !== discoveryUrl ||
     !metadata.response_types_supported.includes("code") ||
     (metadata.grant_types_supported &&
       !metadata.grant_types_supported.includes("authorization_code")) ||
@@ -281,7 +276,7 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
   const revocationUrl =
     "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
   const endpoints = {
-    issuer,
+    issuer: metadata.issuer,
     authorizationUrl,
     tokenUrl,
     ...(revocationUrl !== undefined && { revocationUrl }),
@@ -316,8 +311,13 @@ export async function discoverMcpAuthorization(
 ): Promise<McpAuthorizationMetadata> {
   async function discover(transport: OAuthTransport) {
     const readMetadata = transport.fetch;
-    const server = new URL(serverUrl);
-    mcpCredentialEndpoint(server);
+    const server = mcpHttpsEndpoint(serverUrl);
+    if (server.pathname.length > 512 || !validMcpTarget(server)) {
+      throw new ConnectionTemplateValidationError(
+        "serverUrl",
+        "Use an exact MCP server path of at most 512 characters and keep credentials out of query parameters.",
+      );
+    }
     const initial = await readMetadata(
       server,
       { headers: { Accept: "application/json, text/event-stream" } },
@@ -348,27 +348,36 @@ export async function discoverMcpAuthorization(
         "The resource must advertise valid HTTPS authorization servers.",
       );
     }
+    const choices = new Map<string, string>();
     for (const issuer of issuers) {
       validateOAuthUrl("issuer", issuer);
+      choices.set(issuerDiscoveryUrl(issuer), issuer);
     }
     const observed = {
       serverUrl: server.href,
       resource: resource.resource,
-      issuers,
       requestedScopes: [...new Set(scope?.split(/\s+/u).filter(Boolean) ?? [])],
       ...(resource.scopes_supported && { resourceScopes: resource.scopes_supported }),
     };
-    if (selectedIssuer === undefined && issuers.length > 1) {
-      return observed;
+    if (selectedIssuer === undefined && choices.size > 1) {
+      return { ...observed, issuers: [...choices.values()] };
     }
     const issuer = selectedIssuer ?? issuers[0]!;
-    if (!issuers.includes(issuer)) {
+    const location = issuerDiscoveryUrl(issuer);
+    if (!choices.has(location)) {
       throw new ConnectionTemplateValidationError(
         "issuer",
         "Choose an issuer advertised by this protected resource.",
       );
     }
-    return { ...observed, ...(await discoverMcpIssuer(issuer, transport)) };
+    const verified = await discoverMcpIssuer(issuer, transport);
+    // The Console must submit the authorization server's exact issuer on save.
+    choices.set(location, verified.issuer);
+    return {
+      ...observed,
+      ...verified,
+      issuers: [...choices.values()],
+    };
   }
   return withOAuthTransport(
     "mcp",

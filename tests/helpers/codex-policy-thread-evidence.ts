@@ -193,7 +193,8 @@ function completedWithoutError(turn: PolicyRecord): boolean {
   return turn.status === "completed" && turn.error === null;
 }
 
-function hasReply(turn: PolicyRecord, childMarker: string): boolean {
+// Poll for a candidate even if the reply will fail the evidence check below.
+function mentionsReplyMarker(turn: PolicyRecord, childMarker: string): boolean {
   return records(turn.items).some(
     (item) =>
       item.type === "agentMessage" &&
@@ -207,7 +208,9 @@ export function findCodexPolicyReplyThread(
   childMarker: string,
 ): IdentifiedRecord | undefined {
   return value.turns != null &&
-    records(value.turns).some((turn) => turn.status === "completed" && hasReply(turn, childMarker))
+    records(value.turns).some(
+      (turn) => turn.status === "completed" && mentionsReplyMarker(turn, childMarker),
+    )
     ? value
     : undefined;
 }
@@ -323,19 +326,31 @@ export function assertCodexPolicyChild({
     [],
     "the fresh child must not inherit Gateway dynamic tools",
   );
-  const completed = records(child.turns).find(
-    (turn) =>
-      completedWithoutError(turn) &&
-      hasReply(turn, childMarker) &&
-      records(turn.items).some(
-        (item) =>
-          item.type === "commandExecution" &&
-          item.status === "completed" &&
-          item.exitCode === 0 &&
-          typeof item.aggregatedOutput === "string" &&
-          item.aggregatedOutput.includes(`42 ${childResult}`),
-      ),
-  );
+  const completed = records(child.turns).find((turn) => {
+    if (!completedWithoutError(turn)) {
+      return false;
+    }
+    let commandSucceeded = false;
+    let repliedAfterCommand = false;
+    for (const item of records(turn.items)) {
+      if (item.type === "agentMessage") {
+        // Only the last message counts. Later work cannot validate an earlier reply.
+        repliedAfterCommand =
+          commandSucceeded &&
+          item.text === childMarker &&
+          (item.phase == null || item.phase === "final_answer");
+      } else if (
+        item.type === "commandExecution" &&
+        item.status === "completed" &&
+        item.exitCode === 0 &&
+        typeof item.aggregatedOutput === "string" &&
+        item.aggregatedOutput.split(/\r?\n/).includes(`42 ${childResult}`)
+      ) {
+        commandSucceeded = true;
+      }
+    }
+    return repliedAfterCommand;
+  });
   assert.ok(
     completed && typeof completed.id === "string",
     "the child's own completed turn must contain the successful native command and reply",

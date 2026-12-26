@@ -62,12 +62,11 @@ you configure them.
 Envoy Gateway must enable EnvoyPatchPolicy support. The egress fleet uses its
 qualified image separately from private workspace ingress.
 
-Each enabled Agent receives its own actual listener port. OCC uses a separate
-listener for credential validation and directory lookup. The Harness receives
-neither grant. No Slack token belongs in Helm values or Envoy configuration.
-Customer upstream proxies are not supported.
+Each Slack-enabled Agent gets a dedicated listener. OCC uses another for
+credential checks and directory lookup. The Harness cannot use either.
+Keep Slack tokens out of Helm and Envoy.
 
-Verify both consumers before handing off the setup:
+Verify both routes:
 
 1. In the Console, select the bot Source and search for a known user and channel.
 2. Deploy the Agent. Require its Gateway and Harness to be Ready and confirm
@@ -165,6 +164,12 @@ bot. To enable one-to-one messages:
 
 ## Troubleshoot
 
+- **Save or redeploy rejects `env.vars.NO_PROXY` or another proxy key.**
+  In **Open draft** → **Configuration** → **Edit Configuration**, remove the
+  [reserved proxy keys](../../reference/drivers/kubernetes-compute/channel-egress.md#enforcement)
+  from `env` and `env.vars`. Select **Save Configuration**,
+  [configure any required upstream proxy](../deploy/channel-egress.md#select-an-agent-proxy)
+  and **Deploy new version**. Check the Socket Mode connection.
 - **Credentials show Bound but the Agent does not reply:** first confirm that
   the gateway connected to Slack, the bot has joined the configured channel,
   and the channel ID is correct. Then send an explicit mention. Ask the

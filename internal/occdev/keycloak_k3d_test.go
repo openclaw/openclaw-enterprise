@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/openclaw-enterprise/internal/devtls"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -193,15 +194,6 @@ func TestKeycloakHostPortCheckFailsWhenSomethingListens(t *testing.T) {
 	}
 }
 
-func TestRoutingCANamesMatchTheChartDerivation(t *testing.T) {
-	// The dogfood install (release Namespace oce-system) issued its Keycloak
-	// certificate from Issuer occ-gateway-acce0c8a7f22-ca.
-	issuer, root := developmentRoutingCA("oce-system")
-	if issuer != "occ-gateway-acce0c8a7f22-ca" || root != "occ-gateway-acce0c8a7f22-root" {
-		t.Fatalf("routing CA = %s, %s", issuer, root)
-	}
-}
-
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
@@ -306,7 +298,7 @@ func field(t *testing.T, value any, path ...any) any {
 func TestKeycloakManifests(t *testing.T) {
 	realm := []byte(`{"realm":"oce"}`)
 	items := developmentKeycloakManifests(developmentKeycloakInput{
-		Cluster: "occ-dev-test", PlatformNamespace: "oce-system", Image: "quay.io/keycloak/keycloak:26@sha256:" + strings.Repeat("a", 64),
+		Cluster: "occ-dev-test", Image: "quay.io/keycloak/keycloak:26@sha256:" + strings.Repeat("a", 64),
 		Realm: realm, RedirectURI: developmentKeycloakRedirectURI("occ-dev-test", 8443),
 		Environment: map[string]string{"KC_BOOTSTRAP_ADMIN_PASSWORD": "admin", "OCE_KEYCLOAK_CLIENT_SECRET": "client", "OCE_KEYCLOAK_ALICE_PASSWORD": "alice", "OCE_KEYCLOAK_CAROL_PASSWORD": "carol"},
 	})
@@ -377,9 +369,12 @@ func TestKeycloakManifests(t *testing.T) {
 		t.Error("the Keycloak Gateway must not live in the release Namespace")
 	}
 
-	certificate := manifestByKind(t, items, "Certificate", "occ-development-keycloak-tls")
-	if field(t, certificate, "metadata", "namespace") != "oce-system" || field(t, certificate, "spec", "issuerRef", "name") != "occ-gateway-acce0c8a7f22-ca" || field(t, certificate, "spec", "dnsNames", 0) != host {
-		t.Errorf("certificate = %v", certificate)
+	rawItems, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(rawItems, []byte("cert-manager.io/v1")) || bytes.Contains(rawItems, []byte(`"Certificate"`)) {
+		t.Fatalf("Keycloak manifests must not render cert-manager resources: %s", rawItems)
 	}
 
 	dns := manifestByKind(t, items, "ConfigMap", "coredns-custom")
@@ -388,36 +383,36 @@ func TestKeycloakManifests(t *testing.T) {
 	}
 }
 
-func TestKeycloakTLSMirrorCopiesOnlyTheListenerPair(t *testing.T) {
-	directory := t.TempDir()
-	if err := writeDevelopmentTLS(directory, "kc", "test CA", []string{"keycloak.occ-dev-test.oce.test"}); err != nil {
-		t.Fatal(err)
-	}
-	read := func(name string) []byte {
-		data, err := os.ReadFile(filepath.Join(directory, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	source, err := json.Marshal(map[string]any{"data": map[string][]byte{"tls.crt": read("kc-tls.crt"), "tls.key": read("kc-tls.key"), "ca.crt": read("kc-ca.crt")}})
+func TestKeycloakTLSSecretManifestValidatesAgainstSharedGatewayCA(t *testing.T) {
+	host := "keycloak.occ-dev-test.oce.test"
+	files, err := devtls.GenerateBundle("gateway", "OCC development gateway CA", []devtls.Leaf{
+		{Prefix: "gateway", Hostnames: []string{"occ-gateway-acce0c8a7f22.envoy-gateway-system.svc"}},
+		{Prefix: "keycloak", Hostnames: []string{host}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mirror, ca, err := developmentKeycloakTLSMirror(source)
+	secret, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["keycloak-tls.key"], files["gateway-ca.crt"], host)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(ca) != string(read("kc-ca.crt")) {
-		t.Error("exported CA differs from the issued ca.crt")
+	data := secret["data"].(map[string][]byte)
+	if len(data) != 2 || secret["type"] != "kubernetes.io/tls" || field(t, map[string]any{"m": secret["metadata"]}, "m", "namespace") != "occ-development-keycloak" {
+		t.Errorf("secret = %v", secret)
 	}
-	data := mirror["data"].(map[string][]byte)
-	if len(data) != 2 || mirror["type"] != "kubernetes.io/tls" || field(t, map[string]any{"m": mirror["metadata"]}, "m", "namespace") != "occ-development-keycloak" {
-		t.Errorf("mirror = %v", mirror)
+	if _, err := developmentKeycloakTLSSecretManifest(files["gateway-tls.crt"], files["gateway-tls.key"], files["gateway-ca.crt"], host); err == nil {
+		t.Error("gateway leaf was accepted for Keycloak host")
 	}
-	broken, _ := json.Marshal(map[string]any{"data": map[string][]byte{"tls.crt": read("kc-tls.crt"), "tls.key": read("kc-tls.key")}})
-	if _, _, err := developmentKeycloakTLSMirror(broken); err == nil {
-		t.Error("a Secret without ca.crt was mirrored")
+	if _, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["gateway-tls.key"], files["gateway-ca.crt"], host); err == nil {
+		t.Error("mismatched key pair was accepted")
+	} else if strings.Contains(err.Error(), "PRIVATE KEY") {
+		t.Fatalf("error leaked private key marker: %v", err)
+	}
+	if _, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["keycloak-tls.key"], files["keycloak-tls.key"], host); err == nil {
+		t.Error("private key was accepted as gateway CA")
+	}
+	if _, err := developmentKeycloakTLSSecretManifest(files["keycloak-tls.crt"], files["keycloak-tls.key"], nil, host); err == nil {
+		t.Error("empty CA was accepted")
 	}
 }
 
@@ -697,12 +692,13 @@ func TestKeycloakSignInRunsTheSecondPassAndAttachesAlice(t *testing.T) {
 `)
 	fakeEngine(t, "helm", `"upgrade --install openclaw-enterprise "*) while [ $# -gt 0 ]; do [ "$1" = -f ] && cp "$2" "`+record+`/helm-values.json"; shift; done; touch "`+record+`/upgraded" ;;
 `)
-	_, realm, err := readDevelopmentKeycloakFixtures(repositoryRoot(t))
+	repository := repositoryRoot(t)
+	_, realm, err := readDevelopmentKeycloakFixtures(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := &developmentState{Cluster: "occ-dev-test", PlatformNamespace: "oce-system", BrowserPort: port, directory: directory}
-	r := newRunner(Options{})
+	r := newRunner(Options{Repository: repository})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := r.signInDevelopmentKeycloak(ctx, state, developmentKeycloakSecrets{ClientSecret: "client-secret-value"}, realm, 20*time.Second); err != nil {

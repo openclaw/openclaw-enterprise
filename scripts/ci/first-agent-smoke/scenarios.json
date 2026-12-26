@@ -1,0 +1,5 @@
+{
+  "deployment": "agent/deploy",
+  "reader": "drivers/repo/revoke-reader",
+  "channel": "drivers/channel/change-proxy"
+}

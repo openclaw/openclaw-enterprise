@@ -17,6 +17,7 @@ Find the developer skill for your task and check how it is maintained.
 | Test quality                    | [test-audit](../../.agents/skills/test-audit/SKILL.md)                               |
 | Test selection and CI diagnosis | [enterprise-testing](../../.agents/skills/enterprise-testing/SKILL.md)               |
 | Acceptance scenarios            | [oceinteg](../../.agents/skills/oceinteg/SKILL.md), only when explicitly invoked     |
+| Patch release notes             | [oce-changelog](../../.agents/skills/oce-changelog/SKILL.md)                         |
 | Maintenance recipes             | [oce-cookbook](../../.agents/skills/oce-cookbook/SKILL.md), explicit invocation only |
 | Diagrams                        | [mermaid-diagrams](../../.agents/skills/mermaid-diagrams/SKILL.md)                   |
 | Behavior-neutral cleanup        | [deslop](../../.agents/skills/deslop/SKILL.md)                                       |

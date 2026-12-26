@@ -139,10 +139,25 @@ func (err *APIError) Error() string {
 	return message
 }
 
+type errorMessage struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// OCC caps public error messages at 256 characters and replaces control
+// and format characters. Keep noncanonical diagnostics out of audit lookup.
+func (message errorMessage) deploymentLookupEligible() bool {
+	if message.Code != "DEPENDENCY_UNAVAILABLE" || strings.TrimSpace(message.Message) == "" || utf8.RuneCountInString(message.Message) > 256 {
+		return false
+	}
+	return !strings.ContainsFunc(message.Message, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
+}
+
 type errorEnvelope struct {
 	Error struct {
-		Code    string                     `json:"code"`
-		Message string                     `json:"message"`
+		errorMessage
 		Details []ConfigurationErrorDetail `json:"details,omitempty"`
 	} `json:"error"`
 }
@@ -278,9 +293,14 @@ func (client *Client) executeQuery(
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("failed to read the OCC response: %w", err)
+		return response.StatusCode, response.Header, nil, fmt.Errorf("failed to read the OCC response: %w", err)
 	}
 	header := response.Header
+	// OCC sends its request ID in the initial headers. Never correlate a
+	// response with trailers that might contradict those headers.
+	if len(response.Trailer) != 0 {
+		header.Del("X-Request-ID")
+	}
 	if location, err := response.Location(); err == nil {
 		// Resolve a relative Location against the request so the error names an absolute URL.
 		header = header.Clone()
@@ -401,13 +421,20 @@ func dialCause(dial *net.OpError) string {
 	}
 }
 
-func (client *Client) apiError(status int, header http.Header, body []byte) error {
-	result := &APIError{Status: status, ServiceKeyNamespace: client.serviceKey.namespace, serviceKeyFile: client.serviceKey.file}
+func (client *Client) apiError(status int, header http.Header, body []byte) *APIError {
 	var envelope errorEnvelope
-	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Error.Code != "" {
-		result.Code = envelope.Error.Code
-		result.Message = envelope.Error.Message
-		result.Details = envelope.Error.Details
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		envelope = errorEnvelope{}
+	}
+	return client.responseError(status, header, envelope.Error.errorMessage, envelope.Error.Details)
+}
+
+func (client *Client) responseError(status int, header http.Header, message errorMessage, details []ConfigurationErrorDetail) *APIError {
+	result := &APIError{Status: status, ServiceKeyNamespace: client.serviceKey.namespace, serviceKeyFile: client.serviceKey.file}
+	if message.Code != "" {
+		result.Code = message.Code
+		result.Message = message.Message
+		result.Details = details
 	}
 	if seconds, err := strconv.ParseUint(header.Get("retry-after"), 10, 64); err == nil && seconds > 0 && seconds <= 3600 {
 		result.RetryAfter = time.Duration(seconds) * time.Second

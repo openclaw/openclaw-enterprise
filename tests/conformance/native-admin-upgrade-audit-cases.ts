@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
-import type { AuditEventCreationInput } from "../../packages/audit/src/index.ts";
+import type { AuditEvent } from "../../packages/audit/src/index.ts";
 import type { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 
@@ -17,8 +17,8 @@ export type Selection = {
 
 export interface UpgradeAuditTransportOptions {
   authorize(input: Selection & { readonly denied: Error }): Selection | Promise<Selection>;
-  append?(event: AuditEventCreationInput): Promise<void>;
-  appendSocket?(event: AuditEventCreationInput): Promise<void>;
+  append?(event: AuditEvent): Promise<void>;
+  appendSocket?(event: AuditEvent): Promise<void>;
   supportsBrowser?(): boolean;
 }
 
@@ -26,16 +26,16 @@ export interface UpgradeAuditTransport {
   readonly denied: Error;
   readonly host: string;
   readonly entered: Promise<void>;
-  readonly audits: readonly AuditEventCreationInput[];
+  readonly audits: readonly AuditEvent[];
   readonly warnings: readonly unknown[];
   readonly appClosed: Promise<void>;
   readonly auditEntered: Promise<void>;
   readonly serverClosed: Promise<boolean>;
   readonly peerClosed: Promise<void>;
   gatewayConnections(): number;
-  denials(): readonly AuditEventCreationInput[];
-  closeAudit(): AuditEventCreationInput | undefined;
-  connectionAudits(): readonly AuditEventCreationInput[];
+  denials(): readonly AuditEvent[];
+  closeAudit(): AuditEvent | undefined;
+  connectionAudits(): readonly AuditEvent[];
   shutdown(): Promise<void>;
   open(): Promise<{
     readonly closed: Promise<boolean>;
@@ -52,7 +52,7 @@ interface AuditTransportFixture {
   within<T>(promise: Promise<T>, description: string, milliseconds?: number): Promise<T>;
 }
 
-function socketAudit(event: AuditEventCreationInput): Record<string, unknown> {
+function socketAudit(event: AuditEvent): Record<string, unknown> {
   const details = asRecord(event.details?.nativeAdmin);
   assert.ok(details, "socket audits must include native-admin details");
   return details;

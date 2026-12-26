@@ -23,6 +23,7 @@ type CleanupOptions = {
   commitMessage: string;
   readOnly: boolean;
   expectedSha?: string | undefined;
+  publication?: "not attempted" | { title: string; number: number | undefined };
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -47,9 +48,10 @@ function refSha(data: unknown): string {
 
 function ownedPullNumber(
   pull: Record<string, unknown>,
-  { repositoryId, branch, base, marker }: CleanupOptions,
+  options: CleanupOptions,
   sha: string,
 ): number {
+  const { repositoryId, branch, base, marker } = options;
   const head = record(pull.head, "PR head");
   const repo = record(head.repo, "PR head repository");
   assert.equal(pull.body, marker);
@@ -62,6 +64,18 @@ function ownedPullNumber(
     typeof number === "number" && Number.isSafeInteger(number) && number > 0,
     "invalid GitHub PR number",
   );
+  if (options.publication && options.publication !== "not attempted") {
+    const expected = options.publication;
+    assert.ok(
+      pull.draft === true &&
+        pull.title === expected.title &&
+        pull.html_url === `https://github.com/${options.repository}/pull/${number}` &&
+        record(record(pull.base, "PR base").repo, "PR base repository").id ===
+          Number(repositoryId) &&
+        (expected.number === undefined || number === expected.number),
+      "draft changed",
+    );
+  }
   return number;
 }
 
@@ -86,12 +100,20 @@ export async function cleanupRepositoryJourney(options: CleanupOptions): Promise
   );
   const pulls = list(pullData, "PR list");
   const refPath = `git/ref/heads/${branch}`;
+  if (options.publication === "not attempted") {
+    assert.ok(pulls.length === 0, "unexpected pull request before publication");
+  } else if (options.publication) {
+    assert.ok(pulls.length === 1, "draft missing or ambiguous");
+  }
   const reference = await observe("GET", refPath, undefined, [200, 404]);
   if (reference.status === 404) {
     assert.equal(pulls.length, 0, "PR remains after branch disappeared; retain for investigation");
     return;
   }
   const sha = refSha(reference.data);
+  if (options.publication) {
+    assert.ok(sha !== baseSha, "prepared commit missing");
+  }
   if (readOnly) {
     assert.equal(sha, baseSha, "unexpected read-only branch cannot be cleaned automatically");
     assert.equal(pulls.length, 0, "unexpected PR prevents automatic cleanup");
@@ -132,7 +154,11 @@ export async function cleanupRepositoryJourney(options: CleanupOptions): Promise
       if (current.state === "open") {
         await observe("PATCH", path, { state: "closed" });
       }
-      assert.equal(record((await observe("GET", path)).data, "PR readback").state, "closed");
+      const closed = record((await observe("GET", path)).data, "PR readback");
+      if (options.publication) {
+        assert.equal(ownedPullNumber(closed, options, sha), number);
+      }
+      assert.equal(closed.state, "closed");
     }
   }
   assert.equal(refSha((await observe("GET", refPath)).data), sha);

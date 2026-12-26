@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import type { AccountEnrollmentRole } from "@openclaw-enterprise/iam";
 
+/** One exact groups-claim value and the configured Installation Groups it selects. */
+export interface OidcGroupMapping {
+  readonly claimValue: string;
+  readonly groupIds: readonly string[];
+}
+
 export interface OidcEnrollmentPolicy {
   readonly admission: { readonly groupsClaim: string; readonly anyOf: readonly string[] };
   readonly additionalScopes: readonly string[];
@@ -12,6 +18,7 @@ export interface OidcEnrollmentPolicy {
         readonly requireVerifiedEmail: boolean;
       };
   readonly groupIds?: readonly string[];
+  readonly groupMappings?: readonly OidcGroupMapping[];
 }
 
 export interface ResolvedOidcEnrollmentPolicy extends OidcEnrollmentPolicy {
@@ -25,6 +32,14 @@ export function resolveOidcEnrollmentPolicy(
   defaultGroupIds: readonly string[],
 ): ResolvedOidcEnrollmentPolicy {
   const resolved = { ...policy, groupIds: policy.groupIds ?? strings(defaultGroupIds) };
+  // A mapped Group gets members only from its rules, so sign-in can remove a membership
+  // without recording which source added it.
+  const assigned = new Set([...resolved.groupIds, ...defaultGroupIds]);
+  if (oidcMappedGroupIds(policy).some((groupId) => assigned.has(groupId))) {
+    throw new Error(
+      "OIDC enrollment groupMappings cannot name a Group from groupIds or iam.defaultUserGroups.",
+    );
+  }
   return Object.freeze({
     ...resolved,
     policyId: createHash("sha256").update(JSON.stringify(resolved)).digest("hex"),
@@ -57,9 +72,47 @@ function strings(value: unknown): readonly string[] {
   return Object.freeze([...new Set(value.map(text))].sort());
 }
 
+/** The sorted Groups whose memberships this policy's rules control. */
+export function oidcMappedGroupIds(
+  policy: Pick<OidcEnrollmentPolicy, "groupMappings">,
+): readonly string[] {
+  return [...new Set(policy.groupMappings?.flatMap(({ groupIds }) => groupIds))].sort();
+}
+
+function groupMappings(value: unknown): readonly OidcGroupMapping[] {
+  if (!Array.isArray(value)) {
+    throw new Error("OIDC enrollment groupMappings must be an array.");
+  }
+  const mappings = value
+    .map((entry) => {
+      const mapping = object(entry, ["claimValue", "groupIds"]);
+      const groupIds = strings(mapping.groupIds);
+      if (
+        groupIds.length === 0 ||
+        groupIds.length !== (mapping.groupIds as readonly unknown[]).length
+      ) {
+        throw new Error("OIDC enrollment groupMappings groupIds must list distinct Group IDs.");
+      }
+      return Object.freeze({ claimValue: text(mapping.claimValue), groupIds });
+    })
+    .sort((left, right) =>
+      left.claimValue < right.claimValue ? -1 : left.claimValue > right.claimValue ? 1 : 0,
+    );
+  if (mappings.some((mapping, index) => mapping.claimValue === mappings[index - 1]?.claimValue)) {
+    throw new Error("OIDC enrollment groupMappings repeat a claimValue.");
+  }
+  return Object.freeze(mappings);
+}
+
 /** Canonical ordering binds browser attempts to the effective operator policy. */
 export function oidcEnrollmentPolicy(value: unknown): OidcEnrollmentPolicy {
-  const policy = object(value, ["admission", "additionalScopes", "createAccount", "groupIds"]);
+  const policy = object(value, [
+    "admission",
+    "additionalScopes",
+    "createAccount",
+    "groupIds",
+    "groupMappings",
+  ]);
   const admission = object(policy.admission, ["groupsClaim", "anyOf"]);
   const anyOf = strings(admission.anyOf);
   if (anyOf.length === 0) {
@@ -101,6 +154,7 @@ export function oidcEnrollmentPolicy(value: unknown): OidcEnrollmentPolicy {
   if (additionalScopes.some((scope) => !/^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope))) {
     throw new Error("OIDC enrollment scopes must be OAuth scope tokens.");
   }
+  const mappings = policy.groupMappings === undefined ? [] : groupMappings(policy.groupMappings);
   return Object.freeze({
     admission: Object.freeze({ groupsClaim: text(admission.groupsClaim), anyOf }),
     additionalScopes,
@@ -110,5 +164,7 @@ export function oidcEnrollmentPolicy(value: unknown): OidcEnrollmentPolicy {
         : { enabled, role: null, requireVerifiedEmail },
     ),
     ...(policy.groupIds === undefined ? {} : { groupIds: strings(policy.groupIds) }),
+    // An empty list keeps the canonical policy, and its policyId, unchanged.
+    ...(mappings.length === 0 ? {} : { groupMappings: mappings }),
   });
 }

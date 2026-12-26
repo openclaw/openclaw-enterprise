@@ -8,7 +8,6 @@ import {
   IAMAccessBindingResponse,
   IAMRoleListResponse,
   IAMRoleResponse,
-  SecretResponse,
   type AuthorizationRequest,
   type CreateIAMAccessBindingBody,
   type Permission,
@@ -16,6 +15,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import {
   createConfiguration,
+  enrollStaticSource,
   createNamespace,
   createReadyNamespace,
   identifier,
@@ -38,16 +38,13 @@ test("Namespace IAM routes manage exact Role and AccessBinding policy through th
     await configuredController(),
     "iam-policy",
   );
-  const secret = await controller.request("POST", `/namespaces/${namespace.id}/secrets`, {
-    body: { name: "Model API key", value: "iam-policy-secret" },
-  });
-  const { data: secretData } = checkedBody(secret, 201, SecretResponse);
+  const { source } = await enrollStaticSource(fixture, namespace.id, "IAM policy", "synthetic");
   const agent = await createAgent(controller, namespace.id, "iam-policy-agent");
 
   const role = await controller.request("POST", `/namespaces/${namespace.id}/iam/roles`, {
     body: {
-      name: "Secret operator",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: "Source operator",
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     },
   });
   const { data: roleData } = checkedBody(role, 201, IAMRoleResponse);
@@ -55,8 +52,8 @@ test("Namespace IAM routes manage exact Role and AccessBinding policy through th
   assert.deepEqual(roleData, {
     id: roleData.id,
     namespaceId: namespace.id,
-    name: "Secret operator",
-    permissions: [{ action: "operate", resourceKind: "secret" }],
+    name: "Source operator",
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
   });
 
   const roles = await controller.request("GET", `/namespaces/${namespace.id}/iam/roles`);
@@ -78,8 +75,8 @@ test("Namespace IAM routes manage exact Role and AccessBinding policy through th
         subjectKind: "identity",
         subjectId: agent.servicePrincipalId,
         roleId: roleData.id,
-        resourceKind: "secret",
-        resourceId: secretData.id,
+        resourceKind: "credential_source",
+        resourceId: source.id,
       },
     },
   );
@@ -91,8 +88,8 @@ test("Namespace IAM routes manage exact Role and AccessBinding policy through th
     subjectKind: "identity",
     subjectId: agent.servicePrincipalId,
     roleId: roleData.id,
-    resourceKind: "secret",
-    resourceId: secretData.id,
+    resourceKind: "credential_source",
+    resourceId: source.id,
   });
 
   const bindings = await controller.request(
@@ -150,14 +147,14 @@ test("Namespace IAM routes manage exact Role and AccessBinding policy through th
     id: namespace.id,
     namespaceId: namespace.id,
   };
-  const secretResource: ResourceRef = {
-    kind: "secret",
-    id: secretData.id,
+  const sourceResource: ResourceRef = {
+    kind: "credential_source",
+    id: source.id,
     namespaceId: namespace.id,
   };
   const roleDetails = {
     roleId: roleData.id,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
   };
   const bindingDetails = {
     bindingId: bindingData.id,
@@ -167,8 +164,8 @@ test("Namespace IAM routes manage exact Role and AccessBinding policy through th
   };
   for (const [action, resource, details] of [
     ["openclaw.iam.roles.create", namespaceResource, roleDetails],
-    ["openclaw.iam.access_bindings.create", secretResource, bindingDetails],
-    ["openclaw.iam.access_bindings.delete", secretResource, bindingDetails],
+    ["openclaw.iam.access_bindings.create", sourceResource, bindingDetails],
+    ["openclaw.iam.access_bindings.delete", sourceResource, bindingDetails],
     ["openclaw.iam.roles.delete", namespaceResource, roleDetails],
   ] as const) {
     const recorded = policyEvents.get(action);
@@ -229,7 +226,61 @@ test("Namespace IAM routes bind existing humans to the exact Namespace and Agent
     assertApiError(denied, 400, "INVALID_REQUEST");
   }
 
+  const policy = `/namespaces/${namespace.id}/iam`;
+  const direct = `/access-bindings?resourceKind=agent&resourceId=${agent.id}`;
+  const selected = `/roles?ids=${roleData.id},missing,${roleData.id}`;
+  const readBindings = async (path: string) =>
+    checkedBody(await controller.request("GET", path), 200, IAMAccessBindingListResponse).data;
+  const readRoles = async (path: string) =>
+    checkedBody(await controller.request("GET", path), 200, IAMRoleListResponse).data;
+  // Discovery is separate from direct Agent access, even when both use the same Role.
+  assert.deepEqual(
+    (await readBindings(policy + direct)).map((row) => "resourceId" in row && row.resourceId),
+    [agent.id],
+  );
+  assert.deepEqual(
+    await readBindings(`${policy}/access-bindings?resourceKind=namespace&resourceId=${agent.id}`),
+    [],
+  );
+  assert.deepEqual(
+    await readBindings(
+      `${policy}/access-bindings?resourceKind=agent&resourceId=${foreignAgent.id}`,
+    ),
+    [],
+  );
+  assert.deepEqual(await readRoles(policy + selected), [roleData]);
+  assert.deepEqual(await readRoles(`/namespaces/${foreign.id}/iam${selected}`), []);
+  assert.deepEqual(await readBindings(`/namespaces/${foreign.id}/iam${direct}`), []);
+  for (const invalid of [
+    "/roles?ids=",
+    "/roles?ids=a,,b",
+    "/roles?ids=a,%20",
+    "/roles?ids=a&ids=b",
+    `/roles?ids=${"a".repeat(201)}`,
+    `/roles?ids=${"abc,".repeat(1000)}a`,
+    "/access-bindings?resourceKind=agent",
+    "/access-bindings?resourceId=x",
+    "/access-bindings?resourceKind=installation&resourceId=x",
+    "/access-bindings?resourceKind=agent&resourceId=%20",
+    "/access-bindings?resourceKind=agent&resourceId=x&other=y",
+  ]) {
+    assertApiError(await controller.request("GET", policy + invalid), 400, "INVALID_REQUEST");
+  }
+
   const memberApp = fixture.createApp(member.principal);
+  for (const query of [direct, selected]) {
+    const refused = await injectedRequest(memberApp, "GET", policy + query);
+    const { meta } = assertApiError(refused, 403, "FORBIDDEN");
+    assert.equal(
+      controller.auditSink.events.filter(
+        (event) =>
+          event.kind === "authorization_denial" &&
+          event.requestId === meta.requestId &&
+          event.actorId === member.principal.id,
+      ).length,
+      1,
+    );
+  }
   const forbidden = await injectedRequest(
     memberApp,
     "POST",
@@ -298,7 +349,7 @@ test("Namespace IAM refuses bindings whose Role cannot apply to the target", asy
     { action: "read", resourceKind: "namespace" },
     { action: "create", resourceKind: "agent" },
     { action: "create", resourceKind: "configuration" },
-    { action: "create", resourceKind: "secret" },
+    { action: "create", resourceKind: "credential_source" },
   ]);
   for (const [resourceKind, resourceId] of [
     ["namespace", namespace.id],
@@ -309,7 +360,7 @@ test("Namespace IAM refuses bindings whose Role cannot apply to the target", asy
     assert.deepEqual(rejectedError.details, [{ path: "/roleId", code: "INVALID_VALUE" }]);
     assert.match(
       rejectedError.message,
-      /^Role role_\S+ has Permissions this API cannot bind: agent:create, configuration:create, secret:create\. Create is checked on the Namespace, and this API binds only exact resources; bind a Role without them\.$/,
+      /^Role role_\S+ has Permissions this API cannot bind: agent:create, configuration:create, credential_source:create\. Create is checked on the Namespace, and this API binds only exact resources; bind a Role without them\.$/,
     );
   }
 
@@ -322,7 +373,6 @@ test("Namespace IAM refuses bindings whose Role cannot apply to the target", asy
         "configuration",
         "credential_source",
         "preset",
-        "secret",
         "service_account",
       ] satisfies BindingKind[]
     ).map((resourceKind) => ({ action: "create", resourceKind })),
@@ -347,7 +397,7 @@ test("Namespace IAM refuses bindings whose Role cannot apply to the target", asy
     [
       { action: "create", resourceKind: "agent" },
       { action: "create", resourceKind: "configuration" },
-      { action: "create", resourceKind: "secret" },
+      { action: "create", resourceKind: "credential_source" },
     ],
   );
   const removed = await controller.request("DELETE", `${policyPath}/${creator}`);
@@ -446,17 +496,12 @@ test("access removed by deleting its target or Namespace is audited and leaves n
   fixture.state.identities.push(member.principal);
   const { controller: occ } = await bootstrap(controller);
   const namespace = await createReadyNamespace(controller, "side-effect-access");
-  const secret = await controller.request("POST", `/namespaces/${namespace.id}/secrets`, {
-    body: { name: "Side effect key", value: "side-effect-secret" },
-  });
-  const { data: secretData } = checkedBody(secret, 201, SecretResponse);
   const configuration = await createConfiguration(controller, namespace.id);
   const agent = await createAgent(controller, namespace.id, "side-effect-agent");
   const policyPath = `/namespaces/${namespace.id}/iam`;
   const role = await controller.request("POST", `${policyPath}/roles`, {
     body: {
       permissions: [
-        { action: "read", resourceKind: "secret" },
         { action: "read", resourceKind: "configuration" },
         { action: "delete", resourceKind: "agent" },
       ],
@@ -476,9 +521,8 @@ test("access removed by deleting its target or Namespace is audited and leaves n
     const { data: bindingData } = checkedBody(binding, 201, IAMAccessBindingResponse);
     return bindingData;
   };
-  const secretBinding = await bind("secret", secretData.id);
   const configurationBinding = await bind("configuration", configuration.id);
-  const agentBinding = await bind("agent", agent.id);
+  await bind("agent", agent.id);
   const removedEntry = (binding: IAMAccessBindingResponse["data"]) => {
     assert("resourceKind" in binding, "the removed binding must name an exact target");
     return {
@@ -499,14 +543,6 @@ test("access removed by deleting its target or Namespace is audited and leaves n
   };
 
   assert.equal(
-    (await controller.request("DELETE", `/namespaces/${namespace.id}/secrets/${secretData.id}`))
-      .status,
-    204,
-  );
-  assert.deepEqual(lastDetails("openclaw.secrets.delete").removedAccessBindings, [
-    removedEntry(secretBinding),
-  ]);
-  assert.equal(
     (
       await controller.request(
         "DELETE",
@@ -523,9 +559,11 @@ test("access removed by deleting its target or Namespace is audited and leaves n
     `/namespaces/${namespace.id}/agents/${agent.id}`,
   );
   assert.equal(deleting.status, 202, JSON.stringify(deleting.body));
-  assert.deepEqual(lastDetails("openclaw.agents.delete").accessBindingsRemovedOnCompletion, [
-    removedEntry(agentBinding),
-  ]);
+  const deleteRequest = controller.auditSink.events.find(
+    (event) => event.action === "openclaw.agents.delete",
+  );
+  assert.ok(deleteRequest);
+  assert.equal(deleteRequest.details?.accessBindingsRemovedOnCompletion, undefined);
 
   // A Namespace tombstone keeps none of its own Roles or AccessBindings.
   const empty = await createReadyNamespace(controller, "side-effect-empty");

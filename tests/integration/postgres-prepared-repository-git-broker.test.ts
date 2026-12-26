@@ -48,7 +48,12 @@ import { startPreparedGitHubGitOwner } from "../../apps/controller/src/backends/
 import { startRepositoryReceiptServer } from "../../apps/controller/src/backends/repository-credentials/receipt-server.ts";
 import { UnixRepositoryCredentialControlClient } from "../../apps/controller/src/backends/repository-credentials/control-client.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import {
+  removeSourceGrant,
+  gatewaySourceWorkerFixture,
+} from "./postgres-worker-credential-scenarios.ts";
 import type {
   BackendDefinition,
   ComputeDriver,
@@ -350,7 +355,7 @@ for (const outcome of [
   "unsettled draft receipt",
   "draft provider reply lost",
   "unissued draft-capable transport",
-  "model Secret unavailable",
+  "model Source grant revoked",
 ] as const) {
   test(
     `finite native Git binding removal: ${outcome}`,
@@ -364,7 +369,7 @@ for (const outcome of [
         configuration: { registryPath: "/unused/controlled-registry.json" },
         drivers: { repo: driverId },
       };
-      const f = await setupNativeWithdrawal(t, { backends: [gitBackend] });
+      const f = await setupNativeWithdrawal(t);
       const lostDraftReply = outcome === "draft provider reply lost";
       const draftMustRetire = lostDraftReply || outcome === "unsettled draft receipt";
       const transientRuntime = outcome === "runtime observation is unavailable";
@@ -441,38 +446,59 @@ for (const outcome of [
         repositoryGitCustody: { kind: "native-broker" },
       });
       t.after(() => prepared.close());
-      f.controller.registerDriver(driver);
-      f.controller.selectDriver("repo", driver.id);
-      const owner = await f.agent("finite-native-withdrawal", { executionMode: "dedicated" });
-      const selections = [{ repositoryRef: "repo-a", profile: "git-write" }];
-      await f.controller.updateAgent(f.actor.id, {
-        namespaceId: f.namespace.id,
-        agentId: owner.id,
-        configurationId: owner.configurationId,
-        repositoryAccess: { defaultProfile: "git-write", repositories: selections },
+      const compute = createTestKubernetesComputeDriver(f.compute.id, {
+        repositoryCredentials: true,
+        privateStatus: true,
       });
-      const binding = driver.resolve({
-        namespaceId: f.namespace.id,
-        bindings: selections,
-      }).bindings;
-      const candidate = await f.revision(owner, 1, {
-        repositoryCredentials: {
-          driver: { id: driver.id, implementation: driver.implementation },
-          deadlineWallMs: Date.now() + 55_000,
-          bindings: binding,
+      const { controller, runtime, enroll, placeholder } = await gatewaySourceWorkerFixture(f, t, {
+        compute,
+        backends: [gitBackend],
+      });
+      controller.registerDriver(driver);
+      controller.selectDriver("repo", driver.id);
+      const selections = [{ repositoryRef: "repo-a", profile: "git-write" }] as const;
+      const namespaceId = f.namespace.id;
+      const model = await enroll();
+      const config = await controller.createConfiguration(f.actor.id, {
+        namespaceId,
+        kind: "agent",
+        values: createHarnessConfiguration("codex", "gpt-5"),
+      });
+      const owner = await controller.createAgent(
+        f.actor.id,
+        {
+          namespaceId,
+          name: "finite-native-withdrawal",
+          executionMode: "dedicated",
+          configurationId: config.id,
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+          repositoryAccess: { defaultProfile: "git-write", repositories: selections },
         },
-      });
+        resolveApprovedHarness,
+      );
+      const target = { namespaceId, agentId: owner.id };
+      if (outcome === "settled") {
+        // GitHub keeps the issuing key, but the Harness can copy its broker bearer.
+        await assert.rejects(
+          controller.deployAgent(f.actor.id, target, resolveApprovedHarness),
+          /copy the repository broker session token/,
+        );
+      }
+      const candidate = await controller.deployAgent(
+        f.actor.id,
+        { ...target, development: true },
+        resolveApprovedHarness,
+      );
+      placeholder.id = candidate.id;
       const deliveries: Extract<RepositoryCredentialRuntimeBinding, { kind: "new" }>[] = [];
       const stops: string[] = [];
       let preparations = 0;
       let runtimeObservations = 0;
       let runtimeStatus: "running" | "unknown" | "timeout" = "running";
-      const compute: ComputeDriver = {
-        ...f.compute,
-        validateRepositoryCredentials(harness, sandboxDriverId) {
-          assert.equal(harness.mode, "dedicated");
-          assert.equal(sandboxDriverId, undefined);
-        },
+      // Admission and model grants are real. The controlled workload only records
+      // the repository handoff and its stop so this case needs no cluster.
+      Object.assign(compute, {
         async prepareRevision(revision, context) {
           preparations++;
           const delivery = context?.repositoryCredentials?.find((value) => value.kind === "new");
@@ -481,6 +507,7 @@ for (const outcome of [
           }
           return f.compute.prepareRevision(revision, context);
         },
+        async activateRevision() {},
         // The native removal must use its prepared custodian.
         async retireExpiredRepositoryAccess() {
           return "retire-runtime";
@@ -497,51 +524,14 @@ for (const outcome of [
           stops.push(revision.id);
           return f.compute.stopRevision(revision);
         },
-      };
+      } satisfies Partial<ComputeDriver>);
       const statuses: Readonly<Record<string, unknown>>[] = [];
       const observeNativeRepositoryWithdrawal = prepared.observeNativeWithdrawal;
       assert.ok(observeNativeRepositoryWithdrawal);
       let failCustodyRead = false;
       let failedCustodyReads = 0;
-      const configured = createBackendWorkerDrivers(compute, []);
-      let omitModelSecret = false;
-      let modelSecretMisses = 0;
-      const auth = candidate.harnessAuth;
-      // Active references protect this Secret from deletion. Inject a successful
-      // empty result at its exact storage read to exercise the authoritative miss.
-      const modelReadPool: Parameters<typeof createControllerWorker>[0]["pool"] = {
-        end: () => f.workerPool.end(),
-        query: (sql, values) =>
-          f.workerPool.query(sql, values === undefined ? undefined : [...values]),
-        async connect() {
-          const client = await f.workerPool.connect();
-          return {
-            release: (discard) => client.release(discard),
-            async query(sql, values) {
-              const result = await client.query(
-                sql,
-                values === undefined ? undefined : [...values],
-              );
-              if (
-                omitModelSecret &&
-                "source" in auth &&
-                auth.source.kind === "secret" &&
-                sql.includes("FROM occ.secrets AS s") &&
-                values?.[0] === auth.source.namespaceId &&
-                values[1] === auth.source.id
-              ) {
-                assert.equal(result.rowCount, 1);
-                modelSecretMisses++;
-                return { ...result, rows: [], rowCount: 0 };
-              }
-              return result;
-            },
-          };
-        },
-      };
       const startWorker = async (
         pool: Parameters<typeof createControllerWorker>[0]["pool"] = f.workerPool,
-        driverConfiguration = configured,
       ) => {
         const worker = createControllerWorker({
           pool,
@@ -549,8 +539,7 @@ for (const outcome of [
           leaseDurationMs: 5_000,
           maxAttempts: 12,
           drivers: {
-            ...driverConfiguration,
-            secretDriver: f.secretDriver,
+            ...runtime,
             repositoryPolicy: driver,
             nativeRepositorySender: sender,
           },
@@ -574,11 +563,12 @@ for (const outcome of [
         await worker.start();
         return worker;
       };
-      let worker = await startWorker(
-        outcome === "model Secret unavailable" ? modelReadPool : f.workerPool,
-      );
+      let worker = await startWorker();
       t.after(() => worker.stop());
-      await f.work(candidate, "succeeded");
+      await f.work(
+        { id: candidate.id, idempotencyKey: `agent_revision:${candidate.id}:reconcile` },
+        "succeeded",
+      );
       assert.equal((await f.currentAgent(owner))?.activeRevisionId, candidate.id);
       assert.equal(deliveries.length, 1, "runtime gets one admitted broker bearer");
       const admit = deliveries[0]!;
@@ -648,7 +638,7 @@ for (const outcome of [
         assert.equal(provider.pulls.size, 1);
       }
       const preparationsBeforeRemoval = preparations;
-      const removed = await f.controller.updateAgent(f.actor.id, {
+      const removed = await controller.updateAgent(f.actor.id, {
         namespaceId: owner.namespaceId,
         agentId: owner.id,
         configurationId: owner.configurationId,
@@ -735,7 +725,7 @@ for (const outcome of [
       assert.deepEqual(stops, []);
       assert.equal(runtimeObservations, 0);
       // Re-adding the desired binding cannot restore the old revision's admission or its bearer.
-      await f.controller.updateAgent(f.actor.id, {
+      await controller.updateAgent(f.actor.id, {
         namespaceId: owner.namespaceId,
         agentId: owner.id,
         configurationId: owner.configurationId,
@@ -790,8 +780,9 @@ for (const outcome of [
           assert.equal(unresolved.rowCount, 1);
         }
       }
-      if (outcome === "model Secret unavailable") {
-        omitModelSecret = true;
+      if (outcome === "model Source grant revoked") {
+        // Git cleanup may keep the workload only while the Agent can still use its model.
+        await removeSourceGrant(f, owner, model.id);
         const retirement = await runCleanupPass();
         assert.equal(retirement.code, "REPOSITORY_RUNTIME_RETIREMENT_QUEUED");
         await waitFor(
@@ -802,7 +793,6 @@ for (const outcome of [
         );
         assert.deepEqual(stops, [candidate.id]);
         assert.equal(runtimeObservations, 0);
-        assert.equal(modelSecretMisses, 1);
         assert.equal(
           await discoverNativeBearer(git.listeners.address.port, git.tls.ca, admit.files.bearer),
           401,
@@ -841,15 +831,9 @@ for (const outcome of [
         // Recover the cleanup from durable receipts on a replacement Worker.
         await worker.stop();
         if (outcome === "runtime observer is missing") {
-          const withoutObserver = { ...compute };
-          delete withoutObserver.observeRevision;
-          worker = await startWorker(
-            f.createWorkerPool(),
-            createBackendWorkerDrivers(withoutObserver, []),
-          );
-        } else {
-          worker = await startWorker(f.createWorkerPool());
+          Object.assign(compute, { observeRevision: undefined });
         }
+        worker = await startWorker(f.createWorkerPool());
       }
       if (outcome === "unexpected custody family") {
         // The metadata family shape accepts unrelated source fields. An extra family
@@ -1081,13 +1065,16 @@ async function withdrawRepositoryBinding(
   const replayResult = object(replay);
   assert.equal(replayResult.status, 200, JSON.stringify(replayResult.error));
   // Only the request that queued withdrawal is linked to this job.
-  const events = await pool.query<Record<string, unknown>>(
-    `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
+  const events = await waitFor("original withdrawal queue record", async () => {
+    const result = await pool.query<Record<string, unknown>>(
+      `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
             resource_kind, resource_id, namespace_id, details->>'agentId' AS agent_id
      FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
        AND details->>'workId' = $1`,
-    [workId],
-  );
+      [workId],
+    );
+    return result.rows.length > 0 ? result : undefined;
+  });
   assert.deepEqual(events.rows, [
     {
       request_id: requestId,
@@ -1350,6 +1337,7 @@ for (const mode of [
       withdraw,
       admitReplacement,
       pool,
+      state,
       agent,
       revision,
     } = await fixture<Broker>(t, {
@@ -1411,29 +1399,39 @@ for (const mode of [
     assert.equal(gh.issuesOfTokens.length, 1);
 
     if (mode === "audit unavailable") {
-      // Reject only the audit insert after the owner has claimed the draft allowance.
-      // Rollback must release the claim and withhold the request from GitHub.
       const migrator = new pg.Client({ connectionString: auditMigrationUrl });
       await migrator.connect();
       try {
         await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_repo_audit
           CHECK (details->>'policy' IS DISTINCT FROM 'repository_send') NOT VALID`);
         try {
-          assert.ok((await send()).status >= 400);
-          assert.equal(observed().length, 0);
-          const claim = await pool.query(
+          const first = await send();
+          assert.equal(first.status, 201, first.text);
+          const receipt = jsonObject(first.text);
+          const committed = await pool.query(
             "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
             [operationId],
           );
-          assert.equal(claim.rowCount, 0);
+          assert.equal(committed.rowCount, 1);
+          assert.ok(committed.rows[0].receipt_id);
+          await waitFor("repository audit writer to encounter the live outage", () =>
+            state.auditDelivery.health().failedDeliveries > 0 ? true : undefined,
+          );
+          const replay = await send();
+          assert.equal(replay.status, 201, replay.text);
+          assert.deepEqual(jsonObject(replay.text), receipt);
+          assert.equal(observed().length, 1, "receipt replay must not repeat the provider effect");
+          const afterReplay = await pool.query(
+            "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
+            [operationId],
+          );
+          assert.equal(afterReplay.rows[0].receipt_id, committed.rows[0].receipt_id);
         } finally {
           await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_repo_audit");
         }
       } finally {
         await migrator.end();
       }
-      assert.equal((await send()).status, 201);
-      assert.equal(observed().length, 1);
       return;
     }
 
@@ -1574,12 +1572,15 @@ for (const mode of [
     }
     // A retry reads the same receipt, including when the provider reply was lost.
     // The policy decision proves authorization and links to that receipt's independent result.
-    const { rows } = await pool.query(
-      `SELECT a.details - '__occAuditMetadata' AS details, a.outcome, r.receipt_id FROM occ.audit_events a
+    const { rows } = await waitFor("draft authorization and receipt", async () => {
+      const result = await pool.query(
+        `SELECT a.details - '__occAuditMetadata' AS details, a.outcome, r.receipt_id FROM occ.audit_events a
        LEFT JOIN occ.prepared_repository_draft_pulls r ON r.operation_id::text = a.details->>'operationId'
        WHERE a.resource_id=$1 AND a.action='openclaw.runtime.policy.decided' AND a.details->>'operationId'=$2`,
-      [agent.id, operationId],
-    );
+        [agent.id, operationId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.equal(rows.length, 1);
     assert.ok(rows[0].receipt_id);
     assert.equal(rows[0].outcome, "success");

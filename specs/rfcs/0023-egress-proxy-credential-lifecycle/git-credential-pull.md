@@ -33,4 +33,4 @@ sequenceDiagram
 
 A miss in the supervisor cache can use a token OCE has already prepared. The proposal changes Git token delivery. Sandbox provisioning and other Gateway uses have their own lifecycle.
 
-The open contract question is the first request. Today's `authorize` takes the version already installed at the recipient. Checking the operation **before releasing any token bytes** needs an earlier decision, followed by evidence that the same recipient installed that version. The proposal grants the proxy no general Secret lookup. See the [repository Git authority](../../../packages/contracts/src/protected-repository-git.ts).
+The open contract question is the first request. Today's `authorize` takes the version already installed at the recipient. Checking the operation **before releasing any token bytes** needs an earlier decision, followed by evidence that the same recipient installed that version. The proposal grants the proxy no general Secret lookup. See the [repository Git authority](https://github.com/openclaw/openclaw-enterprise/blob/5b06d9f7a0f3f16a329c8f95c87c634184f2912d/packages/contracts/src/protected-repository-git.ts).

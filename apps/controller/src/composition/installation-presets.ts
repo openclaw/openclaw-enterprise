@@ -45,7 +45,10 @@ export class PresetFileError extends Error {
   override readonly name = "PresetFileError";
 }
 
-async function loadPresetDefinition(path: string | URL): Promise<PresetDraftDefinition> {
+async function loadPresetDefinition(
+  path: string | URL,
+  archived = false,
+): Promise<PresetDraftDefinition> {
   let contents: string;
   try {
     contents = await readFile(path, "utf8");
@@ -57,6 +60,24 @@ async function loadPresetDefinition(path: string | URL): Promise<PresetDraftDefi
     parsed = JSON.parse(withoutByteOrderMark(contents));
   } catch {
     throw new Error(`Preset file ${path} must contain valid JSON.`);
+  }
+  // Compare immutable archives against the same prompt-free shape as upgraded
+  // Namespace copies. Live files and API writes always use current admission.
+  if (archived) {
+    const template = object(object(parsed, "Preset").template, "template");
+    const variables =
+      template.variables === undefined ? undefined : object(template.variables, "variables");
+    if (variables && Object.hasOwn(variables, "modelSecret")) {
+      const agent = object(template.agent, "agent");
+      const auth = object(agent.harnessAuth, "harnessAuth");
+      if (
+        auth.secret === "{{ vars.modelSecret }}" &&
+        object(variables.modelSecret, "modelSecret").type === "password"
+      ) {
+        Reflect.deleteProperty(auth, "secret");
+        Reflect.deleteProperty(variables, "modelSecret");
+      }
+    }
   }
   return presetDefinition(parsed, `Preset file ${path}`);
 }
@@ -94,6 +115,7 @@ async function loadBundledPresetVersions(): Promise<readonly BundledPresetVersio
       const current = position === history.length - 1;
       const preset = await loadPresetDefinition(
         new URL(current ? file : `archive/${stem}/${version}.json`, bundledPresetDirectory),
+        !current,
       );
       versions.push(Object.freeze({ ...preset, file, version, current }));
     }

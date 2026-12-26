@@ -161,7 +161,6 @@ export type ManagedIAMResourceKind =
   | "credential_source"
   | "sandbox_policy"
   | "preset"
-  | "secret"
   | "service_account";
 
 export interface IAMManagedRoleInput {

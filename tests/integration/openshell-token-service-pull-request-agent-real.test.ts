@@ -4,7 +4,7 @@ import test from "node:test";
 import { verifyNativeGitAgent } from "../helpers/openshell-token-service-git-agent.ts";
 
 test(
-  "A Dedicated Agent opens a draft GitHub pull request from a goal-only turn",
+  "A Dedicated Agent opens draft GitHub pull requests with curl and from a goal-only turn",
   {
     skip:
       process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PR_REAL !== "1" &&

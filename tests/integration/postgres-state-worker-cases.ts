@@ -17,7 +17,7 @@ import {
   request,
   startController,
 } from "../helpers/postgres-platform-state.ts";
-import { waitUntil, within } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
 export async function recheckNamespaceRestriction(context: TestContext) {
   const [{ Pool }, { createControllerWorker }, { createDevelopmentComputeDriver }] =
@@ -133,11 +133,14 @@ export async function recheckNamespaceRestriction(context: TestContext) {
   );
   assert.equal(lifecycleEffects.rowCount, 0);
 
-  const denial = await pool.query(
-    `SELECT actor_id, outcome, details FROM occ.audit_events
+  const denial = await waitFor("revoked namespace lifecycle record", async () => {
+    const result = await pool.query(
+      `SELECT actor_id, outcome, details FROM occ.audit_events
      WHERE resource_id = $1 AND actor_id = $2 AND outcome IN ('denied', 'failure')`,
-    [revokedId, principal.id],
-  );
+      [revokedId, principal.id],
+    );
+    return result.rows.length > 0 ? result : undefined;
+  });
   assert.ok(
     denial.rowCount !== null && denial.rowCount > 0,
     "revocation must produce attributable durable failure evidence",

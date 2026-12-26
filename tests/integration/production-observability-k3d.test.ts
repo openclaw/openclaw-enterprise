@@ -160,13 +160,19 @@ test(
     const exporting = f.waitFor("attributed API and worker OTLP records", async () => {
       const payloads = await readLogs();
       const records = payloads.flatMap((payload) =>
-        decodeOtlpLogs(payload).flatMap((resource) =>
-          resource.records.map((record) => ({
-            service: attributes(resource.attributes)["service.name"],
+        decodeOtlpLogs(payload).flatMap((resource) => {
+          // The Collector tails all namespaces. A concurrent release cannot
+          // prove that this installation exported its API and worker logs.
+          const source = attributes(resource.attributes);
+          if (source["k8s.namespace.name"] !== f.system) {
+            return [];
+          }
+          return resource.records.map((record) => ({
+            service: source["service.name"],
             attributes: attributes(record.attributes),
             body: record.body,
-          })),
-        ),
+          }));
+        }),
       );
       const api = records.find(
         (record) =>

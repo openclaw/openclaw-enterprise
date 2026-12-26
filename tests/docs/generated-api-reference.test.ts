@@ -166,7 +166,6 @@ test("AccessBinding creation documents request body target read permissions", as
     "credential_source",
     "namespace",
     "preset",
-    "secret",
     "service_account",
   ];
   assert.deepEqual(operation["x-openclaw-permissions"], [
@@ -196,9 +195,9 @@ test("Agent plugin and first deployment operations document conditional grants",
   const deploy = permissions("/deploy", "post");
 
   const agentRead = { action: "read", resourceKind: "agent", scope: "requested" };
-  const hostedSecret = {
+  const hostedSource = {
     action: "operate",
-    resourceKind: "secret",
+    resourceKind: "credential_source",
     scope: "requested",
     condition: "authenticated_plugin_discovery",
   };
@@ -208,7 +207,7 @@ test("Agent plugin and first deployment operations document conditional grants",
   assert.ok(capabilities.some((permission) => isDeepStrictEqual(permission, agentRead)));
   for (const permissions of [discovery, details]) {
     assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, agentRead)));
-    assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, hostedSecret)));
+    assert.ok(permissions.some((permission) => isDeepStrictEqual(permission, hostedSource)));
   }
   for (const action of ["read", "operate"]) {
     assert.ok(

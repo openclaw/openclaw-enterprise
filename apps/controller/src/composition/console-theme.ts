@@ -86,6 +86,39 @@ function imageType(name: string, body: Buffer, favicon: boolean): string {
   throw new ConsoleThemeError(`${name} has an unsupported image format or signature.`);
 }
 
+function paletteDeclarations(
+  colors: unknown,
+  field: "colors" | "darkColors",
+  scheme: "light" | "dark",
+): string[] {
+  if (colors === undefined) {
+    return [];
+  }
+  if (!object(colors)) {
+    throw new ConsoleThemeError(`${field} must be an object of supported color roles.`);
+  }
+  return Object.entries(colors).map(([role, color]) => {
+    if (
+      !Object.hasOwn(consoleThemeColorRoles, role) ||
+      typeof color !== "string" ||
+      !/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(color)
+    ) {
+      throw new ConsoleThemeError(
+        `${field} must use supported roles and six- or eight-digit hex colors.`,
+      );
+    }
+    if (role === "overlay") {
+      // The backdrop and the scrollbar gutter mix this same colour over different backgrounds.
+      return `  --color-${scheme}-overlay-mix: ${colorMixStop(color)};`;
+    }
+    const token = `  --color-${scheme}-${consoleThemeColorRoles[role as keyof typeof consoleThemeColorRoles]}: ${color};`;
+    if (role === "bg" && color.length === 9) {
+      return `${token}\n  --color-${scheme}-canvas: color-mix(in srgb, ${colorMixStop(color)}, Canvas);`;
+    }
+    return token;
+  });
+}
+
 /** API startup and the Helm upgrade check load themes; no request reads operator-controlled filesystem paths. */
 export async function loadConsoleTheme(
   directory: string | undefined,
@@ -107,6 +140,7 @@ export async function loadConsoleTheme(
       "favicon",
       "appleTouchIcon",
       "colors",
+      "darkColors",
     ]);
     if (
       !object(manifest) ||
@@ -127,30 +161,10 @@ export async function loadConsoleTheme(
         "displayName must contain 1–80 characters without control characters.",
       );
     }
-    const colors = manifest.colors === undefined ? {} : manifest.colors;
-    if (!object(colors)) {
-      throw new ConsoleThemeError("colors must be an object of supported color roles.");
-    }
-    const declarations = Object.entries(colors).map(([role, color]) => {
-      if (
-        !Object.hasOwn(consoleThemeColorRoles, role) ||
-        typeof color !== "string" ||
-        !/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(color)
-      ) {
-        throw new ConsoleThemeError(
-          "colors must use supported roles and six- or eight-digit hex colors.",
-        );
-      }
-      if (role === "overlay") {
-        // The backdrop and the scrollbar gutter mix this same colour over different backgrounds.
-        return `  --color-overlay-mix: ${colorMixStop(color)};`;
-      }
-      const token = `  --color-${consoleThemeColorRoles[role as keyof typeof consoleThemeColorRoles]}: ${color};`;
-      if (role === "bg" && color.length === 9) {
-        return `${token}\n  --color-canvas: color-mix(in srgb, ${colorMixStop(color)}, Canvas);`;
-      }
-      return token;
-    });
+    const declarations = [
+      ...paletteDeclarations(manifest.colors, "colors", "light"),
+      ...paletteDeclarations(manifest.darkColors, "darkColors", "dark"),
+    ];
     const assets = new Map<string, ConsoleThemeAsset>();
     let total = manifestBytes.length;
     async function image(

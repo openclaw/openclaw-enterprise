@@ -71,30 +71,14 @@ export function registerUpgradePreflightDraftBudgetTest(repository: string): voi
       /channel direct-egress guard forecast was skipped because its targets do not fit in the startup preflight Secret beside the candidate Installation and the recorded Agents' drafts\./,
     );
 
-    await assert.rejects(gather(400 * 1024), (error: unknown) => {
-      assert.ok(error instanceof Error && "code" in error && error.code === 3);
-      assert.ok("stderr" in error && typeof error.stderr === "string");
-      assert.match(
-        error.stderr,
-        /1 Agent drafts take \d+ bytes gzipped; with the 409600-byte candidate Installation that is over the 1048576-byte Secret limit\./,
-      );
-      assert.doesNotMatch(error.stderr, /direct-egress guard forecast was skipped/);
-      return true;
-    });
-    assert.equal(existsSync(join(directory, "drafts-409600.json.gz")), false);
+    const compact = await gather(400 * 1024);
+    assert.match(compact.stderr, /Configuration values do not fit/);
+    assert.ok((await stat(join(directory, "drafts-409600.json.gz"))).size < 1024);
     assert.ok((await stat(join(directory, "targets-409600.json.gz"))).size < 1024);
 
-    // When neither input fits, the channel warning names only the Installation.
+    // Never skip the delivery check when even its smaller input does not fit.
     const installationBytes = secretLimitBytes - 1;
-    await assert.rejects(gather(installationBytes), (error: unknown) => {
-      assert.ok(error instanceof Error && "code" in error && error.code === 3);
-      assert.ok("stderr" in error && typeof error.stderr === "string");
-      assert.match(
-        error.stderr,
-        /channel direct-egress guard forecast was skipped because its targets do not fit in the startup preflight Secret beside the candidate Installation\./,
-      );
-      return true;
-    });
+    await assert.rejects(gather(installationBytes), /Agent deployment inputs do not fit/);
     assert.equal(existsSync(join(directory, `drafts-${installationBytes}.json.gz`)), false);
     assert.equal(existsSync(join(directory, `targets-${installationBytes}.json.gz`)), false);
   });

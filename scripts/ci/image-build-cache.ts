@@ -10,7 +10,7 @@ type ImageRole = "controller" | "runtime";
 type Progress = (lane: string, message: string) => void;
 type CachePhase = "probe" | "load" | "direct-publish";
 
-// Lanes that restore the hosted BuildKit cache. Only the main-only warm job
+// Lanes that restore the hosted BuildKit cache. Only the warm job
 // (ci-image-cache.yml) exports it, building with images-packaging's state.
 export const imageCacheLanes = new Map([
   ["slack", { localStore: false }],
@@ -56,9 +56,9 @@ function imageCacheOnlyArgs(buildArgs: string[], ...options: string[]) {
   return ["buildx", "build", "--output", "type=cacheonly", ...options, ...rest];
 }
 
-// Only main's warm job (ci-image-cache.yml) writes the cache. It runs for every
-// image input change, on a schedule, and before selected OpenShell runs. The
-// singleton queue prevents concurrent writers, but does not order source commits.
+// The warm job writes the cache on main for every image input change, on a
+// schedule, and before selected OpenShell runs. Full Integration PRs warm their
+// own merge ref. One queue per ref prevents concurrent writers for that ref.
 // CI lanes only restore: a lane export on main could land after a newer commit's warm export
 // and replace it, and on a pull request it cost about 40 s and filled only the
 // merge ref's scope. The warm job exports in a second build after the image is
@@ -155,17 +155,16 @@ export function imageBuildBudgetMs() {
   return deadline === undefined ? undefined : deadline - Date.now();
 }
 
-type LaneImageOperation = "current-build" | "baseline-build" | "cache-probe";
+type LaneImageOperation = "current-build" | "cache-probe";
 
 // The lane cannot pass once its image build has used the time its tests need, so it stops
 // with this instead of building on and cutting every test file at the deadline.
 function imageBuildOutOfTime(role: ImageRole, limitMs: number, operation: LaneImageOperation) {
-  const revision = operation === "baseline-build" ? "Baseline" : "Current";
   const action = operation === "cache-probe" ? "cache probe" : "build";
   const title =
     limitMs > 0
-      ? `${revision} ${role} image ${action} timed out`
-      : `Insufficient lane time to start the ${revision.toLowerCase()} ${role} image ${action}`;
+      ? `Current ${role} image ${action} timed out`
+      : `Insufficient lane time to start the current ${role} image ${action}`;
   const message =
     `The ${role} image did not finish building within this lane's time` +
     (limitMs > 0 ? ` (stopped after ${Math.round(limitMs / 1000)} s)` : "") +
@@ -183,11 +182,6 @@ function commandStderr(error: unknown): string {
   return typeof stderr === "string" ? stderr : "";
 }
 
-export function formatBaselineRuntimeBuildNotice(elapsedMs: number) {
-  const seconds = (elapsedMs / 1000).toFixed(1);
-  return `::notice title=Baseline runtime image build ${seconds}s::Elapsed time for the pinned upgrade image.\n`;
-}
-
 // Runs a lane image build command within the lane's budget (unbounded without one).
 export async function laneImageCommand(
   role: ImageRole,
@@ -198,10 +192,6 @@ export async function laneImageCommand(
   if (budgetMs !== undefined && budgetMs < 1_000) {
     throw imageBuildOutOfTime(role, 0, operation);
   }
-  const started =
-    operation === "baseline-build" && role === "runtime" && process.env.GITHUB_ACTIONS === "true"
-      ? performance.now()
-      : undefined;
   try {
     return await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, {
       timeoutMs: budgetMs,
@@ -220,10 +210,6 @@ export async function laneImageCommand(
       throw imageBuildOutOfTime(role, budgetMs, operation);
     }
     throw error;
-  } finally {
-    if (started !== undefined) {
-      process.stdout.write(formatBaselineRuntimeBuildNotice(performance.now() - started));
-    }
   }
 }
 

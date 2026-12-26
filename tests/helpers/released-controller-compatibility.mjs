@@ -22,6 +22,7 @@ const imageProbe = `
   const configuration = "/app/apps/controller/src/auth/configuration.ts";
   console.log(JSON.stringify({
     bootstrap: existsSync(${JSON.stringify(bootstrapProgram)}),
+    agentInteract: existsSync("/app/migrations/0163_agent_interact.sql"),
     migration: JSON.parse(readFileSync("/app/package.json", "utf8")).scripts?.["db:migrate:production"],
     precreatedCredentials: existsSync("/app/scripts/lib/bootstrap-credentials.ts"),
     sharedCookies: existsSync(configuration) &&
@@ -81,15 +82,18 @@ async function withReleasedControllerFixture(t, images, createDatabase, scenario
       "--eval",
       imageProbe,
     ]);
-    const { bootstrap, precreatedCredentials, sharedCookies, migration } = JSON.parse(probe.stdout);
+    const { bootstrap, agentInteract, precreatedCredentials, sharedCookies, migration } =
+      JSON.parse(probe.stdout);
     const entry = /^(?:NODE_ENV=production )?node (scripts\/migrate-production\.(?:mjs|ts))$/.exec(
       migration ?? "",
     )?.[1];
     assert.ok(entry, "The image must declare a supported production migration command.");
+    assert.equal(typeof agentInteract, "boolean");
     assert.equal(typeof sharedCookies, "boolean");
     assert.equal(typeof precreatedCredentials, "boolean");
     inputsByImage.set(image, {
       bootstrap,
+      agentInteract,
       migration: entry,
       precreatedCredentials,
       OCC_AUTH_BASE_URL: sharedCookies ? sharedCookieOrigin : legacyOrigin,
@@ -192,7 +196,9 @@ async function withReleasedControllerFixture(t, images, createDatabase, scenario
       "--mount",
       `type=bind,src=${fileURLToPath(new URL(file, import.meta.url))},dst=/proof/${file},readonly`,
     ]);
-    const { OCC_AUTH_BASE_URL, OCC_AGENT_NATIVE_ADMIN_DOMAIN } = inputsByImage.get(image.reference);
+    const { OCC_AUTH_BASE_URL, OCC_AGENT_NATIVE_ADMIN_DOMAIN, agentInteract } = inputsByImage.get(
+      image.reference,
+    );
     const child = spawn(
       docker,
       withTestOwnerLabel(
@@ -205,7 +211,9 @@ async function withReleasedControllerFixture(t, images, createDatabase, scenario
             OCC_AUTH_BASE_URL,
             OCC_AGENT_NATIVE_ADMIN_DOMAIN,
             OCC_TEST_CONTROLLER_ROLE: role,
-            ...(configuredIAM ? { OCC_TEST_CONTROLLER_IAM: "1" } : {}),
+            ...(configuredIAM
+              ? { OCC_TEST_CONTROLLER_IAM: agentInteract ? "interact" : "legacy" }
+              : {}),
           },
           ["-i", "--name", name, ...mounts],
         ),
@@ -379,6 +387,9 @@ async function withReleasedControllerFixture(t, images, createDatabase, scenario
       migrate,
       history,
       before,
+      agentInteractUpgrade:
+        !inputsByImage.get(images.released.reference).agentInteract &&
+        inputsByImage.get(images.candidate.reference).agentInteract,
       observations,
       db,
       reportReleasedHistory,
@@ -510,6 +521,42 @@ export async function assertReleasedControllerCompatibility(t, images, createDat
   );
 }
 
+// Exercise both the bootstrap Role and a configured Owner Role. Startup can overwrite
+// the latter, so check the same policy immediately after SQL and after the restart.
+async function prepareAgentChatUpgrade(db, namespaceId) {
+  async function operatingRoles() {
+    const { rows } = await db.migrator.query(`
+      SELECT id, permissions FROM occ.iam_roles
+      WHERE permissions @> '[{"resourceKind":"agent","action":"operate"}]'
+      ORDER BY id
+    `);
+    return rows;
+  }
+  const roles = await operatingRoles();
+  assert.ok(roles.some(({ id }) => id === "role_config_owner"));
+  assert.ok(roles.some(({ id }) => id.startsWith("role_admin_")));
+  const expected = roles.map(({ id, permissions }) => ({
+    id,
+    permissions: [...permissions, { resourceKind: "agent", action: "interact" }],
+  }));
+  await db.migrator.query(
+    `INSERT INTO occ.iam_restrictions(id, namespace_id, action, resource_kind)
+     VALUES ('compatibility_deny', $1, 'operate', 'agent')`,
+    [namespaceId],
+  );
+
+  return async () => {
+    assert.deepEqual(await operatingRoles(), expected);
+    const restrictions = await db.migrator.query(
+      `SELECT action FROM occ.iam_restrictions
+       WHERE namespace_id = $1 AND resource_kind = 'agent' AND resource_id IS NULL
+         AND effect = 'deny' ORDER BY action`,
+      [namespaceId],
+    );
+    assert.deepEqual(restrictions.rows, [{ action: "interact" }, { action: "operate" }]);
+  };
+}
+
 export async function assertReleasedControllerIAMCompatibility(t, images, createDatabase) {
   let qualified = false;
   try {
@@ -517,32 +564,41 @@ export async function assertReleasedControllerIAMCompatibility(t, images, create
       t,
       images,
       createDatabase,
-      async ({ start, migrate, history, before, db }) => {
-        const released = await start(images.released, "released");
+      async ({ start, migrate, history, before, db, agentInteractUpgrade }) => {
+        let released = await start(images.released, "released");
         const allowed = await released.request("before-migration", "work", {
           name: "Compatibility allowed",
         });
         const outside = await released.request("before-migration", "work", {
           name: "Compatibility outside",
         });
+        let checkChatPolicy;
+        if (agentInteractUpgrade) {
+          // The legacy policy names a Namespace, so create it before configuring the
+          // released controller. Keep this new session alive across the migration.
+          await released.stop();
+          released = await start(images.released, "released", { configuredIAM: true });
+          checkChatPolicy = await prepareAgentChatUpgrade(db, allowed.namespaceId);
+        }
         const read = (process, phase) =>
           process.request(phase, "namespace", {
             namespaceId: allowed.namespaceId,
           });
         assert.equal((await read(released, "before-migration")).status, 200);
 
-        // SQL permits a new policy shape but does not create it. Keep the old process and
-        // session alive to distinguish migration compatibility from candidate startup writes.
+        // A successful candidate startup must not conceal a failed read after SQL.
         await migrate(images.candidate);
         const after = await history();
         assert.deepEqual(after.slice(0, before.length), before);
         t.diagnostic(
           JSON.stringify({
             phase: "after-migration",
+            agentInteractUpgrade,
             beforeReceipts: before.length,
             afterReceipts: after.length,
           }),
         );
+        await checkChatPolicy?.();
         assert.equal((await read(released, "after-sql-before-policy")).status, 200);
         const candidate = await start(images.candidate, "candidate", { configuredIAM: true });
         assert.equal(candidate.identity.accountId, released.identity.accountId);
@@ -572,6 +628,9 @@ export async function assertReleasedControllerIAMCompatibility(t, images, create
           const restarted = await start(images.released, "released");
           assert.equal(restarted.identity.accountId, released.identity.accountId);
           restartedRead = await read(restarted, "restarted-after-policy");
+          await restarted.request("restarted-after-policy", "work", {
+            name: "After policy restart",
+          });
           await restarted.stop();
         } catch (error) {
           restartError = error;
@@ -594,6 +653,7 @@ export async function assertReleasedControllerIAMCompatibility(t, images, create
           "Released controller must restart after candidate policy activation.",
         );
         assert.equal(restartedRead.status, 200, "Restarted administrator must remain authorized.");
+        await checkChatPolicy?.();
       },
     );
     qualified = true;

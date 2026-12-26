@@ -38,6 +38,8 @@ import {
 import { responseTo } from "./console-action-helpers.ts";
 import { replyWithDifferentAgentId } from "./console-agents-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { createConsoleRepositoryLaunchFixture } from "../helpers/console-repository-launch.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   GENERIC_DENIAL,
   OVERVIEW_REFRESH_FAILED,
@@ -778,6 +780,164 @@ for (const [from, to] of [
     assert.equal(await after.evaluate((node) => node === globalThis.document.activeElement), true);
   });
 }
+
+test("Open Agent UI recovers when the selected version finishes activation", async (t) => {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const access = { routePublished: true, successorSelected: false };
+  const { fixture, namespace, agent, current, next, page, record, summary } =
+    await deployingVersion(t, "Browser route activation", {
+      beforeLogin: (page, { namespace, agent, current, next }) =>
+        page.route(`**/namespaces/${namespace.id}/agents/${agent.id}/native-admin`, (route) => {
+          if (!access.routePublished) {
+            return route.fulfill(UNAVAILABLE);
+          }
+          const host = `${agent.id}.agents.example.test`;
+          return route.fulfill({
+            json: {
+              data: {
+                status: "available",
+                mode: "admin",
+                host,
+                origin: `https://${host}`,
+                activeRevisionId: access.successorSelected ? next.id : current.id,
+                url: `https://${host}/`,
+              },
+              meta: { requestId: "req_test_native_activation" },
+            },
+          });
+        }),
+    });
+  const launch = page.getByRole("link", { name: "Open Agent UI", exact: true });
+  await launch.waitFor();
+  await showDeploymentTab(page);
+
+  // The worker can select v2 while its browser route is unpublished and deployment is running.
+  access.routePublished = false;
+  access.successorSelected = true;
+  await fixture.activateRevision(namespace.id, agent.id, next.id, current.id);
+  await page.getByRole("button", { name: "Refresh deployment", exact: true }).click();
+  await page
+    .getByText("Service unavailable. The read could not be completed. Try again.")
+    .waitFor();
+  await summary.getByText("v2 · In progress", { exact: true }).waitFor();
+  assert.match(await summary.innerText(), /Selected for service\s+v2/);
+  assert.equal(await launch.count(), 0);
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Open Agent UI", exact: true })
+      .getAttribute("aria-disabled"),
+    "true",
+  );
+
+  // Completion changes the deployment outcome while the selected version stays v2.
+  access.routePublished = true;
+  record.status = "succeeded";
+  await page.clock.runFor(DEPLOYMENT_POLL_MS);
+  await summary.getByText("v2 · Completed", { exact: true }).waitFor();
+  await launch.waitFor({ timeout: 3000 });
+  assert.equal(await launch.getAttribute("href"), `https://${agent.id}.agents.example.test/`);
+});
+
+test("Open Agent UI recovers when canceling repository edits supersedes the deployment's Agent read", async (t) => {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { fixture, namespace, modelSource, grantModelAccess } =
+    await createConsoleRepositoryLaunchFixture(t);
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Browser route after Cancel",
+    createHarnessConfiguration("codex", "gpt-5.1"),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+    },
+  );
+  await grantModelAccess(agent);
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const provisioned = await fixture.request("POST", `${agentPath}/runtime-credentials`, {
+    headers: { origin: fixture.origin },
+    body: {},
+  });
+  assert.equal(provisioned.status, 200, JSON.stringify(provisioned.body));
+  // Selection is already saved. The deployment only finishes once Compute publishes the route.
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    repositoryAccess: {
+      defaultProfile: "git-full",
+      repositories: [{ repositoryRef: "application" }],
+    },
+  });
+  const { page } = await newPage(t, fixture, { browser });
+  const agentUrl = new URL(agentPath, fixture.origin).href;
+  const host = `${agent.id}.agents.example.test`;
+  let complete = false;
+  await page.route(deploymentRecordUrl(fixture, namespace.id, agent.id, revision.id), (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          deploymentId: revision.id,
+          namespaceId: namespace.id,
+          agentId: agent.id,
+          status: complete ? "succeeded" : "running",
+          cleanup: null,
+          error: null,
+          warnings: [],
+          progress: null,
+        },
+        meta: { requestId: "req_test_native_activation" },
+      },
+    }),
+  );
+  await page.route(`${agentUrl}/native-admin`, (route) =>
+    complete
+      ? route.fulfill({
+          json: {
+            data: {
+              status: "available",
+              mode: "admin",
+              host,
+              origin: `https://${host}`,
+              activeRevisionId: revision.id,
+              url: `https://${host}/`,
+            },
+            meta: { requestId: "req_test_native_activation" },
+          },
+        })
+      : route.fulfill(UNAVAILABLE),
+  );
+  await page.clock.install({ time: new Date("2026-10-20T12:00:00Z") });
+  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "repositories");
+  await login(page, fixture, url);
+  const summary = page.getByRole("region", { name: "Agent state at a glance" });
+  const unavailable = page.getByRole("button", { name: "Open Agent UI", exact: true });
+  await unavailable.waitFor();
+  await summary.getByText("v1 · In progress", { exact: true }).waitFor();
+  const savedAccess = page.getByText("Contributor · Agent default", { exact: true });
+  await savedAccess.waitFor();
+  await page.locator("#repository-default-git-read").check();
+  await page.getByText("Read-only · Agent default", { exact: true }).waitFor();
+
+  // Let Cancel refresh the draft and apply the newer Agent response before the poll can
+  // reconcile its older overview. Both Agent responses select v1.
+  const overview = await holdRequests(t, page, agentUrl, {
+    method: "GET",
+    once: true,
+    afterServer: true,
+  });
+  complete = true;
+  await page.clock.runFor(DEPLOYMENT_POLL_MS);
+  await overview.requested;
+  await summary.getByText("v1 · Completed", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await savedAccess.waitFor();
+  assert.equal(await unavailable.getAttribute("aria-disabled"), "true");
+
+  overview.release();
+  const launch = page.getByRole("link", { name: "Open Agent UI", exact: true });
+  await launch.waitFor({ timeout: 3000 });
+  assert.equal(await launch.getAttribute("href"), `https://${host}/`);
+  assert.equal(page.url(), url.href);
+});
 
 // A Configuration tab parked while the deployment fails shows Failed when it comes back: a failed
 // version that never became current is not history (finding 2403).

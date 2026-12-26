@@ -129,7 +129,7 @@ It uses the Codex harness with **Service Accounts** authentication (`codex_pat`)
 The `model` variable defaults to `gpt-6-astra` and remains editable; its rendered
 model reference is `codex/gpt-6-astra`. The preset exposes only `name` and `model`
 variables. After **Use Preset**, choose a ready service account Credential Source,
-add one through TokenService, or choose a Secret in **Service account token Secret** when shown.
+or register one through TokenService.
 
 List the shipped container file as above; `includeDefaults` alone does not add it.
 
@@ -150,19 +150,19 @@ preserves already-installed same-name copies.
 OCC assigns `id`, `namespaceId`, and `createdAt`. Each Preset has a
 Namespace-unique `name` and a `template`, which may be empty.
 
-| Field                          | Purpose                                                                           |
-| ------------------------------ | --------------------------------------------------------------------------------- |
-| `variables`                    | Scalar inputs with types, descriptions, and optional defaults.                    |
-| `agent.name`                   | Suggested name; the saved Agent still needs a unique name.                        |
-| `agent.executionMode`          | Embedded or dedicated.                                                            |
-| `agent.backendId`              | Installation Backend ID, or null.                                                 |
-| `agent.harnessAuth`            | Auth method, credential binding, password token, or null; never credential bytes. |
-| `agent.credentialSources`      | Bound Credential Sources, including direct `{ sourceId, environment }` entries.   |
-| `agent.initialWorkspaceFiles`  | Optional supported-file contents at creation.                                     |
-| `agent.plugins`                | Plugin selections and policies.                                                   |
-| `agent.pluginApprovers`        | Default plugin approvers for the editable draft.                                  |
-| `configuration.values`         | Native Configuration JSON for models, Harness, channels, and sandbox settings.    |
-| `configuration.secretBindings` | Ready static Credential Sources for Gateway environment variables.                |
+| Field                          | Purpose                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------- |
+| `variables`                    | Scalar inputs with types, descriptions, and optional defaults.                  |
+| `agent.name`                   | Suggested name; the saved Agent still needs a unique name.                      |
+| `agent.executionMode`          | Embedded or dedicated.                                                          |
+| `agent.backendId`              | Installation Backend ID, or null.                                               |
+| `agent.harnessAuth`            | Auth method, Credential Source binding or null. Omit credential values.         |
+| `agent.credentialSources`      | Bound Credential Sources, including direct `{ sourceId, environment }` entries. |
+| `agent.initialWorkspaceFiles`  | Optional supported-file contents at creation.                                   |
+| `agent.plugins`                | Plugin selections and policies.                                                 |
+| `agent.pluginApprovers`        | Default plugin approvers for the editable draft.                                |
+| `configuration.values`         | Native Configuration JSON for models, Harness, channels, and sandbox settings.  |
+| `configuration.secretBindings` | Ready static Credential Sources for Gateway environment variables.              |
 
 Templates follow [Agent](agents.md) and [Configuration](configuration.md)
 contracts. Installation Driver selection, generated identities, runtime state,
@@ -249,8 +249,8 @@ Declare variables inside `template.variables`, then refer to them with
 This partial template needs your Installation's native settings and credentials
 before deployment.
 
-- Names match `[A-Za-z_][A-Za-z0-9_]*`; types are `string`, `number`, `boolean`, or
-  `password`. Numbers are finite; optional `description` labels inputs.
+- Names match `[A-Za-z_][A-Za-z0-9_]*`; types are `string`, `number` or
+  `boolean`. Numbers are finite. An optional `description` labels inputs.
 - String controls accept multiple lines. Unedited defaults and restored drafts
   retain exact line endings, including CRLF; edits use browser LF.
 - Defaults must match their type; omission uses them. Explicit `false`, `0`, and
@@ -268,42 +268,28 @@ before deployment.
   literal. Prefix a Preset token with a backslash to preserve it: JSON
   `"\\{{ vars.name }}"` renders as literal `{{ vars.name }}`.
 
-Password variables are masked string inputs with no stored default. They may
-appear only as a whole token in `agent.harnessAuth.secret`, with method
-`api_key` or `codex_pat`, for example:
+A Preset can preselect an authentication method, such as
+`{ "method": "codex_pat" }`. Choose or create the Source in the Agent form.
+To select a specific Source when filling the form, supply its ID directly
+or through a string variable.
 
 ```json
 {
-  "variables": { "modelSecret": { "type": "password" } },
+  "variables": { "modelSourceId": { "type": "string" } },
   "agent": {
-    "harnessAuth": { "method": "api_key", "secret": "{{ vars.modelSecret }}" }
+    "harnessAuth": {
+      "method": "credential_source",
+      "sourceId": "{{ vars.modelSourceId }}"
+    }
   }
 }
 ```
 
-Method-only `agent.harnessAuth`, such as `{ "method": "codex_pat" }`, preselects
-authentication without a binding.
+Never enter a key as a Preset variable. The caller needs
+`credential_source:operate` on the selected Source in the Agent's Namespace.
+Rendering creates nothing. A Source created from the Agent form persists
+even if a later save fails. See [creation recovery](../flows/platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft).
 
-For a [model profile that supports Credential Sources](credential-sources/managed-static.md),
-set `agent.harnessAuth` to `{ "method": "credential_source", "sourceId": "..." }`.
-Use an existing Source ID in the Agent's Namespace or a whole string variable
-such as `"{{ vars.modelSourceId }}"`. The Console saves the reference on the
-Agent draft. The caller needs `credential_source:operate` on that Source.
-
-**Use existing Secret** lists readable same-Namespace
-metadata, requires exact `operate`, and never fetches the value. An unbound password
-enrolls a static Credential Source through TokenService for supported Embedded models
-and managed Dedicated credentials. Direct Harness Secret profiles still create a Namespace Secret.
-Rendering creates nothing. Values never enter Preset storage, Agent JSON or Configuration
-JSON; ordinary creation requires a complete binding and handles grants.
-
-API clients must replace `secret` with a supported binding, for example
-`source: <SecretRef>` after creating a Secret. Reuse confirmed credentials; after
-an unknown write, check Secrets or Credential Sources before acting again. Follow
-[creation recovery](../flows/platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft);
-grant retries retain the Agent.
-
-String variables can still supply existing credential reference IDs.
 [SecretRefs](configuration/secrets.md) remain structured, unresolved references;
 ordinary Namespace and credential permissions still apply. In Preset write requests,
 `agent.harnessAuth.source` and `configuration.secretBindings.*.source` may omit
@@ -350,7 +336,7 @@ Custom or modified Roles keep their grants; their IAM policy owner must grant Pr
 access explicitly. Rerunning bootstrap does not alter stored Roles. The Namespace
 policy API supports exact-Preset access, not Installation Roles or collection `create`.
 
-Preset access grants no permission to create Agents or use referenced Secrets.
+Preset access grants no permission to create Agents or use referenced Sources.
 After rendering, Configuration and Agent creation enforce their existing schemas,
 credential rules, and authorization before saving. Deployment rechecks admission.
 Console checks do not replace server validation. Audit records omit templates and

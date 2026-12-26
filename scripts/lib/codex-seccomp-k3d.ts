@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { writeSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assertInsideDirectory } from "./assert-inside-directory.ts";
-import { privateOwned } from "./private-owned-path.ts";
 import {
   assertReviewedCodexVersion,
   codexBwrapSourceProvenance,
@@ -72,13 +70,6 @@ type PreparationOptions = {
   env?: NodeJS.ProcessEnv;
 };
 
-type DevelopmentPreparationOptions = {
-  directory: string;
-  image: string;
-  execFile: ExecFile;
-  timeoutMs: number;
-};
-
 type ProbeOptions = {
   execFile: ExecFile;
   kubectl: string;
@@ -87,8 +78,6 @@ type ProbeOptions = {
   commandTimeoutMs: number;
   directory: string;
   codexVersion: string;
-  allowRuntimeDefault?: boolean;
-  reportRuntimeDefaultReadinessFailure?: boolean;
 };
 
 type ProfileMode = "RuntimeDefault" | "Localhost";
@@ -144,32 +133,10 @@ type ObservedPod = {
 };
 
 type ObservedNodeList = { items?: { metadata?: { name?: string } }[] };
-type ObservedNode = {
-  status?: {
-    nodeInfo?: {
-      architecture?: string;
-      kernelVersion?: string;
-      osImage?: string;
-      containerRuntimeVersion?: string;
-    };
-  };
-};
 
 type RuntimeSpec = { linux?: { seccomp?: SeccompProfile } };
 type CriInspectInfo = { runtimeSpec?: RuntimeSpec | string };
 type CriInspect = { info?: CriInspectInfo; status?: { info?: CriInspectInfo } };
-
-type DevelopmentState = {
-  version?: number;
-  computeDriver?: string;
-  deploymentMode?: string;
-  composeProject?: string;
-  sandboxDriver?: string;
-  cluster?: string;
-  containerEngine?: string;
-  dockerHost?: string;
-  repository: string;
-};
 
 function randomSuffix(bytes = 6) {
   return randomUUID()
@@ -677,7 +644,6 @@ async function waitForPodReady(
   namespace: string,
   name: string,
   options: ProbeOptions,
-  observe?: (pod: ObservedPod) => void,
 ) {
   return waitFor(
     `Pod ${namespace}/${name} to become ready`,
@@ -687,7 +653,6 @@ async function waitForPodReady(
         ["get", "pod", name, "--namespace", namespace],
         options,
       );
-      observe?.(pod);
       if (
         pod.status?.containerStatuses?.some(
           (status) => status.name === "probe" && status.ready === true,
@@ -744,75 +709,22 @@ async function waitForMissingProfileFailure(
   return pod;
 }
 
-function runtimeDefaultProfileForNode(
-  selection: ClusterSelection,
-  namespace: string,
-  nodeName: string,
-  image: string,
-  options: ProbeOptions & { allowRuntimeDefault?: false },
-): Promise<SeccompProfile>;
-function runtimeDefaultProfileForNode(
-  selection: ClusterSelection,
-  namespace: string,
-  nodeName: string,
-  image: string,
-  options: ProbeOptions,
-): Promise<SeccompProfile | null>;
 async function runtimeDefaultProfileForNode(
   selection: ClusterSelection,
   namespace: string,
   nodeName: string,
   image: string,
   options: ProbeOptions,
-) {
+): Promise<SeccompProfile> {
   const podName = `runtime-default-${slug(nodeName).slice(0, 40)}-${randomSuffix(3)}`;
   await applyManifest(
     selection,
     restrictedProbePod({ name: podName, namespace, nodeName, image }),
     options,
   );
-  let pod: ObservedPod;
-  const observation: { pod?: ObservedPod } = {};
-  try {
-    pod = await waitForPodReady(selection, namespace, podName, options, (observed) => {
-      observation.pod = observed;
-    });
-  } catch (error) {
-    if (options.reportRuntimeDefaultReadinessFailure) {
-      try {
-        const statuses = observation.pod?.status?.containerStatuses;
-        const waitingReason = Array.isArray(statuses)
-          ? statuses.find((status) => status?.name === "probe")?.state?.waiting?.reason
-          : null;
-        const reason = [
-          "ErrImageNeverPull",
-          "ErrImagePull",
-          "ImagePullBackOff",
-          "CreateContainerConfigError",
-          "CreateContainerError",
-          "ContainerCreating",
-        ].includes(waitingReason ?? "")
-          ? waitingReason
-          : null;
-        // A stream write can emit EPIPE after this catch, interrupting cleanup.
-        writeSync(
-          2,
-          `OCE_CODEX_SECCOMP_READINESS_FAILURE ${JSON.stringify({
-            operation: "runtime-default-pod-readiness",
-            reason,
-          })}\n`,
-        );
-      } catch {
-        // Diagnostic failure must not replace the original readiness error.
-      }
-    }
-    throw error;
-  }
+  const pod = await waitForPodReady(selection, namespace, podName, options);
   return withProbeFailureReport(pod, "RuntimeDefault", image, options, async () => {
     if (await verifyRuntimeDefaultDeniesCodexSandbox(selection, namespace, podName, options)) {
-      if (options.allowRuntimeDefault) {
-        return null;
-      }
       throw new Error("RuntimeDefault unexpectedly allowed the Codex sandbox probe.");
     }
     return inspectContainerSeccompProfile(nodeName, extractContainerId(pod), options);
@@ -1109,253 +1021,4 @@ async function prepareCodexSeccompProfile({
   );
 }
 
-// Development and CI have different ownership records; neither may bypass the other's checks.
-async function selectedDevelopmentCluster(directory: string) {
-  if (!isAbsolute(directory) || (await realpath(directory)) !== directory) {
-    throw new Error("Development state directory must be an absolute canonical path.");
-  }
-  await privateOwned(directory, true);
-  for (const name of [".openclaw-development", "state.json", "kubeconfig"]) {
-    await privateOwned(join(directory, name));
-  }
-  if (
-    (await readFile(join(directory, ".openclaw-development"), "utf8")) !==
-    "openclaw-enterprise-development-v3\n"
-  ) {
-    throw new Error("The selected directory is not owned by the development launcher.");
-  }
-  const state = JSON.parse(
-    await readFile(join(directory, "state.json"), "utf8"),
-  ) as DevelopmentState;
-  if (
-    state.version !== 3 ||
-    state.computeDriver !== "kubernetes" ||
-    (state.deploymentMode !== "k3d" &&
-      !(
-        state.deploymentMode === undefined &&
-        /^[a-z0-9][a-z0-9_-]*$/.test(state.composeProject ?? "")
-      )) ||
-    state.sandboxDriver !== "none" ||
-    !state.cluster ||
-    !/^occ-dev-[a-z0-9][a-z0-9-]*$/.test(state.cluster) ||
-    state.cluster.length > 63 ||
-    (state.containerEngine !== "docker" && state.containerEngine !== "podman") ||
-    !state.dockerHost?.startsWith("unix:///") ||
-    state.dockerHost !== process.env.DOCKER_HOST ||
-    (await realpath(state.repository)) !== (await realpath(process.cwd()))
-  ) {
-    throw new Error("Invalid or mismatched Kubernetes development ownership state.");
-  }
-  try {
-    await lstat(join(directory, "installation.yaml"));
-    throw new Error("Codex profile preparation must precede Installation creation.");
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-      throw error;
-    }
-  }
-  return {
-    name: state.cluster,
-    directory,
-    kubeconfig: join(directory, "kubeconfig"),
-    context: `k3d-${state.cluster}`,
-    engine: state.containerEngine,
-  };
-}
-
-// Names the localhost profile installed for the dedicated Codex sandbox. The
-// lifecycle in internal/occdev/openshell_k3d.go parses this name, so the format
-// is a contract between the two; it matches the shape rather than repeating the
-// reviewed version, which this module owns.
-function developmentCodexProfileName(profile: SeccompProfile, codexVersion: string) {
-  assertReviewedCodexVersion(codexVersion);
-  const name = `openclaw/codex-${codexVersion}-${sha256Hex(stableJson(profile))}.json`;
-  assertLocalhostProfileName(name);
-  return name;
-}
-
-async function installDevelopmentProfile(
-  nodeName: string,
-  profileName: string,
-  profile: SeccompProfile,
-  directory: string,
-  options: ProbeOptions,
-) {
-  const profileData = stableJson(profile);
-  const digest = sha256Hex(profileData);
-  const source = join(directory, `profile-${randomSuffix()}.json`);
-  const destination = posix.join(kubeletSeccompRoot, profileName);
-  const targetDirectory = posix.dirname(destination);
-  const temporary = `${destination}.${randomSuffix()}.tmp`;
-  await writeFile(source, profileData, { mode: 0o600, flag: "wx" });
-  let temporaryClaimed = false;
-  try {
-    // Never replace an existing file at a content-addressed path.
-    await options.execFile(options.docker, ["exec", nodeName, "mkdir", "-p", targetDirectory], {
-      timeoutMs: options.commandTimeoutMs,
-    });
-    await options.execFile(
-      options.docker,
-      [
-        "exec",
-        nodeName,
-        "sh",
-        "-c",
-        'test ! -L "$1" && test ! -e "$2" && test ! -L "$2"',
-        "sh",
-        targetDirectory,
-        temporary,
-      ],
-      { timeoutMs: options.commandTimeoutMs },
-    );
-    temporaryClaimed = true;
-    await options.execFile(options.docker, ["cp", source, `${nodeName}:${temporary}`], {
-      timeoutMs: options.commandTimeoutMs,
-    });
-    await options.execFile(options.docker, ["exec", nodeName, "chown", "0:0", temporary], {
-      timeoutMs: options.commandTimeoutMs,
-    });
-    await options.execFile(options.docker, ["exec", nodeName, "chmod", "0644", temporary], {
-      timeoutMs: options.commandTimeoutMs,
-    });
-    await options.execFile(options.docker, ["exec", nodeName, "ln", temporary, destination], {
-      timeoutMs: options.commandTimeoutMs,
-    });
-    const verified = await options.execFile(
-      options.docker,
-      ["exec", nodeName, "sha256sum", destination],
-      { timeoutMs: options.commandTimeoutMs },
-    );
-    if (verified.stdout.trim().split(/\s+/)[0] !== digest) {
-      throw new Error("Installed development Codex profile hash mismatch.");
-    }
-    const ownership = await options.execFile(
-      options.docker,
-      ["exec", nodeName, "stat", "-c", "%u:%g %a", destination],
-      { timeoutMs: options.commandTimeoutMs },
-    );
-    if (ownership.stdout.trim() !== "0:0 644") {
-      throw new Error("Installed development Codex profile has unexpected ownership or mode.");
-    }
-  } finally {
-    if (temporaryClaimed) {
-      await options.execFile(options.docker, ["exec", nodeName, "rm", "-f", temporary], {
-        timeoutMs: options.commandTimeoutMs,
-      });
-    }
-  }
-}
-
-async function prepareDevelopmentCodexSeccompProfile({
-  directory,
-  image,
-  execFile,
-  timeoutMs,
-}: DevelopmentPreparationOptions) {
-  const cluster = await selectedDevelopmentCluster(directory);
-  assertImmutableImageReference(image);
-  const execute = requireExecFile(execFile);
-  const codexVersion = "0.164.0";
-  assertReviewedCodexVersion(codexVersion);
-  const selection = { kubeconfig: cluster.kubeconfig, context: cluster.context };
-  const namespace = `openclaw-dev-seccomp-${randomSuffix(4)}`;
-  const temporaryDirectory = await mkdtemp(join(cluster.directory, "codex-seccomp-"));
-  await chmod(temporaryDirectory, 0o700);
-  const options = {
-    execFile: execute,
-    kubectl: "kubectl",
-    docker: cluster.engine,
-    timeoutMs,
-    commandTimeoutMs: timeoutMs + 15_000,
-    directory: temporaryDirectory,
-    codexVersion,
-    allowRuntimeDefault: true,
-    reportRuntimeDefaultReadinessFailure: true,
-  };
-  let namespaceCreated = false;
-  return withProbeCleanup(
-    selection,
-    namespace,
-    temporaryDirectory,
-    options,
-    () => namespaceCreated,
-    true,
-    "Development Codex probe cleanup failed",
-    async () => {
-      const nodes = await listOwnedK3dNodes(selection, cluster, options);
-      if (nodes.length !== 1 || nodes[0] !== `k3d-${cluster.name}-server-0`) {
-        throw new Error("Development Codex profile requires the owned single-node k3d cluster.");
-      }
-      await kubectl(selection, ["create", "namespace", namespace], options);
-      namespaceCreated = true;
-      const baseline = await runtimeDefaultProfileForNode(
-        selection,
-        namespace,
-        nodes[0],
-        image,
-        options,
-      );
-      if (baseline === null) {
-        return { mode: "RuntimeDefault", profileName: "" } as const;
-      }
-      const profile = deriveCodexBwrapProfile(baseline, { codexVersion });
-      const digest = sha256Hex(stableJson(profile));
-      const profileName = developmentCodexProfileName(profile, codexVersion);
-
-      await installDevelopmentProfile(nodes[0], profileName, profile, temporaryDirectory, options);
-      await verifyInstalledProfile(
-        selection,
-        namespace,
-        nodes[0],
-        image,
-        profileName,
-        profile,
-        options,
-      );
-      await verifyMissingProfileFailsClosed(
-        selection,
-        namespace,
-        nodes[0],
-        image,
-        profileName,
-        options,
-      );
-      const node = await kubectlJson<ObservedNode>(selection, ["get", "node", nodes[0]], options);
-      const nodeInfo = node.status?.nodeInfo;
-      for (const name of [
-        "architecture",
-        "kernelVersion",
-        "osImage",
-        "containerRuntimeVersion",
-      ] as const) {
-        if (typeof nodeInfo?.[name] !== "string" || nodeInfo[name].length === 0) {
-          throw new Error(`Development node is missing ${name} for Codex profile provenance.`);
-        }
-      }
-      await writeFile(
-        join(cluster.directory, "codex-seccomp-provenance.json"),
-        stableJson({
-          node: nodes[0],
-          image,
-          codexVersion,
-          architecture: nodeInfo?.architecture,
-          kernelVersion: nodeInfo?.kernelVersion,
-          osImage: nodeInfo?.osImage,
-          containerRuntimeVersion: nodeInfo?.containerRuntimeVersion,
-          runtimeDefaultSha256: sha256Hex(stableJson(baseline)),
-          profileSha256: digest,
-          profileName,
-          sourceProvenance: codexBwrapSourceProvenance,
-        }),
-        { mode: 0o600, flag: "wx" },
-      );
-      return { mode: "Localhost", profileName } as const;
-    },
-  );
-}
-
-export {
-  developmentCodexProfileName,
-  prepareCodexSeccompProfile,
-  prepareDevelopmentCodexSeccompProfile,
-};
+export { prepareCodexSeccompProfile };

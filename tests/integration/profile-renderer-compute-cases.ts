@@ -181,14 +181,14 @@ export function registerComputeCases(): void {
         runtime: {
           modelProvider: {
             protocol: "openai-responses",
-            baseUrl: "https://Models.Example.com:443/v1/",
+            baseUrl: "https://Models.Example.com:443/teams/qa/",
           },
         },
       }),
     );
     const compute = profileDriverConfiguration(computeConfiguration(accepted.installation));
     // Written as Compute normalizes it, and accepted by Compute startup.
-    assert.equal(modelProviderBaseUrl(compute), "https://models.example.com/v1");
+    assert.equal(modelProviderBaseUrl(compute), "https://models.example.com/teams/qa");
     const backslashScheme = await render(
       "codex",
       codexInput({
@@ -210,7 +210,7 @@ export function registerComputeCases(): void {
     );
     // Each refusal is Compute startup's (finding 1292 spellings included), with its own message.
     const general =
-      "requires HTTPS, a nonzero port, and a path ending in /v1 without credentials, wildcards, query, or fragment.";
+      "requires HTTPS, a nonzero port, and no credentials, wildcards, query, or fragment.";
     for (const [value, message] of [
       ["", "must be a nonempty string."],
       [7, "must be a nonempty string."],
@@ -231,8 +231,7 @@ export function registerComputeCases(): void {
         "must not contain user info or an @ before the host.",
       ],
       ["http://models.example.com/v1", general],
-      ["https://models.example.com/v2", general],
-      ["https://models.example.com/v1/responses", general],
+      ["https://models.example.com/team//", general],
       ["https://*.example.com/v1", general],
       ["https://models.example.com:0/v1", general],
       ["https://models.example.com/v1?key=1", general],

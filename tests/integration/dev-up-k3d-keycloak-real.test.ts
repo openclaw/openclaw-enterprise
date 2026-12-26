@@ -41,12 +41,28 @@ test("Keycloak mismatch reports the expected checkpoint and ignores error access
     stderr: { get: () => ++reads },
     code: { get: () => ++reads },
     signal: { get: () => ++reads },
+    killed: { get: () => ++reads },
   });
   assert.throws(
     () => assertKeycloakSecondPassFailure(error),
     /expected Keycloak second Helm pass.*last observed stage=unknown.*exit=unknown signal=unknown/,
   );
   assert.equal(reads, 0);
+
+  // A plausible prefix from an interrupted launcher cannot identify a primary failure.
+  const record =
+    "[occ-dev-startup] primary_stage=network-verification cleanup_failed=false parent_context_done=false\n";
+  const exit = { stdout: record, code: 1, signal: null, killed: false };
+  for (const partial of [{ killed: true }, { signal: "SIGTERM" }, { stdout: record + record }]) {
+    assert.throws(
+      () => assertKeycloakSecondPassFailure({ ...exit, ...partial }),
+      /primary-stage=unavailable/,
+    );
+  }
+  assert.throws(
+    () => assertKeycloakSecondPassFailure({ ...exit, code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }),
+    /primary-stage=unavailable output-limit=true/,
+  );
 });
 
 test("Keycloak mismatch keeps launcher content out of CI results and full diagnostics", async (t) => {
@@ -73,15 +89,36 @@ test("Keycloak mismatch keeps launcher content out of CI results and full diagno
       signal: null,
     })),
   );
+  // The CLI record arrives on stdout. The final stderr line is beyond both reporter
+  // prefixes, inside a stream that must never become part of the new error.
+  const launch = [
+    "console.log(process.env.STARTUP);",
+    'console.error("credentials: {\\n" + "x".repeat(20_000) + "\\n" + process.env.MARKER + "\\n}");',
+    "console.error(process.env.FAILURE);",
+    "process.exitCode = 47;",
+  ].join("\n");
   await writeSingleFileRunnerLane(
     root,
     lane,
     file,
-    `import test from "node:test";
-import { assertKeycloakSecondPassFailure } from ${JSON.stringify(helper.href)};
+    `import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import test from "node:test";
+import { promisify } from "node:util";
+import { assertKeycloakSecondPassFailure, requireKeycloakStartup } from ${JSON.stringify(helper.href)};
 for (const { name, ...error } of ${JSON.stringify(cases)}) {
   test(name, () => assertKeycloakSecondPassFailure(error));
 }
+const start = () => promisify(execFile)(process.execPath, ["-e", ${JSON.stringify(launch)}], {
+  env: {
+    STARTUP: "Verifying Kubernetes network isolation before configuring gateway trust\\n" +
+      "[occ-dev-startup] primary_stage=network-cleanup cleanup_failed=true parent_context_done=false",
+    MARKER: ${JSON.stringify(marker)},
+    FAILURE: "failed to fetch a build dependency",
+  },
+});
+test("profile startup", () => requireKeycloakStartup(start()));
+test("recovery startup", () => assert.rejects(start(), assertKeycloakSecondPassFailure));
 `,
   );
   const result = runRunnerSync(laneArgs(root, lane, statePath, resultsPath));
@@ -104,6 +141,9 @@ for (const { name, ...error } of ${JSON.stringify(cases)}) {
     assert.match(output, /failed-build=runtime-build/);
     assert.match(output, /exit=47 signal=none/);
     assert.match(output, /build-error=download/);
+    assert.equal(output.includes("failed to fetch a build dependency"), false, outputName);
+    assert.match(output, /dev up failed during Keycloak startup/);
+    assert.match(output, /primary-stage=network-cleanup/);
   }
   for (const { name, ...error } of cases) {
     assert.throws(
@@ -117,9 +157,14 @@ for (const { name, ...error } of ${JSON.stringify(cases)}) {
     );
   }
   const summaryFile = JSON.parse(summary).files[0];
-  assert.equal(summaryFile.counts.failed, cases.length);
+  assert.equal(summaryFile.counts.failed, cases.length + 2);
   const detailTests = JSON.parse(detail).failures[0].tests;
-  assert.equal(detailTests.length, cases.length);
+  assert.equal(detailTests.length, cases.length + 2);
+  for (const { message } of detailTests.slice(-2)) {
+    assert.match(message, /last observed stage=network isolation check; exit=47 signal=none/);
+    assert.match(message, /build-error=download; primary-stage=network-cleanup/);
+    assert.match(message, /cleanup-failed=true parent-context-done=false/);
+  }
   for (const [index, { name }] of cases.entries()) {
     assert.equal(detailTests[index].name, name);
     assert.match(detailTests[index].message, /failed-build=runtime-build build-error=download/);

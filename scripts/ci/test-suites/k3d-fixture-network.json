@@ -9,14 +9,19 @@
     "OCC_TEST_KUBERNETES_CONFIGURATION": "1"
   },
   "prepare": {
-    "postgres": true,
     "k3d": true,
     "requiresPreparedStateForFile": true
   },
   "files": [
     {
       "path": "tests/integration/production-network-access.test.ts",
-      "expectedTests": ["production Helm policies enforce workload network access levels"]
+      "expectedTests": [
+        "saved cluster sessions check the Gateway before preparing network policies",
+        "production Helm policies enforce workload network access levels"
+      ],
+      "ownership": {
+        "scenario": "network/enforce-egress"
+      }
     }
   ]
 }

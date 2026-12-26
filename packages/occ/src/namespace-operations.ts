@@ -341,13 +341,6 @@ export function createNamespaceOperations({
     if (blockingPresets.length > 0) {
       await addBlockingResources("Presets", "preset", blockingPresets);
     }
-    if (await state.namespaces.hasSecrets(namespace.id)) {
-      await addBlockingResources(
-        "Secrets",
-        "secret",
-        await state.secrets.listSecrets(namespace.id),
-      );
-    }
     if (await state.namespaces.hasCredentialSources(namespace.id)) {
       await addBlockingResources(
         "credential sources",
@@ -456,6 +449,17 @@ export function createNamespaceOperations({
     });
   }
 
+  async function recordParticipantsRan(namespaceId: string, cleanupOwner?: string): Promise<void> {
+    await transactions.transact(async (state) => {
+      const current = await state.namespaces.lockNamespace(namespaceId, { includeDeleted: true });
+      if (!current || current.deletedAt !== undefined || current.status !== "provisioning") {
+        // A concurrent delete must not race a new participant effect.
+        throw new NamespaceSetupSupersededError();
+      }
+      await state.namespaces.noteParticipantsRan(current.id, cleanupOwner);
+    });
+  }
+
   function observeAndValidateLifecycle(
     actorId: string,
     namespace: Readonly<Namespace>,
@@ -484,33 +488,6 @@ export function createNamespaceOperations({
         target,
         new AbortController().signal,
         async (evidence) => {
-          if (
-            evidence.actor === "compute" &&
-            evidence.phase === "ensure" &&
-            evidence.outcome === "complete"
-          ) {
-            // Persist the fact in its own transaction before any participant runs, so a
-            // concurrent delete cannot drop it while participant hooks hold effects.
-            const live = await transactions.transact(async (state) => {
-              const current = await state.namespaces.lockNamespace(namespace.id, {
-                includeDeleted: true,
-              });
-              if (
-                current === undefined ||
-                current.deletedAt !== undefined ||
-                current.status !== "provisioning"
-              ) {
-                return false;
-              }
-              await state.namespaces.noteParticipantsRan(current.id);
-              return true;
-            });
-            if (!live) {
-              // Participants never ran, so leaving the stamp false is correct, and provisioning
-              // them into a deleting Namespace would leak effects the teardown no longer cleans up.
-              throw new NamespaceSetupSupersededError();
-            }
-          }
           // The audit names the skip like the worker path does; one helper owns the field.
           const { cleanupSkip: _cleanupSkip, ...details } = evidence;
           return recordLifecycleResult(
@@ -524,7 +501,7 @@ export function createNamespaceOperations({
             },
           );
         },
-        options,
+        { ...options, beforeParticipants: (owner) => recordParticipantsRan(namespace.id, owner) },
       );
     } catch (error) {
       if (error instanceof NamespaceSetupSupersededError) {
@@ -598,7 +575,10 @@ export function createNamespaceOperations({
         plan.namespace,
         compute,
         "deleted",
-        plan.skipParticipantCleanup ? { skipParticipantCleanup: true } : undefined,
+        {
+          skipParticipantCleanup: plan.skipParticipantCleanup,
+          ...(plan.cleanupOwner !== undefined && { cleanupOwner: plan.cleanupOwner }),
+        },
       );
       const deleted = result.namespaceDeleted && result.failure === undefined;
       return transactions.transact(async (state) => {

@@ -20,10 +20,13 @@ const NODE_PROGRAM_LOADER =
  * U+2028 or U+2029) anywhere, such a line cannot sit inside a string or a block comment,
  * so only comments go; any other program is returned unchanged.
  */
-export function withoutLineComments(program: string): string {
-  return /[`\r\u2028\u2029]|\/\*|\\\n/.test(program)
-    ? program
-    : program.replace(/^[ \t]*\/\/.*\n/gm, "");
+export function withoutLineComments(program: string, stripIndent = false): string {
+  if (/[`\r\u2028\u2029]|\/\*|\\\n/.test(program)) {
+    return program;
+  }
+  const code = program.replace(/^[ \t]*\/\/.*\n/gm, "");
+  // The same guard keeps leading spaces in multiline strings intact.
+  return stripIndent ? code.replace(/^[ \t]+/gm, "") : code;
 }
 
 /**

@@ -102,11 +102,7 @@ export function checkDedicatedHarnessPlacementAdmission() {
     version: "1.0.0",
     mode: "embedded",
   };
-  const authentication: HarnessAuthSnapshot = {
-    ...apiKeyAuth,
-    method: "api_key",
-    source: { ...apiKeyAuth.source, kind: "secret" },
-  };
+  const authentication: HarnessAuthSnapshot = apiKeyAuth;
   const codexConfiguration = createHarnessConfiguration("codex", "gpt-5");
   const nativeConfiguration = createHarnessConfiguration("openclaw", "gpt-4o-mini");
   const embeddedConfiguration = { agents: { defaults: { model: "openai/gpt-5" } } };
@@ -162,7 +158,7 @@ export function checkDedicatedHarnessPlacementAdmission() {
     () =>
       new KubernetesComputeDriver(options({ runtime }), {
         nodeEnrollment: unexpectedNodeEnrollment(),
-      }).validateHarnessAuth(native, authentication, nativeConfiguration, null),
+      }).validateHarnessAuth(native, { method: "planned" }, nativeConfiguration, null),
     { name: "ConfigurationHarnessError", message: nativeMessage },
   );
   new KubernetesComputeDriver(routedOptions({ runtime }), {

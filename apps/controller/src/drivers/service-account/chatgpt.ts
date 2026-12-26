@@ -150,7 +150,6 @@ export class ChatGPTServiceAccountDriver implements ServiceAccountDriver {
       AbortSignal.timeout(30_000),
     );
     if (
-      created.ownerCapability !== "token_service" ||
       created.type !== "static" ||
       created.namespaceId !== account.namespaceId ||
       created.state !== "ready" ||

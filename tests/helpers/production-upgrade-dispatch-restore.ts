@@ -101,7 +101,19 @@ export function registerDispatchRestoreTests(
         JSON.parse((await readFile(journal, "utf8")).trimEnd().split("\n").at(-1)!);
 
       await selectNextDeployment(revisionA, "failed");
-      await assert.rejects(f.run(), failure);
+      if (outcome === "succeeded") {
+        // A lost reply leaves only the send in the journal, even after the
+        // operator identifies the failed revision and saves its receipt.
+        await f.failNext("lost-agent-response");
+        await assert.rejects(f.run(), /Do not replace a failed revision until resume/);
+        await writeFile(receipt, JSON.stringify({ id: revisionA }), { mode: 0o600 });
+        assert.deepEqual(await lastEntry(), ["send", namespaceId, agentId]);
+        await assert.rejects(f.run("--resume"), failure);
+        assert.deepEqual(await lastEntry(), ["accept", namespaceId, agentId, revisionA]);
+        assert.equal((await f.state()).dispatches, 1);
+      } else {
+        await assert.rejects(f.run(), failure);
+      }
       assert.equal(await projectedRevision(), revisionA);
       const backup = join(f.directory, "evidence-before-replacement");
       await cp(f.evidence, backup, { recursive: true });
@@ -249,6 +261,27 @@ export function registerDispatchRestoreTests(
     assert.deepEqual([stale.dev, stale.ino], [original.dev, original.ino]);
 
     const calls = f.commands.length;
+    // An older backup can lack the marker even though OCC accepted the deploy.
+    const prepared = join(f.evidence, "prepared");
+    const saved = join(f.directory, "saved-prepared");
+    const journal = f.evidence + ".dispatch-state";
+    const pending = await readFile(journal);
+    await rename(prepared, saved);
+    await assert.rejects(f.run("--resume"), (failure: unknown) => {
+      assert.ok(failure instanceof Error && "code" in failure && "stderr" in failure);
+      assert.equal(failure.code, 1);
+      assert.ok(typeof failure.stderr === "string");
+      assert.match(failure.stderr, /evidence is not a prepared deployment/);
+      assert.match(failure.stderr, /Preserve the evidence and sibling journals/);
+      assert.match(failure.stderr, /Do not retry while any outcome is unknown/);
+      assert.doesNotMatch(failure.stderr, /start with a new evidence directory/);
+      return true;
+    });
+    assert.deepEqual(await readFile(journal), pending);
+    assert.equal(f.commands.length, calls);
+    assert.equal((await f.state()).dispatches, 1);
+
+    await rename(saved, prepared);
     const error: unknown = await f.run("--resume").then(
       () => undefined,
       (e: unknown) => e,

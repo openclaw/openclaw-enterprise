@@ -136,7 +136,7 @@ test(
     timeout: 90_000,
   },
   async (t) => {
-    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0")!;
+    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1")!;
     const {
       issuer,
       mcp: { resource },
@@ -158,10 +158,14 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "MCP",
-      mode: "mcp_discovery",
-      serverUrl: slack.url,
-      issuer,
-      scopes: [scope],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        serverUrl: slack.url,
+        issuer,
+        scopes: [scope],
+      },
     });
     assert.equal(template.statusCode, 201, template.body);
     const connectionTemplateId = template.json().data.id;

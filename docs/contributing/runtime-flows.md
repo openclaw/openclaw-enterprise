@@ -37,7 +37,7 @@ from each trace; for commands to run locally, see [Testing](../testing/README.md
   [qualification record](../../specs/rfcs/0008-repository-credentials/qualification.md)
   preserve proposal and historical evidence separately from current support
 
-- [Namespace IAM policy](../flows/namespace-iam-policy.md): authorized Role and AccessBinding changes and audit commit
+- [Namespace IAM policy](../flows/namespace-iam-policy.md): authorized Role and AccessBinding changes and audit delivery
 
 - [Local password authentication](../flows/local-password-authentication.md) and [service API keys](../flows/service-api-keys.md)
 - [Secret storage and delivery](../flows/secret-storage-and-delivery.md)

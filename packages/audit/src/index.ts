@@ -5,6 +5,7 @@ import {
   type AuditEventKind,
   type AuditOutcome,
   type AuthorizationRequest,
+  type ResourceRef,
 } from "@openclaw-enterprise/contracts";
 
 import { REDACTED, redactAuditText } from "./runtime-reference.ts";
@@ -23,7 +24,14 @@ export {
 export type { RuntimeAuditReplayFields } from "./runtime-replay.ts";
 export type { AuditEvent, AuditEventKind, AuditOutcome } from "@openclaw-enterprise/contracts";
 
-export type AuditEventInput = Omit<AuditEvent, "id" | "occurredAt" | "kind" | "outcome">;
+// Only historical reads can name retired resources.
+export type AuditEventInput = Omit<
+  AuditEvent,
+  "id" | "occurredAt" | "kind" | "outcome" | "resource" | "authorization"
+> & {
+  readonly resource: ResourceRef;
+  readonly authorization?: AuthorizationRequest;
+};
 
 export interface AuditActor {
   readonly principalId?: string;
@@ -35,6 +43,7 @@ export interface AuditActor {
 }
 
 export interface AuditEventCreationInput extends Omit<AuditEventInput, "actorId" | "actor"> {
+  readonly id?: string;
   readonly actorId?: string;
   readonly actor?: AuditActor;
   readonly kind?: AuditEventKind;
@@ -66,6 +75,8 @@ const SENSITIVE_KEY =
 const SAFE_REFERENCE_KEY = /(?:id|ids|ref|reference|name|names|kind|count)$/i;
 const UNSAFE_PROPERTY = /^(?:__proto__|constructor|prototype)$/;
 const SAFE_MESSAGE_LINK_VALUES = new Set<string>(RUNTIME_AUDIT_MESSAGE_LINK_VALUES);
+const AUDIT_EVENT_ID_PATTERN =
+  /^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 function redact(value: unknown, visited: WeakSet<object>, depth: number): unknown {
   if (depth > 16) {
@@ -211,8 +222,14 @@ export class InMemoryAuditSink implements AuditSink {
   }
 }
 
-function validateInput(input: AuditEventInput): void {
-  if (!input.installationId || !input.actorId || !input.action || !input.resource?.id) {
+function validateInput(input: AuditEvent): void {
+  if (
+    !input.id ||
+    !input.installationId ||
+    !input.actorId ||
+    !input.action ||
+    !input.resource?.id
+  ) {
     throw new Error("Audit events require an exact scope, actor, action, and resource.");
   }
   if (input.resource.namespaceId !== input.namespaceId) {
@@ -241,6 +258,9 @@ export class AuditEventFactory {
   }
 
   create(input: AuditEventCreationInput): AuditEvent {
+    if (input.id !== undefined && !AUDIT_EVENT_ID_PATTERN.test(input.id)) {
+      throw new RangeError("Audit event id must match the aud_<uuidv4> format.");
+    }
     const actorId = input.actorId ?? input.actor?.principalId ?? input.actor?.id ?? "unresolved";
     const kind = input.kind ?? "mutation";
     const outcome = input.outcome ?? (kind === "authorization_denial" ? "denied" : "success");
@@ -252,8 +272,8 @@ export class AuditEventFactory {
         : occurredAt.toISOString();
 
     const event: AuditEvent = {
-      schemaVersion: 1,
-      id: this.idGenerator(),
+      schemaVersion: input.schemaVersion ?? 1,
+      id: input.id ?? this.idGenerator(),
       installationId: input.installationId,
       ...(input.namespaceId === undefined ? {} : { namespaceId: input.namespaceId }),
       occurredAt: timestamp,
@@ -281,3 +301,21 @@ export class AuditEventFactory {
     return sanitizeEvent(event);
   }
 }
+
+export { AuditWriteFailure, BackgroundAuditDelivery } from "./background-delivery.ts";
+export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";
+
+export {
+  auditContentCipher,
+  effectiveCapturePolicy,
+  prepareRuntimeAuditContent,
+  validateInstallationAuditCapturePolicy,
+} from "./protected-content.ts";
+export type {
+  AuditContentScope,
+  AuditContentSecret,
+  EffectiveCapturePolicy,
+  ProtectedAuditContent,
+  SealedAuditContent,
+  VersionedPolicy,
+} from "./protected-content.ts";

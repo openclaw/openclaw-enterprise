@@ -1,4 +1,4 @@
-import type { PluginConnectionRelease } from "./import-package.ts";
+import type { PluginRelease } from "./import-package.ts";
 import type {
   CredentialSourceReference,
   PluginDesiredState,
@@ -126,7 +126,7 @@ export interface PluginDeploymentContract {
           readonly requiresSkillBundle: boolean;
         };
     /** OCC resolves the exact selected release in the owning Namespace. */
-    readonly release?: PluginConnectionRelease;
+    readonly release?: PluginRelease;
     readonly selection: PluginDesiredState[string];
     readonly connections: Readonly<
       Record<string, Readonly<Record<string, CredentialSourceReference>>>

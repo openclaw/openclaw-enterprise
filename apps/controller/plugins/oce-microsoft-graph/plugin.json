@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "oce-microsoft-graph",
+  "version": "1.0.1",
+  "description": "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
+  "author": { "name": "OpenClaw Enterprise" },
+  "license": "MIT",
+  "extensions": {
+    "ai.openclaw.oce": {
+      "id": "occ-plugin:microsoft-graph",
+      "displayName": "Microsoft Graph",
+      "policyScope": "enablement_only",
+      "release": "./ai.openclaw.oce/release.json"
+    }
+  }
+}

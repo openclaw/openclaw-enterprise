@@ -1,28 +1,6 @@
 import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 
-export function faultObserver(socket, command = "status") {
-  return new Promise((resolve, reject) => {
-    let reply = "";
-    const connection = createConnection(socket, () => connection.end(command));
-    connection.setTimeout(3000, () =>
-      connection.destroy(new Error("missing dispatch fault observer")),
-    );
-    connection.on("error", reject).on("data", (data) => {
-      reply += data;
-    });
-    connection.on("end", () => {
-      try {
-        const status = JSON.parse(reply);
-        assert.equal(typeof status.authorizations, "number", "observer must confirm selection");
-        resolve(status);
-      } catch (error) {
-        reject(error);
-      }
-    });
-  });
-}
-
 export function agentClients({ inAgent }, origin, path) {
   const target = origin + path;
   // The ordinary client supplies no credential, assertion, or capture hook.

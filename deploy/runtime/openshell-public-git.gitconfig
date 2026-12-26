@@ -1,0 +1,9 @@
+[include]
+	path = /etc/gitconfig
+[credential "https://github.com"]
+	helper =
+	useHttpPath = true
+[http "https://github.com"]
+	sslVerify = true
+	followRedirects = false
+	sslCAInfo = /run/openshell-supervisor-ca/material/ca-bundle.crt

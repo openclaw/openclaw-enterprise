@@ -417,7 +417,7 @@ test("Skipper recovery recalls only the marker delivered in the saved conversati
   }
   assert.equal(request([user(marker), user("OCE_SMOKE_an-ordinary-warm-turn")]).result, undefined);
 
-  // OpenClaw 67f29364 renders the retained user message as quoted context
+  // OpenClaw b4c503c1 renders the retained user message as quoted context
   // when policy rotation opens a new native thread. Neither carrier is a new turn.
   const userHistory = '[user sender={"id":"fixture"}]\n' + marker;
   const assistantHistory = "[assistant]\nSKIPPER_SEED_ACK";

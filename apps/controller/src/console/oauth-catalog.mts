@@ -8,7 +8,7 @@ interface CatalogRow {
 
 export function oauthCatalog(
   title: string,
-  create: HTMLButtonElement,
+  create: HTMLButtonElement | null,
   nameColumn: string,
   detailColumns: readonly string[],
 ) {
@@ -28,7 +28,8 @@ export function oauthCatalog(
       return;
     }
     const header = element("tr");
-    for (const label of [nameColumn, ...detailColumns, "Actions"]) {
+    const hasActions = rows.some((row) => row.actions.length);
+    for (const label of [nameColumn, ...detailColumns, ...(hasActions ? ["Actions"] : [])]) {
       header.append(element("th", { scope: "col" }, label));
     }
     const body = element("tbody");
@@ -41,14 +42,24 @@ export function oauthCatalog(
           ...row.details.map((value, index) =>
             element("td", { "data-label": detailColumns[index] }, value),
           ),
-          element("td", {}, element("div", { className: "resource-row-actions" }, ...row.actions)),
+          hasActions
+            ? element(
+                "td",
+                {},
+                element("div", { className: "resource-row-actions" }, ...row.actions),
+              )
+            : null,
         ),
       );
     }
     list.replaceChildren(
       element(
         "table",
-        { className: "oauth-catalog-table", "aria-label": title },
+        {
+          className: "oauth-catalog-table",
+          "aria-label": title,
+          ...(hasActions ? {} : { "data-read-only": "" }),
+        },
         element("thead", {}, header),
         body,
       ),

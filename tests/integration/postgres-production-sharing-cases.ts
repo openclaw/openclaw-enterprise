@@ -15,6 +15,18 @@ import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 
+async function sharingAudit(state: PostgresPlatformState, id: string | undefined) {
+  assert.ok(id);
+  return waitFor("sharing decision for this request", async () => {
+    const events = (await state.transact((unit) => unit.audit.list())).filter(
+      (event) => event.requestId === id,
+    );
+    return events.some(({ kind }) => kind === "mutation" || kind === "authorization_denial")
+      ? events
+      : undefined;
+  });
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -345,9 +357,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         [namespaceId, recipient.principalId, agentId],
       );
       assert.equal(persisted.rowCount, 0, "a denied assigning session must leave no grant");
-      const events = (
-        await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-      ).filter((event) => event.requestId === requestId);
+      const events = await sharingAudit(new PostgresPlatformState(pool), requestId);
       assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
       assert.equal(
         events.some(({ kind }) => kind === "mutation"),
@@ -421,9 +431,10 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
           [recordId(committed.data)],
         );
         assert.equal(committedRows.rowCount, 1);
-        const committedEvents = (
-          await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-        ).filter((event) => event.requestId === policyRequestId);
+        const committedEvents = await sharingAudit(
+          new PostgresPlatformState(pool),
+          policyRequestId,
+        );
         assert.ok(committedEvents.some(({ kind }) => kind === "mutation"));
         t.diagnostic(
           JSON.stringify({
@@ -518,8 +529,13 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         });
         // Arm only after the IAM unit holds the session and waits for its
         // Namespace, so authentication's earlier transactions are unaffected.
-        await waitForLockWaiter(pool, pid, "the policy transaction waiting for its Namespace");
-        proxy.arm({ pauseCommit: true });
+        const backendPid = await waitForLockWaiter(
+          pool,
+          pid,
+          "the policy transaction waiting for its Namespace",
+        );
+        // Background observations can also commit through this proxy.
+        proxy.arm({ pauseCommit: true, backendPid });
         await blocker.query("COMMIT");
         released = true;
         await waitFor("COMMIT paused after the client's expiry checks", () =>
@@ -552,9 +568,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         );
         assert.equal(persisted.rowCount, 0, "server commit rejection must roll back the grant");
         assert.ok(requestId);
-        const events = (
-          await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-        ).filter((event) => event.requestId === requestId);
+        const events = await sharingAudit(new PostgresPlatformState(pool), requestId);
         assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
         assert.equal(
           events.some(({ kind }) => kind === "mutation"),
@@ -626,9 +640,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         [namespaceId, recipient.principalId, agentId],
       );
       assert.equal(persisted.rowCount, 0, "expiry must roll back the grant, not just its response");
-      const events = (
-        await new PostgresPlatformState(pool).transact((unit) => unit.audit.list())
-      ).filter((event) => event.requestId === policyRequestId);
+      const events = await sharingAudit(new PostgresPlatformState(pool), policyRequestId);
       assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
       assert.equal(
         events.some(({ kind }) => kind === "mutation"),
@@ -965,9 +977,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
                 before,
                 "revocation-first denial leaves policy unchanged",
               );
-              const events = (await state.transact((unit) => unit.audit.list())).filter(
-                (event) => event.requestId === requestId,
-              );
+              const events = await sharingAudit(state, requestId);
               assert.ok(events.some(({ kind }) => kind === "authorization_denial"));
               assert.equal(
                 events.some(({ kind }) => kind === "mutation"),
@@ -1010,9 +1020,7 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
               assert.equal(committed.status, mutation.expectedStatus);
               await pendingConfiguration;
               assert.equal((await mutation.observe()).rowCount, mutation.expectedRows);
-              const events = (await state.transact((unit) => unit.audit.list())).filter(
-                (event) => event.requestId === requestId,
-              );
+              const events = await sharingAudit(state, requestId);
               assert.equal(events.filter(({ kind }) => kind === "mutation").length, 1);
               assert.equal(
                 events.some(({ kind }) => kind === "authorization_denial"),

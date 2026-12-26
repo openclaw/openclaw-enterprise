@@ -7,7 +7,10 @@ import {
   nativePlacementReadRetryable,
   nativeWorkerSessionPlacement,
 } from "../helpers/local-first-agent-native-placement.ts";
-import { collectNativeWorkerFailure } from "../helpers/local-first-agent-native.mjs";
+import {
+  collectNativeWorkerFailure,
+  nativeWorkerTurnObservation,
+} from "../helpers/local-first-agent-native.mjs";
 
 // Exercise the same self-contained function after serialization into a controller.
 const placementFromDescription = runInNewContext(
@@ -15,6 +18,71 @@ const placementFromDescription = runInNewContext(
 ) as typeof nativeWorkerSessionPlacement;
 const session = { key: "agent:main:identity-proof", sessionId: "owned-session" };
 const ownedPlacement = { state: "active", environmentId: "owned-environment" };
+
+test("only a verified startup session can tolerate a short gap in Gateway reads", () => {
+  const retry = runInNewContext(
+    `(${nativePlacementReadRetryable.toString()})`,
+  ) as typeof nativePlacementReadRetryable;
+  const canReadAgain = (
+    error: unknown,
+    correlated: boolean,
+    placementState: unknown,
+    consecutiveFailures: number,
+  ) =>
+    retry(error, correlated, {
+      placementState,
+      consecutiveFailures,
+      proofError: nativeWorkerTurnObservation({
+        error,
+        historyLookup: undefined,
+        messages: undefined,
+        outcome: undefined,
+        runId: undefined,
+      }).proofError,
+    });
+  const unavailable = { code: "UNAVAILABLE", message: "worker unavailable" };
+  for (const state of ["syncing", "provisioning", "requested", "starting"]) {
+    for (const failures of [1, 2, 3]) {
+      assert.equal(canReadAgain(unavailable, true, state, failures), true, state);
+    }
+    assert.equal(canReadAgain(unavailable, true, state, 4), false);
+    assert.equal(canReadAgain(unavailable, false, state, 1), false);
+  }
+  for (const state of [
+    undefined,
+    "active",
+    "failed",
+    "reclaimed",
+    "local",
+    "draining",
+    "reconciling",
+  ]) {
+    assert.equal(canReadAgain(unavailable, true, state, 1), false);
+  }
+  for (const error of [
+    { code: "FORBIDDEN" },
+    { code: "UNAUTHORIZED" },
+    { code: "CLIENT_TIMEOUT" },
+    { ...unavailable, details: { code: "OPERATOR_ACCESS_UNAVAILABLE" } },
+    {
+      ...unavailable,
+      message: "Error: Session model catalog is unavailable; refresh and try again.",
+    },
+    { ...unavailable, message: "Native runtime credential is unavailable" },
+    { ...unavailable, message: "HTTP 403" },
+    { ...unavailable, message: "permission denied" },
+    { ...unavailable, message: "Forbidden" },
+    { ...unavailable, message: "Session identity mismatch" },
+    { ...unavailable, message: "Missing credentials" },
+    { ...unavailable, message: "Invalid API key" },
+    {
+      ...unavailable,
+      message: "Error: Session repository binding changed while preparing its description",
+    },
+  ]) {
+    assert.equal(canReadAgain(error, true, "provisioning", 1), false);
+  }
+});
 
 test("native model failure reports only the bounded Credential Proxy refusal", () => {
   const project = (stage: string, audit: object) => {

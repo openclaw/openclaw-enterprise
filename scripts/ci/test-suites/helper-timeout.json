@@ -5,7 +5,10 @@
       "expectedTests": [
         "dev-up waits the full helper deadline before failing a running but unready worker"
       ],
-      "optionalEnv": ["OCC_TEST_DEV_UP_CLI"]
+      "optionalEnv": ["OCC_TEST_DEV_UP_CLI"],
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     }
   ],
   "env": {

@@ -1,3 +1,5 @@
+import { servedAs } from "../helpers/agent-identity.ts";
+import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { administrator, fixture, installation } from "./configuration-occ-fixture.ts";
@@ -99,6 +101,78 @@ function modelValues(
 }
 
 export function registerSandboxCapabilityCases(): void {
+  test("deployment admission stamps immutable native logging after sandbox policy", async () => {
+    const { agent, configurationDriver, saveConfiguration, controller, namespace } =
+      await fixture();
+    const originalValues = {
+      logging: {
+        level: "debug",
+        consoleLevel: "debug",
+        consoleStyle: "pretty",
+        redactSensitive: "off",
+        tenant: "kept",
+      },
+      diagnostics: { otel: { logs: true, traces: true } },
+      app: { mode: "support" },
+      agents: { defaults: { model: "codex/gpt-test" } },
+      models: { providers: { codex: { agentRuntime: { id: "codex" } } } },
+    };
+    const configuration = await saveConfiguration(originalValues);
+    await controller.updateAgent(administrator, {
+      namespaceId: namespace.id,
+      agentId: agent.id,
+      configurationId: configuration.id,
+      executionMode: "dedicated",
+    });
+    const sandbox: SandboxDriver = {
+      id: "configuration-logging-sandbox",
+      capability: "sandbox",
+      implementation: "test-sandbox",
+      supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+      facets: ["filesystem"],
+      configureAgent(values: OpenClawConfigurationDocument) {
+        const logging = values.logging;
+        assert.ok(typeof logging === "object" && logging !== null && !Array.isArray(logging));
+        return { ...values, sandboxed: true, logging: { ...logging, level: "error" } };
+      },
+      async cleanup() {},
+    };
+    registerAndSelectDrivers(controller, [sandbox]);
+
+    const revision = await controller.deployAgent(
+      administrator,
+      { namespaceId: namespace.id, agentId: agent.id, development: true },
+      resolveApprovedProductionHarness,
+    );
+    const stored = await configurationDriver.read({
+      namespaceId: namespace.id,
+      id: configuration.id,
+    });
+
+    assert.deepEqual(stored.values, originalValues);
+    // The omitted roster gains its served main entry, named after the OCC Agent, and admission
+    // fills the Gateway security defaults.
+    assert.deepEqual(
+      revision.configuration,
+      withGatewaySecurityDefaults(
+        servedAs(
+          {
+            ...originalValues,
+            sandboxed: true,
+            logging: {
+              level: "info",
+              consoleLevel: "info",
+              consoleStyle: "json",
+              tenant: "kept",
+            },
+            diagnostics: { otel: { logs: false, traces: true } },
+          },
+          agent.name,
+        ),
+      ),
+    );
+  });
+
   test("The pinned runtime admits dedicated OpenClaw without waiving Sandbox containment", async () => {
     const { agent, controller, namespace, saveConfiguration } = await fixture();
     assert.equal(PINNED_OPENCLAW_RUNTIME_SUPPORTS_NATIVE_WORKERS, true);
@@ -119,7 +193,7 @@ export function registerSandboxCapabilityCases(): void {
     const deploy = () =>
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedProductionHarness,
       );
     await assert.rejects(deploy(), dedicatedSandboxRefusal);
@@ -187,7 +261,7 @@ export function registerSandboxCapabilityCases(): void {
     const deploy = (agentId: string) =>
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId },
+        { development: true, namespaceId: namespace.id, agentId },
         resolveApprovedProductionHarness,
       );
     const use = (agentId: string, runtime: keyof typeof configurations) =>
@@ -281,7 +355,7 @@ export function registerSandboxCapabilityCases(): void {
     const deploy = (resolveHarness: HarnessResolver = resolveApprovedProductionHarness) =>
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveHarness,
       );
     // Agent save without the deploy route's resolver keeps a pair deploy refuses, as one stored
@@ -487,7 +561,7 @@ export function registerSandboxCapabilityCases(): void {
           });
           return controller.deployAgent(
             administrator,
-            { namespaceId: namespace.id, agentId: agent.id },
+            { development: true, namespaceId: namespace.id, agentId: agent.id },
             resolveApprovedProductionHarness,
           );
         };

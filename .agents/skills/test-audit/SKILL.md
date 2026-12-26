@@ -17,7 +17,9 @@ outcomes independent of the implementation and resource ownership explicit.
 Before adding a test, answer all four questions:
 
 1. What observable behavior, invariant, or independent contract does it protect?
-2. What credible regression makes it fail?
+2. What credible regression makes it fail? If a fix could hardcode the reported
+   example, look for coverage with a different allowed input. For a changed
+   restriction, check what must still work and what must be refused.
 3. Why does existing coverage not already catch that failure? Prefer extending
    an existing case or fixture over duplicating the same proof.
 4. Does it need an export, flag, wrapper, or injection hook that no production

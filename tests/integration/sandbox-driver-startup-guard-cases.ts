@@ -6,7 +6,6 @@ import type {
   ConfigurationValidationError,
   HarnessWorkloadRequirements,
 } from "../../packages/contracts/src/index.ts";
-import { SandboxGatewayUnauthorizedError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import type { buildSandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
 import {
@@ -36,14 +35,12 @@ type ProviderScenario = {
   foreignProvider?: boolean;
   expected: RegExp;
 };
-type GatewayStep =
-  "health" | "createWorkspace" | "deleteWorkspace" | "deleteSandbox" | "listProviders";
+type GatewayStep = "health" | "createWorkspace" | "deleteWorkspace";
 const grpcStatusNames = [
   "UNAUTHENTICATED",
   "PERMISSION_DENIED",
   "FAILED_PRECONDITION",
   "RESOURCE_EXHAUSTED",
-  "NOT_FOUND",
 ] as const;
 type GrpcStatusName = (typeof grpcStatusNames)[number];
 type GrpcModule = { status: Record<GrpcStatusName, number>; Metadata: new () => object };
@@ -80,10 +77,6 @@ type Fixtures = {
     options?: RuntimeOptions,
   ) => RuntimeFixture;
   sandboxOf: (configuration: SandboxInstallation) => SandboxInput;
-  sandboxRecord: (
-    name: string,
-    workspace: string,
-  ) => NonNullable<Awaited<ReturnType<GatewayClient["getSandbox"]>>>;
 };
 
 export function createSandboxStartupGuardChecks({
@@ -97,7 +90,6 @@ export function createSandboxStartupGuardChecks({
   rejectsAtStartup,
   runtimeSandboxFixture,
   sandboxOf,
-  sandboxRecord,
 }: Fixtures) {
   return {
     async rejectsUnsupportedOrForeignRuntimeProviders(t: TestContext) {
@@ -211,36 +203,6 @@ export function createSandboxStartupGuardChecks({
           },
         );
       }
-      {
-        const context = namespaceContext();
-        const denied = grpcError("PERMISSION_DENIED", "workspace:delete");
-        await assert.rejects(
-          openShellDriver(failing("deleteWorkspace", denied, context.namespace)).cleanup(context),
-          { name: "SandboxNamespaceRefusedError", message: refusal("PERMISSION_DENIED") },
-        );
-      }
-      // Revision cleanup is not a Namespace step: a refusal there fails closed with the revision
-      // code SANDBOX_GATEWAY_UNAUTHORIZED (finding 1676), and a non-identity error keeps its class.
-      {
-        const raw = grpcError("PERMISSION_DENIED", "sandbox:delete");
-        const gatewayClient = failing("deleteSandbox", raw);
-        gatewayClient.getSandbox = async (request) =>
-          sandboxRecord(request.name, request.workspace);
-        const driver = openShellDriver(gatewayClient);
-        const { context, revision: fixtureRevision, requirements } = runtimeSandboxFixture(driver);
-        const revision = completeWorkspaceRevision(fixtureRevision, requirements);
-        await assert.rejects(driver.cleanup({ ...context, revision }), (error) => {
-          assert.ok(error instanceof SandboxGatewayUnauthorizedError, String(error));
-          assert.equal(error.code, "SANDBOX_GATEWAY_UNAUTHORIZED");
-          assert.equal(error.cause, raw);
-          return true;
-        });
-        const busy = grpcError("RESOURCE_EXHAUSTED", "rate limit");
-        gatewayClient.deleteSandbox = async () => {
-          throw busy;
-        };
-        await assert.rejects(driver.cleanup({ ...context, revision }), keeps(busy));
-      }
       // Other passed-through codes keep their error: FAILED_PRECONDITION names a Workspace state and
       // RESOURCE_EXHAUSTED a rate limit or busy admission workers, neither of them the identity.
       for (const name of ["FAILED_PRECONDITION", "RESOURCE_EXHAUSTED"] as const) {
@@ -251,15 +213,6 @@ export function createSandboxStartupGuardChecks({
           keeps(passedThrough, name),
         );
       }
-      // A Workspace removed between Namespace cleanup's read and its provider listing answers
-      // NOT_FOUND. Cleanup keeps that error: it names a missing Workspace, not the identity.
-      {
-        const context = namespaceContext();
-        const missing = grpcError("NOT_FOUND", "workspace not found");
-        const gatewayClient = failing("listProviders", missing, context.namespace);
-        await assert.rejects(openShellDriver(gatewayClient).cleanup(context), keeps(missing));
-      }
-
       // Contract classification only: Kubernetes I/O is stubbed. Real provider setup is covered
       // by the separate Namespace bootstrap integration, not by these refusal responses.
       const { sandboxNamespaceLifecycleBinding } =
@@ -271,7 +224,10 @@ export function createSandboxStartupGuardChecks({
       const compute = (gatewayClient: GatewayClient) => {
         const sandbox = openShellDriver(gatewayClient);
         const driver = new KubernetesComputeDriver(
-          conformanceKubernetesOptions({ gatewayTrustedProxyCidrs: ["10.42.0.0/16"] }),
+          {
+            ...conformanceKubernetesOptions({ gatewayTrustedProxyCidrs: ["10.42.0.0/16"] }),
+            runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+          },
           { sandboxDriver: sandbox },
         );
         const observed = {
@@ -317,28 +273,31 @@ export function createSandboxStartupGuardChecks({
           },
         );
       }
-      // Namespace deletion fails at once too, and keeps the Kubernetes namespace.
-      const expired = grpcError("UNAUTHENTICATED", "token expired");
-      const deleting = compute(failing("deleteWorkspace", expired, tenant));
-      Object.assign(deleting.driver, {
-        deleteGatewayNamespace: async () => assert.fail("cleanup must fail first"),
-      });
-      assert.deepEqual(
-        await reconcileNamespaceLifecycle(
-          deleting.driver,
-          deleting.participants,
-          { ...tenant, status: "deleting" },
-          "deleted",
-          new AbortController().signal,
-          () => {},
-        ),
-        {
-          namespaceId: tenant.id,
-          namespaceDeleted: false,
-          failure: "permanent",
-          reason: refusal("UNAUTHENTICATED"),
-        },
-      );
+      // A failed Workspace cleanup must not delete the Kubernetes Namespace. Identity
+      // refusals need an operator fix; only a transient response should retry.
+      for (const [name, failure, reason] of [
+        ["PERMISSION_DENIED", "permanent", refusal("PERMISSION_DENIED")],
+        ["UNAUTHENTICATED", "permanent", refusal("UNAUTHENTICATED")],
+        ["RESOURCE_EXHAUSTED", "retryable", "Namespace cleanup failed."],
+      ] as const) {
+        const deleting = compute(
+          failing("deleteWorkspace", grpcError(name, "workspace:delete"), tenant),
+        );
+        Object.assign(deleting.driver, {
+          deleteGatewayNamespace: async () => assert.fail("cleanup must fail first"),
+        });
+        assert.deepEqual(
+          await reconcileNamespaceLifecycle(
+            deleting.driver,
+            deleting.participants,
+            { ...tenant, status: "deleting" },
+            "deleted",
+            new AbortController().signal,
+            () => {},
+          ),
+          { namespaceId: tenant.id, namespaceDeleted: false, failure, reason },
+        );
+      }
     },
     async refusesNonObjectNetworkPolicyIngress(t: TestContext) {
       for (const list of ["operatorWorkspaceResources", "networkPolicyResources"]) {

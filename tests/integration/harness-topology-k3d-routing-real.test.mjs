@@ -8,6 +8,7 @@ import {
   assertRoutedWorkspaceFileReads,
   assertRoutedWorkspaceFilesThroughOcc,
   assertRoutedWorkspaceModelTurn,
+  assertTenantApiRouteAccess,
   deployPreviewPeer,
   kubectl,
   requiresGatewayRouting,
@@ -37,27 +38,7 @@ test(
         topology.gatewayServiceName,
         topology.gatewayPlacement,
       );
-      for (const verb of ["get", "create", "patch", "delete"]) {
-        for (const resourceName of [
-          "httproutes.gateway.networking.k8s.io",
-          "securitypolicies.gateway.envoyproxy.io",
-        ]) {
-          const denied = await kubectl(
-            "auth",
-            "can-i",
-            verb,
-            resourceName,
-            "--namespace",
-            topology.gatewayPlacement,
-            `--as=system:serviceaccount:${topology.platformNamespace}:${topology.apiAccount}`,
-          ).catch(({ stdout }) => stdout);
-          assert.equal(
-            denied.trim(),
-            "no",
-            "the OCC API must not manage tenant routes or policies",
-          );
-        }
-      }
+      await assertTenantApiRouteAccess(topology, { canReadRoutes: false });
       const proof = await assertRoutedWorkspaceFilesThroughOcc(topology, connection);
       context.diagnostic(
         "Real Envoy and Compute-created HTTPRoute passed four OCC file writes/reads and fresh native model consumption without API restart.",

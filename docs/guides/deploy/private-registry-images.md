@@ -22,8 +22,8 @@ alone does not establish the image contents. Publication smoke checks do not
 prove a production deployment. Select images that include the features you need
 and support the target node architectures.
 
-For the current production example, select a controller supporting the curated
-Codex catalog (`catalogSource: openai-curated`) and the
+For the current production example, select a controller that supports
+[hosted Codex discovery](../../reference/drivers/codex-plugin.md#configuration) and the
 [browser request origin check](../../reference/authentication.md#browser-request-origin).
 
 Use a clean checkout at that exact commit for the Helm chart, Installation

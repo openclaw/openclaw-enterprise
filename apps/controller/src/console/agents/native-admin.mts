@@ -49,9 +49,10 @@ function readAvailability(value: unknown): Availability {
 // ask someone who can (finding 3168). An unknown permission answer addresses an editor.
 function unsupportedText(reason: UnsupportedReason | undefined, canEdit: boolean) {
   if (reason === "not-enabled") {
-    return canEdit
-      ? "Browser chat is off for this Agent. To turn it on, add the browser chat settings to its draft Configuration, then deploy it."
-      : "Browser chat is off for this Agent. Ask someone who can edit its Configuration to turn on browser chat, then deploy it.";
+    const settings = canEdit
+      ? "Save the browser chat settings in its draft Configuration."
+      : "Ask someone who can edit its Configuration to turn on browser chat.";
+    return `Browser chat is off for this Agent. ${settings} If the current version uses staged managed credentials or the draft adds a staged managed model credential, an operator must stop the Agent and wait for shutdown. Then someone with deploy permission can deploy the draft.`;
   }
   return canEdit
     ? "Browser access is not supported by this Agent’s current version. Check the browser chat settings in its Configuration and its Compute support, then deploy a supported version."
@@ -80,7 +81,7 @@ export function renderNativeAdminAccess(
     };
   },
   path: string,
-  // The caller's latest advisory Agent operate/administer answer; undefined when unknown.
+  // The caller's latest advisory Agent interact/administer answer; undefined when unknown.
   browserAccessAllowed?: () => Promise<boolean | undefined>,
   options?: {
     retryDenied?: boolean;
@@ -383,7 +384,7 @@ export function renderNativeAdminAccess(
     status.textContent = "Checking access…";
     updateControls();
     try {
-      // An unknown answer permits a first read. Retrying a denial needs operate or administer.
+      // An unknown answer permits a first read. Retrying a denial needs interact or administer.
       const allowed = await browserAccessAllowed?.();
       if (!context.isCurrent()) {
         return;
@@ -466,13 +467,12 @@ export function renderNativeAdminAccess(
       }
     },
     ready: load({ retryDenied: options?.retryDenied ?? false }),
-    applyPermissions({ administer, operate }: { administer: boolean; operate: boolean }) {
-      launch.inert = !administer && !operate;
-      const modeRevoked =
-        compact &&
+    applyPermissions({ administer, interact }: { administer: boolean; interact: boolean }) {
+      launch.inert = !administer && !interact;
+      const modeChanged =
         current?.status === "available" &&
-        (current.mode === "admin" ? !administer : !operate);
-      if (modeRevoked) {
+        (current.mode === "admin" ? !administer : administer || !interact);
+      if (modeChanged) {
         hideAccess();
         updateControls();
       }
@@ -480,10 +480,10 @@ export function renderNativeAdminAccess(
       if (!administer) {
         retryModes?.delete("admin");
       }
-      if (administer || !operate) {
+      if (administer || !interact) {
         retryModes?.delete("chat");
       }
-      if (modeRevoked && (administer || operate)) {
+      if (modeChanged && (administer || interact)) {
         refresh();
       }
     },

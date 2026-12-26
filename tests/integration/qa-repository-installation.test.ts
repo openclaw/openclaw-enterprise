@@ -186,10 +186,6 @@ test("QA repository inputs start the controller, worker owner and repository ser
   assert.ok(installation.repository);
   assert.equal(loaded.repositoryAdmission.policy.id, installation.repository.id);
   assert.equal("authorityIdentity" in loaded ? loaded.authorityIdentity : undefined, undefined);
-  assert.equal(
-    "resolveRepositoryDelivery" in loaded ? loaded.resolveRepositoryDelivery : undefined,
-    undefined,
-  );
   assert.equal(typeof loaded.nativeRepositorySender, "object");
   assert.equal(loaded.repositoryOwner.backendId, "github-qa");
   assert.equal(

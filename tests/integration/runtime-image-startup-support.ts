@@ -14,13 +14,15 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/repository-material-init.ts";
 import type { CodexRepositoryBrokerNetworkPolicy } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import { codexOpenClawConfiguration } from "../../apps/controller/src/drivers/plugin/runtime-translator.ts";
-import { parseJson, record, text } from "../fixtures/runtime-image-startup/wire.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
+import { list, parseJson, record, text } from "../fixtures/runtime-image-startup/wire.ts";
 import { runDocker } from "../helpers/runtime-image-docker.ts";
 
 type ControllerStartupInputs = {
   dockerGateway: string;
   kubernetesGateway: string;
   harness: string;
+  codexArtifactBinaries: readonly string[];
   repositoryMaterialInit: string;
   repositoryNativeGitInit: string;
   repositoryGitHelperPath: string;
@@ -45,7 +47,7 @@ export async function selectStartupProfile(
   // Only the trusted staging verifier selects the reviewed historical expectations.
   const stagingCodexVersion = environment.OCC_TEST_STAGING_CODEX_VERSION ?? "0.164.0";
   assert.ok(stagingCodexVersion === "0.164.0" || stagingCodexVersion === "0.163.0-alpha.2");
-  if (stagingCodexVersion === "0.164.0") {
+  if (environment.OCC_TEST_STAGING_CODEX_VERSION === undefined) {
     return {
       stagingCodexVersion,
       historicalCodex: false,
@@ -53,6 +55,7 @@ export async function selectStartupProfile(
         dockerGateway: DOCKER_GATEWAY_ENTRYPOINT,
         kubernetesGateway: GATEWAY_RUNTIME_ENTRYPOINT,
         harness: AGENT_RUNTIME_ENTRYPOINT,
+        codexArtifactBinaries: OPEN_SHELL_CODEX_BINARIES,
         repositoryMaterialInit: REPOSITORY_MATERIAL_INIT_ENTRYPOINT,
         repositoryNativeGitInit: REPOSITORY_NATIVE_GIT_INIT_ENTRYPOINT,
         repositoryGitHelperPath:
@@ -64,9 +67,14 @@ export async function selectStartupProfile(
       },
     };
   }
-  assert.equal(environment.EXPECTED_OCC_REVISION, historicalControllerRevision);
+  const historicalCodex = stagingCodexVersion === "0.163.0-alpha.2";
+  const revision = environment.EXPECTED_OCC_REVISION;
+  assert.match(revision ?? "", /^[a-f0-9]{40}$/);
+  if (historicalCodex) {
+    assert.equal(revision, historicalControllerRevision);
+  }
   const imageId = environment.OCC_TEST_PRODUCTION_IMAGE;
-  assert.ok(imageId, "The historical startup profile requires OCC_TEST_PRODUCTION_IMAGE.");
+  assert.ok(imageId, "The staging startup profile requires OCC_TEST_PRODUCTION_IMAGE.");
   assert.match(imageId, /^sha256:[a-f0-9]{64}$/);
   // Verify the local image selected by staging before running any of its code.
   const inspected = await runDocker([
@@ -78,8 +86,8 @@ export async function selectStartupProfile(
   ]);
   assert.equal(
     inspected.stdout.trim(),
-    `${imageId} ${historicalControllerRevision}`,
-    "The historical startup profile requires the matching controller image ID and OCE revision.",
+    `${imageId} ${revision}`,
+    "The staging startup profile requires the matching controller image ID and OCE revision.",
   );
   // Read every launcher and its companion values from the same packaged controller.
   const { stdout } = await runDocker([
@@ -109,7 +117,11 @@ export async function selectStartupProfile(
         REPOSITORY_NATIVE_GIT_INIT_ENTRYPOINT as repositoryNativeGitInit,
       } from "./apps/controller/src/drivers/compute/kubernetes/repository-material-init.ts";
       import { GATEWAY_TOOL_POLICY_SOURCE_COMMIT as policySourceCommit } from "./apps/controller/src/drivers/compute/gateway-tool-policy.ts";
+      const codexArtifactBinaries = ${historicalCodex}
+        ? []
+        : (await import("./apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts")).OPEN_SHELL_CODEX_BINARIES;
       console.log(JSON.stringify({
+        codexArtifactBinaries,
         dockerGateway, kubernetesGateway, harness, nativeWorker,
         gatewayStopTimeoutMs, pluginRuntimeHelpers, policySourceCommit,
         repositoryMaterialInit, repositoryNativeGitInit,
@@ -122,19 +134,21 @@ export async function selectStartupProfile(
     typeof gatewayStopTimeoutMs === "number" &&
       Number.isSafeInteger(gatewayStopTimeoutMs) &&
       gatewayStopTimeoutMs > 0,
-    "Expected a positive historical Gateway stop timeout in milliseconds.",
+    "Expected a positive Gateway stop timeout in milliseconds.",
   );
   return {
     stagingCodexVersion,
-    historicalCodex: true,
+    historicalCodex,
     controller: {
       dockerGateway: text(inputs.dockerGateway),
       kubernetesGateway: text(inputs.kubernetesGateway),
       harness: text(inputs.harness),
+      codexArtifactBinaries: list(inputs.codexArtifactBinaries).map(text),
       repositoryMaterialInit: text(inputs.repositoryMaterialInit),
       repositoryNativeGitInit: text(inputs.repositoryNativeGitInit),
-      repositoryGitHelperPath:
-        "/opt/oce/repository-credentials/dist/drivers/repo/github/credentials/client/git-helper.js",
+      repositoryGitHelperPath: historicalCodex
+        ? "/opt/oce/repository-credentials/dist/drivers/repo/github/credentials/client/git-helper.js"
+        : "/opt/oce/repository-credentials/dist/drivers/repo/github/access/client/git-helper.js",
       nativeWorker: text(inputs.nativeWorker),
       gatewayStopTimeoutMs,
       pluginRuntimeHelpers: text(inputs.pluginRuntimeHelpers),

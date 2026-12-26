@@ -33,7 +33,7 @@ async function destinations(cwd: string, repository: string, access: "read" | "w
     exec: [],
   };
   const delegation = (repo: string, limit: string) => ({
-    subject: "agent",
+    binary: "/**",
     repositoryNetworkPolicyCeiling: [{ repository: repo, access: limit }],
   });
   const paths = ["policy", "delegation", "layout"].map((name) => join(cwd, name + ".json"));
@@ -52,6 +52,18 @@ async function destinations(cwd: string, repository: string, access: "read" | "w
   const denied = await run(process.execPath, args, { allowFailure: true });
   assert.equal(denied.code, 1);
   assert.equal(denied.stdout, "");
+  if (access === "read") {
+    // A standalone Box cannot enforce an executable restriction or accept legacy delegation.
+    for (const selector of [{ binary: "/usr/bin/git" }, { subject: "agent" }]) {
+      await writeFile(
+        paths[1]!,
+        JSON.stringify({ ...delegation(repository, "write"), ...selector }),
+      );
+      const refused = await run(process.execPath, args, { allowFailure: true });
+      assert.equal(refused.code, 1);
+      assert.equal(refused.stdout, "");
+    }
+  }
   const files = JSON.parse(rendered.stdout);
   // Parse the file Box would consume independently of the writer's quoting and layout.
   const { stdout } = await run(

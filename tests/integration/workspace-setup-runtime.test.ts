@@ -234,6 +234,47 @@ test("workspace completion verification uses the Sandbox runtime path and retain
   failed(f.execute(verify, "", { OPENCLAW_WORKSPACE_DIR: sandboxWorkspace }), 1);
 });
 
+test("workspace setup preserves edits when retrying a marked workspace with older defaults", (t) => {
+  const f = fixture(t);
+  mkdirSync(f.workspace, { mode: 0o700 });
+
+  const oldIdentity = { ...identity, defaultsId: "0".repeat(64) };
+  const marker = join(f.workspace, ".oce-workspace-setup.json");
+  const user = join(f.workspace, "USER.md");
+  const markerBytes = Buffer.from(JSON.stringify(oldIdentity));
+  const editedBytes = Buffer.from("later gateway edit\r\n");
+  writeFileSync(marker, markerBytes, { mode: 0o600 });
+  writeFileSync(user, editedBytes, { mode: 0o600 });
+
+  const delivery = join(f.root, "pending-setup.json");
+  const missingExecutable = join(f.root, "absent-upgraded-runtime.mjs");
+  assert.equal(existsSync(missingExecutable), false);
+  const env = {
+    OPENCLAW_WORKSPACE_SETUP_PATH: delivery,
+    OPENCLAW_EXECUTABLE: missingExecutable,
+  };
+  const pending = {
+    ...oldIdentity,
+    completed: false,
+    files: { "USER.md": "original delivery text\n" },
+  };
+
+  writeFileSync(delivery, JSON.stringify(pending), { mode: 0o600 });
+  passed(f.run(null, env));
+  assert.deepEqual(readFileSync(marker), markerBytes);
+  assert.deepEqual(readFileSync(user), editedBytes);
+
+  const mismatchedBytes = Buffer.from(
+    JSON.stringify({ ...pending, defaultsId: WORKSPACE_DEFAULTS_ID }),
+  );
+  // Exclusive creation also verifies that the matching retry removed the first delivery.
+  writeFileSync(delivery, mismatchedBytes, { flag: "wx", mode: 0o600 });
+  failed(f.run(null, env));
+  assert.deepEqual(readFileSync(delivery), mismatchedBytes);
+  assert.deepEqual(readFileSync(marker), markerBytes);
+  assert.deepEqual(readFileSync(user), editedBytes);
+});
+
 const native = {
   skip:
     executable === undefined && image === undefined
@@ -286,7 +327,10 @@ test(
   native,
   (t) => {
     const f = fixture(t);
-    passed(f.run({ ...identity, completed: false, files: WORKSPACE_DEFAULTS }));
+    // A fresh, explicit identity must survive native setup, including an empty file.
+    const explicitFiles = { ...WORKSPACE_DEFAULTS, "IDENTITY.md": "" };
+    passed(f.run({ ...identity, completed: false, files: explicitFiles }));
+    assert.equal(readFileSync(join(f.workspace, "IDENTITY.md"), "utf8"), "");
     rmSync(join(f.workspace, ".oce-workspace-setup.json"));
     const files = { "SOUL.md": "", "USER.md": "profile\r\nwith exact newlines\r" };
     // An atomic file replacement survived but its setup completion marker did not.
@@ -301,6 +345,14 @@ test(
     writeFileSync(join(f.workspace, "USER.md"), "independent user change");
     failed(f.run({ ...identity, completed: false, files }));
     assert.equal(readFileSync(join(f.workspace, "USER.md"), "utf8"), "independent user change");
+
+    // A damaged byte and a literal replacement character decode to the same text.
+    const profile = join(f.workspace, "USER.md");
+    const damaged = Buffer.from([0xff]);
+    writeFileSync(profile, damaged);
+    failed(f.run({ ...identity, completed: false, files: { "USER.md": "\uFFFD" } }));
+    assert.deepEqual(readFileSync(profile), damaged);
+    assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), false);
   },
 );
 

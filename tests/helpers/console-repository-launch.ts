@@ -18,10 +18,12 @@ import type {
   Agent,
   Role,
   SecretDriver,
-  SecretMetadata,
   ServicePrincipal,
 } from "../../packages/contracts/src/index.ts";
-import { IAMRoleResponse } from "../../packages/contracts/src/api/resources.ts";
+import {
+  CredentialSourceResponse,
+  IAMRoleResponse,
+} from "../../packages/contracts/src/api/resources.ts";
 import type { NativeIAMState } from "../../packages/iam/src/index.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
@@ -214,6 +216,7 @@ export async function createConsoleRepositoryLaunchFixture(
     secretDriver,
     recordOperations: true,
     filesystemConfiguration,
+    dedicatedModelDelivery: () => "direct",
     ...(gatewaySources && {
       // Admission uses the actual qualified owner/Compute classes. The Kubernetes API below is
       // passive fixture storage; this does not exercise Worker or Gateway delivery.
@@ -227,21 +230,19 @@ export async function createConsoleRepositoryLaunchFixture(
     publicOrigin: true,
   });
   await fixture.bootstrap("Repository demo");
-  if (gatewaySources) {
-    const instanceId = await fixture.controller.activateTokenServiceInstance(
-      tokenServiceId,
-      randomUUID(),
-    );
-    const owner = new OCCTokenServiceDriver(
-      tokenServiceId,
-      fixture.controller.installation.id,
-      secretDriver,
-      instanceId,
-      storage,
-    );
-    fixture.controller.registerDriver(owner);
-    fixture.controller.selectDriver("token_service", owner.id);
-  }
+  const instanceId = await fixture.controller.activateTokenServiceInstance(
+    tokenServiceId,
+    randomUUID(),
+  );
+  const owner = new OCCTokenServiceDriver(
+    tokenServiceId,
+    fixture.controller.installation.id,
+    secretDriver,
+    instanceId,
+    storage,
+  );
+  fixture.controller.registerDriver(owner);
+  fixture.controller.selectDriver("token_service", owner.id);
   // Namespace provisioning is outside this Console journey. Seed its completed
   // lifecycle through State, not by replacing any Agent admission decision.
   const namespace = await fixture.createNamespace("Engineering");
@@ -306,26 +307,30 @@ export async function createConsoleRepositoryLaunchFixture(
   );
   fixture.controller.registerDriver(iam);
   fixture.controller.selectDriver("iam", iam.id);
-  const modelSecret = await fixture.createSecret(
-    namespace.id,
-    "Demo model credential",
-    "synthetic-model-credential",
-  );
-  // Grants the Agent operate on one Secret through the Namespace IAM API, as an Installation
-  // administrator's console does; the console's policy reads list these grants.
-  let secretRoleId: string | undefined;
-  async function grantSecretAccess(
+  const response = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: { name: "Demo model credential", type: "static", secret: "synthetic-model-credential" },
+  });
+  const modelSource = fixture.fixtureResponse(
+    response,
+    201,
+    CredentialSourceResponse,
+    "create model Source",
+  ).data;
+  // This fixture IAM exposes committed policy rather than transactional delegation. Arrange the
+  // Agent's exact Source use through the real Namespace IAM API when a scenario requires it.
+  let sourceRoleId: string | undefined;
+  async function grantSourceAccess(
     agent: AgentPrincipal,
-    secret: Pick<SecretMetadata, "id">,
+    source: { readonly id: string },
   ): Promise<void> {
-    if (secretRoleId === undefined) {
+    if (sourceRoleId === undefined) {
       const role = await fixture.request("POST", `/namespaces/${namespace.id}/iam/roles`, {
         body: {
-          name: "Agent Secret access",
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          name: "Agent Credential Source access",
+          permissions: [{ action: "operate", resourceKind: "credential_source" }],
         },
       });
-      secretRoleId = fixture.fixtureResponse(role, 201, IAMRoleResponse, "create Role").data.id;
+      sourceRoleId = fixture.fixtureResponse(role, 201, IAMRoleResponse, "create Role").data.id;
     }
     const binding = await fixture.request(
       "POST",
@@ -334,14 +339,14 @@ export async function createConsoleRepositoryLaunchFixture(
         body: {
           subjectKind: "identity",
           subjectId: agent.servicePrincipalId,
-          roleId: secretRoleId,
-          resourceKind: "secret",
-          resourceId: secret.id,
+          roleId: sourceRoleId,
+          resourceKind: "credential_source",
+          resourceId: source.id,
         },
       },
     );
     assert.equal(binding.status, 201);
   }
-  const grantModelAccess = (agent: AgentPrincipal) => grantSecretAccess(agent, modelSecret);
-  return { fixture, namespace, modelSecret, grantModelAccess, grantSecretAccess };
+  const grantModelAccess = (agent: AgentPrincipal) => grantSourceAccess(agent, modelSource);
+  return { fixture, namespace, modelSource, grantModelAccess, grantSourceAccess };
 }

@@ -9,6 +9,7 @@ export interface NativeAdminProxyContext {
   readonly agentOrigin: string;
   readonly apiKey: string;
   readonly trustedHeaders?: Readonly<Record<string, string>>;
+  readonly gitCoauthorHeadersToStrip?: readonly string[];
 }
 
 export type NativeAdminWebSocketCloseReason =
@@ -191,6 +192,7 @@ function requestHeaders(
     if (
       HOP_BY_HOP_HEADERS.has(lower) ||
       STRIPPED_REQUEST_HEADERS.has(lower) ||
+      context.gitCoauthorHeadersToStrip?.includes(lower) ||
       connectionHeaders.has(lower) ||
       lower.startsWith("x-forwarded-")
     ) {

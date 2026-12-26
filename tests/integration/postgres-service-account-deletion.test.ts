@@ -43,7 +43,6 @@ test(
         name: "Retained issued PAT",
         type: "static",
         config: { provider_preset: "codex-pat" },
-        ownerCapability: "token_service",
         tokenServiceInstanceId: tokenService.id,
         state: "ready",
         createdAt: new Date().toISOString(),

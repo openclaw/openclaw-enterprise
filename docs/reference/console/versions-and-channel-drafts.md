@@ -2,7 +2,7 @@
 
 This page details the Agent detail page of the [platform console](../console.md):
 tabs and drafts, deployment details, diagnostics, authentication, versions, and the
-Slack channel editor with its Credential Source selectors.
+Slack and Teams channel editors with their Credential Source selectors.
 
 Agent tabs change only their panel; Back/Forward restores the selected tab.
 Unsaved JSON, plugin policies, workspace text, authentication, Slack drawers,
@@ -19,9 +19,9 @@ Pending channel saves and Secret creation block dismissal.
 
 **Open draft** edits Configuration JSON and channels; **Plugins** and
 **Credentials** edit Agent selections and authentication. Plugin browsing
-requires exact Agent `read`/`update` and a catalog-capable Driver. The curated
-catalog needs no Secret. Hosted browsing reads bound `codex_pat` server-side and
-requires caller and Agent ServicePrincipal Secret `operate`.
+requires exact Agent `read`/`update` and a catalog-capable Driver. OpenClaw
+discovery uses no model credential. Hosted Codex discovery uses the Agent's
+bound Credential Source. Both the caller and the Agent need `operate` on it.
 **Access and credential setup** expands the Driver guidance and help links;
 the compact reminder stays visible. Search and pagination remain reachable
 while the catalog list and plugin details scroll within the picker.
@@ -73,20 +73,14 @@ is timestamped `succeeded`, `failed`, or `unknown`; recorded failures stay shown
 and unavailable requests show an error. Results do not change deployment
 history, repeat the startup model probe, or prove message delivery.
 
-**Save authentication source** stores the binding and confirms exact
-`secret:operate` access for the Agent principal on an API-key or Service Accounts
-Secret. Grant changes require Installation `administer`; issued ChatGPT accounts
-and operator-managed authentication skip the grant. A member's save sends no
-grant: the form stays editable and says that deploying checks the Agent's access
-and that an Installation administrator gives it. Opening Credentials as an administrator reads Namespace IAM and blocks
-deployment while that grant is missing. A refused or failed grant request offers **Retry credential access**
-without repeating the Agent update. Partial saves survive navigation. Grants do not prove runtime or
-provider readiness.
+**Save authentication source** stores the model binding. If Console offers
+**Retry credential access**, retry the grant without repeating the Agent update.
+Deployment checks the caller's and the Agent's access to each Source. See
+[Agent grants](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
 
-Configuration and Slack credential summaries show Source references for the viewed draft or
-version. Direct Harness Secret names require exact same-Namespace Secret `read`; an unlisted
-Secret is not read and appears unavailable with its ID. **No Secret bound** applies only to a
-direct Harness Secret. Console does not read credential values, and metadata does not prove validity.
+The draft and version summaries identify the model and Configuration bindings.
+They do not show credential values. A saved binding alone cannot confirm
+that the provider will accept a request.
 
 AgentRevision snapshots cannot be edited, rolled back, or redeployed.
 **Draft credentials** and **Draft repositories** link to the saved draft when the Console
@@ -98,16 +92,28 @@ separate facts, and startup evidence does not establish live gateway health; see
 [deployment guide](../../guides/deploy/production-agents.md#configure-the-agent-runtime)
 and [deployment reference](../agents/deployment.md#versions-and-deployment).
 
-Channels edits the saved Slack draft. Teams credentials and Bot Framework ingress
-require operator setup; Teams has no editor, its settings remain in Configuration
-JSON, and it blocks Console deployment. Saving Slack patches `values` and
-includes `secretBindings` only for changed tokens. Existing plugin allowlists are
+Channels edits saved Slack and Microsoft Teams drafts. Teams exposes app and
+tenant IDs, an app-password Credential Source, one team with selected channels, mentions,
+and separate personal-message access. **Enable channel conversations** uses
+`channels.msteams.groupPolicy` when set. Otherwise, it inherits
+`channels.defaults.groupPolicy`. Changing only the SharePoint site preserves
+inheritance even with no channels. Removing the last channel disables channel
+conversations. Advanced shapes, including native group access
+based only on sender allowlists, disable the editor and remain
+inspectable in Configuration JSON. Operator-configured public callback routing
+and proxy egress are required before Teams deployment; see
+[Teams setup](../../guides/integrations/teams.md).
+Saving channel settings patches `values` and includes `secretBindings` for changed
+credentials. Existing plugin allowlists are
 extended; omitted ones stay omitted. Channel allowlists remain native
 Configuration changes, and shared Configurations can affect other Agents' future
 deployments.
 
 Before saving, Agent and Configuration reads verify association and generation;
-concurrent changes can still race the PATCH. Refresh after a conflict. An
+concurrent changes can still race the PATCH. After a conflict, **Reload draft**
+reapplies edited fields over current settings. Slack and Teams access lists carry
+additions and removals, preserving another editor's revocations. Review the
+reapplied edits before saving. An
 unconfirmed PATCH may have succeeded and is never replayed automatically: it shows **Outcome unknown** and disables
 channel writes until Refresh loads saved state. **Disable Slack** changes only
 the draft, not access, execution, or saved versions.
@@ -126,7 +132,7 @@ Slack credential selectors list readable, ready static Credential Sources in the
 
 Deployment requires exact Source `operate` for the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-Directory and approver discovery send the selected bot Source ID to the Channel directory lookup operation. That operation checks exact Source `operate` and permission on the Agent or Configuration target. Model and Harness Secret pickers remain available for their separate supported paths.
+Directory and approver discovery send the selected bot Source ID to the Channel directory lookup operation. That operation checks exact Source `operate` and permission on the Agent or Configuration target.
 
 The simple editor may reject native channel documents it cannot round-trip,
 including non-Socket Slack settings, non-standard credential references, mixed

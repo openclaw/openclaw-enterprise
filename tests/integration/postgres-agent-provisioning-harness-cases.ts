@@ -17,14 +17,13 @@ import {
 import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 import {
   createFixture,
   createProvisioningConfigurationDriver,
-  createProvisioningSecrets,
+  createModelSource,
   identifier,
   provisioningBody,
   provisioningError,
@@ -61,17 +60,16 @@ export function registerHarnessRefusalCase() {
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-harness-refusal",
         }),
-        secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
       });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
 
       // A fresh request is refused as deployment refuses it: a 400 naming the setting.
       const refused = await fixture.request(
         "POST",
         `/namespaces/${namespace.id}/agents/provision`,
         {
-          body: provisioningBody(namespace.id, secrets),
+          body: provisioningBody(sourceId),
         },
       );
       assert.equal(refused.status, 400, JSON.stringify(refused.body));
@@ -83,7 +81,7 @@ export function registerHarnessRefusalCase() {
       // The Driver refuses the stored plan only after admission: the worker fails the work on
       // its first attempt, and the failed work's message names the setting.
       refusing = false;
-      const body = provisioningBody(namespace.id, secrets);
+      const body = provisioningBody(sourceId);
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -154,7 +152,7 @@ export function registerHarnessRefusalCase() {
         {
           code: "RESOURCE_CONFLICT",
           message:
-            "The configured model, authentication, or channel bindings cannot be provisioned.",
+            "The selected Compute Driver cannot deliver this Harness authentication binding to the configured model and topology.",
         },
       );
 
@@ -169,7 +167,7 @@ export function registerHarnessRefusalCase() {
           throw new ConfigurationHarnessError(settingRefusal(`op\u200Benai\uD800${emoji}`));
         }
       };
-      const handoffBody = provisioningBody(namespace.id, secrets);
+      const handoffBody = provisioningBody(sourceId);
       const handedOff = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -220,7 +218,7 @@ export function registerNativeAdminCases() {
         nativeAdminDomain: domain,
       });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
       const configs = await fixture.pool.query<Record<string, unknown>>(
         "SELECT * FROM occ.configurations WHERE namespace_id = $1 ORDER BY id",
         [namespace.id],
@@ -229,7 +227,7 @@ export function registerNativeAdminCases() {
         "POST",
         `/namespaces/${namespace.id}/agents/provision`,
         {
-          body: { ...provisioningBody(namespace.id, secrets), nativeAdmin: true },
+          body: { ...provisioningBody(sourceId), nativeAdmin: true },
         },
       );
       assert.equal(response.status, 400, JSON.stringify(response.body));
@@ -258,12 +256,11 @@ export function registerNativeAdminCases() {
       const fixture = await createFixture(context, {
         nativeAdmin: true,
         nativeAdminDomain: `  ${canonicalDomain.toUpperCase()}.  `,
-        stopAfterProvisioning: true,
       });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
       const path = `/namespaces/${namespace.id}/agents/provision`;
-      const base = { ...provisioningBody(namespace.id, secrets), nativeAdmin: true };
+      const base = { ...provisioningBody(sourceId), nativeAdmin: true };
       const existingOrigin = "http://localhost:18789";
       const gateway = {
         controlUi: { enabled: false, allowedOrigins: [existingOrigin] },
@@ -331,7 +328,7 @@ export function registerNativeAdminCases() {
         409,
         "opting out cannot replay a different plan under the same request ID",
       );
-      await fixture.startWorker();
+      await fixture.startWorker({ stopAtHandoff: admitted.data.provisioning.workId });
       const status = await waitFor("native admin first revision handoff", async () => {
         const result = await fixture.requestChecked(
           AgentProvisioningStatusResponse,
@@ -343,6 +340,7 @@ export function registerNativeAdminCases() {
         return result.data.revisionId ? handedOff(result.data) : undefined;
       });
       await fixture.stopWorker();
+      fixture.cancelProvisioningAtTeardown(namespace.id, status.agentId);
       assert.equal(status.agentId, queued.plan.reservedAgentId);
       const installation = required(await fixture.state.loadInstallation());
       const origin = `https://${deriveNativeAdminHost(installation.id, { id: status.agentId, namespaceId: namespace.id }, canonicalDomain)}:9443`;

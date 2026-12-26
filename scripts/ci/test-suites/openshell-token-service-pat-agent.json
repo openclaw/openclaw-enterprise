@@ -10,6 +10,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-token-service-pat-agent-real.test.ts",
+      "ownership": { "scenario": "agent/chat" },
       "expectedTests": [
         "A dedicated Codex Agent uses its admitted TokenService PAT Source for a live model turn"
       ]

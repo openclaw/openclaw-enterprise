@@ -110,9 +110,9 @@ test("OpenShell pins an explicit main Agent workspace to the Sandbox data mount"
   const original = structuredClone(configuration);
   const configured = driver.configureAgent(configuration, harness);
   assert.deepEqual(configured.agents, {
-    defaults: { model: "openai/gpt-5", workspace: "/sandbox/enterprise" },
+    defaults: { model: "openai/gpt-5", workspace: "/sandbox/oce/workspace" },
     entries: {
-      main: { model: "openai/gpt-5", workspace: "/sandbox/enterprise" },
+      main: { model: "openai/gpt-5", workspace: "/sandbox/oce/workspace" },
       helper: { workspace: "/sandbox/enterprise/helper" },
     },
   });
@@ -122,7 +122,7 @@ test("OpenShell pins an explicit main Agent workspace to the Sandbox data mount"
   // OpenClaw resolves entry keys case-insensitively, and an entry without a path is pinned too.
   assert.deepEqual(
     asRecord(driver.configureAgent({ agents: { entries: { Main: {} } } }, harness).agents)?.entries,
-    { Main: { workspace: "/sandbox/enterprise" } },
+    { Main: { workspace: "/sandbox/oce/workspace" } },
   );
   assert.throws(
     () => driver.configureAgent({ agents: { entries: { main: "/home/node/elsewhere" } } }, harness),
@@ -142,13 +142,7 @@ test("OpenShell pins an explicit main Agent workspace to the Sandbox data mount"
 });
 
 test("OpenShell admits initial files only for its projected main workspace", (t) => {
-  const { sandboxDriver: driver } = openShellSandbox(t, {
-    sandboxDataMount: {
-      subPath: "workspace",
-      mountPath: "/sandbox/custom-workspace",
-      readOnly: false,
-    },
-  });
+  const { sandboxDriver: driver } = openShellSandbox(t);
   for (const id of ["codex", "openclaw"]) {
     const harness: AgentRevision["harness"] = {
       id,
@@ -158,11 +152,11 @@ test("OpenShell admits initial files only for its projected main workspace", (t)
       configuration: {},
     };
     // OCC projects configuration before admission; both Harnesses must use the same
-    // operator-selected mount as the private initializer, even with omitted settings.
+    // managed workspace as the private initializer, even with omitted settings.
     const configured = driver.configureAgent({}, harness);
     assert.equal(
       asRecord(asRecord(configured.agents)?.defaults)?.workspace,
-      "/sandbox/custom-workspace",
+      "/sandbox/oce/workspace",
     );
     assert.doesNotThrow(() => driver.validateWorkspaceSetup(harness, configured));
     const explicit = driver.configureAgent(
@@ -171,7 +165,7 @@ test("OpenShell admits initial files only for its projected main workspace", (t)
     );
     assert.equal(
       asRecord(asRecord(asRecord(explicit.agents)?.entries)?.Main)?.workspace,
-      "/sandbox/custom-workspace",
+      "/sandbox/oce/workspace",
     );
     assert.doesNotThrow(() => driver.validateWorkspaceSetup(harness, explicit));
     // Admission must still refuse a snapshot that does not use the initialized mount,
@@ -181,7 +175,7 @@ test("OpenShell admits initial files only for its projected main workspace", (t)
         driver.validateWorkspaceSetup(harness, {
           agents: { defaults: { workspace: "/sandbox/other" } },
         }),
-      /agents.defaults.workspace.*must be \/sandbox\/custom-workspace/,
+      /agents.defaults.workspace.*must be \/sandbox\/oce\/workspace/,
     );
     assert.throws(
       () =>
@@ -196,10 +190,10 @@ test("OpenShell admits initial files only for its projected main workspace", (t)
         ),
       /agents.entries.*must hold only main/,
     );
-    // A snapshot the hook never projected names the managed workspace, which is not the mount.
+    // A snapshot that never passed through the projection does not name the retained workspace.
     assert.throws(
       () => driver.validateWorkspaceSetup(harness, {}),
-      /agents.defaults.workspace.*must be \/sandbox\/custom-workspace/,
+      /agents.defaults.workspace.*must be \/sandbox\/oce\/workspace/,
     );
     assert.throws(
       () => driver.validateWorkspaceSetup({ ...harness, mode: "embedded" }, configured),

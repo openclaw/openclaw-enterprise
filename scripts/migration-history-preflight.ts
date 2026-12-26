@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { UUID_V4 } from "../packages/contracts/src/api/plain-text.ts";
 import { catalogDigest, initialSchemaState, migrationCatalog } from "./migration-catalog.ts";
 
 type MigrationSession = Parameters<typeof migrationCatalog>[0];
@@ -204,36 +205,53 @@ async function requireMigrationRoles(client: MigrationSession): Promise<void> {
   }
 }
 
-export function receiptsMatchEntries(
+function firstReceiptMismatch(
   receipts: readonly MigrationReceipt[],
   entries: readonly ManifestEntry[],
-): boolean {
+): string | undefined {
   let previousId = 0;
   for (const [index, receipt] of receipts.entries()) {
     const entry = entries[index];
+    if (entry === undefined) {
+      return `has no entry for extra receipt ${index + 1}`;
+    }
     if (
       !Number.isSafeInteger(receipt.id) ||
       receipt.id <= previousId ||
-      entry === undefined ||
       receipt.hash !== entry.sha256 ||
       Number(receipt.created_at) !== entry.when
     ) {
-      return false;
+      return `first differs at receipt ${index + 1}`;
     }
     previousId = receipt.id;
   }
-  return receipts.length <= entries.length;
 }
 
 export function requireReceiptsMatchEntries(
   receipts: readonly MigrationReceipt[],
   entries: readonly ManifestEntry[],
-): void {
-  if (!receiptsMatchEntries(receipts, entries)) {
+  provider: readonly ManifestEntry[] = [],
+): "canonical" | "provider" {
+  let providerMismatch: string | undefined;
+  if (provider.length > 0 && receipts.length >= provider.length) {
+    providerMismatch = firstReceiptMismatch(receipts, [
+      ...provider,
+      ...entries.slice(provider.length),
+    ]);
+    if (!providerMismatch) {
+      return "provider";
+    }
+  }
+  const canonicalMismatch = firstReceiptMismatch(receipts, entries);
+  if (canonicalMismatch) {
     refuse(
-      "the applied receipts differ from canonical history; pre-merge preview histories are unsupported; preserve the database with its matching release or explicitly reset a disposable preview",
+      "the applied receipts differ from canonical history; pre-merge preview histories are unsupported. " +
+        `Canonical history ${canonicalMismatch}. ` +
+        (providerMismatch ? `Provider history ${providerMismatch}. ` : "") +
+        "Preserve the database with its matching release or explicitly reset a disposable preview",
     );
   }
+  return "canonical";
 }
 
 async function requireUnambiguousTerminologyData(client: MigrationSession): Promise<void> {
@@ -306,10 +324,92 @@ export async function preflight(
   return { history: shape, installedCount: receipts.length };
 }
 
+const namespace = new RegExp(`^(?:ns_${UUID_V4}|-)$`, "u");
+const agent = new RegExp(`^(?:agt_${UUID_V4}|-)$`, "u");
+// Report each affected Agent once, even if a different Agent blocks the upgrade.
+export async function reportProtectedCleanup(
+  client: MigrationSession,
+  report: (line: string) => void,
+): Promise<void> {
+  const { rows } = await client.query<{ namespace_id: string; agent_id: string }>(
+    `SELECT DISTINCT namespace_id, agent_id FROM occ.agent_revisions
+     WHERE admitted_spec #>> '{execution_admission,mode}' = 'protected'
+     ORDER BY namespace_id, agent_id`,
+  );
+  for (const { namespace_id: ns, agent_id: id } of rows) {
+    if (ns !== "-" && namespace.test(ns) && id !== "-" && agent.test(id)) {
+      report(`Legacy Proxy cleanup: ${ns} ${id} Remove retired settings automatically`);
+    }
+  }
+}
+
+const retirementActions = new Map([
+  ["stop", "Stop Agent"],
+  ["clear", "Clear saved repository selections"],
+  ["work", "Settle pending work"],
+  ["withdrawal", "Settle credential withdrawal"],
+  ["delivery", "Settle credential delivery"],
+  ["git", "Retire Git credentials with original issuer"],
+]);
+
+// Never forward database error text or arbitrary saved settings to the operator log.
+// Older guards have no detail. Keep the same refusal if no safe rows are available.
+function retirementReport(detail: unknown, label: string): string {
+  if (typeof detail !== "string") {
+    return "";
+  }
+  let blockers: unknown;
+  try {
+    blockers = JSON.parse(detail);
+  } catch {
+    return "";
+  }
+  if (!Array.isArray(blockers)) {
+    return "";
+  }
+  let report = "";
+  for (const row of blockers) {
+    if (!Array.isArray(row) || row.length !== 3) {
+      continue;
+    }
+    const [namespaceId, agentId, reason]: unknown[] = row;
+    const action = typeof reason === "string" ? retirementActions.get(reason) : undefined;
+    if (
+      typeof namespaceId === "string" &&
+      namespace.test(namespaceId) &&
+      typeof agentId === "string" &&
+      agent.test(agentId) &&
+      action !== undefined
+    ) {
+      report += `\n${label} blocker: ${namespaceId} ${agentId} ${action}`;
+    }
+  }
+  return report;
+}
+
+export const legacyProxyRetirement = {
+  code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
+  message:
+    "Legacy Proxy retirement requires settlement. " +
+    "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade. " +
+    "If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. " +
+    "If either is unavailable, preserve the database and defer the upgrade.",
+  report: (detail: unknown) => retirementReport(detail, "Legacy Proxy"),
+};
+
+export const sandboxPolicyRetirement = {
+  code: "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
+  message:
+    "Incompatible sandbox network policies still need execution or cleanup. " +
+    "Stop affected Agents and let the original Worker settle pending work. " +
+    "After the upgrade, deploy new revisions from reviewed settings.",
+  report: (detail: unknown) => retirementReport(detail, "Sandbox policy"),
+};
+
 export async function requireMigrationReady(
   client: MigrationSession,
   guard: string,
-  refusal: { code: string; message: string },
+  refusal: { code: string; message: string; report?: (detail: unknown) => string },
 ): Promise<void> {
   // Run the same verified guard as the migration, with writes disabled.
   await client.query("BEGIN READ ONLY");
@@ -317,7 +417,8 @@ export async function requireMigrationReady(
     await client.query(guard);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "55000") {
-      throw Object.assign(new Error(refusal.message), { code: refusal.code });
+      const report = refusal.report?.("detail" in error ? error.detail : undefined) ?? "";
+      throw Object.assign(new Error(refusal.message + report), { code: refusal.code });
     }
     throw error;
   } finally {

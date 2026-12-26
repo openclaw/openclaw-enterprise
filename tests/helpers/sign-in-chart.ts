@@ -15,8 +15,12 @@ const helm = process.env.OCC_HELM_BIN ?? "helm";
 
 export { chartTooling } from "./production-chart.ts";
 
-function templateArguments(overrides: ChartValues, chart = productionChartPath): string[] {
-  const overrideArgs: string[] = [];
+function templateArguments(
+  overrides: ChartValues,
+  chart = productionChartPath,
+  valuesFiles: readonly string[] = [],
+): string[] {
+  const overrideArgs = valuesFiles.flatMap((file) => ["--values", file]);
   for (const [key, value] of Object.entries(overrides)) {
     overrideArgs.push("--set", `${key}=${value}`);
   }
@@ -53,9 +57,14 @@ function string(value: unknown, label: string): string {
   return value;
 }
 
-/** Renders the example install with `--set` overrides and returns its named resources. */
-export async function renderChart(overrides: ChartValues = {}): Promise<ChartResource[]> {
-  const { stdout } = await renderTemplate(templateArguments(overrides));
+/** Renders the example install with optional `--values` files and `--set` overrides. */
+export async function renderChart(
+  overrides: ChartValues = {},
+  valuesFiles: readonly string[] = [],
+): Promise<ChartResource[]> {
+  const { stdout } = await renderTemplate(
+    templateArguments(overrides, productionChartPath, valuesFiles),
+  );
   let parsed: unknown[];
   try {
     parsed = await parseProductionChart(stdout);
@@ -211,7 +220,7 @@ export function bootstrapEnv(objects: readonly ChartResource[]) {
 export function signInSettings(env: readonly EnvironmentEntry[]): SignInSettings {
   const settings: Record<string, string | SecretKeyReference> = {};
   for (const entry of env) {
-    if (!/^OCC_(AUTH_|AGENT_NATIVE_ADMIN_|GATEWAY_API_KEY_PATH$)/.test(entry.name)) {
+    if (!/^OCC_(AUTH_|SCIM_|AGENT_NATIVE_ADMIN_|GATEWAY_API_KEY_PATH$)/.test(entry.name)) {
       continue;
     }
     if (entry.valueFrom === undefined) {

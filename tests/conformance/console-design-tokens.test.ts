@@ -98,8 +98,6 @@ test("spacing and radius use the design-language scale (UX plan B3, spec P12)", 
     [".checklist-mark margin-top", "1px"],
     // The check glyph inside the 20px mark.
     ['.checklist > li[data-state="done"] .checklist-mark::after margin', "2px auto 0"],
-    // Aligns under the name: the 32px logo plus the identity gap.
-    [".plugin-list-item .badge margin-left", "calc(32px + var(--space-3))"],
     // Overlaps the 1px row border.
     [".repository-result-row + .repository-result-row margin-top", "-1px"],
     // 1px block padding keeps the 10px caps chip one line high.

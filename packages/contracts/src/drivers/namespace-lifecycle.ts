@@ -24,6 +24,10 @@ export interface NamespaceLifecycleContext {
 }
 
 export interface NamespaceLifecycleHooks {
+  /** Stable, nonsecret store and placement identity. Read it without creating resources. */
+  cleanupIdentity?(
+    context: NamespaceLifecycleContext,
+  ): Promise<string | { readonly failure: "permanent"; readonly reason: string }>;
   ensureNamespace(context: NamespaceLifecycleContext): Promise<NamespaceEnsureResult>;
   deleteNamespace?(context: NamespaceLifecycleContext): Promise<NamespaceDeleteResult>;
 }

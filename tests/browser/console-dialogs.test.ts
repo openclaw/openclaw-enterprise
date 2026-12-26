@@ -1,4 +1,3 @@
-import { openCreateSecretDialog } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import { loadConsoleTheme } from "../../apps/controller/src/composition/console-
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   consoleViewports,
+  createSlackSourceConsoleFixture,
   detailUrl,
   fileBrowser,
   focusKeptOverClose,
@@ -71,7 +71,7 @@ const openDialog = (page: Page) =>
     };
   });
 
-test("Stop, Delete, Plugins, Slack and Secret dialogs share one chrome, become bottom sheets on a phone and return focus to their opener", async (t) => {
+test("Stop, Delete, Plugins, Slack and Credential Source dialogs share one chrome, become bottom sheets on a phone and return focus to their opener", async (t) => {
   // A transparent page background exposes a backdrop painted twice on the page but once in the gutter.
   const directory = await temporaryDirectory(t, "console-dialog-canvas-");
   await writeFile(
@@ -156,16 +156,14 @@ test("Stop, Delete, Plugins, Slack and Secret dialogs share one chrome, become b
       },
     },
     {
-      name: "secret",
-      actions: ["Cancel", "Create Secret"],
+      name: "source",
+      actions: ["Cancel", "Create Source"],
       async open() {
-        await page.goto(
-          new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin).href,
-        );
-        await page.locator("#create-agent-form").waitFor();
-        await openCreateSecretDialog(page, "API key Secret");
-        await page.getByRole("dialog", { name: "Create model credential Secret" }).waitFor();
-        return page.getByLabel("API key Secret", { exact: true });
+        await page.goto(`${fixture.origin}/console/credentials?namespace=${namespace.id}`);
+        const opener = page.getByRole("button", { name: "Create Credential Source", exact: true });
+        await opener.click();
+        await page.getByLabel("Preset or Connection Template").selectOption("model:openai");
+        return opener;
       },
     },
   ] as const;
@@ -257,8 +255,8 @@ test("Stop, Delete, Plugins, Slack and Secret dialogs share one chrome, become b
   // A short desktop page has an empty, stable scrollbar gutter outside the native backdrop.
   // Compare its actual paint to the adjacent canvas, without assuming a scrollbar width or colour.
   await page.setViewportSize({ width: 1440, height: 1200 });
-  await page.goto(`${fixture.origin}/console/secrets?namespace=${namespace.id}`);
-  const create = page.getByRole("button", { name: "Create Secret", exact: true });
+  await page.goto(`${fixture.origin}/console/credentials?namespace=${namespace.id}`);
+  const create = page.getByRole("button", { name: "Create Credential Source", exact: true });
   await create.click();
   const { viewport, clientWidth } = await openDialog(page);
   const pageHeight = await page.locator("html").evaluate((html) => html.scrollHeight);
@@ -350,32 +348,33 @@ const sheetInView = (page: Page) =>
   });
 
 // A phone's on-screen keyboard shrinks the visual viewport, not the layout viewport the sheet sat
-// on the bottom of, so Cancel and Create Secret were under the keyboard while the Name field had
+// on the bottom of, so Cancel and Replace value could sit under the keyboard while the value field had
 // focus (finding 1957). Headless Chromium shows no keyboard and cannot shrink only the visual
 // viewport's height, so this shrinks it two ways: a pinch zoom (Chromium's own visual viewport,
 // checked on the vertical axis only, since zoom also narrows it) and a keyboard-shaped visual
 // viewport (the page's view of it replaced, its resize event dispatched by hand).
-test("On a phone the Secret sheet keeps its actions in the visible area above the keyboard", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Dialog keyboard");
+test("On a phone the Credential Source sheet keeps its actions in the visible area above the keyboard", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Dialog keyboard",
+  );
+  await enroll("Chat");
   const { page, artifacts } = await newPage(t, fixture, {
     browser,
     context: { viewport: { width: 390, height: 844 } },
   });
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.locator("#create-agent-form").waitFor();
-  await openCreateSecretDialog(page, "API key Secret");
-  await page.getByRole("dialog", { name: "Create model credential Secret" }).waitFor();
+  await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Replace value", exact: true }).click();
+  const valueField = page.getByLabel("New credential value", { exact: true });
+  await valueField.focus();
   await openDialog(page);
-  const nameField = page
-    .getByRole("dialog", { name: "Create model credential Secret" })
-    .getByRole("textbox", { name: "Name", exact: true });
   const expectInView = async (
     state: Awaited<ReturnType<typeof sheetInView>>,
     label: string,
     { actions = true } = {},
   ) => {
-    assert.equal(await hasFocus(nameField), true, `${label}: Name keeps focus`);
-    assert.deepEqual(Object.keys(state.actions), ["Cancel", "Create Secret"], label);
+    assert.equal(await hasFocus(valueField), true, `${label}: Value keeps focus`);
+    assert.deepEqual(Object.keys(state.actions), ["Cancel", "Replace value"], label);
     assert.equal(state.sheet.bottom, state.visible.bottom, `${label}: the sheet's bottom edge`);
     assert.ok(state.sheet.top >= state.visible.top, `${label}: the sheet's top is hidden`);
     if (!actions) {
@@ -411,7 +410,7 @@ test("On a phone the Secret sheet keeps its actions in the visible area above th
   await zoomTo(1.5);
   const zoomed = await sheetInView(page);
   assert.ok(zoomed.visible.bottom < 600, "the zoom shrank the visual viewport");
-  await page.screenshot({ path: join(artifacts, "dialog-secret-390-zoomed.png") });
+  await page.screenshot({ path: join(artifacts, "dialog-source-390-zoomed.png") });
   await expectInView(zoomed, "zoomed");
   await zoomTo(1);
   await expectInView(await sheetInView(page), "zoom undone");
@@ -453,7 +452,7 @@ test("On a phone the Secret sheet keeps its actions in the visible area above th
     assert.deepEqual(keyboard.visible, { top: offsetTop, bottom: offsetTop + height }, label);
     await expectInView(keyboard, label, { actions: height === 508 });
     if (offsetTop === 0 && height === 508) {
-      await page.screenshot({ path: join(artifacts, "dialog-secret-390-keyboard.png") });
+      await page.screenshot({ path: join(artifacts, "dialog-source-390-keyboard.png") });
     }
   }
   await fakeVisible(null);

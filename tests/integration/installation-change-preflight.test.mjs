@@ -15,6 +15,7 @@ import { generateInstallationCheck } from "../../deploy/helm/src/generate-instal
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   acceptedStartupCase,
+  argoReconciliationCase,
   gatewayRoutingCase,
   leftoverBrokerPeerCase,
   malformedComputeCase,
@@ -32,6 +33,12 @@ const checkScript = await readFile(
   "utf8",
 );
 const tooling = await chartTooling();
+test(
+  "Argo sync retains bootstrap evidence and verifies the incumbent before rollout",
+  tooling,
+  argoReconciliationCase,
+);
+
 const repositoryCredentialValues = {
   "repositoryCredentials.enabled": "true",
   "repositoryCredentials.authority": "prepared-git",
@@ -204,6 +211,7 @@ test(
     delete compute.network.gatewayClients;
     compute.network.gatewayTrustedProxyCidrs = ["192.0.2.11/32"];
     compute.network.providerHarness = { mode: "namespace", port: 18790 };
+    compute.network.excludedCidrs = ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"];
     configuration.drivers.sandbox = {
       id: "strands-box-sandbox",
       configuration: {
@@ -215,7 +223,7 @@ test(
             podLabels: { "app.kubernetes.io/component": "worker" },
           },
         },
-        policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+        policy: { networkPolicies: [] },
       },
     };
     // The Installation is supplied by Secret. Exercise the rendered hook after the file is mounted.

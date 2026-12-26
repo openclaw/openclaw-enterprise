@@ -9,10 +9,6 @@
       "model": {
         "type": "string",
         "description": "OpenAI model ID without the openai/ prefix"
-      },
-      "modelSecret": {
-        "type": "password",
-        "description": "Model API key; stored as a Secret when you create the Agent"
       }
     },
     "agent": {
@@ -20,8 +16,7 @@
       "executionMode": "embedded",
       "backendId": null,
       "harnessAuth": {
-        "method": "api_key",
-        "secret": "{{ vars.modelSecret }}"
+        "method": "api_key"
       },
       "plugins": {}
     },

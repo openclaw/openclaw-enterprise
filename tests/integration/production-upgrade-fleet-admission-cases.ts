@@ -183,7 +183,7 @@ export function registerFleetAdmissionCases({
     const compute = requireObject(requireObject(drivers.compute).configuration);
     assert.deepEqual(drivers.plugin, [
       { id: "occ-plugin", configuration: {} },
-      { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
+      { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
     ]);
     assert.equal(requireObject(compute.images).gateway, oldRuntime);
     const backend = requireObject(requireArray(liveInstallation.backend)[0]);
@@ -400,7 +400,7 @@ export function registerFleetAdmissionCases({
         "trusted-proxy",
         "configuration-authentication",
         "plugin-executable",
-        "plugin-hosted",
+        "plugin-unknown-catalog",
         "plugin-null",
         "plugin-add-occ",
         "unreviewed-values",
@@ -452,9 +452,9 @@ export function registerFleetAdmissionCases({
             } else if (change === "plugin-executable") {
               const plugin = requireObject(requireArray(drivers.plugin)[0]);
               requireObject(plugin.configuration).codexExecutable = "/etc/other/codex";
-            } else if (change === "plugin-hosted") {
+            } else if (change === "plugin-unknown-catalog") {
               const plugin = requireObject(requireArray(drivers.plugin)[0]);
-              requireObject(plugin.configuration).catalogSource = "hosted";
+              requireObject(plugin.configuration).catalogSource = "unknown";
             } else if (change === "plugin-add-occ") {
               requireArray(drivers.plugin).push({ id: "occ-plugin", configuration: {} });
             } else if (change === "plugin-null") {
@@ -590,7 +590,7 @@ export function registerFleetAdmissionCases({
     // Replace the selected node between preparation and the mutation boundary.
     await f.failNext("change-node");
     await assert.rejects(f.run(), /eligible control-plane nodes changed/);
-    assert.deepEqual(await f.events(), []);
+    assert.deepEqual(await f.events(), ["revision-read rev_old"]);
   });
 
   test(

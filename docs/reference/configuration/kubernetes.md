@@ -108,8 +108,6 @@ Configuration Driver's `cfg-*` object allowlist and CRUD identity. Keep Compute
 `create` in its own namespaced rule because Kubernetes cannot scope creation by
 `resourceNames`. Restrict `get`, `patch`, and `delete` to known exact Agent-owned
 snapshot names when practical. These Configuration and snapshot operations do
-not require Kubernetes Secret access. Secret CRUD and delivery
-validation use the separately selected SecretDriver and the API's tenant-local
-Secret RBAC. The separately authorized provider-managed service-account
-credential path uses exact account-owned Secrets through Compute; see
-[service accounts](../service-accounts.md).
+not require Kubernetes Secret access. For [Gateway credentials](secrets.md#secret-bindings),
+Compute needs tenant-local access to stage and remove revision Secrets.
+This access is independent of the [Secret Driver](../drivers/secret.md).

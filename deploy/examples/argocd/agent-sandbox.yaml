@@ -1,0 +1,40 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agent-sandbox
+  namespace: argocd
+spec:
+  project: oce
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: agent-sandbox-system
+  source:
+    repoURL: https://github.com/kubernetes-sigs/agent-sandbox.git
+    # v0.5.2. The CRDs refer to the webhook in agent-sandbox-system.
+    targetRevision: 9575043bdce1e4d9f6d485df814b583c207e9ce9
+    path: helm
+    helm:
+      valuesObject:
+        namespace:
+          create: false
+        image:
+          repository: registry.k8s.io/agent-sandbox/agent-sandbox-controller
+          tag: v0.5.2
+        nodeSelector:
+          oce-role: control
+        podSecurityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        containerSecurityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+              - ALL
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - FailOnSharedResource=true

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import type { Pool } from "pg";
 import type {
   AuthorizationRequest,
@@ -68,7 +69,7 @@ export async function grantAndRevokeHumanAccess(context: TestContext) {
   const namespaceBinding = bindingInput("namespace", namespace.id);
   const agentBinding = bindingInput("agent", agent.id);
 
-  // Rejection of the audit append must also roll back the human grant.
+  // A failed policy transaction must discard both the grant and its staged observation.
   await assert.rejects(
     state.transact(async (unit) => {
       await iam.createNamespaceAccessBinding({ policy: unit.iamPolicy }, namespaceBinding);
@@ -78,11 +79,12 @@ export async function grantAndRevokeHumanAccess(context: TestContext) {
           namespace.id,
           principal.id,
           "openclaw.iam.accessBindings.create",
-          { kind: "namespace", id: namespace.id, namespaceId: foreign.namespace.id },
+          { kind: "namespace", id: namespace.id, namespaceId: namespace.id },
         ),
       );
+      throw new Error("abort human grant");
     }),
-    { name: "ScopeViolationError" },
+    /abort human grant/,
   );
   assert.equal((await replica.authorize(request("namespace", namespace.id))).allowed, false);
 
@@ -144,6 +146,7 @@ export async function grantAndRevokeHumanAccess(context: TestContext) {
   });
   assert.equal((await replica.authorize(request("agent", agent.id))).allowed, false);
   assert.equal((await replica.authorize(request("namespace", namespace.id))).allowed, true);
+  await waitUntil("committed grant records", () => state.auditDelivery.health().queuedEvents === 0);
   const audit = await state.transact((unit) => unit.audit.list());
   assert.equal(
     audit.filter(
@@ -200,6 +203,22 @@ export async function consoleShareScope(context: TestContext) {
       { action: "administer", resourceKind: "agent" },
     ]);
     return { namespaceBinding, agentBinding };
+  });
+  // Direct Agent reads must exclude the discovery binding and its separate Role.
+  await state.read(async ({ iamPolicy }) => {
+    const bindings = await iamPolicy.listAccessBindings(namespace.id, {
+      resourceKind: "agent",
+      resourceId: agent.id,
+    });
+    assert.deepEqual(
+      bindings.map(({ id }) => id),
+      [agentBinding.id],
+    );
+    const roles = await iamPolicy.listRoles(namespace.id, new Set([agentBinding.roleId]));
+    assert.deepEqual(
+      roles.map(({ id }) => id),
+      [agentBinding.roleId],
+    );
   });
   // OCC authorizes every route below against the live PostgreSQL policy.
   const controller = new OpenClawController(installation, { state, recordOperations: false });

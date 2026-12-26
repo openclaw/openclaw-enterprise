@@ -4,8 +4,8 @@ Open **Agents**, then click an Agent name or an open area of its row. For setup,
 [Create and deploy Agents](../../reference/console/create-and-deploy.md).
 Saved settings don’t establish Agent or Slack connection health.
 
-If you can neither edit nor deploy the draft, the Console shows **View access**
-or **Operator access**. The tabs follow your grants. Open a readable version to
+If you can neither edit nor deploy the draft, the Console shows **View access**,
+**Chat access** or **Operator access**. The tabs follow your grants. Open a readable version to
 inspect its settings, use **Workspace files** to read live files, or choose
 **Open chat** when browser chat is available to you. Select **Refresh** to check
 again after access changes. The API checks each request.
@@ -144,10 +144,10 @@ Edit and save Configuration, plugin selections, channel settings, or credentials
 **Prepare this version**, above the tabs, checks off saved settings and
 credentials and holds **Deploy new version** with its status. If the latest visible deployment
 failed to authenticate and the draft still uses its authentication source, the credentials step stays open.
-**Deploy new version** submits those saved settings for a new version; it does
-not redeploy a version you were viewing. It
-checks freshness and required model and channel credentials; missing prerequisites
-or a changed draft require correction or refresh. Select **Set up credentials**
+For a test deployment that requires [development mode](../../reference/agents/deployment.md#development-mode),
+select **Development mode** each time, including after Stop.
+**Deploy new version** checks the saved draft and required credentials.
+If the draft changed, refresh it before you deploy. Select **Set up credentials**
 beside the disabled button when a model or channel credential needs your input.
 When Kubernetes Compute requires them, OCC generates missing connection
 credentials during the first deployment.
@@ -209,8 +209,9 @@ The console has no chat panel. To give an Agent a task:
   decide who may mention it.
 - When [native browser access](#conditional-native-admin-panel) is enabled for
   the Installation and available for the Agent, sign in with a password or OIDC.
-  In Agent details, choose **Open chat** with Agent `operate` or **Open Agent UI**
+  In Agent details, choose **Open chat** with Agent `interact` or **Open Agent UI**
   with Agent `administer`. If you have both grants, **Open Agent UI** takes precedence.
+- For [HTTP chat](../agent-http-chat.md), you need `interact` even with `administer`.
 - Otherwise ask someone who can edit the Agent's Configuration to let you into
   its channel. An operator with cluster access can check a real response with
   [model verification](../operate/model-verification.md).
@@ -256,11 +257,7 @@ version. See [Stop and resume](../../reference/agents/deployment.md#stop-and-res
 
 **Delete Agent**, in the same card, opens a confirmation dialog. **Cancel** closes it without changes.
 **Permanently delete Agent** irreversibly removes the Agent, version history,
-and workspace data; Namespace Configurations and Secrets remain. The dialog
-gives the commands that delete the Agent's Configuration and, if it has one, its
-model credential Secret: both are kept even when Create Agent made them.
-Secrets can also be inspected and deleted from the [Secrets page](secrets.md)
-once their references are cleared; Configuration cleanup uses the CLI. Exact Agent
+and workspace data. The Namespace Configuration and Credential Sources remain. The dialog gives separate cleanup commands for the Configuration and selected model Credential Source. Delete them only after confirming that no other resource uses them. Sources can also be managed in [Credentials](secrets.md). Exact Agent
 `delete` permission is required. After deletion starts, cleanup status replaces the tabs.
 The page checks it every few seconds. If that check cannot find the Agent, the Console
 returns to Agents and says cleanup is unconfirmed.

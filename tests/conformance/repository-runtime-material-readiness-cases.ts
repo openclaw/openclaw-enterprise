@@ -222,12 +222,15 @@ test("Embedded successor is not ready when material expires during policy reconc
 
   const successor = { ...f.revision, id: "revision-successor", revision: 2 };
   const replacement = runtimeBinding("session_successor");
-  const patchPolicy = f.clients.networking.patchNamespacedNetworkPolicy;
+  // Rechecks can omit unchanged writes, but still read policy before readiness.
+  const readPolicy = f.clients.networking.readNamespacedNetworkPolicy;
   let policyObserved = false;
-  f.clients.networking.patchNamespacedNetworkPolicy = async (...args) => {
-    const result = await patchPolicy(...args);
-    policyObserved = true;
-    clock = deadlineWallMs;
+  f.clients.networking.readNamespacedNetworkPolicy = async (...args) => {
+    const result = await readPolicy(...args);
+    if (result.metadata.labels?.["openclaw.dev/agent"] === f.revision.agentId) {
+      policyObserved = true;
+      clock = deadlineWallMs;
+    }
     return result;
   };
   const result = await f.driver.prepareRevision(successor, f.context([replacement]));

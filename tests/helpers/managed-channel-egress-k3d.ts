@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isIP } from "node:net";
+import { realClusterExclusions } from "./kubernetes-real.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { parseProductionChart, renderProductionChart } from "./production-chart.ts";
 import { loadYaml } from "./kubernetes-yaml.ts";
@@ -53,32 +53,7 @@ export async function installManagedChannelEgressFixture({
     "The selected disposable Envoy Gateway must enable EnvoyPatchPolicy before channel proof.",
   );
 
-  const nodes = asRecord(JSON.parse(await kubectl("get", "nodes", "-o", "json")));
-  const exclusions = new Set<string>();
-  for (const value of Array.isArray(nodes?.items) ? nodes.items : []) {
-    const node = asRecord(value);
-    const spec = asRecord(node?.spec);
-    for (const cidr of Array.isArray(spec?.podCIDRs) ? spec.podCIDRs : []) {
-      assert.equal(typeof cidr, "string");
-      exclusions.add(cidr as string);
-    }
-    const status = asRecord(node?.status);
-    for (const address of Array.isArray(status?.addresses) ? status.addresses : []) {
-      const ip = asRecord(address)?.address;
-      if (typeof ip === "string" && isIP(ip)) {
-        exclusions.add(`${ip}/${isIP(ip) === 4 ? 32 : 128}`);
-      }
-    }
-  }
-  const serviceRanges = asRecord(JSON.parse(await kubectl("get", "servicecidrs", "-o", "json")));
-  for (const value of Array.isArray(serviceRanges?.items) ? serviceRanges.items : []) {
-    const spec = asRecord(asRecord(value)?.spec);
-    for (const cidr of Array.isArray(spec?.cidrs) ? spec.cidrs : []) {
-      assert.equal(typeof cidr, "string");
-      exclusions.add(cidr as string);
-    }
-  }
-  assert.ok(exclusions.size >= 3, "the fixture must resolve real node, Pod and Service ranges");
+  const excludedCidrs = await realClusterExclusions(kubectl);
   assert.ok(Number.isInteger(listenerCapacity) && listenerCapacity >= 1 && listenerCapacity <= 62);
   const channelEgress: ChannelEgressOptions = {
     gatewayName: `channel-egress-${namespace.slice(-12)}`,
@@ -89,7 +64,7 @@ export async function installManagedChannelEgressFixture({
     listenerPortEnd: 10000 + listenerCapacity,
     occListenerPort: 10000,
     inspectionPort: 19004,
-    excludedCidrs: [...exclusions],
+    excludedCidrs,
     ...(upstreamProxies === undefined ? {} : { upstreamProxies }),
     ...(proxyTrust === undefined ? {} : { proxyTrust }),
   };

@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
-import { Agent, request } from "node:https";
+import { Agent } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import { createRuntimeAuditReplaySigner, runtimeAuditReplayVerifier } from "./runtime-replay.ts";
+import { createRuntimeCaptureDelivery } from "./capture-delivery.ts";
+import { postJson, within } from "./transport.ts";
 
 const auditPath = "/internal/runtime-audit";
 const defaultPaths = {
@@ -29,8 +31,17 @@ const maxEventBytes = 4096;
 function encodeReference(value) {
   return typeof value === "string" ? runtimeAuditReference(value) : value;
 }
+function genericReference(value) {
+  if (typeof value !== "string") return value;
+  const safe = runtimeAuditReference(value);
+  return /^[A-Za-z0-9._:@/-]{1,256}$/u.test(safe)
+    ? safe
+    : `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
+}
 
 function encode(event) {
+  const generic =
+    event.action?.startsWith("agent.") && event.action !== "agent.tool_attempt.authorized";
   const sessionId = encodeReference(event.sessionId);
   // Message lookup needs both the original physical session ID and the original message ID.
   const canLink =
@@ -53,27 +64,23 @@ function encode(event) {
     reviewerId: encodeReference(event.reviewerId),
     nativeApprovalId: encodeReference(event.nativeApprovalId),
     transcriptMessageId: encodeReference(event.transcriptMessageId),
-    messageId: canLink ? event.messageId : undefined,
+    messageId: generic ? encodeReference(event.messageId) : canLink ? event.messageId : undefined,
+    ...(generic
+      ? {
+          sessionId: encodeReference(event.sessionId),
+          turnId: encodeReference(event.turnId),
+          sessionKey: encodeReference(event.sessionKey),
+          channelId: genericReference(event.channelId),
+          providerUpdateKind: genericReference(event.providerUpdateKind),
+          provider: genericReference(event.provider),
+          model: genericReference(event.model),
+        }
+      : {}),
     ...(isTurn && event.messageLink === "linked" && !canLink
       ? { messageLink: "invalid_reference" }
       : {}),
     eventId: event.eventId ?? randomUUID(),
     occurredAt: event.occurredAt ?? new Date().toISOString(),
-  });
-}
-
-function post(url, headers, agent, body, signal) {
-  return new Promise((resolve, reject) => {
-    const req = request(url, { method: "POST", agent, headers, signal }, (res) => {
-      res.on("error", () => {});
-      res.resume();
-      resolve({
-        status: res.statusCode,
-        retryAfter: res.headers["retry-after"],
-      });
-    });
-    req.on("error", reject);
-    req.end(body);
   });
 }
 
@@ -239,6 +246,24 @@ export function createAuditDelivery(destination, ca, token, directory) {
   };
   const db = openQueue(undefined, directory);
   const agent = new Agent({ ca, keepAlive: true });
+  const capture = createRuntimeCaptureDelivery(endpoint, headers, agent);
+  let captureTasks = 0;
+  function deferCapture(work) {
+    if (closing || captureTasks >= 64) {
+      return false;
+    }
+    captureTasks++;
+    setImmediate(() => {
+      try {
+        if (!closing) work();
+      } catch {
+        process.emitWarning("Protected runtime audit content could not be observed.");
+      } finally {
+        captureTasks--;
+      }
+    }).unref();
+    return true;
+  }
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
     SELECT ?, ?, ?, ?, ?, ?, ?
@@ -306,7 +331,6 @@ export function createAuditDelivery(destination, ca, token, directory) {
   let closePromise;
   const deferredScopes = new Map();
   const shutdown = new AbortController();
-  const admissionShutdown = new AbortController();
 
   function warnDelay() {
     if (!deliveryDelayed) {
@@ -375,13 +399,13 @@ export function createAuditDelivery(destination, ca, token, directory) {
         const delivery = prepareDelivery(row);
         const { status, retryAfter } = delivery.invalid
           ? { status: 400, retryAfter: undefined }
-          : await post(
-              delivery.url,
+          : await postJson({
+              url: delivery.url,
               headers,
               agent,
-              delivery.body,
-              AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]),
-            );
+              body: delivery.body,
+              signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]),
+            });
         if (closed) {
           return;
         }
@@ -445,68 +469,101 @@ export function createAuditDelivery(destination, ca, token, directory) {
   const poll = setInterval(() => startDrain(), retryMs);
   poll.unref();
   startDrain();
+  function queueEncoded(body) {
+    if (closing) {
+      return;
+    }
+    try {
+      if (Buffer.byteLength(body) > maxEventBytes) {
+        throw new Error("Runtime audit observation exceeds the queue limit.");
+      }
+      const { verifier, signature } = signReplay({
+        revisionId,
+        source,
+        endpoint: endpoint.href,
+        body,
+      });
+      if (
+        enqueue.run(
+          scope,
+          revisionId,
+          source,
+          endpoint.href,
+          body,
+          verifier,
+          signature,
+          totalCapacity,
+          scope,
+          scopeCapacity,
+        ).changes === 1
+      ) {
+        startDrain();
+        return;
+      }
+    } catch {
+      // A storage error must not interrupt the turn that produced the observation.
+    }
+    process.emitWarning(
+      "The Gateway could not queue a runtime audit event. The record is missing.",
+    );
+  }
   return {
     source,
     revisionId,
+    captureStatus() {
+      return capture.status();
+    },
+    reportCaptureDrop(count = 1) {
+      capture.reportDrop(count);
+    },
     emit(event) {
-      if (closing) {
-        return;
+      try {
+        queueEncoded(encode(event));
+      } catch {
+        process.emitWarning(
+          "The Gateway could not queue a runtime audit event. The record is missing.",
+        );
       }
+    },
+    capture(event, items) {
       try {
         const body = encode(event);
-        if (Buffer.byteLength(body) > maxEventBytes) {
-          throw new Error("Runtime audit observation exceeds the queue limit.");
-        }
-        const { verifier, signature } = signReplay({
-          revisionId,
-          source,
-          endpoint: endpoint.href,
-          body,
-        });
-        if (
-          enqueue.run(
-            scope,
-            revisionId,
-            source,
-            endpoint.href,
-            body,
-            verifier,
-            signature,
-            totalCapacity,
-            scope,
-            scopeCapacity,
-          ).changes === 1
-        ) {
-          startDrain();
-          return;
-        }
+        const held = capture.prepareHeld(items, false, JSON.parse(body).eventId);
+        if (held && !deferCapture(() => capture.submitHeld(JSON.parse(body), held)))
+          capture.discardHeld(held);
       } catch {
-        // A storage error must not interrupt the turn that produced the observation.
+        capture.reportDrop();
       }
-      process.emitWarning(
-        "The Gateway could not queue a runtime audit event. The record is missing.",
-      );
     },
-    async requireRecord(event, signal) {
-      // An admission belongs to this waiting operation. Replaying it from the
-      // observation queue cannot release work after the original caller ends.
-      if (closing) {
-        throw new Error("Runtime audit delivery is closed.");
+    prepareCapture(items, owned = false) {
+      return capture.prepareHeld(items, owned);
+    },
+    discardCapture(prepared, report = false) {
+      if (report) {
+        capture.discardHeld(prepared);
+      } else {
+        capture.abandonHeld(prepared);
       }
-      const body = encode(event);
-      if (Buffer.byteLength(body) > maxEventBytes) {
-        throw new Error("Runtime audit event is too large.");
+    },
+    emitPrepared(event, prepared) {
+      try {
+        const body = encode(event);
+        queueEncoded(body);
+        if (!deferCapture(() => capture.submitHeld(JSON.parse(body), prepared)))
+          capture.discardHeld(prepared);
+      } catch {
+        capture.discardHeld(prepared);
       }
-      const signals = [admissionShutdown.signal, AbortSignal.timeout(2000)];
-      if (signal) {
-        signals.push(signal);
-      }
-      const delivery = AbortSignal.any(signals);
-      delivery.throwIfAborted();
-      const { status } = await post(endpoint, headers, agent, body, delivery);
-      delivery.throwIfAborted();
-      if (status !== 204) {
-        throw new Error("The control plane did not acknowledge the runtime audit event.");
+    },
+    emitWithContent(event, items) {
+      try {
+        const body = encode(event);
+        queueEncoded(body);
+        const held = capture.prepareHeld(items, false, JSON.parse(body).eventId);
+        if (held && !deferCapture(() => capture.submitHeld(JSON.parse(body), held)))
+          capture.discardHeld(held);
+      } catch {
+        capture.reportDrop();
       }
     },
     close() {
@@ -515,26 +572,20 @@ export function createAuditDelivery(destination, ca, token, directory) {
       }
       closing = true;
       // Stop waiting admissions immediately while queued observations get a bounded flush.
-      admissionShutdown.abort();
       clearInterval(poll);
       clearTimeout(retryTimer);
       retryTimer = undefined;
       const pending = activeDrain;
-      if (!pending) {
-        finishClose();
-        closePromise = Promise.resolve();
-        return closePromise;
-      }
       closePromise = (async () => {
-        const timeout = setTimeout(() => {
-          closed = true;
-          shutdown.abort();
-        }, closeFlushMs);
-        timeout.unref();
         try {
-          await pending;
+          await Promise.allSettled([
+            within(pending, closeFlushMs, () => {
+              closed = true;
+              shutdown.abort();
+            }),
+            capture.close(closeFlushMs),
+          ]);
         } finally {
-          clearTimeout(timeout);
           finishClose();
         }
       })();

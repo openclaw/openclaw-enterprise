@@ -123,6 +123,14 @@ test("quickstart refuses a changed static Source example before writing setup sc
   const refusal = `Error: Review the changed static Source example in ${agent} before using the CI PAT.`;
   assert.ok(result.stderr.split(/\r?\n/u).includes(refusal), "expected the Source review error");
   assert.deepEqual(await readdir(output), []);
+
+  // Bootstrap stops at the installed operator. An unreviewed Agent guide
+  // must neither prevent that check nor introduce a credential into it.
+  execFileSync(process.execPath, [generator, output, "bootstrap"], options);
+  assert.deepEqual(await readdir(output), ["setup-before-browser.sh"]);
+  const bootstrap = await readFile(join(output, "setup-before-browser.sh"), "utf8");
+  assert.match(bootstrap, /request GET \/namespaces/u);
+  assert.doesNotMatch(bootstrap, /credential-sources|CODEX_TOKEN_FILE|deploy_and_wait/u);
 });
 
 test(
@@ -253,12 +261,16 @@ test(
       ].join("\n"),
       { mode: 0o600 },
     );
-    const result = spawnSync("bash", [wrapper, "browser-recall"], {
-      cwd: new URL("../../", import.meta.url),
-      env: { ...process.env, RUNNER_TEMP: directory, RUN_DIR: run },
-      encoding: "utf8",
-      timeout: 30_000,
-    });
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/ci/hosted-test.ts", "k3d-quickstart", "browser-recall"],
+      {
+        cwd: new URL("../../", import.meta.url),
+        env: { ...process.env, RUNNER_TEMP: directory, RUN_DIR: run },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
     assert.equal(result.error, undefined);
     assert.equal(result.status, 1);
     const published = result.stdout + result.stderr;

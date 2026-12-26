@@ -1,5 +1,4 @@
 import {
-  isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
   type Agent,
   type AgentCallerPermissionsResponse,
@@ -41,8 +40,6 @@ function agentBoundSourceGrants(
   const harnessAuth = agent.harnessAuth;
   if (harnessAuth?.method === "credential_source") {
     grants.push(["operate", { kind: "credential_source", namespaceId, id: harnessAuth.sourceId }]);
-  } else if (isSecretHarnessAuth(harnessAuth)) {
-    grants.push(["operate", { kind: "secret", namespaceId, id: harnessAuth.source.id }]);
   } else if (isServiceAccountHarnessAuth(harnessAuth)) {
     grants.push(["read", { kind: "service_account", namespaceId, id: harnessAuth.source.id }]);
   }
@@ -62,45 +59,18 @@ async function getNamespaceCallerPermissions({
   // Targets match Namespace deletion, operationTarget() for creation, and
   // requireInstallationAdmin. The console reads this answer
   // instead of an Installation-only read, which the API audits when it is refused.
-  const [namespaceDelete, agentCreate, secretCreate, installationAdminister, publishPlugins] =
-    await Promise.all([
-      callerMay(actorId, "delete", { kind: "namespace", id: namespaceId, namespaceId }),
-      callerMay(actorId, "create", { kind: "agent", id: namespaceId, namespaceId }),
-      callerMay(actorId, "create", { kind: "secret", id: namespaceId, namespaceId }),
-      callerMay(actorId, "administer", { kind: "installation", id: installationId }),
-      callerMay(actorId, "publish_plugins", { kind: "namespace", id: namespaceId, namespaceId }),
-    ]);
+  const [namespaceDelete, agentCreate, installationAdminister, publishPlugins] = await Promise.all([
+    callerMay(actorId, "delete", { kind: "namespace", id: namespaceId, namespaceId }),
+    callerMay(actorId, "create", { kind: "agent", id: namespaceId, namespaceId }),
+    callerMay(actorId, "administer", { kind: "installation", id: installationId }),
+    callerMay(actorId, "publish_plugins", { kind: "namespace", id: namespaceId, namespaceId }),
+  ]);
   return {
     publishPlugins,
     delete: namespaceDelete,
     agents: { create: agentCreate },
-    secrets: { create: secretCreate },
     installation: { administer: installationAdminister },
   };
-}
-
-async function getNamespaceSecretPermissions({
-  controller,
-  actorId,
-  namespaceId,
-  callerMay,
-}: PermissionAdviceContext): Promise<{ readonly operateDenied: readonly string[] }> {
-  // Namespace read, checked and audited as the Namespace permission answer checks it
-  // (finding 2478), so listing the Secrets below is never a refused, audited read.
-  await controller.getNamespace(actorId, namespaceId);
-  // Agent create authorizes Secret operate on its Harness authentication source and on its
-  // Configuration's Secret bindings, and a directory search before it needs the same two
-  // grants (finding 2469). Only a caller who may create an Agent here gets an answer, so it
-  // reports nothing such a request would not, and only on the Secrets the caller may list.
-  // The target matches operationTarget() for createAgent.
-  const operateDenied = (await callerMay(actorId, "create", {
-    kind: "agent",
-    id: namespaceId,
-    namespaceId,
-  }))
-    ? await controller.listSecretsOperateDenied(actorId, namespaceId)
-    : [];
-  return { operateDenied };
 }
 
 async function getAgentCallerPermissions({
@@ -127,22 +97,13 @@ async function getAgentCallerPermissions({
     id: agent.configurationId,
     namespaceId,
   };
-  // The Agent's network policy and its suggestions authorize read on the Agent's own
-  // sandbox_policy resource, which no other answer covers; the console skips both reads
-  // for a caller without it (finding 2454).
-  const sandboxPolicy: ResourceRef = {
-    kind: "sandbox_policy",
-    id: `sbp_${agentId.slice(4)}`,
-    namespaceId,
-  };
   const [
     [
       update,
       deploy,
       operate,
+      interact,
       remove,
-      // Native admin UI access authorizes Agent administer on the exact Agent, so the console
-      // skips its audited probe for a caller without it.
       administer,
       configurationUpdate,
       configurationRead,
@@ -154,11 +115,13 @@ async function getAgentCallerPermissions({
       callerMay(actorId, "update", target),
       callerMay(actorId, "deploy", target),
       callerMay(actorId, "operate", target),
+      callerMay(actorId, "interact", target),
       callerMay(actorId, "delete", target),
       callerMay(actorId, "administer", target),
       callerMay(actorId, "update", configuration),
       callerMay(actorId, "read", configuration),
-      callerMay(actorId, "read", sandboxPolicy),
+      // The console skips both the policy and suggestions when this grant is absent.
+      controller.canReadAgentSandboxPolicy(actorId, agent),
     ]),
     callerDecision(actorId, "read_logs", target),
   ]);
@@ -221,10 +184,13 @@ async function getAgentCallerPermissions({
     configurationRead &&
     !("configurationReadError" in agent) &&
     (await callerMayAll([...bindingGrants, ...agentBoundSourceGrants(namespaceId, agent)]));
+  const modelDelivery = update || deploy ? controller.modelDeliveryForAgent() : undefined;
   return {
+    ...(modelDelivery && { modelDelivery }),
     update,
     deploy,
     operate,
+    interact,
     delete: remove,
     administer,
     configurationUpdate,
@@ -232,52 +198,10 @@ async function getAgentCallerPermissions({
     configurationSecretsOperate,
     configurationSecretsOperateDeniedBindings,
     agentSourcesOperate,
+    deployGrantsSources: controller.deployGrantsAgentSources(),
     sandboxPolicyRead,
     readLogs,
   };
-}
-
-async function getAgentSecretPermissions({
-  controller,
-  actorId,
-  namespaceId,
-  agentId,
-  callerMay,
-}: AgentPermissionAdviceContext): Promise<{
-  readonly operateDenied: readonly string[];
-  readonly unreadableOperateDenied: number;
-}> {
-  // Route authorization already required Agent read, and the read proves the Agent exists.
-  const agent = await controller.getAgentForBrowsing(actorId, namespaceId, agentId);
-  const configuration: ResourceRef = {
-    kind: "configuration",
-    id: agent.configurationId,
-    namespaceId,
-  };
-  const agentRef: ResourceRef = { kind: "agent", id: agentId, namespaceId };
-  const [update, deploy, configurationRead, namespaceRead] = await Promise.all([
-    callerMay(actorId, "update", agentRef),
-    callerMay(actorId, "deploy", agentRef),
-    callerMay(actorId, "read", configuration),
-    callerMay(actorId, "read", { kind: "namespace", id: namespaceId, namespaceId }),
-  ]);
-  // Only an Agent editor can choose a new Harness Secret. A deployer can
-  // check the current one without discovering other Secrets or hidden IDs.
-  if (!namespaceRead || !configurationRead || (!update && !deploy)) {
-    return { operateDenied: [], unreadableOperateDenied: 0 };
-  }
-  const bound = new Set<string>();
-  if (
-    !("configurationReadError" in agent) &&
-    isSecretHarnessAuth(agent.harnessAuth) &&
-    agent.harnessAuth.source.namespaceId === namespaceId
-  ) {
-    bound.add(agent.harnessAuth.source.id);
-  }
-  const { readable, unreadableCount: unreadableOperateDenied } =
-    await controller.secretsOperateDenied(actorId, namespaceId, bound);
-  const operateDenied = update ? readable : readable.filter((id) => bound.has(id));
-  return { operateDenied, unreadableOperateDenied };
 }
 
 // One request answers every probe from one policy snapshot, not one load per probe.
@@ -289,7 +213,5 @@ function inSnapshot<Context extends PermissionAdviceContext, Result>(
 
 export const permissionAdvice = {
   getNamespaceCallerPermissions: inSnapshot(getNamespaceCallerPermissions),
-  getNamespaceSecretPermissions: inSnapshot(getNamespaceSecretPermissions),
   getAgentCallerPermissions: inSnapshot(getAgentCallerPermissions),
-  getAgentSecretPermissions: inSnapshot(getAgentSecretPermissions),
 };

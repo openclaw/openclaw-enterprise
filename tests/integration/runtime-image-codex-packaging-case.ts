@@ -73,6 +73,7 @@ export async function verifyCodexPackaging(
   const script = renderProbe(probePackagedCodex, [
     {
       historicalCodex,
+      codexArtifactBinaries: controller.codexArtifactBinaries,
       // Staging qualifies an already published image, even when its Codex pin matches.
       verifyPackagedRepositoryRestSkill:
         !historicalCodex && process.env.OCC_TEST_STAGING_CODEX_VERSION === undefined,

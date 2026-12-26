@@ -10,6 +10,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { InstalledDriver, OpenClawController } from "../../packages/occ/src/index.ts";
 import {
+  credentialSourceDeliveryBinding,
   installationControllerOptions,
   loadInstallationConfiguration,
 } from "../../apps/controller/src/composition/installation-config.ts";
@@ -32,6 +33,7 @@ test("incomplete credential delivery Driver registration is refused before selec
       return { credentialProjections: [] };
     },
     async removeDeployment() {},
+    async retireSource() {},
   } as unknown as CredentialProxyDriver;
   assert.throws(
     () =>
@@ -166,14 +168,34 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   assert.deepEqual(observations.namespaces, [namespace.id]);
 
   const workerDrivers = await load();
+  // A package can retire its copies only through its own registration, in Compute's placement.
+  const retire = credentialSourceDeliveryBinding(api)!;
+  const placement = { ...namespace, existingNamespace: "staged-tenant" };
+  const source = { kind: "credential_source", namespaceId: namespace.id, id: "cs_model" } as const;
+  await assert.rejects(
+    retire(
+      workerDrivers.credentialDeliveryRegistration!.require("credential_proxy"),
+      placement,
+      source,
+      t.signal,
+    ),
+    /cannot retire this Source/,
+  );
+  await retire(owner.require("credential_proxy"), placement, source, t.signal);
+  assert.deepEqual(observations.retired, [{ namespace: "staged-tenant", sourceId: source.id }]);
+
   const endpoint = {
     binary: "/app/bin/model-client",
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
   };
-  // A stored standalone plan carries the API's durable owner, not its process-local object.
+  // A saved credential deployment carries the API's durable owner, not its process-local object.
   const revision = {
-    executionAdmission: { version: 8, mode: "standalone" },
+    harness: { id: "codex", mode: "dedicated", version: "1", overrides: {}, configuration: {} },
+    harnessAuth: { method: "credential_source", sourceId: "cs_model" },
+    credentialSources: [
+      { sourceId: "cs_model", sourceType: "static", tokenServiceInstanceId: "instance" },
+    ],
     credentialDeployment: {
       driver: owner.ref,
       proxyDriverId: id,
@@ -184,22 +206,22 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: "cs_model" },
           consumer: { kind: "model", providerId: "openai" },
           projection: { environment: "OPENAI_API_KEY" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [
-            {
-              presentation: { header: "authorization" },
-              ...endpoint,
-              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-            },
-          ],
+          injectionPolicy: {
+            allowedRequests: [
+              {
+                presentation: { header: "authorization" },
+                ...endpoint,
+                requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+              },
+            ],
+          },
         },
       ],
     },
-  } satisfies Pick<AgentRevision, "executionAdmission" | "credentialDeployment">;
+  } satisfies Pick<
+    AgentRevision,
+    "harness" | "harnessAuth" | "credentialSources" | "credentialDeployment"
+  >;
   workerDrivers.computeDriver.validateExecutionAdmission!(revision, "stored");
   assert.throws(
     () => workerDrivers.computeDriver.validateExecutionAdmission!(revision, owner),

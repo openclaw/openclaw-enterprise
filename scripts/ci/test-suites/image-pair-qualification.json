@@ -25,7 +25,11 @@
       "expectedTests": [
         "staged controller and broker images qualify through the real Driver and broker",
         "incompatible old and new staged image pairs are rejected"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/qualify-image-pair",
+        "targetWorkflow": "end2end"
+      }
     }
   ]
 }

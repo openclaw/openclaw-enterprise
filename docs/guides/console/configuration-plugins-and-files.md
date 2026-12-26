@@ -12,6 +12,13 @@ native document, and **Gateway channel proxy**. The draft adds **Collaboration
 and safety** and **Gateway managed mode**. The help under each control states
 what the control does and what it risks.
 
+**Settings** shows the native document in two views. **JSON** is the document.
+**Settings** is a form that the Console generates from the
+[schema of the pinned OpenClaw runtime](../../reference/configuration/runtime-schema.md).
+The two views show the same document, and the Console opens the view that you
+selected last. To [change a setting in the form](#change-a-setting-in-the-settings-view),
+open the draft's editor.
+
 | Field                                  | Meaning                                                                                                          |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | **Model**                              | Primary model configured for the Agent.                                                                          |
@@ -56,12 +63,43 @@ the workspace. Turning Strict mode off removes those two settings. Setting an
 individual toggle back to its default removes just that value. Changing the
 toggles requires Configuration `update`. Save the draft, then deploy a new version.
 
-**Edit Configuration** edits native JSON. **Save Configuration** requires an object;
+**Edit Configuration** edits the native document. **Save Configuration** requires an object;
 **Cancel** discards edits. **Edit current Configuration** opens the current draft's editor,
 not a historical copy. Without Configuration `update`, or Secret `operate` on a Secret the
 Configuration binds, it reads **Open draft** and opens the draft read-only. Saving preserves Secret bindings and saved versions;
 **Deploy new version** applies saved values, including for Agents sharing this
 Configuration on their next deployment.
+
+### Change a setting in the Settings view
+
+1. Select **Edit Configuration**, then **Settings**. The first time, the
+   Console reads the runtime schema before it shows the form.
+2. Type part of the setting's name in **Search settings** and select a match.
+   You can also choose a section in **Section**. A dot marks a section that
+   sets a value. The search finds a list or a set of named entries, not the
+   settings in its items: search for the list, then open the item.
+3. Change the value in its row. Select **?** to read the full help, the path of
+   the setting, its default, and a documentation link. Select **Reset to
+   default** (↺) to remove the value. The runtime then uses its default. A text
+   box that you clear sets empty text if the setting accepts it; the box then
+   shows **Empty**. A credential box that you clear removes the value. A list or
+   a set of named entries stays, empty, when you remove its last item.
+4. Select **JSON** to read the document that the save sends, then select
+   **Save Configuration**.
+
+The form does not show the `channels` and `plugins` settings; use the
+**Channels** and **Plugins** tabs or the JSON view. A setting that the form
+cannot show as a control has an **Edit in JSON** button, for example a Secret
+reference or text with a line break. If the document has a
+setting that the schema does not have, the form names it above the sections and
+keeps it. Select **Open JSON** to edit that setting. The form does not check a
+value against the schema: the save applies the same checks as a JSON edit. JSON
+that the Console cannot read keeps the JSON view until you correct it. If the
+Console cannot read the schema, a line under the header row says so and the
+JSON view stays. Select **Settings** to try again.
+
+Create Agent has the same two views on its **Configuration** tab. There, Enter
+in a setting changes the setting and does not create the Agent.
 
 If a number such as `1e400` exceeds JavaScript's finite range, the Console stops
 the save, keeps your draft, and shows the error under **Configuration JSON**.
@@ -91,21 +129,33 @@ Configuration JSON. See the [Configuration reference](../../reference/configurat
 
 ## Plugins tab
 
-For dedicated OpenClaw, [import and select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent) to add skills or hosted MCP servers. Check for workspace skills with the same name before deploying.
+On dedicated OpenClaw or Codex, [select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-agent)
+to add skills, remote MCP servers or both. With a model API key, Codex can use
+bundled and imported plugins through `occ-plugin`. If the plugin lists several
+**MCP servers**, check each server you need. Choose an account or
+**Public (no credentials)** when offered. To deploy an MCP-only release,
+enable at least one tool across its servers. On OpenClaw, check for workspace skills with the
+same name before deploying.
 
 In **Open draft** → **Plugins**, edit the Agent's existing selections and
-tool policies with **Configure plugins** or **Plugin selections JSON**. With a bound
-Service Accounts token Secret, the tab preloads the first catalog page for the
-picker. Search and tool lookups show loading indicators. Dedicated Codex browsing
-requires exact active Agent `read`/`update` and a catalog-capable Plugin Driver. The
-curated catalog needs no Secret. Hosted discovery uses the bound Service Accounts
-token Secret server-side and requires caller and Agent ServicePrincipal Secret
-`operate`; the browser never receives the token. Other execution modes cannot
-browse this catalog. Hosted results use the draft credential, which may differ
-from the running version's; neither catalog proves installation or runtime
-access. Existing
-selections and **Plugin selections JSON** remain editable when browsing is
-unavailable.
+tool policies with **Configure plugins** or **Plugin selections JSON**. For dedicated Codex, you need
+`read` and `update` on the active Agent and a Driver that offers a catalog.
+
+To browse hosted Codex plugins, sign in with ChatGPT or use a Codex service account
+token. The tab preloads the first page with the draft’s bound
+[Credential Source](../../reference/drivers/plugin.md#iam). You and the Agent
+need `operate` on that Source. The browser never receives the token.
+
+The draft credential can differ from the running version’s. Browsing does not grant app access. Search and tool
+lookups show loading indicators. You can still edit saved selections and
+**Plugin selections JSON** when browsing is unavailable.
+
+In **Configure plugins**, **Enable all** and **Disable all** change the listed
+tools for the selected plugin or MCP server. Use **Filter tools** to limit
+**Enable matching** and **Disable matching** to the results. These actions set
+individual tool overrides and keep the plugin defaults. Check for tools that
+can write data before you enable all. Disabling a managed MCP tool clears its
+approval setting.
 
 If **Plugin selections JSON** contains a number too large in magnitude to save,
 such as `1e400`, the Console keeps the draft and asks you to correct it before

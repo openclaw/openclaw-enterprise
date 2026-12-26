@@ -110,4 +110,24 @@ describe("module policy", { concurrency: true }, () => {
       assert.equal(diagnostic.to, driver);
     }
   });
+
+  test("repository policy keeps Gateway client imports in the controller gateway directory", async (t) => {
+    const policy: unknown = JSON.parse(await readFile(policyPath, "utf8"));
+    validatePolicy(policy);
+    const handler = "apps/controller/src/http/agent-automations.ts";
+    const contracts = "packages/contracts/src/index.ts";
+    const root = await policyTree(t, policy, {
+      [handler]: 'import { GatewayClient } from "@openclaw/gateway-client";\n',
+      [contracts]:
+        'import type { SessionMessageEnvelope } from "@openclaw/gateway-client/browser";\n',
+    });
+    const { violations } = await verifyModuleBoundaries({ root, policy });
+    assert.deepEqual(
+      violations.map(({ rule, from }) => [rule, from]),
+      [
+        ["gateway-client-import", handler],
+        ["gateway-client-import", contracts],
+      ],
+    );
+  });
 });

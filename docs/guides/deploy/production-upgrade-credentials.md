@@ -12,10 +12,34 @@ workflow for those tools before starting the cutover. Keep the inventory for
 the OpenShell operator. Existing OAuth grant or confidential Client custody
 also requires an approved transfer or confirmed reset; Stop does not resolve it.
 
-Stop affected Agents and settle outstanding delivery on the installed release.
-This includes protected Git tokens that the issuer still needs to retire.
 [Upgrade preflight](../../flows/coordinated-production-upgrade.md#1-prepare-the-candidate)
-checks for unsettled legacy Proxy work before shutdown. The migration checks again.
+blocks cleanup with `MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING` if work
+remains or a saved repository policy cannot be reset.
+Check the upgrade message or `preflight-migration.log`. Each
+`Legacy Proxy cleanup` line identifies an Agent whose retired settings the
+upgrade will remove automatically. Only `Legacy Proxy blocker` lines require
+action before cleanup. Each lists the Namespace ID, Agent ID and action.
+A dash means the ID is unavailable. Use your inventory if the report lacks IDs.
+Stop affected Agents and settle pending work on the installed controller.
+If protected Git tokens remain after Stop, ask the credential
+owner to retire them with the original Driver registration and issuer.
+If either is unavailable, preserve the database and defer the upgrade.
+Do not edit database rows to bypass this check.
+
+If preflight reports `Clear saved repository selections`, record the required
+access, clear the repositories in the Agent draft and save it before retrying.
+For an Agent with a `protected` revision, the upgrade automatically withdraws
+and resets any separately saved `repositoryNetworkPolicy`, including an empty
+list. The Agent must be stopped with no selected revision, saved repository
+selections or pending work. Wait for any requested Stop to succeed.
+
+Cleanup preserves ordinary network additions and evidence of applied rules.
+It neither changes live policy nor grants access. After upgrade, reselect
+approved access in the draft and deploy a new version.
+
+The upgrade removes settings from retired `protected` revisions and preserves
+[revision history and permissions](../../reference/agents.md#unreadable-saved-settings).
+This cleanup leaves drafts and current v2 and v8 revisions unchanged.
 
 If OpenShell registered both the legacy Proxy and TokenService, stop all Agents
 on that registration, including those that used only TokenService. Removing

@@ -34,11 +34,13 @@ export class PostgresMetricsSnapshot {
           FROM occ.controller_work
           WHERE agent_target IN ('stopped', 'deleted')
           ORDER BY agent_id, created_at DESC, idempotency_key DESC
-        ), unfinished_deployments AS (
+        ), unfinished_deployments_or_stops AS (
+          -- A repeated stop can finish before an earlier stop gets its next turn.
           SELECT DISTINCT agent_id
           FROM occ.controller_work
           WHERE ${PENDING_WORK_PREDICATE}
-            AND idempotency_key = 'agent_revision:' || revision_id || ':reconcile'
+            AND (agent_target = 'stopped'
+              OR idempotency_key = 'agent_revision:' || revision_id || ':reconcile')
         ), agent_states AS (
           SELECT CASE
             WHEN a.status = 'deleting' THEN CASE
@@ -47,9 +49,7 @@ export class PostgresMetricsSnapshot {
             END
             WHEN a.desired_runtime_state = 'stopped' THEN CASE
               WHEN teardown.state = 'failed_permanent' THEN 'failed'
-              WHEN a.active_revision_id IS NOT NULL
-                OR teardown.state IN ('queued', 'claimed')
-                OR unfinished.agent_id IS NOT NULL THEN 'stopping'
+              WHEN a.active_revision_id IS NOT NULL OR unfinished.agent_id IS NOT NULL THEN 'stopping'
               WHEN revision.id IS NULL AND teardown.agent_id IS NULL THEN 'draft'
               ELSE 'stopped'
             END
@@ -68,7 +68,7 @@ export class PostgresMetricsSnapshot {
           LEFT JOIN occ.controller_work deployment
             ON deployment.idempotency_key = 'agent_revision:' || revision.id || ':reconcile'
           LEFT JOIN latest_teardown teardown ON teardown.agent_id = a.id
-          LEFT JOIN unfinished_deployments unfinished ON unfinished.agent_id = a.id
+          LEFT JOIN unfinished_deployments_or_stops unfinished ON unfinished.agent_id = a.id
         )
         SELECT
           (SELECT jsonb_build_object(

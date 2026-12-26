@@ -1,5 +1,14 @@
 # Set up managed channel egress
 
+**Check controller security before running the installer.** This helper requires
+Envoy Gateway 1.6.7, which is affected by a
+[privilege escalation advisory](https://github.com/envoyproxy/gateway/security/advisories/GHSA-gmx8-fhfh-mgjx).
+In `ControllerNamespace` mode, anyone who can create both `Gateway` and
+`EnvoyProxy` objects can gain cluster-wide Secret access. Do not run this
+installer on a cluster where untrusted users can obtain those permissions.
+The helper cannot validate a patched controller. For the Argo CD example,
+leave channels disabled and follow the [routing requirements](workspace-routing.md#requirements).
+
 Prepare Envoy dependencies before installing the OCE chart with channels enabled.
 Install Bash, Python 3, Helm, kubectl, jq, and **yq v4** on the operator host before running
 the setup command. Use the [local tools procedure](local-kubernetes-tools.md)
@@ -84,7 +93,7 @@ alter existing dependencies. Continue installation only after the check passes.
 
 For an existing installation, prepare the matching settings through the
 [installation change procedure](production-installation-changes.md). Saving an
-Agent's Slack settings cannot enable installation-level egress.
+Agent's channel settings cannot enable installation-level egress.
 
 ## Configure upstream proxy endpoints
 
@@ -121,9 +130,11 @@ do not widen global egress to make deployment pass.
    again.
 
 Proxy outage, certificate failure, or authentication refusal has no direct
-fallback. OCC uses a separate route for Slack validation and directory lookup.
-Check the Agent's channel connection to diagnose its proxy.
+fallback. OCC uses a separate route for channel credential validation and
+directory lookup. Check the Agent's channel connection to diagnose its proxy.
 An Agent without enabled channels creates no proxy binding or egress grant.
+If enabling a channel fails because of a [reserved proxy setting](../../reference/drivers/kubernetes-compute/channel-egress.md#enforcement),
+remove the named key from `env` or `env.vars` in the Agent's Configuration and save again.
 
 ## Local development
 

@@ -44,14 +44,13 @@ report template.
    make and which mechanics belong inside the owner. Check runtime values when
    narrowing a response; a narrower type alone does not remove fields. Bound
    claims about unused surface to the consumers searched.
-4. **Inspect the relevant sources of complexity.** Check whether branching
-   exposes meaningful outcomes, dependencies are selected in a clear place,
-   changing operation data is explicit, and configuration is separate from live
-   resource ownership. Look for repeated reassignment, deep nesting, forwarding
-   wrappers and broad context objects that obscure decisions or effects. These
-   are prompts to investigate, not automatic defects. Preserve effect order,
-   aliasing constraints and cleanup when comparing alternatives. `if`, `let`,
-   loops, closures and classes can each be appropriate.
+4. **Try an ordinary change.** Vary a supported input or follow an operator
+   recovering from failure. Can you see where the decision changes, which
+   effects follow and what the operator can do next? Trace repeated checks
+   to the fact or trust boundary each protects. For a restriction, identify
+   the requirement it serves or failure it prevents. Check which cases it excludes.
+   Compare simpler ways to preserve the same guarantees, including effect
+   order, shared state and cleanup.
 5. **Choose a scoped action.** Recommend the smallest coherent change that
    addresses a demonstrated problem and preserves the recorded invariants.
    Prefer the existing responsibility owner; check available capabilities before
@@ -70,9 +69,10 @@ report template.
 
 ## Return findings someone can act on
 
-Lead with the consequence for the caller. For each material finding, give a
-precise source pointer, the behavior or invariant to preserve, the proposed scoped
-change, and the evidence that supports it or the proof still needed. Prioritize
+For a defect, show how the caller reaches it and what goes wrong. For a design
+finding, show a concrete cost, such as two places that must change together.
+Point to the source, explain the guarantee to preserve and compare a simpler
+alternative within scope. Include the evidence or the proof still needed. Prioritize
 correctness and ownership problems over optional polish. Distinguish what the
 source establishes, what you propose, and what remains unknown; do not present
 an unrun check as a result.

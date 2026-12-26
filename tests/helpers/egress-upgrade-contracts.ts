@@ -1,51 +1,4 @@
-import type { SecretReference } from "../../packages/contracts/src/index.ts";
-
-export type Kubectl = (...args: string[]) => Promise<string>;
-export type Checkpoint = (
-  phase: string,
-  details?: object,
-  privateDetails?: object,
-) => Promise<void>;
 export type ConnectedApi = (method: string, path: string, body?: unknown) => Promise<unknown>;
-
-export type UpgradeSetup = {
-  input: {
-    controllerNamespace: string;
-    controllerSelector: string;
-    openShellGatewayNamespace: string;
-    openShellGatewaySelector: string;
-    oceCommit: string;
-    images: { controller: string };
-    controllerUpgrade: { fromCommit: string; fromImage: string; timeoutMs: number };
-  };
-  controller: { providerOrigin: string };
-  f: { kubectl: Kubectl };
-};
-
-type QueryPool = {
-  query(sql: string, parameters: string[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
-};
-
-export type UpgradeStack = {
-  pool: QueryPool;
-  namespace: { id: string };
-  namespacePath: string;
-  installation: { id: string };
-  supplierPods: readonly unknown[];
-};
-
-export type UpgradeDeployment = {
-  agent: { id: string };
-  revision: { id: string };
-  secret: { ref: SecretReference };
-};
-
-export type UpgradeEvidence = {
-  api: ConnectedApi;
-  runId: string;
-  credentials: { initial: string };
-  checkpoint: Checkpoint;
-};
 
 type ResourceOwnership = {
   pendingCreate?: { kind: string; name?: string | undefined };
@@ -80,25 +33,6 @@ export type ConnectedEvidenceLedger = ResourceOwnership & {
   >[0];
   gatewayExecTarget?: { phase: string; outcome: string };
   cleanup: "pending" | "complete" | "incomplete";
-};
-
-export type RetirementEvidence = UpgradeEvidence & {
-  ledger: ResourceOwnership;
-  request(
-    method: string,
-    path: string,
-    body?: unknown,
-  ): Promise<{ status: number; body?: unknown }>;
-};
-
-export type ProviderCounters = {
-  observations: readonly unknown[];
-  tcpConnections: number;
-};
-
-export type UpgradeResources = {
-  create(kind: "secrets" | "credential-sources", body: unknown): Promise<unknown>;
-  provider: ProviderCounters;
 };
 
 /** Manifest fields used to observe an already installed connected stack. */
@@ -140,5 +74,5 @@ export type ConnectedStackInputs = {
     sha256: string;
     verification: "operator-verified-image-executable";
   };
-  controllerUpgrade?: UpgradeSetup["input"]["controllerUpgrade"];
+  controllerUpgrade?: { fromCommit: string; fromImage: string; timeoutMs: number };
 };

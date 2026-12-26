@@ -7,25 +7,26 @@ export default {
       type: "array",
       items: {
         type: "object",
-        required: ["id", "binary", "host", "ports"],
+        required: ["id", "host", "ports"],
         properties: {
           id: { type: "string", title: "Rule ID", pattern: "^[a-z][a-z0-9-]{0,47}$" },
           binary: {
             type: "string",
             title: "Executable path",
-            description: "Absolute path of the executable receiving access.",
+            description:
+              "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
             minLength: 2,
             maxLength: 512,
-            pattern: "^/[^\\s\\x00-\\x1f]+$",
+            pattern: "^/[^\\s\\x00-\\x1f\\x7f]+$",
           },
           host: {
             type: "string",
             title: "Destination hostname",
             description:
-              "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+              "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
             minLength: 1,
             maxLength: 253,
-            pattern: "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+            pattern: "^[a-z0-9*.-]+$",
           },
           ports: {
             type: "array",
@@ -46,7 +47,7 @@ export default {
         additionalProperties: false,
       },
       title: "Network rules",
-      maxItems: 32,
+      maxItems: 16_384,
     },
   },
   additionalProperties: false,

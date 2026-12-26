@@ -18,6 +18,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-linear-read-real.test.ts",
+      "ownership": { "scenario": "drivers/plugin/use-tool" },
       "expectedTests": [
         "shipped OpenShell Agent installs Linear and executes an authenticated read"
       ]

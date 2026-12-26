@@ -1,6 +1,8 @@
 # Repository credentials
 
-OpenClaw Control Plane (OCC) freezes HTTPS grants on each Agent revision.
+OpenClaw Control Plane (OCC) freezes repository grants on each Agent revision.
+Use verified HTTPS. [OpenShell can inject a credential](drivers/credential-proxy.md#limits)
+on a matching plaintext request, even on port 443.
 See [setup](../guides/repository-credentials.md) and [credential delivery](../design/credential-proxy-architecture.md).
 
 ## Native OpenShell Git with TokenService
@@ -21,10 +23,12 @@ This separate no-Sandbox broker is outside Credential Design 1.0. The broker
 supports exact-ref writes and draft pull requests.
 
 Prepared Git requires Kubernetes Compute to run Dedicated Codex in a Pod
-separate from the Gateway, without a Sandbox Driver. The Agent uses
-`api_key` or `codex_pat` for [model access](agents.md#harness-authentication).
-Git presents the Agent's repository session bearer to the broker. The broker
-presents a repository-scoped installation token to GitHub.
+separate from the Gateway, without a Sandbox Driver. Configure
+[model access](agents.md#harness-authentication) and select
+[development mode](agents/deployment.md#development-mode) when deploying.
+Agent tools can copy the session token that Git sends to the broker.
+The broker uses a repository-scoped GitHub installation token and keeps it
+out of the Harness.
 
 Only the Worker holds the App signing key and verifies the installation token.
 The broker gets the token and deadline over a private socket, verifies TLS, and
@@ -206,6 +210,13 @@ With OpenShell custody the Gateway signs, mints and renews independently
 using the saved repository IDs, permissions and Workspace Secret.
 See [issuance and renewal](../flows/credential-source-lifecycle.md#issue-and-renew-a-github-installation-token).
 
+When OCC manages renewal, each API replica waits 30 seconds after a refused
+grant or token request before it tries to issue another token for that Source.
+For a rate limit without a retry time, OCC waits 60 seconds. If GitHub sends
+`Retry-After` or a reset time for an exhausted quota, OCC uses the later
+deadline, up to one hour. Git access can lapse if the current token expires
+before renewal succeeds. Manual rotation can retry immediately.
+
 For prepared Git, the Worker tracks each session and owns token recovery.
 
 `PREPARED_GITHUB_RECOVERY_REQUIRED` stops minting. [Recover the issuing owner](../guides/repository-credentials/team-runbook.md#replace-a-rejected-app-key)
@@ -276,8 +287,8 @@ the outcome of any draft request. See [withdrawal](repository-credentials/prepar
 ## GitHub response data
 
 The retired [protected metadata exchange](credential-sources/protected-repository-metadata.md)
-returned only `{ id, full_name }`. For public metadata, an admitted Sandbox
-network rule lets the Agent receive GitHub's full response.
+returned only `{ id, full_name }`. The [repository metadata GET](repository-credentials/access-levels.md#repository-metadata)
+returns GitHub's full response. An approved GitHub App can authenticate it.
 
 The prepared broker admits Git and, with an explicit grant,
 [one draft pull request](repository-credentials/prepared-native-git.md#let-the-agent-open-a-draft-pull-request).

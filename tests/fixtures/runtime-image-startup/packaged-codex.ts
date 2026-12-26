@@ -3,11 +3,13 @@ import type { codexRpc, list, parseJson, record, text } from "./wire.ts";
 export async function probePackagedCodex(
   {
     historicalCodex,
+    codexArtifactBinaries,
     verifyPackagedRepositoryRestSkill,
     stagingCodexVersion,
     deadlineMs,
   }: {
     historicalCodex: boolean;
+    codexArtifactBinaries: readonly string[];
     verifyPackagedRepositoryRestSkill: boolean;
     stagingCodexVersion: string;
     deadlineMs: number;
@@ -48,7 +50,9 @@ export async function probePackagedCodex(
   assert.equal(provenance.sourceArchiveSha256, expectedSource.sourceArchiveSha256);
   assert.equal(
     provenance.openclawBridgePatchSha256,
-    "f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc",
+    historicalCodex
+      ? "f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc"
+      : "c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f",
   );
   assert.equal(Object.hasOwn(provenance, "openclawConnectPatchSha256"), false);
   if (historicalCodex) {
@@ -74,7 +78,7 @@ export async function probePackagedCodex(
     "openclaw-codex-read-only-paths.patch": provenance.openclawBridgePatchSha256,
     "openclaw-codex-full-access-profile.patch": historicalCodex
       ? "7c95a5a3727bd4c73bb9ccf3022eb4b33d182cd7f6b761dc93ecfe08ef08e27a"
-      : "a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7",
+      : "ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2",
     ...(historicalCodex
       ? {
           "openclaw-google-worker-placeholder.patch":
@@ -90,19 +94,13 @@ export async function probePackagedCodex(
         }
       : {
           "stock-codex-0.164.0-dependency-pin.patch":
-            "c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602",
+            "d841a2acb2501b17eaeb3241dc05f89c7dd74c518bb6370f9fa0ea14df0baa9a",
           "openclaw-planned-completion.patch":
-            "600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe",
+            "ca51b94d2c259cb78492c6f379675a564a6efd7f9dd6a19b52c1d482a95247d2",
           "openclaw-http-chat-input.patch":
-            "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
+            "d281f5796e06e19393b8f5b81ded203a23b2db7c504760f09c480b2ce02add29",
           "openclaw-node-setup-renewal.patch":
-            "f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1",
-          "openclaw-worker-model-observations.patch":
-            "478c10a8145f8877fb00e64b549566463c832ee65dce0f709c3c0d6824763f4a",
-          "openclaw-approval-reviewer-attribution.patch":
-            "3d171021444609867a280d44d53047e31e7a043e1db18ca65519d6146866485d",
-          "openclaw-tool-attempt-observations.patch":
-            "b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27",
+            "d333da824bf07ff32653d09f10c8ce41e3d66b5239740b16b359076040ac017f",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);
@@ -170,14 +168,19 @@ export async function probePackagedCodex(
     harnessCodex.startsWith("/"),
     "codexExecutable() fell back to " + harnessCodex + " on PATH " + process.env.PATH,
   );
-  assert.equal(realpathSync(harnessCodex), realpathSync(platformBinary));
+  const executable = realpathSync(harnessCodex);
+  assert.equal(executable, realpathSync(platformBinary));
+  // The historical controller predates OpenShell's binary-scoped artifact rules.
+  if (!historicalCodex) {
+    assert.ok(
+      codexArtifactBinaries.includes(executable),
+      "OpenShell artifact policy does not authorize the packaged Codex executable " + executable,
+    );
+  }
   const platformBinarySha256 = createHash("sha256")
     .update(readFileSync(platformBinary))
     .digest("hex");
-  const platformInventoryPath = relative(
-    "/app/node_modules/openclaw",
-    realpathSync(platformBinary),
-  );
+  const platformInventoryPath = relative("/app/node_modules/openclaw", executable);
   assert.ok(
     !platformInventoryPath.startsWith(".."),
     "Codex platform binary must live under the inventoried OpenClaw package root.",

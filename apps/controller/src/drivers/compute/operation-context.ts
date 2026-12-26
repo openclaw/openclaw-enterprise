@@ -99,6 +99,15 @@ export async function withComputeOperationDeadline<Result>(
   return operationLifetimes.run(effective, () => operation(effective));
 }
 
+/** Run an independently owned operation without inheriting a departing caller's lifetime. */
+export function withIndependentComputeAbortSignal<Result>(
+  signal: AbortSignal,
+  operation: () => Promise<Result>,
+): Promise<Result> {
+  signal.throwIfAborted();
+  return operationLifetimes.run({ signal }, operation);
+}
+
 export async function withComputeAbortSignal<Result>(
   signal: AbortSignal,
   operation: () => Promise<Result>,

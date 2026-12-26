@@ -6,6 +6,7 @@ import {
   injectionRequestMatch,
   bindingUsesHeader,
   pathCovered,
+  hostPatternsMayOverlap,
   type AgentRevision,
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
@@ -14,29 +15,37 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
+import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import {
   canonicalizeRepositoryRequests,
+  currentRepositoryRequest,
   isAllowedOpenShellGitBinary,
 } from "./repository-requests.ts";
 import {
+  GITHUB_CLI,
+  githubRepositoryGitRequests,
+  githubRepositoryMetadataRequests,
+  githubMetadataSelector,
+  githubMetadataParameter,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
+  githubRepositoryWriteRequests,
+  githubActionsReadRequests,
+  githubCheckStatusReadRequests,
+  isGitHubActionsReadRequest,
+  isGitHubCheckStatusReadRequest,
   isGitHubIssueCreationRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import {
-  compileOpenShellCredentialPolicy,
   openShellCredentialMethodLimits,
+  openShellCredentialPathsOverlap,
   requestPaths,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
 } from "../../sandbox/openshell/credential-policy.ts";
-import {
-  AGENT_POLICY_PREFIX,
-  openShellAgentNetworkRules,
-  openShellNetworkRouteMayOverlap,
-} from "../../sandbox/openshell/policy.ts";
+import { openShellNetworkRouteMayOverlap } from "../../sandbox/openshell/policy.ts";
 import { stagedCredentialPolicies } from "../../sandbox/openshell/staged-credential-policy.ts";
 import { openShellGitServiceRules } from "../../sandbox/openshell/git-network-policy.ts";
 
@@ -64,18 +73,7 @@ function checkedGrants(
 export function openShellRepositoryCredentialRequests(
   grants: readonly RepositoryNetworkGrant[],
 ): readonly DeploymentRequestMatch[] {
-  return checkedGrants(grants).flatMap((grant) => {
-    // Discovery may allow two service queries with the same generic method and path.
-    const requests = new Map(
-      openShellGitServiceRules(grant).map(({ allow }) => [allow.path, allow]),
-    );
-    return [...requests.values()].map(({ method, path }) => ({
-      binary: ANY_EXECUTABLE,
-      host: "github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http" as const, method, path },
-    }));
-  });
+  return githubRepositoryGitRequests(checkedGrants(grants));
 }
 
 /** Narrow admitted method/path bounds using the frozen Agent repository grants. */
@@ -93,32 +91,37 @@ export function narrowOpenShellRepositoryRoutes(
   }
   const binding = bindings[0]!;
   const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
-  const injection = deployment.injectionPolicies.find(
-    ({ bindingRef }) => bindingRef === binding.bindingRef,
-  );
   if (
     bindings.length !== 1 ||
     binding.bindingRef !== "repository" ||
-    !bindingUsesHeader(deployment, binding.bindingRef, "authorization") ||
+    !bindingUsesHeader(binding, "authorization") ||
     binding.projection.environment !== "GITHUB_TOKEN" ||
-    !grants ||
-    !injection
+    !grants
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   // A retained revision renders, reads back and withdraws with its own executables.
-  const admitted = injection.allowedRequests.map(injectionRequestMatch);
+  const admitted = binding.injectionPolicy.allowedRequests.map(injectionRequestMatch);
   const requests = canonicalizeRepositoryRequests(admitted);
   if (!requests) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
+  // Write subtrees render as admitted; SQL checked that each rides its creation route.
+  const writes = (family: "issues" | "pulls", repository: string) =>
+    githubRepositoryWriteRequests(repository, family).filter((request) =>
+      admitted.some((allowed) => isDeepStrictEqual(request, allowed)),
+    );
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
+    // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
     const request = githubPullRequestCreationRequest(repository);
-    return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
+    const allowed = admitted.find((saved) =>
+      isDeepStrictEqual(currentRepositoryRequest(saved), request),
+    );
+    return [...(allowed ? [allowed] : []), ...writes("pulls", repository)];
   });
   const git = openShellRepositoryCredentialRequests(grants);
   const issues =
@@ -127,9 +130,10 @@ export function narrowOpenShellRepositoryRoutes(
       ({ access, apiLimits }) =>
         limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
     )
-      ? grants.map(({ repository }) =>
-          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
-        )
+      ? grants.flatMap(({ repository }) => [
+          githubIssueCreationRequest(repository),
+          ...writes("issues", repository),
+        ])
       : [];
   const reads: DeploymentRequestMatch[] = [];
   if (admitted.some(isGitHubRepositoryReadRequest)) {
@@ -152,8 +156,41 @@ export function narrowOpenShellRepositoryRoutes(
       ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
     );
   }
-  const api = [...publication, ...issues, ...reads];
-  const expected = canonicalizeRepositoryRequests([...git, ...api]);
+  // Render checks and statuses reads as admitted, as for Actions; SQL checked each request,
+  // including the numeric-ID form GitHub uses in pagination links.
+  const all = { checks: true, statuses: true };
+  const checkStatuses = [
+    ...grants.flatMap(({ repository, apiLimits }) =>
+      apiLimits?.default === "none" ? [] : githubCheckStatusReadRequests("repos", repository, all),
+    ),
+    ...(revision.repositoryCredentials?.bindings ?? [])
+      .map(({ grant }) => grant.repositoryId)
+      .filter((id) => parseGitHubNumericId(id) !== undefined)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .flatMap((id) => githubCheckStatusReadRequests("repositories", id, all)),
+  ].filter((request) =>
+    admitted.some(
+      (allowed) => isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+    ),
+  );
+  const actions = grants.flatMap(({ repository, apiLimits }) =>
+    apiLimits?.default === "none"
+      ? []
+      : githubActionsReadRequests(repository, GITHUB_CLI).filter((request) =>
+          admitted.some(
+            (allowed) => isGitHubActionsReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+          ),
+        ),
+  );
+  // A retained revision can have the public GET without the credential binding.
+  const metadata = githubRepositoryMetadataRequests(
+    grants
+      .filter(({ apiLimits }) => apiLimits?.default !== "none")
+      .map(({ repository }) => repository),
+  ).filter((request) => admitted.some((allowed) => isDeepStrictEqual(request, allowed)));
+  const otherApi = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
+  const api = [...metadata, ...otherApi];
+  const expected = canonicalizeRepositoryRequests([...metadata, ...git, ...otherApi]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
@@ -166,7 +203,7 @@ export function narrowOpenShellRepositoryRoutes(
       rulesByPath.set(rule.allow.path, [rule]);
     }
   }
-  return routes.map((route) => {
+  const narrowed = routes.map((route) => {
     if (route.binding.bindingRef !== binding.bindingRef) {
       return route;
     }
@@ -183,18 +220,24 @@ export function narrowOpenShellRepositoryRoutes(
         route.endpointPath === route.path &&
         pathCovered(route.path, requestPolicy.path),
     );
+    // An exact creation route and its write subtree both yield the creation rule; it compiles once.
+    const expectedRules = expectedApi
+      .flatMap(({ requestPolicy }) =>
+        requestPolicy?.type === "http"
+          ? requestPaths(requestPolicy.path).map((p) => ({
+              allow: { method: requestPolicy.method, path: p },
+            }))
+          : [],
+      )
+      .filter(
+        ({ allow }, index, rules) =>
+          rules.findIndex(
+            (rule) => rule.allow.method === allow.method && rule.allow.path === allow.path,
+          ) === index,
+      );
     if (
       expectedApi.some(({ requestPolicy }) => requestPolicy?.path === route.path) &&
-      isDeepStrictEqual(
-        route.rules,
-        expectedApi.flatMap(({ requestPolicy }) =>
-          requestPolicy?.type === "http"
-            ? requestPaths(requestPolicy.path).map((p) => ({
-                allow: { method: requestPolicy.method, path: p },
-              }))
-            : [],
-        ),
-      )
+      isDeepStrictEqual(route.rules, expectedRules)
     ) {
       // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
       return route;
@@ -214,6 +257,51 @@ export function narrowOpenShellRepositoryRoutes(
     }
     return { ...route, rules };
   });
+
+  // Each OpenShell endpoint repeats the cluster address filters. Share one endpoint
+  // per repository for the additional metadata GETs. Keep the anonymous root separate.
+  const grouped = new Map<string, { allow: { method: "GET"; path: string } }[]>();
+  const result: OpenShellCredentialRoute[] = [];
+  for (const route of narrowed) {
+    const selector = githubMetadataSelector(route.path);
+    if (
+      route.binding.bindingRef !== binding.bindingRef ||
+      route.host !== "api.github.com" ||
+      route.protocol !== "rest" ||
+      !selector?.suffix
+    ) {
+      result.push(route);
+      continue;
+    }
+    const path = `/repos/${selector.repository}/**`;
+    let rules = grouped.get(path);
+    if (!rules) {
+      // The Provider resolver sees endpoint paths before it sees individual REST rules.
+      if (
+        routes.some(
+          (other) =>
+            other.binding.bindingRef !== binding.bindingRef &&
+            hostPatternsMayOverlap(other.host.toLowerCase(), route.host) &&
+            other.port === route.port &&
+            openShellCredentialPathsOverlap(other.path, path),
+        )
+      ) {
+        throw new Error("Another credential overlaps the repository metadata endpoint.");
+      }
+      rules = [];
+      grouped.set(path, rules);
+      result.push({ ...route, path, endpointPath: path, rules });
+    }
+    const parameter = githubMetadataParameter(route.path);
+    // OpenShell REST globs use "/" as a delimiter. Never inherit the commits subtree here.
+    rules.push({
+      allow: {
+        method: "GET",
+        path: parameter ? parameter.prefix + "*" + parameter.suffix : route.path,
+      },
+    });
+  }
+  return result;
 }
 
 /** Compose the Proxy's exact Repository rules with the Sandbox-owned baseline and other bindings. */
@@ -226,56 +314,67 @@ export function openShellRepositoryDeploymentPolicy(
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
+  readonly metadataFallbacks: ReadonlyMap<string, unknown>;
+  readonly repositoryPublicRuleNames: ReadonlySet<string>;
+  readonly deploymentRuleBindings: ReadonlyMap<string, string>;
 } {
   const snapshot = revision.sandboxPolicy;
   const deployment = revision.credentialDeployment;
   const repositoryRoutes = routes.filter(({ binding }) => binding.consumer.kind === "repository");
-  if (!snapshot || !deployment || repositoryRoutes.length === 0) {
+  if (!snapshot || !deployment?.bindings.some(({ consumer }) => consumer.kind === "repository")) {
     throw new Error("The admitted Repository policy is unavailable.");
   }
-  const admittedNonRepoRoutes = compileOpenShellCredentialPolicy(
-    deployment,
-    snapshot.defaults,
-  ).credentialRoutes.filter(({ binding }) => binding.consumer.kind !== "repository");
-  const additions = openShellAgentNetworkRules(snapshot.additions);
-  // A repository overlap check considers one port at a time. Ignore the exact generic
-  // rules replaced on that port, even after the non-repository binding is withdrawn.
-  const replacedByPort = new Map<number, string[]>();
-  for (const route of admittedNonRepoRoutes) {
-    const names = replacedByPort.get(route.port) ?? [];
-    for (const grant of snapshot.additions) {
-      if (
-        (route.binary === grant.binary || route.binary === ANY_EXECUTABLE) &&
-        route.host.toLowerCase() === grant.host.toLowerCase()
-      ) {
-        names.push(`${AGENT_POLICY_PREFIX}${grant.id}`);
-      }
-    }
-    replacedByPort.set(route.port, names);
-  }
-  if (
-    repositoryRoutes.some((route) =>
-      openShellNetworkRouteMayOverlap(additions, route, replacedByPort.get(route.port)),
-    )
-  ) {
-    throw new Error("A generic network grant overlaps the Repository credential route.");
-  }
   const activeBindingRefs = new Set(routes.map(({ binding }) => binding.bindingRef));
-  const { idle, admitted: generic } = stagedCredentialPolicies(
-    baseline,
-    revision,
-    snapshot,
-    activeBindingRefs,
-    nativeSourceOwner,
+  const {
+    idle,
+    ordinary,
+    credentialRoutes,
+    admitted: generic,
+    metadataRuleNames,
+    repositoryPublicRuleNames,
+    deploymentRuleBindings,
+  } = stagedCredentialPolicies(baseline, revision, snapshot, activeBindingRefs, nativeSourceOwner);
+  // A retained executable-specific binding cannot stand in for another
+  // executable on the Repository port. Use the frozen routes even after withdrawal.
+  const nonRepository = credentialRoutes.filter(
+    ({ binding }) => binding.consumer.kind !== "repository",
   );
+  for (const route of repositoryRoutes) {
+    const executables = new Set(
+      nonRepository
+        .filter(({ host, port }) => host === route.host && port === route.port)
+        .map(({ binary }) => binary),
+    );
+    if (
+      openShellNetworkRouteMayOverlap(ordinary, route) ||
+      (executables.size > 0 &&
+        !executables.has(ANY_EXECUTABLE) &&
+        snapshot.additions.some(
+          (grant) =>
+            grant.host === route.host &&
+            !executables.has(grant.binary) &&
+            grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
+        ))
+    ) {
+      throw new Error("A generic network grant overlaps the Repository credential route.");
+    }
+  }
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
     throw new Error("The admitted Sandbox network policy is unavailable.");
   }
   const networks = { ...genericNetworks };
+  const metadataFallbacks = new Map<string, unknown>();
   for (const route of repositoryRoutes) {
-    const name = `${OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host, route.port, route.path, route.provider]), 16)}`;
-    if (Object.hasOwn(networks, name)) {
+    // Replace the staged anonymous GET in place. Two matching rules can bypass injection.
+    const metadataName =
+      route.host === "api.github.com" ? metadataRuleNames.get(route.path) : undefined;
+    const name =
+      metadataName ??
+      `${OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host, route.port, route.path, route.provider]), 16)}`;
+    if (metadataName) {
+      metadataFallbacks.set(name, networks[name]);
+    } else if (Object.hasOwn(networks, name)) {
       throw new Error("The Repository credential rule collides with another policy rule.");
     }
     networks[name] = {
@@ -295,5 +394,12 @@ export function openShellRepositoryDeploymentPolicy(
       ],
     };
   }
-  return { idle, generic, combined: { ...generic, network_policies: networks } };
+  return {
+    idle,
+    generic,
+    combined: { ...generic, network_policies: networks },
+    metadataFallbacks,
+    repositoryPublicRuleNames,
+    deploymentRuleBindings,
+  };
 }

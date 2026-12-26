@@ -112,6 +112,7 @@ function revision(configuration: OpenClawConfigurationDocument): AgentRevisionRe
     id: `rev_${uuid}`,
     namespaceId: `ns_${uuid}`,
     agentId: `agt_${uuid}`,
+    development: true,
     revision: 1,
     backendId: null,
     gatewayManagedMode: false,

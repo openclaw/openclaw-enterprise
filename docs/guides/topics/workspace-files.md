@@ -5,6 +5,11 @@ Use the console to set initial `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and
 after deployment. These files are separate from the Configuration draft and
 AgentRevision.
 
+Use `AGENTS.md` for instructions specific to this Agent. OpenClaw appends
+the [Installation prompt](../../reference/settings.md#agent-system-prompt)
+after the workspace instructions it loads. The extra text does not appear
+in the file editor. To apply a changed Installation prompt, redeploy the Agent.
+
 ## Set files when creating an Agent
 
 1. Open **Agents** in the intended Namespace and start creating an Agent.
@@ -52,8 +57,8 @@ it is not available with the bundled [SSH Driver](../../reference/drivers/ssh-co
 4. Reload the file to confirm the expected content was stored.
 
 There is no version check: if two people edit a file, the last write wins. Do
-not put credentials in these files. Use a [Secret](../../reference/configuration/secrets.md)
-for credential values.
+not put credentials in these files. Use a
+[Credential Source](../../reference/configuration/secrets.md) for credential values.
 
 ## If files cannot be loaded or saved
 

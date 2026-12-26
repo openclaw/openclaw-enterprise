@@ -2,7 +2,7 @@ import type { OpenClawConfigurationDocument } from "./index.ts";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { deepFreeze } from "@openclaw-enterprise/utils";
-import { CredentialSourceId, NamespaceId, SecretId, ServiceAccountId } from "./api/common.ts";
+import { CredentialSourceId, NamespaceId, ServiceAccountId } from "./api/common.ts";
 import { isAllowedSecretBindingDestination } from "./secret-bindings.ts";
 import {
   PresetValidationError,
@@ -12,7 +12,6 @@ import {
 } from "./preset-variables.mts";
 
 export type PresetVariable =
-  | { readonly type: "password"; readonly description?: string }
   | { readonly type: "string"; readonly description?: string; readonly default?: string }
   | { readonly type: "number"; readonly description?: string; readonly default?: number }
   | { readonly type: "boolean"; readonly description?: string; readonly default?: boolean };
@@ -92,7 +91,6 @@ function validateCredentials(
       : Check(schema, value);
   };
   const referenceIds = {
-    secret: SecretId,
     credential_source: CredentialSourceId,
     service_account: ServiceAccountId,
   };
@@ -163,19 +161,6 @@ function validateCredentials(
         value.method,
         Type.Union([Type.Literal("runtime"), Type.Literal("api_key"), Type.Literal("codex_pat")]),
       )) ||
-      (hasFields(auth, ["method", "secret"]) &&
-        scalar(
-          auth.method,
-          value.method,
-          Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
-        )) ||
-      (hasFields(auth, ["method", "source"]) &&
-        scalar(
-          auth.method,
-          value.method,
-          Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
-        ) &&
-        reference(auth.source, value.source, "secret")) ||
       (hasFields(auth, ["method", "source"]) &&
         scalar(auth.method, value.method, Type.Literal("codex_pat")) &&
         reference(auth.source, value.source, "service_account")) ||

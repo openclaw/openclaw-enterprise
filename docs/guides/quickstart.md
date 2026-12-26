@@ -55,7 +55,7 @@ Installation ID, service-key file, administrator password file, kubeconfig,
 Kubernetes context, and cleanup command. Keep this output. The service-key and
 password files are administrator credentials and must remain on your machine.
 
-If startup stalls on cert-manager, follow [local startup troubleshooting](operate/troubleshooting.md#local-startup-stalls-on-cert-manager).
+If startup stalls on Envoy Gateway, follow [local startup troubleshooting](operate/troubleshooting.md#local-startup-stalls-on-envoy-gateway).
 
 `none` selects no OpenShell Sandbox Driver. Startup still checks the Codex
 sandbox on the node. If that check fails, follow
@@ -114,6 +114,11 @@ note its server-assigned ID. This platform Namespace is separate from Kubernetes
 built-in `default` namespace.
 
 ## Deploy an Agent
+
+Choose [development mode](../reference/agents/deployment.md#development-mode)
+each time you deploy the Embedded Agent below. With the CLI, add
+`--development` to `occ agent deploy`. Use a test key because the Agent and
+its tools can copy it. Local Setup does not make this choice for you.
 
 Prepare the shared deployment guide's operator variables in Bash from this
 checkout. Keep `OCC_URL` and `OCC_SERVICE_KEY_FILE` from the authenticated check

@@ -6,9 +6,13 @@ metadata:
     {{- if and .Release.IsUpgrade .Values.installation.upgradeAttemptId }}
     openclaw.dev/upgrade-attempt: {{ .Values.installation.upgradeAttemptId | quote }}
     {{- end }}
+    {{- if .Values.installation.argoCD }}
+    argocd.argoproj.io/sync-wave: "-30"
+    {{- else }}
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-30"
     helm.sh/hook-delete-policy: before-hook-creation
+    {{- end }}
 spec:
   podSelector:
     matchLabels:

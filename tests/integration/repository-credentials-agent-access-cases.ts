@@ -304,7 +304,7 @@ export function registerRepositoryAdmissionCases({
       });
       await f.prepareDeployment(agent);
       const { data: deployed } = checkedEnvelope(
-        await f.request("POST", `${f.collection}/${agent.id}/deploy`),
+        await f.request("POST", `${f.collection}/${agent.id}/deploy`, { development: true }),
         AgentRevisionResponse,
         status,
       );

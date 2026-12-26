@@ -25,7 +25,10 @@
         "OpenShell image extraction removes a renamed container after delayed creation",
         "OpenShell image extraction preserves a replacement after losing the create reply",
         "OpenShell image extraction works without an image default command"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
       "path": "tests/integration/docker-compute-real.test.mjs",
@@ -34,7 +37,15 @@
         "Docker Compose development drives Docker Compute networks, auth, cleanup, and Harness authentication refusal",
         "Docker embedded workspace setup guards first runtime and preserves files across container replacement",
         "Docker dedicated workspace setup guards first runtime and preserves files across container replacement"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Docker Compose cleanup preserves the selected engine and removes volumes only when requested": "installation/initialize",
+          "Docker Compose development drives Docker Compute networks, auth, cleanup, and Harness authentication refusal": "agent/deploy",
+          "Docker embedded workspace setup guards first runtime and preserves files across container replacement": "agent/edit-workspace",
+          "Docker dedicated workspace setup guards first runtime and preserves files across container replacement": "agent/edit-workspace"
+        }
+      }
     }
   ]
 }

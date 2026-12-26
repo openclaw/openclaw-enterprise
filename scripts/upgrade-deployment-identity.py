@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify one deployed component and return its stable runtime identity."""
+"""Check OCC Deployments and verify qualified runtime identities."""
 
 import json
 import re
 import sys
+from pathlib import Path
 
 
 def load(path):
@@ -56,7 +57,50 @@ def check_image(pod, name, image):
             "restartCount": status["restartCount"]}
 
 
+def available_deployment(deployment, component, release):
+    metadata = deployment["metadata"]
+    require(metadata.get("deletionTimestamp") is None)
+    labels = metadata.get("labels", {})
+    require(labels.get("app.kubernetes.io/instance") == release)
+    require(labels.get("app.kubernetes.io/component") == component)
+    require(isinstance(metadata.get("uid"), str) and bool(metadata["uid"]))
+    generation = metadata.get("generation")
+    require(type(generation) is int and generation > 0)
+    status = deployment["status"]
+    require(type(status.get("observedGeneration")) is int and status["observedGeneration"] == generation)
+    counts = (deployment["spec"]["replicas"], status["replicas"],
+              status["updatedReplicas"], status["availableReplicas"])
+    require(all(type(count) is int and count == 1 for count in counts))
+    return metadata["uid"], generation
+
+
+def verify_completion(evidence, namespace, release):
+    target = "the OCC Deployments"
+    try:
+        items = load(evidence / "after-workloads.json")["items"]
+        for component in ("api", "worker"):
+            name = f"openclaw-enterprise-{component}"
+            target = f"{namespace}/{name}"
+            rollout = load(evidence / f"after-{component}-deployment.json")["metadata"]
+            require(rollout["namespace"] == namespace and rollout["name"] == name)
+            matches = [item for item in items
+                       if item.get("kind") == "Deployment" and item.get("apiVersion") == "apps/v1"
+                       and item["metadata"]["namespace"] == namespace and item["metadata"]["name"] == name]
+            require(len(matches) == 1)
+            # Status updates can change resourceVersion. A new UID or generation
+            # invalidates the image and configuration checks from this rollout.
+            identity = available_deployment(matches[0], component, release)
+            require(identity == (rollout["uid"], rollout["generation"]))
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        sys.exit(f"Cannot confirm the rollout identity and one available replica for {target}. "
+                 "Privately save after-workloads.json, after-api-deployment.json and after-worker-deployment.json. "
+                 "Reconcile the Deployments before you resume with the same evidence directory.")
+
+
 def main():
+    if len(sys.argv) == 5 and sys.argv[1] == "completion":
+        verify_completion(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+        return
     if len(sys.argv) != 8:
         raise ValueError("expected component and deployment evidence")
     component, deployment_path, replicasets_path, pods_path, nodes_path, proof_path, release = sys.argv[1:]
@@ -66,17 +110,7 @@ def main():
     pods = load(pods_path)["items"]
     nodes = load(nodes_path)["nodes"]
     proof = load(proof_path)
-    metadata = deployment["metadata"]
-    labels = metadata.get("labels", {})
-    require(labels.get("app.kubernetes.io/instance") == release)
-    require(labels.get("app.kubernetes.io/component") == component)
-    require(isinstance(metadata.get("uid"), str) and bool(metadata["uid"]))
-    generation = metadata.get("generation")
-    require(isinstance(generation, int) and generation > 0)
-    status = deployment["status"]
-    require(status.get("observedGeneration", 0) >= generation)
-    require(deployment["spec"].get("replicas") == 1)
-    require(status.get("replicas") == 1 and status.get("updatedReplicas") == 1 and status.get("availableReplicas") == 1)
+    uid, generation = available_deployment(deployment, component, release)
     require(len(pods) == 1)
     pod = pods[0]
     pod_metadata = pod["metadata"]
@@ -91,13 +125,13 @@ def main():
                and item["metadata"].get("name") == owner.get("name")]
     require(len(matches) == 1)
     parent = controller_owner(matches[0], "Deployment")
-    require(parent.get("uid") == metadata["uid"] and parent.get("name") == metadata.get("name"))
+    require(parent.get("uid") == uid and parent.get("name") == deployment["metadata"].get("name"))
     node_name = pod["spec"].get("nodeName")
     require(sum(node.get("name") == node_name and node.get("platform") == proof["controller"]["platform"]
                 for node in nodes) == 1)
     controller = check_image(pod, component, proof["controller"])
     broker = check_image(pod, "repository-credentials", proof["broker"]) if component == "worker" else None
-    print(json.dumps({"component": component, "deploymentUid": metadata["uid"],
+    print(json.dumps({"component": component, "deploymentUid": uid,
                       "deploymentGeneration": generation, "replicaSetUid": owner["uid"],
                       "podUid": pod_metadata["uid"], "podName": pod_metadata["name"],
                       "nodeName": node_name, "controller": controller, "broker": broker}, sort_keys=True))

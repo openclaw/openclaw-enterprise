@@ -60,16 +60,21 @@ The two supported [execution modes](../reference/harness-execution.md) are:
 - **Embedded OpenClaw:** gateway and Harness run in one workload.
 - **Dedicated Codex:** gateway connects to a separate Codex Harness workload.
 
-## Configuration and Secrets
+<span id="configuration-and-secrets" class="anchor-alias"></span>
+
+## Configuration and credentials
 
 A [Configuration](../reference/configuration.md) stores reusable native
 OpenClaw settings in a Namespace. An Agent references it. Installation startup
 YAML is separate: it selects Drivers and configures the control plane.
 
-A [Secret](topics/secrets.md) stores a sensitive value
-separately from Configuration. OCC returns Secret metadata, not the value.
-Configuration bindings deliver selected Secrets to the Agent gateway;
-OpenClaw resolves its native `SecretRef` references there.
+Choose a [Credential Source](topics/secrets.md) for an Agent. A Source can
+hold a static key or supply a token. A [Credential Client](../reference/connection-templates.md#register-a-client)
+identifies the application that requests access from a provider.
+
+For example, to give the Gateway a Slack token, bind the Source ID in
+Configuration. TokenService manages the value. Compute gives that revision
+its own copy. Any Kubernetes Secrets used for storage or delivery are internal.
 
 ## Identity and access
 

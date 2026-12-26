@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { scryptSync } from "node:crypto";
 import test from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { composeProduction } from "../../apps/controller/src/composition/production.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
@@ -149,6 +150,11 @@ test(
         (await state.transact((unit) => unit.audit.list())).filter(
           ({ action }) => action === "authentication.login",
         );
+      await waitUntil("prior member login audit", async () =>
+        (await logins()).some(
+          (event) => event.outcome === "success" && event.details?.userId === member.id,
+        ),
+      );
       const before = (await logins()).length;
       const accepted = await signIn(memberEmail, memberPassword);
       assert.equal(accepted.statusCode, 200, accepted.body);
@@ -156,6 +162,10 @@ test(
       assert.equal(refused.statusCode, 401, refused.body);
       const unknown = await signIn("nobody@example.test", "wrong-member-password");
       assert.equal(unknown.statusCode, 401, unknown.body);
+      await waitUntil(
+        "password sign-in records",
+        async () => (await logins()).length >= before + 3,
+      );
       const recorded = (await logins()).slice(before);
       const installation = await state.loadInstallation();
       assert.ok(installation);
@@ -372,6 +382,15 @@ test(
             ({ action, reasonCode }) =>
               action === "authentication.login" && reasonCode === "INVALID_CREDENTIALS",
           );
+        // Wait for the ordinary sign-in above (FIFO behind all earlier denials) before snapshotting.
+        await waitUntil("ordinary login audit before invalid-request denials", async () =>
+          (await state.transact((unit) => unit.audit.list())).some(
+            (event) =>
+              event.action === "authentication.login" &&
+              event.outcome === "success" &&
+              event.details?.userId === ordinaryId,
+          ),
+        );
         const before = (await denials()).length;
         for (const email of [legacyEmail, "legacy-nul\u0000@example.test"]) {
           const refused = await injectLocalhost(app, "POST", "/api/auth/sign-in/email", {
@@ -381,6 +400,7 @@ test(
           assertApiError(refused, 400, "INVALID_REQUEST");
           assert.equal(refused.headers["set-cookie"], undefined);
         }
+        await waitUntil("password refusals", async () => (await denials()).length >= before + 2);
         assert.equal((await denials()).length, before + 2);
       },
     );

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { posix } from "node:path";
+import { isGatewayCompletionId } from "../../scripts/first-agent-model.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createConsoleFixtureTransport } from "./console-fixture-transport.ts";
 import { parseNativeRolloutProvenance } from "./native-rollout-provenance.ts";
@@ -133,6 +134,75 @@ async function verifyToolAction(
       }
     });
   }
+}
+
+// The pinned Gateway indexes each single-message HTTP input as <completion id>:user.
+// Compare the two stored inputs inside the Gateway without selecting transcript content.
+const compareInputSessions = `
+  const { DatabaseSync } = require("node:sqlite");
+  const [seed, recall] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  const db = new DatabaseSync(process.argv[1], { readOnly: true });
+  try {
+    const row = db.prepare(\`
+      SELECT CASE
+        WHEN count(*) <> 2 OR count(DISTINCT message_idempotency_key) <> 2 THEN 'unresolved'
+        WHEN count(DISTINCT session_id) = 1 THEN 'same'
+        ELSE 'different'
+      END AS sessions
+      FROM transcript_event_identities
+      WHERE event_type = 'message' AND message_idempotency_key IN (?, ?)
+    \`).get(seed + ":user", recall + ":user");
+    process.stdout.write(row.sessions);
+  } finally {
+    db.close();
+  }
+`;
+
+type InputSessions = "same" | "different" | "unresolved" | "unavailable";
+type RecallCheckpoint = "original-key" | "replacement-key";
+
+async function readInputSessions(
+  f: Fixture,
+  agent: Agent,
+  seed: unknown,
+  recall: unknown,
+): Promise<InputSessions> {
+  if (
+    agent.preset !== "OpenClaw" ||
+    !isGatewayCompletionId(seed) ||
+    !isGatewayCompletionId(recall) ||
+    seed === recall
+  ) {
+    return "unavailable";
+  }
+  try {
+    const { metadata } = await f.pod(agent, "gateway");
+    const args = f.kubectlArguments(
+      "-n",
+      metadata.namespace,
+      "exec",
+      "-i",
+      metadata.name,
+      "-c",
+      "gateway",
+      "--",
+      "node",
+      "-e",
+      compareInputSessions,
+      "/home/node/.openclaw/agents/main/agent/openclaw-agent.sqlite",
+    );
+    const result = await f.run("kubectl", args, {
+      input: JSON.stringify([seed, recall]),
+      timeout: 10_000,
+      privateFailureOutput: true,
+    });
+    if (result === "same" || result === "different" || result === "unresolved") {
+      return result;
+    }
+  } catch {
+    // Preserve the phrase failure even if the Pod or its metadata is unavailable.
+  }
+  return "unavailable";
 }
 
 const proofResponseLimit = 1024 * 1024;
@@ -329,7 +399,7 @@ export async function readQaHttpChatSse(
   };
 }
 
-export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> {
+export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<string> {
   const transport = createConsoleFixtureTransport(f.consoleUrl, f.apiUrl);
   const session = await signInWithEmailPassword({
     ...f.credentials,
@@ -343,7 +413,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
   const principal = await f.api("POST", `${base}/iam/service-principals`, {});
   const role = await f.api("POST", `${base}/iam/roles`, {
     name: `http-chat-${randomUUID()}`,
-    permissions: [{ action: "operate", resourceKind: "agent" }],
+    permissions: [{ action: "interact", resourceKind: "agent" }],
   });
   await f.api("POST", `${base}/iam/access-bindings`, {
     subjectKind: "identity",
@@ -375,6 +445,9 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     verifiedToolActions: 0,
   };
   let pendingSse: RecordedSseAttempt | undefined;
+  let recallFailure:
+    | { checkpoint: RecallCheckpoint; inputSessions: InputSessions; finishReason: string }
+    | undefined;
   const send = async (
     headers: Record<string, string>,
     body: Record<string, unknown>,
@@ -529,8 +602,16 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     assert.equal(json.object, "chat.completion");
     assert.equal(json.data, undefined, "OCC must not wrap the native response");
     evidence.completedJsonResponses += 1;
-    return String(json.choices[0].message.content);
+    const choice = json.choices[0];
+    return {
+      id: json.id,
+      content: String(choice.message.content),
+      finishReason:
+        ["stop", "length", "tool_calls"].find((reason) => reason === choice.finish_reason) ??
+        "unknown",
+    };
   };
+  let peerId: string | undefined;
   const verify = async () => {
     await verifyQaHttpChatIsolation(f, agent);
     const reader = await f.api("POST", `${base}/iam/service-principals`, {});
@@ -703,7 +784,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     }
     const label = `conversation-${randomUUID()}`;
     const memory = `remember-${randomUUID()}`;
-    completion(
+    const seed = completion(
       await send(
         service,
         message(
@@ -712,17 +793,26 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
         ),
       ),
     );
-    assert.ok(
-      completion(
+    const verifyRecall = async (headers: typeof service, checkpoint: RecallCheckpoint) => {
+      const reply = completion(
         await send(
-          service,
+          headers,
           message(
             "Without tools or persistent memory, return the private phrase from earlier messages in this conversation.",
             label,
           ),
         ),
-      ).includes(memory),
-    );
+      );
+      if (!reply.content.includes(memory)) {
+        recallFailure = {
+          checkpoint,
+          inputSessions: await readInputSessions(f, agent, seed.id, reply.id),
+          finishReason: reply.finishReason,
+        };
+        assert.fail(`HTTP chat reply must include the exact phrase (${checkpoint})`);
+      }
+    };
+    await verifyRecall(service, "original-key");
     assert.ok(
       !completion(
         await send(
@@ -731,7 +821,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
             "Without tools or persistent memory, return the private phrase from earlier messages in this conversation, or NONE.",
           ),
         ),
-      ).includes(memory),
+      ).content.includes(memory),
     );
     assert.ok(
       !completion(
@@ -742,7 +832,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
             label,
           ),
         ),
-      ).includes(memory),
+      ).content.includes(memory),
     );
     const freshMemory = `fresh-${randomUUID()}`;
     completion(
@@ -761,9 +851,10 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
             "Without tools or persistent memory, return the private phrase from earlier messages in this conversation, or NONE.",
           ),
         ),
-      ).includes(freshMemory),
+      ).content.includes(freshMemory),
     );
     const other = await createQaChatPeer(f, agent);
+    peerId = other.id;
     const otherPath = `/agents/${other.id}/chat`;
     assert.equal((await send(service, message("Do not execute."), otherPath)).status, 404);
     await f.api("POST", `${base}/iam/access-bindings`, {
@@ -783,7 +874,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
           ),
           otherPath,
         ),
-      ).includes(memory),
+      ).content.includes(memory),
     );
     const replacement = await issue();
     issuedKeys.push(replacement.id);
@@ -791,17 +882,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     issuedKeys.splice(issuedKeys.indexOf(key.id), 1);
     assert.equal((await send(service, message("Do not execute this request."))).status, 401);
     const rotated = { "x-api-key": replacement.key };
-    assert.ok(
-      completion(
-        await send(
-          rotated,
-          message(
-            "Without tools or persistent memory, return the private phrase from earlier messages in this conversation.",
-            label,
-          ),
-        ),
-      ).includes(memory),
-    );
+    await verifyRecall(rotated, "replacement-key");
     assert.equal((await send({}, message("Do not execute this request."))).status, 401);
     assert.equal(
       (
@@ -899,6 +980,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     record: () =>
       f.record(`http-chat-${agent.id}-outcomes`, {
         ...evidence,
+        ...(recallFailure && { recallFailure }),
         ...(pendingSse === undefined
           ? {}
           : {
@@ -917,4 +999,6 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     cleanupHandles: issuedKeys,
     dispose: (id) => f.api("DELETE", `/api/auth/service-keys/${id}`),
   });
+  assert.ok(peerId, "HTTP chat must verify isolation from a second Agent");
+  return peerId;
 }

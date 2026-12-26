@@ -4,6 +4,7 @@ import type {
   Driver,
   DriverCapability,
   SandboxFacet,
+  SourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
   DRIVER_CAPABILITIES,
@@ -11,6 +12,13 @@ import {
   SANDBOX_FACETS,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
+
+const SOURCE_REGISTRATION_TYPES = {
+  static: true,
+  "oauth2-refresh-token": true,
+  "github-app-installation": true,
+  "gcp-workload-identity": true,
+} satisfies Record<SourceRegistrationInput["type"], true>;
 
 const COMPUTE_LIFECYCLE_PHASES = [
   "beforeWorkloadStart",
@@ -27,7 +35,7 @@ function validClientScopes(value: unknown): boolean {
     scopes !== undefined &&
     Object.entries(scopes).every(([purpose, supported]) => {
       if (
-        !["oauth2-public", "oauth2", "github-app"].includes(purpose) ||
+        !["oauth2-public", "oauth2", "github-app", "oauth2-signing"].includes(purpose) ||
         !Array.isArray(supported)
       ) {
         return false;
@@ -69,7 +77,7 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "secret") {
-    return ["create", "update", "compareAndSwap", "delete", "resolve", "withValue"].every(
+    return ["create", "update", "compareAndSwap", "delete", "withValue"].every(
       (operation) => typeof candidate[operation] === "function",
     );
   }
@@ -91,14 +99,24 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
         candidate.recoverClientSecret === undefined) ||
         (typeof candidate.prepareClientSecret === "function" &&
           typeof candidate.recoverClientSecret === "function")) &&
+      Array.isArray(candidate.sourceRegistrationTypes) &&
+      candidate.sourceRegistrationTypes.every(
+        (type) => typeof type === "string" && Object.hasOwn(SOURCE_REGISTRATION_TYPES, type),
+      ) &&
       validClientScopes(candidate.clientScopes)
     );
   }
   if (driver.capability === "credential_proxy") {
     return (
-      ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
-        (operation) => typeof candidate[operation] === "function",
-      ) &&
+      [
+        "deployProxy",
+        "configureDeployment",
+        "getDeploymentStatus",
+        "removeDeployment",
+        "retireSource",
+      ].every((operation) => typeof candidate[operation] === "function") &&
+      (candidate.requiresRuntimeRetirementForStaticUpdate === undefined ||
+        candidate.requiresRuntimeRetirementForStaticUpdate === true) &&
       (candidate.notifyCredentialUpdated === undefined ||
         typeof candidate.notifyCredentialUpdated === "function")
     );
@@ -156,6 +174,12 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     return (
       (candidate.harnessId === "openclaw" || candidate.harnessId === "codex") &&
       typeof candidate.listCatalog === "function"
+    );
+  }
+  if (driver.capability === "platform") {
+    return (
+      typeof candidate.enableRouting === "function" &&
+      typeof candidate.prepareRevision === "function"
     );
   }
   if (driver.capability === "channel") {
@@ -232,7 +256,9 @@ function sandboxPolicyContract(candidate: Record<string, unknown>): boolean {
   }
   const support = policy as Record<string, unknown>;
   return (
-    ["wildcards", "portRanges", "live"].every((key) => typeof support[key] === "boolean") &&
+    ["wildcards", "portRanges", "live", "distinguishesExecutable"].every(
+      (key) => typeof support[key] === "boolean",
+    ) &&
     typeof candidate.admitNetworkPolicy === "function" &&
     (support.live !== true ||
       (typeof candidate.observeNetworkPolicy === "function" &&
@@ -274,7 +300,12 @@ export function validNamespaceLifecycleHooks(value: unknown): value is Namespace
   return (
     typeof hooks.ensureNamespace === "function" &&
     (hooks.deleteNamespace === undefined || typeof hooks.deleteNamespace === "function") &&
-    Object.keys(hooks).every((key) => key === "ensureNamespace" || key === "deleteNamespace")
+    (hooks.cleanupIdentity === undefined ||
+      (typeof hooks.cleanupIdentity === "function" &&
+        typeof hooks.deleteNamespace === "function")) &&
+    Object.keys(hooks).every(
+      (key) => key === "ensureNamespace" || key === "deleteNamespace" || key === "cleanupIdentity",
+    )
   );
 }
 

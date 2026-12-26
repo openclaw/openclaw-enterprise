@@ -1,7 +1,7 @@
 # Kubernetes networking and isolation
 
-Configure tenant network boundaries, private Agent routes, and existing
-namespace ownership for the [Kubernetes Compute Driver](../kubernetes-compute.md).
+Configure networking and private routes for the
+[Kubernetes Compute Driver](../kubernetes-compute.md).
 
 ## Networking
 
@@ -126,6 +126,8 @@ Each channel-enabled Gateway uses its assigned Envoy listener. NetworkPolicies
 select its Agent revision and binding. These policies grant the dedicated
 Gateway no direct access to public channel providers. OCC uses a separate
 provider listener.
+
+Teams Gateways use their Envoy listener for [guarded attachment downloads](../../../guides/integrations/teams.md#prepare-attachment-downloads).
 
 ## Explicit network profiles
 
@@ -256,8 +258,10 @@ Only the experimental two-cluster profile creates `oce-gateways-<hash>` in the
 control cluster, with the first 24 hexadecimal characters of `sha256(namespaceId)`.
 That target has the storage-role label and omits the tenant discovery label.
 
-Compute prepares restricted Pod security, quotas/defaults and default-deny/DNS
-policies per target. Dedicated Gateway/Harness Pods, ServiceAccounts, private
+Compute prepares quotas, defaults, and default-deny and DNS policies per target.
+It sets Restricted Pod Security by default. For a [guarded stock Box tenant](configuration.md#guarded-stock-box-tenant),
+Compute verifies the labels that the operator controls.
+Dedicated Gateway/Harness Pods, ServiceAccounts, private
 PVCs and credential mounts stay separate. Harness projections exclude Gateway
 password/channel credentials; OCE does not project Harness model credentials
 into dedicated Gateways. Humans with native `operator.write` can separately save
@@ -325,7 +329,31 @@ deployments, a projected ServiceAccount token is short-lived, audience-scoped
 evidence from the issuing cluster. OCC does not accept it to
 [authenticate Agent requests](../../authorization.md#principals).
 
+### Limit Worker Namespace writes
+
+By default, the Worker can create, patch and delete Namespaces. After bootstrap,
+set the Helm value `namespaceWorker.tenantNamespace` to the Kubernetes name of
+one tenant Namespace (`oce-` and 15 hexadecimal digits). The Worker can then
+patch and delete only that Namespace and cannot create Namespaces. To provision
+another OCE Namespace, clear the value and upgrade the release.
+
+Keep the value in every Helm upgrade. Do not edit the live ClusterRole: a later
+upgrade restores the chart's rules or stops with a field ownership conflict.
+Helm rejects the value with `preprovisionedNamespace` or an execution cluster.
+The Kubernetes-only OpenShell launcher saves it for its bootstrap Namespace.
+
 ## Related
 
 - [Driver configuration and troubleshooting](../kubernetes-compute.md)
 - [Kubernetes security controls](../../security.md)
+
+## Teams callbacks
+
+The Teams Channel Driver declares its callback, so Compute publishes the
+[callback route](../channel.md#callback-ingress) for each Dedicated Agent that
+serves Teams. The route accepts only `POST` at
+`/namespaces/<namespace-id>/agents/<agent-id>/channels/msteams` on the
+`channels` public domain and rewrites it to the native `/api/messages` handler.
+The Teams SDK validates Microsoft's bearer token. See
+[Teams setup](../../../guides/integrations/teams.md) for the public hostname and
+credentials.

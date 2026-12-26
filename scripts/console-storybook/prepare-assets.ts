@@ -78,6 +78,13 @@ for (const [name, file] of [
   );
 }
 
+// Serve the generated runtime schema file itself, so the Settings view shows the pinned
+// runtime's settings.
+await writeFile(
+  new URL("runtime-configuration-schema.mjs", assets),
+  `export default ${await readFile(new URL("../../deploy/runtime/openclaw-config-schema.json", import.meta.url), "utf8")};\n`,
+);
+
 // Version the entire static module graph so an existing rehearsal browser cannot
 // mix cached Console/preset modules with a newly built Storybook manager.
 const fixtureAssets = new URL("./dist/assets/storybook-fixtures/", import.meta.url);

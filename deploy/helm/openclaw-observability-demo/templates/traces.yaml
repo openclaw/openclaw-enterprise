@@ -1,0 +1,202 @@
+{{- if .Values.tracing.enabled -}}
+{{- $gatewayNamespace := required "tracing.gatewayNamespace is required" .Values.tracing.gatewayNamespace -}}
+{{- include "demo.namespaceName" (dict "value" $gatewayNamespace "path" "tracing.gatewayNamespace") -}}
+{{- $tls := required "tracing.tlsSecretName must name the receiver TLS Secret" .Values.tracing.tlsSecretName -}}
+{{- $collector := include "demo.serviceName" (dict "root" . "component" "trace-collector") -}}
+{{- $tempo := include "demo.serviceName" (dict "root" . "component" "tempo") -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $collector }}
+data:
+  collector.yaml: |
+    {{- .Files.Get "files/trace-collector.yaml" | nindent 4 }}
+  tempo.yaml: |
+    server:
+      http_listen_port: 3200
+    distributor:
+      receivers:
+        otlp:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4318
+    compactor:
+      compaction:
+        block_retention: 24h
+    storage:
+      trace:
+        backend: local
+        wal:
+          path: /var/tempo/wal
+        local:
+          path: /var/tempo/blocks
+    usage_report:
+      reporting_enabled: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $collector }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $collector }}
+  namespace: {{ $gatewayNamespace | quote }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $collector }}
+  namespace: {{ $gatewayNamespace | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $collector }}
+    namespace: {{ .Release.Namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $collector }}
+{{- range $component, $name := dict "trace-collector" $collector "tempo" $tempo }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "demo.labels" (dict "root" $ "component" $component) | nindent 4 }}
+  ports:
+    - {name: otlp-http, port: 4318, targetPort: 4318}
+    {{- if eq $component "tempo" }}
+    - {name: query, port: 3200, targetPort: 3200}
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "demo.labels" (dict "root" $ "component" $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "demo.labels" (dict "root" $ "component" $component) | nindent 8 }}
+      annotations:
+        openclaw.dev/trace-config-checksum: {{ $.Files.Get "files/trace-collector.yaml" | sha256sum | quote }}
+    spec:
+      {{- if eq $component "trace-collector" }}
+      serviceAccountName: {{ $collector }}
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: {{ $component }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            readOnlyRootFilesystem: true
+          resources:
+            {{- toYaml $.Values.resources | nindent 12 }}
+          {{- if eq $component "trace-collector" }}
+          image: {{ $.Values.images.traceCollector | quote }}
+          args: [--config=/etc/trace/collector.yaml]
+          readinessProbe:
+            httpGet: {path: /, port: 13133}
+          env:
+            - {name: OCE_TRACE_TLS_CERT, value: /etc/trace-tls/tls.crt}
+            - {name: OCE_TRACE_TLS_KEY, value: /etc/trace-tls/tls.key}
+            - {name: OCE_TRACE_GATEWAY_NAMESPACE, value: {{ $gatewayNamespace | quote }}}
+            - name: OCE_TRACE_BACKEND_ENDPOINT
+              value: {{ printf "http://%s:4318" $tempo | quote }}
+          {{- else }}
+          image: {{ $.Values.images.tempo | quote }}
+          args: [-config.file=/etc/trace/tempo.yaml, -target=all]
+          readinessProbe:
+            httpGet: {path: /ready, port: 3200}
+          {{- end }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/trace, readOnly: true}
+            {{- if eq $component "trace-collector" }}
+            - {name: tls, mountPath: /etc/trace-tls, readOnly: true}
+            {{- else }}
+            - {name: traces, mountPath: /var/tempo}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ $collector }}}
+        {{- if eq $component "trace-collector" }}
+        - name: tls
+          secret: {secretName: {{ $tls | quote }}}
+        {{- else }}
+        - name: traces
+          emptyDir:
+            sizeLimit: {{ $.Values.storage.sizeLimit | quote }}
+        {{- end }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $collector }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "demo.labels" (dict "root" . "component" "trace-collector") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $gatewayNamespace | quote }}
+          podSelector:
+            matchLabels:
+              openclaw.dev/workload-role: gateway
+              openclaw.dev/trace-export: enabled
+      ports: [{port: 4318, protocol: TCP}]
+  egress:
+    - to:
+        {{- range .Values.cluster.cidrs }}
+        - ipBlock: {cidr: {{ . }}}
+        {{- end }}
+      ports: [{port: {{ .Values.cluster.port }}, protocol: TCP}]
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "demo.labels" (dict "root" . "component" "tempo") | nindent 14 }}
+      ports: [{port: 4318, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $tempo }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "demo.labels" (dict "root" . "component" "tempo") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "demo.labels" (dict "root" . "component" "trace-collector") | nindent 14 }}
+      ports: [{port: 4318, protocol: TCP}]
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "demo.labels" (dict "root" . "component" "grafana") | nindent 14 }}
+      ports: [{port: 3200, protocol: TCP}]
+{{- end }}

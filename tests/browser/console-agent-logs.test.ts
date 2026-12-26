@@ -38,10 +38,7 @@ import {
   RUNTIME_STATUS_OPERATE_DENIED,
   RUNTIME_STATUS_VERSION_UNREADABLE,
 } from "../helpers/refusal-access.ts";
-import {
-  createProviderSandboxDriver,
-  createRuntimeLogComputeDriver,
-} from "../helpers/runtime-logs.ts";
+import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
   deploymentStatusResponse,
   routeFailedDeployment,
@@ -68,6 +65,8 @@ import {
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { withholdPermissionSummary } from "./console-agents-test-support.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
+import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { within } from "../helpers/wait-for.ts";
 
@@ -233,7 +232,9 @@ function succeededDeployment(namespace: NamespaceWire, agent: AgentWire, revisio
 const browser = fileBrowser();
 
 const atBottom = (node: Element) => node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
-const atFullBottom = (node: Element) => node.scrollHeight - node.clientHeight - node.scrollTop < 1;
+// End can settle one pixel short because content and viewport heights are rounded.
+const atFullBottom = (node: Element) =>
+  Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
 
 // Wait for a keyboard smooth scroll to both reach its target and emit scrollend so a later
 // filter resize or opposite-direction key press cannot race an active compositor animation.
@@ -3788,25 +3789,35 @@ test("a status refresh keeps Download disabled while a download is pending", asy
   await waitForIdleFetches(page);
 });
 
-test("the Sandbox source shows redacted policy decisions without a Pod picker", async (t) => {
+async function sandboxLogsFixture(t: TestContext) {
   const computeDriver = createRuntimeLogComputeDriver({
     sandboxNamespaceName: () => "tenant-console",
   });
-  const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
-  const sandbox = createProviderSandboxDriver();
-  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = sandbox.state;
-  const fixture = await createConsoleAppFixture(t, {
+  const gateway = workspaceGatewayClient();
+  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = {
+    lines: [],
+    error: undefined,
+  };
+  const logRequests: Parameters<typeof gateway.getSandboxLogs>[0][] = [];
+  gateway.getSandboxLogs = async (request) => {
+    logRequests.push(request);
+    if (sandboxState.error) {
+      throw sandboxState.error;
+    }
+    return { lines: sandboxState.lines, bufferTotal: sandboxState.lines.length };
+  };
+  // Use the log fixture's runtime login so the revision needs no managed model
+  // credential. The OpenShell Driver reads Gateway logs and OCC sanitizes the records.
+  const { fixture, namespace } = await createProxyModelFixture(t, "Sandbox logs", {
+    gatewayClient: gateway,
     computeDriver,
-    sandboxDriver: sandbox.driver,
     agentRuntimeLogs: { enabled: true, cursorSecret: `console-logs-${randomUUID()}` },
   });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Sandbox logs", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
     "Sandbox Agent",
     nativeValues("v1", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    { executionMode: "dedicated", harnessAuth: { method: "runtime" } },
   );
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const sandboxLine = (
@@ -3822,6 +3833,18 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     source: "sandbox",
     fields,
   });
+  async function openTab(tab: "logs" | "policy") {
+    const { page } = await newPage(t, fixture);
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id, tab));
+    return page;
+  }
+  return { openTab, namespace, computeDriver, logRequests, sandboxState, sandboxLine };
+}
+
+test("the Sandbox source shows redacted policy decisions without a Pod picker", async (t) => {
+  const { openTab, namespace, computeDriver, logRequests, sandboxState, sandboxLine } =
+    await sandboxLogsFixture(t);
+  const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
   sandboxState.lines = [
     sandboxLine(
       1,
@@ -3842,9 +3865,7 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     ),
   ];
 
-  const { page } = await newPage(t, fixture);
-  const url = detailUrl(fixture, namespace.id, agent.id, revision.id, "logs");
-  await login(page, fixture, url);
+  const page = await openTab("logs");
   const pane = page.getByRole("log", { name: "Runtime log output" });
   await page.locator("#runtime-log-source").selectOption("sandbox");
   await pane
@@ -3880,18 +3901,71 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
   );
   // A process launch is not a policy decision: no provenance, no join label.
   assert.equal(await rowFor("PROC:LAUNCH").locator(".log-provenance").count(), 0);
-  await page.getByText(/Showing policy decisions and supervisor output of sandbox sb-/).waitFor();
+  await page.getByText(/Showing policy decisions and supervisor output of sandbox /).waitFor();
   assert.equal(await page.getByText(secret).count(), 0);
   assert.equal(await page.locator("#runtime-log-pod").isVisible(), false);
   assert.equal(await page.getByLabel("Previous instance").isDisabled(), true);
-  assert.equal(sandbox.logRequests.at(-1)?.namespace, "tenant-console");
+  assert.ok(logRequests.at(-1)?.sandbox);
+  assert.ok(
+    computeDriver.calls.some(
+      (call) => call.operation === "resolveSandboxNamespace" && call.namespaceId === namespace.id,
+    ),
+  );
 
-  const { RuntimeLogsForbiddenByClusterError } = await import("../../packages/occ/src/index.ts");
-  sandboxState.error = new RuntimeLogsForbiddenByClusterError();
+  // OpenShell reports gRPC PERMISSION_DENIED; its real Driver maps that to the Console refusal.
+  sandboxState.error = Object.assign(new Error("permission denied"), { code: 7 });
   await page.getByRole("button", { name: "Refresh logs" }).click();
   await page
     .getByText(/grant the OpenClaw Enterprise gateway identity the sandbox:read scope/)
     .waitFor();
+});
+
+test("the Policy denials tab keeps the history warning visible for empty and incomplete logs", async (t) => {
+  const { openTab, logRequests, sandboxState, sandboxLine } = await sandboxLogsFixture(t);
+  const page = await openTab("policy");
+  const tab = page.locator(".sandbox-policy");
+  await tab.getByText("0 in loaded window", { exact: true }).waitFor();
+  assert.equal(logRequests.at(-1)?.lines, 1_000);
+  const history = tab.getByText("Limited denial history", { exact: true });
+  assert.ok(await history.isVisible());
+  assert.ok(
+    await tab
+      .getByText(
+        "Only the latest 1,000 sandbox log entries are checked for policy denials. Older denials may no longer appear. Check suggested rules for previously blocked connections.",
+        { exact: true },
+      )
+      .isVisible(),
+  );
+
+  // OCC withholds the structured line and cuts the large response at its byte limit.
+  sandboxState.lines = [
+    sandboxLine(1, '{"event":"diagnostic"}'),
+    sandboxLine(
+      2,
+      "NET:OPEN [MED] DENIED python3(7) -> blocked.example.com:443 [policy:default engine:opa]",
+    ),
+    ...Array.from({ length: 80 }, () => sandboxLine(3, "diagnostic ".repeat(700))),
+  ];
+  const follow = tab.getByRole("checkbox", { name: "Follow policy denials" });
+  await follow.check();
+  const withheld = tab.getByText("1 record withheld since the last refresh.");
+  const truncated = tab.getByText("Some log output was truncated.");
+  await withheld.waitFor();
+  await follow.uncheck();
+  await tab.getByRole("button", { name: /Show newest/ }).click();
+  await tab.getByRole("searchbox", { name: "Filter loaded denials" }).fill("unmatched");
+  await tab.getByText("No denials match this filter.").waitFor();
+  assert.ok(await withheld.isVisible());
+  assert.ok(await truncated.isVisible());
+  assert.ok(await history.isVisible());
+
+  // A complete refresh clears only the notices for the previous read.
+  sandboxState.lines = [];
+  await tab.getByRole("button", { name: "Refresh denials" }).click();
+  await tab.getByText("No denials in this window.").waitFor();
+  assert.equal(await withheld.isVisible(), false);
+  assert.equal(await truncated.isVisible(), false);
+  assert.ok(await history.isVisible());
 });
 
 // Policy denials learns from the viewed version's snapshot whether it ran in a Sandbox. When the
@@ -3934,6 +4008,7 @@ test("Policy denials says a version runs without a Sandbox when only the log ans
     { exact: true },
   );
   await noSandbox.waitFor();
+  assert.equal(await page.getByText("Limited denial history").isVisible(), false);
   await settlePageRequests(page);
   await waitForIdleFetches(page);
   assert.equal(await page.getByText(/no such runtime log source|window: unavailable/).count(), 0);

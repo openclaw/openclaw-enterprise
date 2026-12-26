@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verify, type KeyObject } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
@@ -60,6 +61,41 @@ export interface ControlledTokenRequest {
   readonly url: string;
   readonly authorization: string | undefined;
   readonly parameters: URLSearchParams;
+}
+
+/** Signing Clients call their approved HTTPS endpoint without a test transport. */
+export async function loopbackOAuthIssuer(t: TestContext) {
+  return controlledOAuthIssuer(
+    t,
+    await caAndLeaf(await temporaryDirectory(t, "jwt-issuer-"), {
+      caName: "JWT test CA",
+      commonName: "127.0.0.1",
+      subjectAltName: "IP:127.0.0.1",
+    }),
+  );
+}
+
+/** Verify the actual assertion. Each issuer checks its own identity and scope requirements. */
+export function verifiedJwtClaims(
+  parameters: URLSearchParams,
+  publicKey: KeyObject,
+): Record<string, unknown> | undefined {
+  const [header, payload, signature] = (parameters.get("assertion") ?? "").split(".");
+  if (
+    parameters.get("grant_type") !== "urn:ietf:params:oauth:grant-type:jwt-bearer" ||
+    !header ||
+    !payload ||
+    !signature ||
+    !verify(
+      "sha256",
+      Buffer.from(header + "." + payload),
+      publicKey,
+      Buffer.from(signature, "base64url"),
+    )
+  ) {
+    return undefined;
+  }
+  return JSON.parse(Buffer.from(payload, "base64url").toString());
 }
 
 /** Use loopback TLS material when another process (such as the Gateway) must reach the issuer. */

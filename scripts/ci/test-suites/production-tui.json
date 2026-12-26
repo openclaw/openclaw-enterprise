@@ -31,7 +31,10 @@
       "path": "tests/integration/production-tui-k3d-real.test.mjs",
       "expectedTests": [
         "Helm production installation supports interactive TUI and revision cutover"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/chat"
+      }
     }
   ]
 }

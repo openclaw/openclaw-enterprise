@@ -152,7 +152,7 @@ export async function assertKubernetesFixtureAvailable() {
 }
 
 export function namespace(label) {
-  const id = `ns_${label}_${randomUUID()}`;
+  const id = `ns_${randomUUID()}`;
   return {
     id,
     name: label,
@@ -162,31 +162,91 @@ export function namespace(label) {
 }
 
 export async function provisionFixtureAuth(owner) {
-  const auth = await createKubernetesFixtureHarnessAuth({
-    authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
-    namespaceId: owner.id,
-  });
+  const auth = await createKubernetesFixtureHarnessAuth(
+    { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
+    owner,
+  );
   harnessAuthentication.set(owner.id, auth);
 }
 
 export function revisionContext(candidate) {
   const auth = harnessAuthentication.get(candidate.namespaceId);
   assert.ok(auth, "the ready Namespace must have its fixture authentication provisioned");
-  return auth.context;
+  return auth(candidate.harness.mode).context;
 }
 
-export function revision(driver, owner, agentId, number) {
+function isGatewayVersionConflict(error, name) {
+  if (error?.code !== 409) {
+    return false;
+  }
+  let status = error.body;
+  if (typeof status === "string") {
+    try {
+      status = JSON.parse(status);
+    } catch {
+      return false;
+    }
+  }
+  return (
+    status?.reason === "Conflict" &&
+    status.details?.group === "apps" &&
+    status.details.kind === "deployments" &&
+    status.details.name === name &&
+    typeof status.message === "string" &&
+    status.message.includes(": the object has been modified")
+  );
+}
+
+/**
+ * @param {string} description
+ * @param {import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesComputeDriver} driver
+ * @param {import("../../packages/contracts/src/index.ts").AgentRevision} candidate
+ * @param {import("../../packages/contracts/src/index.ts").ComputeRevisionContext} [context]
+ */
+export function waitForReadyRevision(description, driver, candidate, context) {
+  const name = gatewayName(candidate.agentId);
+  let pending = description;
+  return waitFor(
+    () => pending,
+    async () => {
+      let observation;
+      try {
+        observation = await driver.prepareRevision(
+          candidate,
+          context ?? revisionContext(candidate),
+        );
+      } catch (error) {
+        // A Deployment status update can advance resourceVersion after the read.
+        // The next poll must read the Gateway and check ownership again.
+        if (!isGatewayVersionConflict(error, name)) {
+          throw error;
+        }
+        pending = `${description} (last attempt failed with HTTP 409 on Deployment ${name})`;
+        return undefined;
+      }
+      pending = description;
+      assert.equal(observation.namespaceId, candidate.namespaceId);
+      assert.equal(observation.agentId, candidate.agentId);
+      assert.equal(observation.revisionId, candidate.id);
+      return observation.ready ? observation : undefined;
+    },
+  );
+}
+
+export function revision(driver, owner, agentId, number, mode = "dedicated") {
   const identity = `${owner.id}:${agentId}`;
   let configurationId = configurationIds.get(identity);
   if (configurationId === undefined) {
     configurationId = `cfg_${randomUUID()}`;
     configurationIds.set(identity, configurationId);
   }
+  const auth = harnessAuthentication.get(owner.id)(mode);
   const loggingLevel = number === 1 ? "info" : "debug";
   const candidate = {
     id: `rev_${randomUUID()}`,
     namespaceId: owner.id,
     agentId,
+    development: true,
     revision: number,
     configurationId,
     configurationKind: "agent",
@@ -194,15 +254,15 @@ export function revision(driver, owner, agentId, number) {
     configuration: admitLoggingConfiguration(
       {
         gateway: { controlUi: { enabled: false } },
-        agents: { defaults: { model: "codex/gpt-5" } },
+        agents: { defaults: { model: mode === "embedded" ? "openai/gpt-5" : "codex/gpt-5" } },
         logging: { level: loggingLevel },
       },
       loggingLevel,
     ),
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: harnessAuthentication.get(owner.id).snapshot,
+    harness: { id: mode === "embedded" ? "openclaw" : "codex", version: "1.0.0", mode },
+    harnessAuth: auth.snapshot,
+    credentialSources: auth.credentialSources,
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: `service-agent-${agentId}`,
     createdAt: new Date().toISOString(),
   };
@@ -304,11 +364,16 @@ export async function authorized(namespaceName, actor, verb, kind) {
  * @param {import("./console-file-app.ts").CleanupRegistrar} context
  * @param {string} installationId
  * @param {string} platformNamespace
+ * @param {string} [account]
  * @returns {Promise<{authentication: Extract<import("../../apps/controller/src/drivers/kubernetes/authentication.ts").KubernetesAuthentication, {mode: "kubeconfig"}>, account: string, tenantRole: string}>}
  */
-export async function createScopedController(context, installationId, platformNamespace) {
+export async function createScopedController(
+  context,
+  installationId,
+  platformNamespace,
+  account = "openclaw-controller",
+) {
   const identifier = hash(installationId);
-  const account = "openclaw-controller";
   const namespaceRole = `oce-namespaces-${identifier}`;
   const tenantRole = `oce-tenant-${identifier}`;
   const binding = `oce-controller-${identifier}`;

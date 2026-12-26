@@ -20,7 +20,7 @@ export const readinessReceipt = "state/deadline-readiness.json";
 export const pendingMessage = "deadline-fixture: activation poll pending";
 const barrier = {
   kind: "openshell-installation",
-  stage: "workspace-helm",
+  stage: "workspace-storage",
   invocation: 1,
   outcome: "entered",
   offsetMs: 0,

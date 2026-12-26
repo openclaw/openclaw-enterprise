@@ -24,6 +24,7 @@ function jqSkipReason(): false | string {
 }
 
 export const openShellWorkspaceChartSkip = jqSkipReason();
+export const quickstartExcludedCidrs = ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"];
 
 const installation = fileURLToPath(
   new URL("../../docs/snippets/openshell-quickstart/kubernetes/installation.jq", import.meta.url),
@@ -40,6 +41,9 @@ export function renderOpenShellQuickstartInstallation(): unknown {
       "--argjson",
       "proxyCidrs",
       '["127.0.0.1/32"]',
+      "--argjson",
+      "excludedCidrs",
+      JSON.stringify(quickstartExcludedCidrs),
       "--arg",
       "runtime",
       "registry.example/runtime@sha256:" + "a".repeat(64),

@@ -11,7 +11,6 @@ type Resource = Record<string, unknown>;
 type Tenant = {
   id: string;
   name: string;
-  secrets: { id: string; name: string }[];
   credentialSources: Resource[];
   configurations: Resource[];
   presets: Resource[];
@@ -44,7 +43,7 @@ type CliOptions = {
   skip: string[];
   out?: string;
   bundle?: string;
-  "secret-values"?: string;
+  "source-values"?: string;
   map?: string;
   yes?: boolean;
   "no-deploy"?: boolean;
@@ -90,20 +89,20 @@ function hasOnlyKeys(value: unknown, keys: readonly string[]): value is Resource
   );
 }
 
-function validResponseMeta(envelope: Resource): boolean {
+function validResponseMeta(envelope: Resource, extra: string[] = []): boolean {
   const meta = envelope.meta;
   return (
-    hasOnlyKeys(meta, ["requestId"]) &&
+    hasOnlyKeys(meta, ["requestId", ...extra]) &&
     typeof meta.requestId === "string" &&
     new RegExp(`^req_${uuidV4}$`, "u").test(meta.requestId)
   );
 }
 
-function validSuccessEnvelope(result: ApiResult): boolean {
+function validSuccessEnvelope(result: ApiResult, extra: string[] = []): boolean {
   return (
     hasOnlyKeys(result.envelope, ["data", "meta"]) &&
     result.data !== undefined &&
-    validResponseMeta(result.envelope)
+    validResponseMeta(result.envelope, extra)
   );
 }
 
@@ -251,7 +250,6 @@ const resourcePrefixes: Record<string, string> = {
   agents: "agt_",
   configurations: "cfg_",
   presets: "pre_",
-  secrets: "sec_",
   credentialSources: "cs_",
   serviceAccounts: "sa_",
   revisions: "rev_",
@@ -309,7 +307,6 @@ function validateTenant(namespace: Resource) {
     "agents",
     "configurations",
     "presets",
-    "secrets",
     "credentialSources",
     "serviceAccounts",
     "roles",
@@ -323,9 +320,7 @@ function validateTenant(namespace: Resource) {
           `${location}: saved configuration is unreadable. ${recoverInput}`,
         );
       }
-      if (
-        ["agents", "presets", "secrets", "credentialSources", "serviceAccounts"].includes(field)
-      ) {
+      if (["agents", "presets", "credentialSources", "serviceAccounts"].includes(field)) {
         requireString(resource.name, `${location}.name`);
       }
       if (field === "agents") {
@@ -348,6 +343,12 @@ function validateTenant(namespace: Resource) {
         requireRecord(resource.template, `${location}.template`);
       } else if (field === "credentialSources") {
         requireString(resource.type, `${location}.type`);
+        if (resource.type !== "static" || resource.state !== "ready") {
+          throw new SplitLayoutError(
+            `Only ready static Credential Sources can be recreated. Check ${namespace.name}/${resource.name} before discarding the Namespace.`,
+          );
+        }
+        requireRecord(resource.config, `${location}.config`);
       } else if (field === "roles") {
         const permissions = requireArray(resource.permissions, `${location}.permissions`);
         if (permissions.length === 0 || permissions.length > 64) {
@@ -391,7 +392,7 @@ function isBundle(value: unknown): value is Bundle {
   return isRecord(value) && value.format === BUNDLE_FORMAT && Array.isArray(value.namespaces);
 }
 
-export const BUNDLE_FORMAT = "oce-split-layout-tenants/v1";
+export const BUNDLE_FORMAT = "oce-split-layout-tenants/v2";
 export const WORKSPACE_FILE_NAMES = Object.freeze([
   "AGENTS.md",
   "SOUL.md",
@@ -405,7 +406,6 @@ const BINDING_RESOURCE_KINDS: readonly unknown[] = Object.freeze([
   "configuration",
   "credential_source",
   "preset",
-  "secret",
   "service_account",
 ]);
 const AGENT_FIELDS = Object.freeze([
@@ -417,26 +417,13 @@ const AGENT_FIELDS = Object.freeze([
   "plugins",
   "pluginApprovers",
   "credentialSources",
+  "networkProxy",
 ]);
-
-/**
- * The release's managed ChatGPT method became `codex_pat` with a service-account source
- * (#1648). Other bindings pass through unchanged.
- */
-export function currentHarnessAuth(harnessAuth: unknown, namespaceId: unknown) {
-  if (!isRecord(harnessAuth) || harnessAuth.method !== "chatgpt_service_account") {
-    return harnessAuth;
-  }
-  return {
-    method: "codex_pat",
-    source: { kind: "service_account", namespaceId, id: harnessAuth.serviceAccountId },
-  };
-}
 
 const usage = `Usage:
   node scripts/split-layout-tenants.ts export --out FILE
   node scripts/split-layout-tenants.ts discard --bundle FILE --yes [--allow-unread-workspace-files]
-  node scripts/split-layout-tenants.ts import --bundle FILE --secret-values FILE --map FILE
+  node scripts/split-layout-tenants.ts import --bundle FILE --source-values FILE --map FILE
       [--rename OLD=NEW]... [--skip NAME]... [--no-deploy]
 Environment: OCC_URL, OCC_SERVICE_KEY_FILE, optional OCC_CA_BUNDLE.`;
 
@@ -521,7 +508,12 @@ export function createOccApi({
       result.status >= 200 &&
       result.status < 300 &&
       result.status !== 204 &&
-      !validSuccessEnvelope(result)
+      !validSuccessEnvelope(
+        result,
+        method === "GET" && path === "/credential-clients"
+          ? ["githubAppScopes", "githubDiscovery", "githubAppRegistration"]
+          : [],
+      )
     ) {
       throw new InvalidMigrationDataError(
         `${method} ${path.slice(0, 240)}: HTTP ${result.status} returned an invalid success envelope. ${recoverOcc}`,
@@ -556,6 +548,27 @@ const list = async (api: Api, path: string): Promise<Resource[]> => {
     return item;
   });
 };
+
+// Older controllers advertise Namespace Secrets even when this caller cannot
+// see any of them. An empty list cannot establish that the controller retired them.
+async function requireSourceOnlyController(api: Api, base: string) {
+  const { data } = await api.expect("GET", `${base}/permissions`);
+  if (
+    !isRecord(data) ||
+    typeof data.publishPlugins !== "boolean" ||
+    typeof data.delete !== "boolean" ||
+    !isRecord(data.agents) ||
+    typeof data.agents.create !== "boolean" ||
+    !isRecord(data.installation) ||
+    typeof data.installation.administer !== "boolean" ||
+    "secrets" in data
+  ) {
+    throw new SplitLayoutError(
+      "This helper requires a controller that has retired Namespace Secrets. " +
+        "For an older release, adopt the tenant in place or export with the matching release and restore manually.",
+    );
+  }
+}
 
 async function readOccResource(api: Api, method: "GET" | "POST", path: string, body?: unknown) {
   const { data } = await api.expect(
@@ -663,6 +676,7 @@ export async function exportTenants(
   for (const namespace of await list(api, "/namespaces")) {
     const namespaceIdentity = identity(namespace, "/namespaces");
     const base = ns(namespaceIdentity.id);
+    await requireSourceOnlyController(api, base);
     const agents = [];
     const configurationIds = new Set<unknown>();
     for (const listed of await list(api, `${base}/agents`)) {
@@ -718,9 +732,6 @@ export async function exportTenants(
     }
     const tenant: Tenant = {
       ...namespaceIdentity,
-      secrets: (await list(api, `${base}/secrets`)).map((secret) =>
-        identity(secret, `${base}/secrets`),
-      ),
       credentialSources: await list(api, `${base}/credential-sources`),
       configurations,
       presets,
@@ -735,7 +746,7 @@ export async function exportTenants(
     namespaces.push(tenant);
     log(
       `exported ${namespace.name} (${namespace.id}): ${agents.length} Agents, ` +
-        `${configurations.length} Configurations, ${tenant.secrets.length} Secrets`,
+        `${configurations.length} Configurations, ${tenant.credentialSources.length} Credential Sources`,
     );
   }
   const bundle = { format: BUNDLE_FORMAT, exportedAt: new Date().toISOString(), namespaces };
@@ -762,7 +773,6 @@ function mappedResourceKinds(namespaces: Resource[]) {
       "agents",
       "configurations",
       "presets",
-      "secrets",
       "credentialSources",
       "serviceAccounts",
       "roles",
@@ -842,7 +852,7 @@ function deletionPath(base: string, route: string, id: unknown, location: string
 
 /**
  * Deletes the bundle's tenants on the old release: Agents first, then the Namespace children,
- * then the Namespaces. Refuses when a Namespace holds an Agent or Secret the bundle lacks.
+ * then the Namespaces. Refuses when a Namespace holds an Agent or Credential Source the bundle lacks.
  */
 export async function discardTenants(
   api: Api,
@@ -862,7 +872,6 @@ export async function discardTenants(
     ["presets", "presets"],
     ["configurations", "configurations"],
     ["credential-sources", "credentialSources"],
-    ["secrets", "secrets"],
     ["iam/roles", "roles"],
   ] as const;
   const deletionPlans = namespaces.map((namespace) => {
@@ -900,16 +909,30 @@ export async function discardTenants(
   }
   for (const namespace of namespaces) {
     const base = ns(namespace.id);
+    await requireSourceOnlyController(api, base);
     const exported = new Set(
-      [...bundleRecords(namespace, "agents"), ...bundleRecords(namespace, "secrets")].map(
+      [...bundleRecords(namespace, "agents"), ...bundleRecords(namespace, "credentialSources")].map(
         ({ id }) => id,
       ),
     );
-    const live = [...(await list(api, `${base}/agents`)), ...(await list(api, `${base}/secrets`))];
+    const live = [
+      ...(await list(api, `${base}/agents`)),
+      ...(await list(api, `${base}/credential-sources`)),
+    ];
     const missing = live.filter(({ id }) => !exported.has(id)).map(({ id }) => id);
     if (missing.length > 0) {
       throw new SplitLayoutError(
         `${namespace.name} has resources the bundle lacks (${missing.join(", ")}); export again`,
+      );
+    }
+  }
+  // Deleting the Agents first would leave the operator unable to finish the
+  // restore. Installation-owned Clients and Templates keep their identities.
+  const moving = new Set(namespaces.map(({ id }) => id));
+  for (const path of ["/connection-templates", "/credential-clients"]) {
+    if ((await list(api, path)).some(({ namespaceId }) => moving.has(namespaceId))) {
+      throw new SplitLayoutError(
+        `A moving Namespace owns resources in ${path}. Use in-place adoption to keep them.`,
       );
     }
   }
@@ -999,20 +1022,19 @@ function ownValue(mapping: unknown, key: unknown): unknown {
   return value;
 }
 
-function secretValue(secretValues: unknown, namespaceName: unknown, secretName: unknown) {
-  return ownValue(ownValue(secretValues, namespaceName), secretName);
+function sourceValue(sourceValues: unknown, namespaceName: unknown, sourceName: unknown) {
+  return ownValue(ownValue(sourceValues, namespaceName), sourceName);
 }
 
-/** Checks a bundle and its Secret values before anything is created. Returns the problems. */
-export function checkImport(bundle: Bundle, secretValues: unknown) {
+/** Checks a bundle and its Source values before anything is created. Returns the problems. */
+export function checkImport(bundle: Bundle, sourceValues: unknown) {
   const problems = [];
-  for (const [index, namespace] of readNamespaces(bundle).entries()) {
-    const location = `bundle namespaces[${index}]`;
+  for (const namespace of readNamespaces(bundle)) {
     validateTenant(namespace);
-    for (const secretValueEntry of requireArray(namespace.secrets, `${location}.secrets`)) {
-      const secret = requireRecord(secretValueEntry, `${location}.secrets[]`);
-      if (typeof secretValue(secretValues, namespace.name, secret.name) !== "string") {
-        problems.push(`no value for Secret ${namespace.name}/${secret.name}`);
+    for (const source of bundleRecords(namespace, "credentialSources")) {
+      const value = sourceValue(sourceValues, namespace.name, source.name);
+      if (typeof value !== "string" || value.length === 0) {
+        problems.push(`no value for Credential Source ${namespace.name}/${source.name}`);
       }
     }
   }
@@ -1026,7 +1048,7 @@ export function checkImport(bundle: Bundle, secretValues: unknown) {
 export async function importTenants(
   api: Api,
   bundle: Bundle,
-  secretValues: unknown,
+  sourceValues: unknown,
   {
     state = { ids: {}, deployed: [] },
     save = () => {},
@@ -1044,7 +1066,7 @@ export async function importTenants(
   const mappedKinds = mappedResourceKinds(allNamespaces);
   const namespaces = allNamespaces.filter(({ name }) => !skip.includes(name));
   const targetName = (namespace: Resource) => ownValue(names, namespace.name) ?? namespace.name;
-  const problems = checkImport({ ...bundle, namespaces }, secretValues);
+  const problems = checkImport({ ...bundle, namespaces }, sourceValues);
   if (problems.length > 0) {
     throw new SplitLayoutError(problems.join("\n"));
   }
@@ -1110,6 +1132,18 @@ export async function importTenants(
     }
     destinations.set(destination, namespace.name);
   }
+
+  // The permissions shape is controller-wide. Check a destination (including
+  // on resume) or any readable Namespace before the first write.
+  let checkedNamespace = resolved.find(
+    ([source, id]) => id !== undefined && !skip.includes(source.name),
+  )?.[1];
+  if (checkedNamespace === undefined && namespaces.length > 0 && existing[0]) {
+    checkedNamespace = responseId(existing[0], "GET /namespaces");
+  }
+  if (checkedNamespace !== undefined) {
+    await requireSourceOnlyController(api, ns(checkedNamespace));
+  }
   for (const namespace of namespaces) {
     if (ids.has(namespace.id)) {
       continue;
@@ -1118,13 +1152,14 @@ export async function importTenants(
     const same = existing.find((live) => live.name === name);
     if (same !== undefined) {
       // Only an empty live Namespace is safe to fill: adopting a populated one would merge
-      // the bundle into someone else's Secrets and Agents.
+      // the bundle into someone else's Credential Sources and Agents.
       const base = ns(same.id);
       const populated =
-        (await list(api, `${base}/agents`)).length + (await list(api, `${base}/secrets`)).length;
+        (await list(api, `${base}/agents`)).length +
+        (await list(api, `${base}/credential-sources`)).length;
       if (populated > 0) {
         throw new SplitLayoutError(
-          `Namespace ${name} already exists and holds Agents or Secrets; ` +
+          `Namespace ${name} already exists and holds Agents or Credential Sources; ` +
             `add --rename '${namespace.name}=<new name>' or --skip '${namespace.name}'`,
         );
       }
@@ -1144,8 +1179,13 @@ export async function importTenants(
       }
     }
     const id = responseId(created, same ? "GET /namespaces" : "POST /namespaces");
-    record(namespace.id, id);
     log(`${same ? "reusing" : "created"} Namespace ${name}: ${id}`);
+    // With no readable Namespace, the first requested one is the earliest check.
+    if (checkedNamespace === undefined) {
+      await requireSourceOnlyController(api, ns(id));
+      checkedNamespace = id;
+    }
+    record(namespace.id, id);
   }
   // One short shared wait: a Namespace stays provisioning until its RoleBindings exist.
   const notReady = async () => {
@@ -1197,6 +1237,11 @@ export async function importTenants(
       const same =
         name === undefined ? undefined : (await list(api, path)).find((item) => item.name === name);
       if (same) {
+        if (kind === "credential-sources") {
+          throw new SplitLayoutError(
+            `${label} already exists. Verify the restored Source and record its ID in the map before retrying.`,
+          );
+        }
         const id = responseId(same, `GET ${path}`);
         record(oldId, id);
         log(`reusing existing ${label}: ${id} (left unchanged)`);
@@ -1208,20 +1253,14 @@ export async function importTenants(
       log(`created ${label}: ${id}`);
       return id;
     };
-    for (const secret of bundleRecords(namespace, "secrets")) {
-      await create(
-        secret.id,
-        "secrets",
-        { name: secret.name, value: secretValue(secretValues, namespace.name, secret.name) },
-        `Secret ${namespace.name}/${secret.name}`,
-        secret.name,
-      );
-    }
     for (const source of bundleRecords(namespace, "credentialSources")) {
       await create(
         source.id,
         "credential-sources",
-        remap(pick(source, ["name", "type", "config", "secrets"]), ids),
+        {
+          ...pick(source, ["name", "type", "config", "connectionTemplateId"]),
+          secret: sourceValue(sourceValues, namespace.name, source.name),
+        },
         `credential source ${namespace.name}/${source.name}`,
         source.name,
       );
@@ -1247,15 +1286,10 @@ export async function importTenants(
       );
     }
     for (const preset of bundleRecords(namespace, "presets")) {
-      const template = structuredClone(preset.template);
-      const templateAgent = isRecord(template) ? template.agent : undefined;
-      if (isRecord(templateAgent) && templateAgent.harnessAuth !== undefined) {
-        templateAgent.harnessAuth = currentHarnessAuth(templateAgent.harnessAuth, namespace.id);
-      }
       await create(
         preset.id,
         "presets",
-        remap({ name: preset.name, template }, ids),
+        remap(pick(preset, ["name", "template"]), ids),
         `Preset ${namespace.name}/${preset.name}`,
         preset.name,
       );
@@ -1288,13 +1322,7 @@ export async function importTenants(
         continue;
       }
       const body = requireRecord(
-        remap(
-          {
-            ...pick(agent, AGENT_FIELDS),
-            harnessAuth: currentHarnessAuth(agent.harnessAuth, namespace.id),
-          },
-          ids,
-        ),
+        remap(pick(agent, AGENT_FIELDS), ids),
         "remapped bundle namespaces[].agents[]",
       );
       if (body.harnessAuth === undefined || body.harnessAuth === null) {
@@ -1428,10 +1456,10 @@ function parseArgs(argv: string[]) {
       options.skip.push(rest[index + 1]!);
       index += 1;
     } else if (
-      ["--out", "--bundle", "--secret-values", "--map"].includes(flag) &&
+      ["--out", "--bundle", "--source-values", "--map"].includes(flag) &&
       rest[index + 1] !== undefined
     ) {
-      options[flag.slice(2) as "out" | "bundle" | "secret-values" | "map"] = rest[index + 1]!;
+      options[flag.slice(2) as "out" | "bundle" | "source-values" | "map"] = rest[index + 1]!;
       index += 1;
     } else {
       throw new SplitLayoutError(`unknown argument ${flag}\n${usage}`);
@@ -1488,16 +1516,16 @@ export async function main(argv: string[]) {
   } else if (
     options.command === "import" &&
     options.bundle &&
-    options["secret-values"] &&
+    options["source-values"] &&
     options.map
   ) {
     const mapPath = options.map;
     const bundle = readBundle(options.bundle);
-    const secretValues = readPrivateJson(options["secret-values"], "Secret-values file");
+    const sourceValues = readPrivateJson(options["source-values"], "Source-values file");
     const state: unknown = existsSync(options.map)
       ? readPrivateJson(options.map, "ID map")
       : { ids: {}, deployed: [] };
-    const result = await importTenants(cliApi(), bundle, secretValues, {
+    const result = await importTenants(cliApi(), bundle, sourceValues, {
       state,
       save: (value) => writePrivateJson(mapPath, value),
       deploy: !options["no-deploy"],

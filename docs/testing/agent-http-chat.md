@@ -7,9 +7,11 @@ private Kubernetes proxy and pinned runtime. It does not use fake completions.
 ## Select the scenario
 
 Prepare the [Kubernetes test tools](kubernetes.md), source-built QA images and
-an authorized model credential in an owner-readable file. Keep it out of logs,
-command arguments, the controller and a separate Gateway. The QA workflow sends
-it through the Secret API to the selected Agent-owned Harness.
+an authorized test key in an owner-readable file. Keep it out of logs and
+command arguments. The QA workflow enrolls a static Credential Source and
+enables [development mode](../reference/agents/deployment.md#development-mode).
+In this setup, Embedded OpenClaw reads the key in the Agent’s Gateway.
+Dedicated Codex reads it in its separate Harness Pod.
 
 ```bash
 OCC_TEST_QA_MATRIX=1 \
@@ -60,6 +62,14 @@ Each Agent also disables browser chat and omits the HTTP endpoint opt-in. It che
   explicit opt-out and stopped-Agent status.
 - Service-key revocation, replacement and stop during a native SSE response,
   with no success terminator after interruption. Tool rollback is not claimed.
+
+If a reply omits the exact phrase, check `recallFailure` in the HTTP chat outcomes.
+It identifies the original or replacement key and the completion finish reason.
+For Standard OpenClaw, `inputSessions` compares the saved inputs for the phrase
+and the failed request. `same` and `different` refer to Gateway sessions.
+`unresolved` means the index did not identify both inputs uniquely.
+`unavailable` means the comparison could not run.
+A shared session does not establish what the model received. The test still fails.
 
 The [admission integration test](../../tests/integration/agent-http-chat.test.ts)
 uses real Fastify authentication and native IAM without a real runtime. It proves

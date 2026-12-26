@@ -47,7 +47,7 @@ export function registerRuntimeAdmissionCases(): void {
     await assert.rejects(
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       refusal,
@@ -62,7 +62,7 @@ export function registerRuntimeAdmissionCases(): void {
     const { agent, bindHarnessAuth, configuration, controller, namespace } = await fixture();
     const embedded = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
     const codexConfiguration = await controller.createConfiguration(administrator, {
@@ -86,7 +86,7 @@ export function registerRuntimeAdmissionCases(): void {
     await bindHarnessAuth(dedicatedAgent);
     const dedicatedNeighbor = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: dedicatedAgent.id },
+      { development: true, namespaceId: namespace.id, agentId: dedicatedAgent.id },
       resolveApprovedDevelopmentHarness,
     );
     assert.deepEqual(dedicatedNeighbor.harness, {
@@ -106,7 +106,7 @@ export function registerRuntimeAdmissionCases(): void {
 
     const dedicated = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
     assert.deepEqual(embedded.harness, {
@@ -205,7 +205,7 @@ export function registerRuntimeAdmissionCases(): void {
       await bindHarnessAuth(dedicated);
       const admitted = await controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: dedicated.id },
+        { development: true, namespaceId: namespace.id, agentId: dedicated.id },
         resolveApprovedProductionHarness,
       );
 
@@ -546,7 +546,7 @@ export function registerRuntimeAdmissionCases(): void {
       await assert.rejects(
         controller.deployAgent(
           administrator,
-          { namespaceId: namespace.id, agentId: agent.id },
+          { development: true, namespaceId: namespace.id, agentId: agent.id },
           resolveApprovedDevelopmentHarness,
         ),
         ScopeViolationError,
@@ -606,7 +606,7 @@ export function registerRuntimeAdmissionCases(): void {
     await assert.rejects(
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       mismatch,
@@ -637,7 +637,7 @@ export function registerRuntimeAdmissionCases(): void {
     );
     const embedded = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedProductionHarness,
     );
     assert.deepEqual(embedded.harness, {
@@ -657,7 +657,7 @@ export function registerRuntimeAdmissionCases(): void {
     await assert.rejects(
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedProductionHarness,
       ),
       dedicatedSandboxRefusal,
@@ -674,6 +674,7 @@ export function registerRuntimeAdmissionCases(): void {
           id: embedded.id,
           namespaceId: embedded.namespaceId,
           agentId: embedded.agentId,
+          development: true,
           revision: embedded.revision,
           backendId: embedded.backendId,
           configurationId: embedded.configurationId,

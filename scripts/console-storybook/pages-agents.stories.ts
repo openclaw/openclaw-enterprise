@@ -50,6 +50,7 @@ export const NamespaceBecomesReady = {
   ...story("agentsNamespaceBecomesReady"),
   name: "Namespace becomes ready",
 };
+export const NamespaceReadyOnReturn = story("agentsNamespaceReadyOnReturn");
 export const NamespaceLeavesList = {
   ...story("agentsNamespaceMissing"),
   name: "Namespace leaves the list while provisioning",

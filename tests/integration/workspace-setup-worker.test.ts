@@ -74,6 +74,7 @@ async function setup(t: TestContext) {
   const compute = createDevelopmentComputeDriver();
   const drivers: InstallationRuntimeDrivers = createBackendWorkerDrivers(compute, []);
   const controller = new OpenClawController(installation, { state });
+  assert.ok(drivers.secretDriver);
   registerAndSelectDrivers(controller, [
     compute,
     drivers.configurationDriver,
@@ -104,7 +105,7 @@ async function setup(t: TestContext) {
     async deploy(agent: Readonly<Agent>) {
       return controller.deployAgent(
         actor.id,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedHarness,
       );
     },

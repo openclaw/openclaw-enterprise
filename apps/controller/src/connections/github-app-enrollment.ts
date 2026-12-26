@@ -15,7 +15,9 @@ import {
 
 import {
   matchesConfiguredGitHubRepository,
+  requireGitHubApp,
   resolveGitHubRepositorySourceScope,
+  type GitHubApiReadPermission,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 
@@ -144,10 +146,17 @@ export function admitGitHubAppSourceScope(
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
   deployment = false,
+  apiReads: readonly GitHubApiReadPermission[] = [],
 ): GitHubAppRepositorySelection {
   let approved: ReturnType<typeof resolveGitHubRepositorySourceScope>;
   try {
-    approved = resolveGitHubRepositorySourceScope(registry, namespaceId, selection, deployment);
+    approved = resolveGitHubRepositorySourceScope(
+      registry,
+      namespaceId,
+      selection,
+      deployment,
+      apiReads,
+    );
   } catch {
     throw new TokenServiceSourceInputError(
       "The GitHub App repository selection is unavailable in this Namespace.",
@@ -155,8 +164,7 @@ export function admitGitHubAppSourceScope(
   }
   return qualifyGitHubAppSourceScopeWithCeiling(
     {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
+      ...requireGitHubApp(registry),
       ...approved,
     },
     repositoryNetworkPolicyCeiling,
@@ -206,6 +214,12 @@ function checkedGitHubScope(
     deployment &&
       ((config.registry.repositoryReads === true && scope.permissions.issues !== "write") ||
         (scope.permissions.contents === "write" && scope.permissions.issues === "write")),
+    // A saved Source without Actions, checks, or statuses keeps that narrower scope during renewal.
+    deployment
+      ? (["actions", "checks", "statuses"] as const).filter(
+          (key) => scope.permissions[key] === "read",
+        )
+      : [],
   );
   if (
     approved.appId !== scope.appId ||

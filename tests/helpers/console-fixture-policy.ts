@@ -4,7 +4,6 @@ import type {
   AuthorizationRequest,
   Permission,
   Principal,
-  SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import {
   IAMAccessBindingListResponse,
@@ -24,7 +23,6 @@ type MutablePolicy = Omit<ReturnType<typeof principalIAMState>, "roles"> & {
 };
 type Grant = readonly [Permission["action"], Permission["resourceKind"]];
 type GrantAgent = AgentWire | Pick<AgentWire, "id" | "namespaceId" | "servicePrincipalId">;
-type GrantSecret = SecretReference | Pick<SecretReference, "id">;
 type GrantOptions = { listed?: boolean | undefined; modelGrant?: boolean | undefined };
 type FixtureRequest = (
   method: "GET" | "POST",
@@ -89,18 +87,18 @@ export function createConsoleFixturePolicyHelpers<Account>({
     return updated;
   }
 
-  // Grants the Agent operate on one Secret, as an Installation administrator's console does. The
+  // Grant the Agent operate on one Source in the selected IAM policy. The
   // Agent's service principal and its role are added on the first grant; a repeat changes nothing.
   // The evaluator reads this fixture policy, while the Namespace's IAM API lists only what it
   // stored, so a `listed` grant is also written through that API: the console's policy reads
   // then see it, as they see a production grant (finding 1920).
-  async function grantAgentSecretOperate(
+  async function grantAgentSourceOperate(
     agent: GrantAgent,
-    source: GrantSecret,
+    sourceId: string,
     { listed = true, modelGrant = false }: GrantOptions = {},
   ): Promise<void> {
     const roleId = `auth-${agent.id}`;
-    const bindingId = `${roleId}-${source.id}`;
+    const bindingId = `${roleId}-${sourceId}`;
     if (policy.bindings.some((binding) => binding.id === bindingId)) {
       return;
     }
@@ -116,17 +114,17 @@ export function createConsoleFixturePolicyHelpers<Account>({
       policy.roles.push({
         id: roleId,
         namespaceId: agent.namespaceId,
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        permissions: [{ action: "operate", resourceKind: "credential_source" }],
       });
     }
     bindRole(policy, agent.servicePrincipalId, {
       id: bindingId,
       namespaceId: agent.namespaceId,
       roleId,
-      resource: { kind: "secret", id: source.id },
+      resource: { kind: "credential_source", id: sourceId },
     });
     if (listed) {
-      const binding = await listSecretOperate(agent, source);
+      const binding = await listSourceOperate(agent, sourceId);
       if (modelGrant) {
         modelGrantBindingIds.add(binding.id);
       }
@@ -146,21 +144,21 @@ export function createConsoleFixturePolicyHelpers<Account>({
     return bindings.filter(({ id }) => !modelGrantBindingIds.has(id));
   }
 
-  async function listSecretOperate(agent: GrantAgent, source: GrantSecret) {
+  async function listSourceOperate(agent: GrantAgent, sourceId: string) {
     const iamPath = `/namespaces/${agent.namespaceId}/iam`;
-    const permissions: Permission[] = [{ action: "operate", resourceKind: "secret" }];
+    const permissions: Permission[] = [{ action: "operate", resourceKind: "credential_source" }];
     const result = await request("GET", `${iamPath}/roles`);
     const roles = fixtureResponse(result, 200, IAMRoleListResponse, "list Namespace Roles").data;
-    let listedRole = roles.find(({ name }) => name === "Fixture Agent Secret operate");
+    let listedRole = roles.find(({ name }) => name === "Fixture Agent Source operate");
     if (!listedRole) {
       const created = await request("POST", `${iamPath}/roles`, {
-        body: { name: "Fixture Agent Secret operate", permissions },
+        body: { name: "Fixture Agent Source operate", permissions },
       });
       listedRole = fixtureResponse(
         created,
         201,
         IAMRoleResponse,
-        "create Secret operate Role",
+        "create Source operate Role",
       ).data;
     }
     const binding = await request("POST", `${iamPath}/access-bindings`, {
@@ -168,11 +166,11 @@ export function createConsoleFixturePolicyHelpers<Account>({
         subjectKind: "identity",
         subjectId: agent.servicePrincipalId,
         roleId: listedRole.id,
-        resourceKind: "secret",
-        resourceId: source.id,
+        resourceKind: "credential_source",
+        resourceId: sourceId,
       },
     });
-    return fixtureResponse(binding, 201, IAMAccessBindingResponse, "create Secret operate binding")
+    return fixtureResponse(binding, 201, IAMAccessBindingResponse, "create Source operate binding")
       .data;
   }
 
@@ -209,7 +207,7 @@ export function createConsoleFixturePolicyHelpers<Account>({
 
   return {
     createNamespace,
-    grantAgentSecretOperate,
+    grantAgentSourceOperate,
     addedAccessBindings,
     withIamOutage,
     createNamespaceMember,

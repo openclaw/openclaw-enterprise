@@ -69,16 +69,17 @@
       "signingSecretName": "openshell-jwt-signing-key",
       "gatewayId": "openshell-gateway"
     },
+    "workspaceStorageClass": $workspaceStorageClass,
+    "extraEnv": [{"name": "OPENSHELL_ENABLE_SANDBOX_UPDATES", "value": "true"}],
     "dataStorageClass": $storageClass,
     "dataStorageSize": "1Gi",
     "drivers": {
       "kubernetes": {
-        "allowDriverConfig": true,
+        "allowDriverConfig": false,
         "resourceAdmission": {
           "enabled": false
         },
-        "workspaceMode": "operator",
-        "operatorNamespaceLabel": "openshell.ai/openclaw-workspace=true"
+        "workspaceMode": "managed"
       }
     }
   },

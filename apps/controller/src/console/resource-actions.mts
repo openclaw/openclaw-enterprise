@@ -5,6 +5,7 @@ const ACTION_ICONS = {
   repository: [
     ["path", { d: "M4 18V5a2 2 0 0 1 2-2h14v13H6a2 2 0 0 0 0 4h14M9 3v7l2-1.5 2 1.5V3" }],
   ],
+  server: [["path", { d: "M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1" }]],
   remove: [["path", { d: "M5 5l14 14M19 5 5 19" }]],
   stop: [["rect", { x: 6, y: 6, width: 12, height: 12, rx: 1.5 }]],
   delete: [

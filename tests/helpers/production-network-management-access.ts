@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { kubernetesHash } from "./kubernetes-real.ts";
 
-export type ManagementTenant = { namespace: string; id: string; agent: string };
+export type ManagementTenant = { namespace: string; id: string; agent: string; workspace: string };
 
 type PolicyControls = {
   system: string;
@@ -10,7 +10,7 @@ type PolicyControls = {
   kubectl: (...args: string[]) => Promise<string>;
   runNetworkHelper: (command: "delete_service_peers") => Promise<unknown>;
   recordedTenants: () => Iterable<ManagementTenant, void, unknown>;
-  tenantField: (index: number, field: "id" | "namespace") => string;
+  tenantField: (index: number, field: "id" | "namespace" | "workspace") => string;
 };
 
 export function createManagementPolicyControls(fixture: PolicyControls) {
@@ -69,6 +69,14 @@ export function createManagementPolicyControls(fixture: PolicyControls) {
         "-n",
         "oce-system",
         "oce-management-from-supervisors-" + kubernetesHash(id),
+      );
+    },
+    async removeWorkspaceOwnership(index: number) {
+      await kubectl(
+        "label",
+        "namespace",
+        tenantField(index, "workspace"),
+        "openshell.ai/sandbox-workspace-",
       );
     },
     async removeTenantOwnership(index: number) {

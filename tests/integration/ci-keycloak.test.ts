@@ -5,7 +5,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { keycloakRealmFile, prepareKeycloak } from "../../scripts/ci/keycloak.ts";
+import { keycloakIssuer, keycloakRealmFile, prepareKeycloak } from "../../scripts/ci/keycloak.ts";
+import {
+  createKeycloakTestRealm,
+  keycloakRealmAdmin,
+  rotateKeycloakClientSecret,
+} from "../helpers/ci-keycloak-realm.ts";
 import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -69,6 +74,223 @@ type KeycloakResource = { name: string; directory: string };
 function fixture(t: TestContext) {
   return temporaryDirectory(t, "ci-keycloak-test-");
 }
+
+const admin = { username: "fixture-admin", password: "synthetic-admin-password" };
+const origin = "https://keycloak.oce.localhost";
+const realms = `${origin}/admin/realms`;
+const tokenPath = "/protocol/openid-connect/token";
+const clientUuid = "ca1d2afa-bd64-47d7-a97d-8fc536e78f6d";
+
+type Exchange = [
+  target: string,
+  reply: Response | ((request: Request) => Response | Promise<Response>),
+];
+
+function adminLogin(token = "synthetic-admin-token"): Exchange {
+  return [`POST ${origin}/realms/master${tokenPath}`, Response.json({ access_token: token })];
+}
+
+function expectKeycloakRequests(t: TestContext, ...expected: Exchange[]) {
+  let sent = 0;
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const exchange = expected[sent++];
+    const request = new Request(input, init);
+    const target = `${request.method} ${request.url}`;
+    assert.ok(exchange, `unexpected request to ${target}`);
+    const [destination, reply] = exchange;
+    assert.equal(target, destination);
+    assert.equal(request.redirect, "error");
+    return typeof reply === "function" ? reply(request) : reply;
+  });
+  t.after(() => assert.equal(sent, expected.length, "expected all Keycloak requests"));
+}
+
+// URL normalization would turn either path into an issuer for master.
+for (const parent of ["..", "%2e%2e"]) {
+  test(`Keycloak refuses an issuer containing ${parent} before it can select master`, async (t) => {
+    expectKeycloakRequests(t);
+    await assert.rejects(
+      keycloakRealmAdmin(`${keycloakIssuer}/${parent}/master`, admin, "GET", "/clients"),
+      /Keycloak fixture/,
+    );
+  });
+}
+
+test("Keycloak rejects invalid issuers before requesting an admin token", async (t) => {
+  expectKeycloakRequests(t);
+  for (const issuer of [
+    "http://keycloak.oce.localhost/realms/oce",
+    "https://keycloak.oce.localhost:8443/realms/oce",
+    "https://keycloak.oce.test/realms/oce",
+    "https://127.0.0.1/realms/oce",
+    "https://keycloak.oce.localhost.example.test/realms/oce",
+    "https://user@keycloak.oce.localhost/realms/oce",
+    `${keycloakIssuer}?redirect=1`,
+    `${keycloakIssuer}#fragment`,
+    `${keycloakIssuer}%2fother`,
+    `${origin}/not-a-realm`,
+  ]) {
+    await assert.rejects(keycloakRealmAdmin(issuer, admin, "GET", "/clients"), /Keycloak fixture/);
+  }
+});
+
+test("a malformed admin token cannot reach the request or its header diagnostics", async (t) => {
+  expectKeycloakRequests(t, adminLogin("synthetic\ninvalid"));
+  await assert.rejects(keycloakRealmAdmin(keycloakIssuer, admin, "GET", "/clients"), {
+    message: "invalid Keycloak admin token",
+  });
+});
+
+test("Keycloak confines admin paths to the issuer realm before sending credentials", async (t) => {
+  expectKeycloakRequests(t);
+  for (const path of [
+    "/../../master",
+    "/clients/../users",
+    "/clients/%2e%2e/users",
+    "/clients/a%2fb",
+    "//other.example.test/admin",
+    "/clients\\..\\users",
+    "/clients#fragment",
+    "/clients?search=raw\nline",
+  ]) {
+    await assert.rejects(
+      keycloakRealmAdmin(keycloakIssuer, admin, "GET", path),
+      /realm admin path/,
+    );
+  }
+});
+
+test("Keycloak checks the token endpoint before looking up the client", async (t) => {
+  expectKeycloakRequests(t);
+  const path = `/realms/oce${tokenPath}`;
+  for (const candidate of [
+    `http://keycloak.oce.test${path}`,
+    `https://other.example.test${path}`,
+    `https://keycloak.oce.test:8443${path}`,
+    `${origin}/realms/partner${tokenPath}`,
+    `${origin}/realms/partner/%2e%2e/oce${tokenPath}`,
+    `${origin}${path}?redirect=1`,
+    `${origin}${path}#fragment`,
+  ]) {
+    await assert.rejects(
+      rotateKeycloakClientSecret(keycloakIssuer, admin, "console", "old", candidate),
+      /Keycloak fixture/,
+    );
+  }
+});
+
+test("Keycloak never lists all clients for a blank rotation target", async (t) => {
+  expectKeycloakRequests(t);
+  await assert.rejects(
+    rotateKeycloakClientSecret(keycloakIssuer, admin, " ", "old", `${keycloakIssuer}${tokenPath}`),
+    /nonblank Keycloak client ID/,
+  );
+});
+
+test("Keycloak refuses to rotate a different client returned by the lookup", async (t) => {
+  expectKeycloakRequests(t, adminLogin(), [
+    `GET ${realms}/oce/clients?clientId=console`,
+    Response.json([{ id: clientUuid, clientId: "other" }]),
+  ]);
+  await assert.rejects(
+    rotateKeycloakClientSecret(
+      keycloakIssuer,
+      admin,
+      "console",
+      "old",
+      `${keycloakIssuer}${tokenPath}`,
+    ),
+    /matching Keycloak client/,
+  );
+});
+
+test("Keycloak refuses reserved or unsafe disposable realm names before sign-in", async (t) => {
+  expectKeycloakRequests(t);
+  for (const name of ["master", "oce", "../master"]) {
+    await assert.rejects(
+      createKeycloakTestRealm(t, keycloakIssuer, admin, name),
+      /disposable Keycloak realm/,
+    );
+  }
+});
+
+for (const status of [409, 200]) {
+  test(`The fixture skips realm deletion when Keycloak creation returns HTTP ${status}`, async (t) => {
+    expectKeycloakRequests(t, adminLogin(), [`POST ${realms}`, new Response(null, { status })]);
+    await t.test("run cleanup after the refused creation", async (child) => {
+      await assert.rejects(
+        createKeycloakTestRealm(child, keycloakIssuer, admin, "oce-partner"),
+        (error: unknown) =>
+          error instanceof Error && error.message.includes(`answered HTTP ${status}`),
+      );
+    });
+  });
+}
+
+test("Keycloak creates and removes a realm only on the prepared server", async (t) => {
+  expectKeycloakRequests(
+    t,
+    adminLogin(),
+    [`POST ${realms}`, new Response(null, { status: 201 })],
+    adminLogin("cleanup-token"),
+    [
+      `DELETE ${realms}/oce-partner`,
+      (request) => {
+        assert.equal(request.headers.get("authorization"), "Bearer cleanup-token");
+        return new Response(null, { status: 204 });
+      },
+    ],
+  );
+  await t.test("run the registered cleanup", async (child) => {
+    await createKeycloakTestRealm(
+      child,
+      "https://keycloak.oce.localhost:443/realms/oce/",
+      admin,
+      "oce-partner",
+    );
+  });
+});
+
+test("Keycloak confines rotation and encodes the exact previous credentials", async (t) => {
+  const partner = `${realms}/oce-partner`;
+  const tokenUrl = `https://keycloak.oce.test/realms/oce-partner${tokenPath}`;
+  const clientId = "console+web&search=other#fragment";
+  expectKeycloakRequests(
+    t,
+    adminLogin(),
+    [
+      `GET ${partner}/clients?clientId=console%2Bweb%26search%3Dother%23fragment`,
+      Response.json([{ id: clientUuid, clientId }]),
+    ],
+    adminLogin(),
+    [
+      `POST ${partner}/clients/${clientUuid}/client-secret`,
+      Response.json({ type: "secret", value: "next-secret" }),
+    ],
+    [
+      `POST ${tokenUrl}`,
+      async (request) => {
+        // Keycloak must reject the actual previous credentials after form decoding.
+        const encoded = "console%2Bweb%26search%3Dother%23fragment:old+%2B%3Asecret";
+        assert.equal(
+          request.headers.get("authorization"),
+          `Basic ${Buffer.from(encoded).toString("base64")}`,
+        );
+        const grant = new URLSearchParams(await request.text());
+        assert.deepEqual(grant.getAll("grant_type"), ["refresh_token"]);
+        assert.deepEqual(grant.getAll("refresh_token"), ["unused-test-grant"]);
+        return Response.json({ error: "unauthorized_client" }, { status: 401 });
+      },
+    ],
+  );
+  await rotateKeycloakClientSecret(
+    `${origin}/realms/oce-partner`,
+    admin,
+    clientId,
+    "old +:secret",
+    tokenUrl,
+  );
+});
 
 test("the Keycloak realm fixture holds no secret", async () => {
   const realm = parseRealm(await readFile(keycloakRealmFile, "utf8"));

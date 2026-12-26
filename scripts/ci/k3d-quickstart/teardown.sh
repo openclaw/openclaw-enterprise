@@ -11,8 +11,18 @@ if [[ ! -f "$state/state.json" ]]; then
   exit 0
 fi
 cluster=$(jq -er '.cluster | select(test("^[a-z0-9][a-z0-9-]*$"))' "$state/state.json")
-test "$(kubectl --kubeconfig "$state/kubeconfig" config current-context)" = "k3d-$cluster"
-if [[ -f "$RUN_DIR/session.sh" ]]; then
+# A failed bootstrap can leave launcher state before it writes the kubeconfig.
+if [[ ${1:-} != bootstrap || -e "$state/kubeconfig" ]]; then
+  test "$(kubectl --kubeconfig "$state/kubeconfig" config current-context)" = "k3d-$cluster"
+fi
+if [[ ${1:-} == bootstrap ]]; then
+  test "$cluster" = "${OCC_DEVELOPMENT_KUBERNETES_CLUSTER:?}"
+  if [[ -f "$RUN_DIR/cluster-uid" ]]; then
+    uid=$(kubectl --kubeconfig "$state/kubeconfig" --context "k3d-$cluster" \
+      get namespace kube-system -o jsonpath='{.metadata.uid}')
+    test "$uid" = "$(<"$RUN_DIR/cluster-uid")"
+  fi
+elif [[ -f "$RUN_DIR/session.sh" ]]; then
   source "$RUN_DIR/session.sh"
   test "$PLATFORM" = local-k3d
   test "$OCC_DEVELOPMENT_STATE_DIRECTORY" = "$state"

@@ -274,6 +274,10 @@ function clusterRoleRules(objects: ChartResource[], name: string): RoleRule[] {
   return rules;
 }
 
+function isRouteRule({ resources = [] }: RoleRule): boolean {
+  return resources.some((resource) => resource === "httproutes");
+}
+
 function isLogRule({ resources = [] }: RoleRule): boolean {
   return resources.some((resource) => resource === "pods/log" || resource === "events");
 }
@@ -411,6 +415,7 @@ export function registerNativeAdminAndRuntimeLogCases(
         apiEnvironment.filter(({ name }) => name.startsWith("OCC_AGENT_NATIVE_ADMIN_")),
         [
           { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "true" },
+          { name: "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED", value: "false" },
           { name: "OCC_AGENT_NATIVE_ADMIN_DOMAIN", value: "agents.example.invalid" },
         ],
       );
@@ -420,6 +425,11 @@ export function registerNativeAdminAndRuntimeLogCases(
       );
       assert.ok(!workerEnvironment.some(({ name }) => name.startsWith("OCC_AGENT_NATIVE_ADMIN_")));
       assert.ok(!workerEnvironment.some(({ name }) => name === "OCC_AUTH_COOKIE_DOMAIN"));
+      // The API reads the Agent's route before it resolves browser access. Only the worker
+      // writes it, and the API gets no route access while browser access is disabled.
+      assert.deepEqual(clusterRoleRules(objects, "oce-openclaw-tenant-api").filter(isRouteRule), [
+        { apiGroups: ["gateway.networking.k8s.io"], resources: ["httproutes"], verbs: ["get"] },
+      ]);
       assert.deepEqual(
         apiEnvironment.filter(({ name }) => name === "OCC_GATEWAY_API_KEY_PATH"),
         [{ name: "OCC_GATEWAY_API_KEY_PATH", value: "/etc/openclaw/gateway-api-key/key" }],
@@ -463,10 +473,15 @@ export function registerNativeAdminAndRuntimeLogCases(
         disabledApiEnvironment.filter(({ name }) => name.startsWith("OCC_AGENT_NATIVE_ADMIN_")),
         [
           { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "false" },
+          { name: "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED", value: "false" },
           { name: "OCC_AGENT_NATIVE_ADMIN_DOMAIN", value: "agents.example.invalid" },
         ],
       );
       assert.ok(!disabledApiEnvironment.some(({ name }) => name === "OCC_AUTH_COOKIE_DOMAIN"));
+      assert.deepEqual(
+        clusterRoleRules(disabledObjects, "oce-openclaw-tenant-api").filter(isRouteRule),
+        [],
+      );
     },
   );
 
@@ -922,10 +937,11 @@ export async function checkProductionExamples(
   const pluginDriver = drivers.pluginDrivers?.[0];
   assert.ok(pluginDriver, "Expected the example Codex Plugin Driver");
   assert.equal(pluginDriver.id, "codex-plugin");
-  assert.equal(pluginDriver.discoveryCredential, "none");
+  assert.equal(pluginDriver.discoveryCredential, "required");
   assert.ok(pluginDriver.discoverCatalog, "Expected Plugin catalog discovery");
-  const catalog = await pluginDriver.discoverCatalog({ q: "Linear" });
-  assert.ok(catalog.plugins.some(({ name }) => name === "Linear"));
+  await assert.rejects(pluginDriver.discoverCatalog({ q: "Linear" }), {
+    reason: "credentials_rejected",
+  });
   assert.equal(drivers.computeDriver.id, "compute-kubernetes");
   const compute = drivers.installation.drivers.compute.configuration;
   assert.ok(
@@ -996,7 +1012,7 @@ export async function checkProductionExamples(
   assert.equal(compute.gatewayRouting.gatewayName, "oce-agent-gateways");
   assert.equal(compute.gatewayRouting.gatewayNamespace, "openclaw-system");
   assert.equal(drivers.configurationDriver.id, "config-kubernetes");
-  assert.equal(drivers.secretDriver.id, "secret-kubernetes");
+  assert.equal(drivers.secretDriver?.id, "secret-kubernetes");
   assert.equal(Object.hasOwn(drivers.installation.drivers, "service_account"), false);
 
   const bootstrapValues = yamlMapping(values, "bootstrap");

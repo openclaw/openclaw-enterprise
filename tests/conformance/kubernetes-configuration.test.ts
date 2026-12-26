@@ -1353,7 +1353,7 @@ test("Kubernetes Configuration reads and replaces a stored document with credent
   const refusal = (error: unknown) => {
     assert.equal(
       errorMessage(error),
-      "Configuration field /models/providers/openai/request/auth/token holds a credential value inline, where a reference is required. Store the key as a Secret and select it as the Agent's model credential instead.",
+      "Configuration field /models/providers/openai/request/auth/token holds a credential value inline, where a reference is required. Save the key as a Credential Source and select it for the Agent's model.",
     );
     return true;
   };

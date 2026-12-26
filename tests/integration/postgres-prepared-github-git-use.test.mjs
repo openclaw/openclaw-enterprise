@@ -8,18 +8,8 @@ import { TokenService } from "../../apps/controller/src/backends/token-service/s
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import {
-  admitProtectedVersion,
-  disposeBrokerSession,
-  disposeProtectedSession,
-  fixture,
-  prepare,
-  startProtectedOwner,
-} from "../fixtures/prepared-repository-git.mjs";
-import {
-  fixtureInstallationId,
-  fixtureRepository,
-} from "../fixtures/repository-credentials/github.ts";
+import { fixture, prepare } from "../fixtures/prepared-repository-git.mjs";
+import { fixtureRepository } from "../fixtures/repository-credentials/github.ts";
 
 // Refusal must come from the durable admission guard, before any issuer or retirement call.
 async function assertUseGuarded(f) {
@@ -96,6 +86,109 @@ async function assertNativeReceipt(f, request, material, used) {
   assert.deepEqual(await nativeReceipts(f), expected);
   return expected;
 }
+
+test(
+  "prepared Git waits for unsettled tokens from an earlier sender before issuing or authorizing use",
+  requiresPostgres,
+  async (t) => {
+    const f = await fixture(t);
+    // A disabled family can outlive its session and its revision. This finite broker
+    // session has no standing approval and cannot take over the former issuer's custody.
+    const admissionId = "admission-" + randomUUID();
+    const familyId = "repository-git:" + admissionId;
+    const revisionId = "rev_" + randomUUID();
+    const grant = {
+      id: f.binding.grant.grantId,
+      isolationId: revisionId,
+      appId: f.registry.appId,
+      installationId: f.registry.githubInstallationId,
+      repositoryId: f.binding.grant.repositoryId,
+      repository: fixtureRepository,
+      profile: "git-ref-write",
+      pushRef: f.request().pushRef,
+    };
+    const source = {
+      adoption: "credential_proxy_repository_git",
+      key: { source: { id: familyId } },
+      session: {
+        namespaceId: f.agent.namespaceId,
+        agentId: f.agent.id,
+        revisionId,
+        admissionId,
+        sessionId: "session-" + randomUUID(),
+        grant: f.binding.grant,
+        binding: f.binding,
+        credentialProxyExecution: { driver: { id: "previous-proxy", generation: 1 } },
+      },
+      grant,
+    };
+    const admission = {
+      familyId,
+      issuerAuthority: "https://api.github.com#default-https-trust",
+      generation: 1,
+      ownerEpoch: 1,
+      inputVersion: "v1",
+      grant,
+    };
+    await f.pool.query(
+      `INSERT INTO occ.prepared_github_families(source_id,source,issuer,admission,enabled)
+       VALUES ($1,$2,'{"kind":"worker-mounted-github-app-key"}',$3,false)`,
+      [familyId, source, admission],
+    );
+    // The provider expiry has passed, but the conservative issuance bound has not.
+    await f.pool.query(
+      `INSERT INTO occ.prepared_github_attempts
+         (id,source_id,admission,state,custody,material_version,started_at,provider_expires_at,usable_until,sealed)
+       VALUES ($1,$2,$3,'committed','unknown',$4,now()-interval '65 minutes',
+         now()-interval '5 minutes',now()-interval '6 minutes',decode('deadbeef','hex'))`,
+      [randomUUID(), familyId, admission, randomUUID()],
+    );
+    await f.owner.maintain();
+    assert.equal(f.gh.issuesOfTokens.length, 0, "a lost revocation still blocks issuance");
+    await f.pool.query(
+      "UPDATE occ.prepared_github_attempts SET started_at=now()-interval '2 hours' WHERE source_id=$1",
+      [familyId],
+    );
+    await prepare(f);
+
+    // A late record of current custody must also block a warm send, even after both clocks.
+    const prepared = await currentNativeMetadata(f);
+    const calls = f.gh.trace.length;
+    async function recordEarlierToken() {
+      const attemptId = randomUUID();
+      await f.pool.query(
+        `INSERT INTO occ.prepared_github_attempts
+           (id,source_id,admission,state,custody,material_version,started_at,provider_expires_at,usable_until,sealed)
+         VALUES ($1,$2,$3,'committed','current',$4,now()-interval '2 hours',
+           now()-interval '1 hour',now()-interval '61 minutes',decode('deadbeef','hex'))`,
+        [attemptId, familyId, admission, randomUUID()],
+      );
+      return attemptId;
+    }
+    const attemptId = await recordEarlierToken();
+    await assertUseGuarded(f);
+    await f.owner.maintain();
+    await assertUseGuarded(f);
+    assert.deepEqual(await nativeReceipts(f), []);
+    await f.pool.query(
+      "UPDATE occ.prepared_github_attempts SET custody='revoked',sealed=NULL WHERE id=$1",
+      [attemptId],
+    );
+    await f.owner.maintain();
+    const request = f.request();
+    const used = await f.owner.use(request);
+    await assertNativeReceipt(f, request, prepared, used);
+    assert.equal(f.gh.trace.length, calls, "the wait must not revoke or replace the live token");
+    assert.equal(await f.providerStatus(used.value), 200);
+
+    // A real withdrawal still retires the token during a wait.
+    await recordEarlierToken();
+    await assertUseGuarded(f);
+    await f.withdraw();
+    await f.owner.maintain();
+    assert.equal(await f.providerStatus(used.value), 401);
+  },
+);
 
 test(
   "prepared Git use binds durable admission, exact ref, session and one exchange before retirement",
@@ -584,111 +677,6 @@ test(
     assert.deepEqual(refused.gh.errors, []);
   },
 );
-
-for (const outcome of ["refused", "response lost", "unconfirmed revocation"]) {
-  test(
-    "a new protected version gets Git material once its predecessor's " +
-      outcome +
-      (outcome === "unconfirmed revocation" ? " has settled" : " issuance has settled"),
-    { ...requiresPostgres, timeout: 60_000 },
-    async (t) => {
-      // An unsettled predecessor must block material for a later session of the same repository,
-      // then release it once no token from that attempt can remain valid.
-      const f = await fixture(t);
-      await disposeBrokerSession(f);
-      const owner = await startProtectedOwner(f);
-      const first = await admitProtectedVersion(f);
-      if (outcome === "refused") {
-        // A rejected App key: GitHub answers 401 and mints nothing.
-        f.gh.setIssueStatus(401);
-      } else if (outcome === "response lost") {
-        // GitHub mints the token, then its answer is lost.
-        f.gh.disconnectAfterMutation(
-          "POST",
-          `/app/installations/${fixtureInstallationId}/access_tokens`,
-        );
-      }
-      await owner.maintain();
-      const attempts = async (familyId) =>
-        (
-          await f.pool.query(
-            "SELECT state, custody FROM occ.prepared_github_attempts WHERE source_id=$1",
-            [familyId],
-          )
-        ).rows;
-      const unconfirmedRevocation = outcome === "unconfirmed revocation";
-      // Only a complete refusal with no token is terminal at once. A lost answer stays uncertain.
-      assert.deepEqual(await attempts(first.familyId), [
-        unconfirmedRevocation
-          ? { state: "committed", custody: "current" }
-          : { state: "quarantined", custody: outcome === "refused" ? "not_issued" : "intent" },
-      ]);
-      const issued = outcome === "refused" ? 0 : 1;
-      assert.equal(f.gh.issuesOfTokens.length, issued);
-      f.gh.setIssueStatus(201);
-
-      // A new version replaces the old repository session.
-      const second = await admitProtectedVersion(f, first.revision);
-      await disposeProtectedSession(f, first);
-      const read = () => owner.protectedGit.online.readMaterial(second.route, t.signal);
-      const age = (minutes) =>
-        f.pool.query(
-          "UPDATE occ.prepared_github_attempts SET started_at=clock_timestamp()-$2*interval '1 minute' WHERE source_id=$1",
-          [first.familyId, minutes],
-        );
-      if (outcome === "response lost") {
-        // The lost token may be live for GitHub's maximum lifetime: the successor waits.
-        await owner.maintain();
-        assert.deepEqual(await read(), { absent: "unprepared" });
-        assert.equal(f.gh.issuesOfTokens.length, issued);
-        // Stand for the elapsed time: just inside the bound, it still waits.
-        await age(71);
-        await owner.maintain();
-        assert.deepEqual(await read(), { absent: "unprepared" });
-        // The one-minute dispatch window, ten minutes for GitHub to accept the attempt's JWT, one
-        // hour of token life and the one-minute skew have passed: no token from it can be valid.
-        await age(73);
-      } else if (unconfirmedRevocation) {
-        f.gh.setRevokeStatus(401);
-        await assert.rejects(owner.maintain(), { message: /revocation is unconfirmed/ });
-        assert.deepEqual(await attempts(first.familyId), [
-          { state: "committed", custody: "unknown" },
-        ]);
-        assert.deepEqual(await read(), { absent: "unprepared" });
-        // The issue bound has passed, but the verified provider expiry still needs its skew allowance.
-        await age(73);
-        const positionExpiry = (seconds) =>
-          f.pool.query(
-            `UPDATE occ.prepared_github_attempts
-             SET provider_expires_at=clock_timestamp()-$2*interval '1 second',
-                 usable_until=clock_timestamp()-($2+60)*interval '1 second'
-             WHERE source_id=$1`,
-            [first.familyId, seconds],
-          );
-        await positionExpiry(5);
-        await owner.maintain();
-        assert.deepEqual(await read(), { absent: "unprepared" });
-        assert.equal(f.gh.issuesOfTokens.length, issued);
-        await positionExpiry(90);
-      }
-      await owner.maintain();
-      assert.equal(f.gh.issuesOfTokens.length, issued + 1);
-      const material = await read();
-      assert.ok(material && "value" in material, "the successor received material");
-      assert.equal(await f.providerStatus(material.value), 200);
-      // The predecessor's attempt keeps its recorded outcome; settlement is never a rewrite.
-      assert.deepEqual(await attempts(first.familyId), [
-        unconfirmedRevocation
-          ? { state: "committed", custody: "unknown" }
-          : { state: "quarantined", custody: outcome === "refused" ? "not_issued" : "intent" },
-      ]);
-      if (unconfirmedRevocation) {
-        assert.equal(f.gh.trace.filter((entry) => entry.method === "DELETE").length, 1);
-      }
-      assert.deepEqual(f.gh.errors, []);
-    },
-  );
-}
 
 test(
   "the worker's prepared owner measures a token's remaining validity by the system clock",

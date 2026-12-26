@@ -79,7 +79,7 @@ async function readBaseline({ rpc, send }: Session, { skills }: PluginApi) {
 }
 type Baseline = Awaited<ReturnType<typeof readBaseline>>;
 
-async function verifyProtected(config: Baseline, { skills, detail }: PluginApi) {
+async function verifyEmptySelection(config: Baseline, { skills, detail }: PluginApi) {
   assert.equal(config.config.features.plugins, false);
   for (const name of ["selected", "excluded"]) {
     await assert.rejects(detail(name), /plugins feature is disabled/);
@@ -162,14 +162,14 @@ async function verifyPreparation(
 }
 
 // One native session owns initialization, installation (preparation only), and readback.
-export async function nativeProbe(mode: "protected" | "stock", bearer?: string) {
+export async function nativeProbe(mode: "empty" | "stock", bearer?: string) {
   await verifyEnvironment();
   const session = await nativeSession(bearer);
   try {
     const api = pluginApi(session);
     const baseline = await readBaseline(session, api);
-    if (mode === "protected") {
-      await verifyProtected(baseline, api);
+    if (mode === "empty") {
+      await verifyEmptySelection(baseline, api);
     } else {
       await verifyPreparation(baseline, session, api);
     }

@@ -8,7 +8,7 @@ import {
 import {
   atomicBindingAudit,
   agentServicePrincipalOwnership,
-  auditRollback,
+  invalidAuditScope,
   namespaceRolePermissions,
   namespaceLocalServiceIdentity,
   exactRevisionBinding,
@@ -51,9 +51,9 @@ test(
   targetDeletionBeforeGrant,
 );
 test(
-  "PostgreSQL native IAM rolls back policy mutations when transaction audit fails",
+  "PostgreSQL native IAM commits policy changes and rejects a mismatched audit scope",
   requiresPostgres,
-  auditRollback,
+  invalidAuditScope,
 );
 test(
   "PostgreSQL native IAM grants and revokes existing human access to exact Namespace and Agent targets",

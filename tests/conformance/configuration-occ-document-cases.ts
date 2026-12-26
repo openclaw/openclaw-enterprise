@@ -75,14 +75,22 @@ export function registerConfigurationDocumentCases(): void {
   });
 
   test("Agent deployment snapshots its selected Configuration and Compute identity", async () => {
-    const { agent, compute, configuration, controller, namespace } = await fixture();
+    const { agent, compute, configuration, configurationDriver, controller, namespace } =
+      await fixture();
+    const expected = admittedConfiguration(configuration.values, "info");
+    let validated = false;
+    configurationDriver.validate = async ({ values }) => {
+      assert.deepEqual(values, expected);
+      validated = true;
+    };
 
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
 
+    assert.ok(validated, "deployment must validate the settings before adding the Agent name");
     assert.equal(revision.configurationId, configuration.id);
     assert.equal(revision.configurationKind, "agent");
     assert.equal(revision.configurationGeneration, configuration.generation);
@@ -135,7 +143,7 @@ export function registerConfigurationDocumentCases(): void {
 
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
 
@@ -169,7 +177,7 @@ export function registerConfigurationDocumentCases(): void {
       });
       return controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       );
     };

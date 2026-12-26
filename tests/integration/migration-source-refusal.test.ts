@@ -17,6 +17,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import manifest from "../../migrations/meta/_canonical-history.json" with { type: "json" };
+import {
+  type MigrationReceipt,
+  requireReceiptsMatchEntries,
+} from "../../scripts/migration-history-preflight.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 
@@ -46,6 +51,41 @@ test("the journal lists every SQL migration shipped in the controller image exac
   const shipped = globSync("[0-9]*.sql", { cwd: directory });
   const journaled = entries.map(({ tag }) => `${tag}.sql`);
   assert.deepEqual(journaled.sort(), shipped.sort());
+});
+
+test("receipt refusals locate the first difference in each eligible history without printing row data", () => {
+  const { entries, compatibleLineages } = manifest;
+  const provider = compatibleLineages.providerCompleted.entries;
+  const check = (rows: MigrationReceipt[]) => requireReceiptsMatchEntries(rows, entries, provider);
+  // Sequence gaps are valid. Positions count ordered receipts, not database IDs.
+  const receipt = (entry: (typeof entries)[number], index: number) => ({
+    id: 2 * index + 2,
+    hash: entry.sha256,
+    created_at: String(entry.when),
+  });
+  const canonical = entries.map(receipt);
+  const historical = [...provider, ...entries.slice(provider.length)].map(receipt);
+  const invalid = { id: 9999, hash: "private-row-hash", created_at: "private-row-time" };
+  const refused = (rows: MigrationReceipt[], detail: string) => {
+    assert.throws(() => check(rows), {
+      code: "MIGRATION_HISTORY_UNSUPPORTED",
+      message: `Unsupported migration history: the applied receipts differ from canonical history; pre-merge preview histories are unsupported. ${detail}. Preserve the database with its matching release or explicitly reset a disposable preview.`,
+    });
+  };
+
+  refused(canonical.with(1, invalid).slice(0, 24), "Canonical history first differs at receipt 2");
+  // The published Provider history diverges at receipt 15 and shares the canonical suffix.
+  refused(
+    historical.with(31, invalid),
+    "Canonical history first differs at receipt 15. Provider history first differs at receipt 32",
+  );
+  refused(
+    [...canonical, invalid],
+    `Canonical history has no entry for extra receipt ${entries.length + 1}. Provider history first differs at receipt 15`,
+  );
+  assert.equal(check(canonical), "canonical");
+  assert.equal(check(historical.slice(0, provider.length)), "provider");
+  assert.equal(check(historical), "provider");
 });
 
 test("the migration command reports malformed release metadata before connecting", async (context) => {

@@ -90,8 +90,6 @@ async function run() {
         const snapshot = revision.sandboxPolicy;
         const deployment = revision.credentialDeployment;
         if (
-          revision.executionAdmission.version !== 8 ||
-          revision.executionAdmission.mode !== "standalone" ||
           !snapshot?.defaults ||
           snapshot.implementation !== "openshell" ||
           !snapshot.driverId ||
@@ -100,7 +98,7 @@ async function run() {
           deployment.proxyDriverId !== deployment.driver.id ||
           !deployment.bindings.some(({ consumer }) => consumer.kind === "credential_source")
         ) {
-          return inconclusive("outside-v8-standalone-openshell-direct-scope");
+          return inconclusive("outside-staged-openshell-direct-scope");
         }
 
         // Withdrawal compiles routes without defaults, then renders the full

@@ -65,16 +65,28 @@ preflight attempt, each creation plan, started markers and identity receipts
 before accessing Kubernetes. Invalid evidence exits with code `2` without
 attempting Kubernetes cleanup.
 
-Each accepted invocation writes observations and a `preflight-cleanup-result.json`
-under a fresh `preflight-cleanup.XXXXXXXX/` child directory. The command prints
-the result's path. It keeps original receipts and earlier results unchanged.
+Each accepted invocation creates a fresh `preflight-cleanup.XXXXXXXX/` directory
+under the original evidence directory for its observations and result. After a
+successful result write, the final notice gives the path to
+`preflight-cleanup-result.json` when stderr is writable. The command keeps original
+receipts and earlier results unchanged.
 
-| Result                                       | Meaning                                                                                  | Next action                                                                                                |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Exit `0`, `complete: true`                   | Every recorded resource requiring cleanup is confirmed absent, with no uncertain create. | Return to the [upgrade recovery procedure](production-upgrade-recovery.md).                                |
-| Exit `1`, `complete: false`                  | A create is uncertain or resource cleanup could not be confirmed.                        | Inspect `unknown` and `preflight-cleanup.err` in this invocation's directory; reconcile before proceeding. |
-| Exit `2`                                     | Inputs, lock acquisition or original evidence failed validation.                         | Correct the supported inputs, or follow manual reconciliation. Do not alter identity evidence.             |
-| Interrupted invocation or no complete result | Cleanup has not been established.                                                        | Settle its processes and remote operations before any new attempt.                                         |
+Record the existing `preflight-cleanup.XXXXXXXX/` directories before running the
+command and capture its exit status. If the notice is missing, compare the
+directory names before and after this invocation. Interpret the result only when
+you can match one new directory to the invocation's confirmed exit status. If
+the match is uncertain, preserve the evidence and reconcile with the release owner.
+
+| Result                                                                           | Meaning                                                                                  | Next action                                                                                                                     |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Exit `0` with a written result of `complete: true`                               | Every recorded resource requiring cleanup is confirmed absent, with no uncertain create. | Return to the [upgrade recovery procedure](production-upgrade-recovery.md).                                                     |
+| Exit `1` with a successfully written result of `complete: false`                 | A create is uncertain or resource cleanup could not be confirmed.                        | Inspect `unknown` and any `preflight-cleanup.err` in this invocation's directory. Reconcile before proceeding.                  |
+| Exit `2` with an input, lock or evidence validation error                        | The command stopped before Kubernetes cleanup.                                           | Resolve the reported validation error and confirm prior work is settled before retrying.                                        |
+| Any nonzero exit with a missing or unconfirmed result, including exit `1` or `2` | Cleanup may have run. The result is unconfirmed.                                         | Preserve the original evidence and the invocation's observations. Reconcile which operations ran before retrying or proceeding. |
+| Interrupted invocation                                                           | Cleanup has not been established.                                                        | Settle its processes and remote operations before any new attempt.                                                              |
+
+A failed write can leave parseable JSON with `complete: true`. Do not use that
+file as proof of cleanup.
 
 `complete: true` covers only temporary preflight Kubernetes resources. It does
 not remove `.upgrade-lock`, resume an upgrade, prove release health, establish

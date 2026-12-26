@@ -15,9 +15,12 @@ import type {
   ComputeDriver,
   Namespace,
 } from "../../packages/contracts/src/index.ts";
+import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
   createPostgresPool,
+  OpenClawController,
   PostgresMetricsSnapshot,
+  PostgresPlatformState,
   type PlatformMetricsSnapshot,
   type PostgresClient,
 } from "../../packages/occ/src/index.ts";
@@ -40,8 +43,11 @@ const setupConsoleMetrics: (
 
 type QueuedRevision = Pick<AgentRevision, "id"> & { idempotencyKey: string };
 type WorkerMetricsFixture = {
+  observerPool: pg.Pool;
+  actor: { id: string };
   compute: ComputeDriver;
   agent(): Promise<Readonly<Agent>>;
+  activeRevision(owner: Readonly<Agent>): Promise<string | null>;
   revision(agent: Readonly<Agent>, revision: number): Promise<QueuedRevision>;
   work(revision: QueuedRevision): Promise<unknown>;
   start(
@@ -358,6 +364,86 @@ test(
   },
 );
 
+test(
+  "worker inventory counts a skipped Agent stop until both requests settle",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await setupWorkerMetrics(t);
+    const { observerPool, actor } = fixture;
+    const state = new PostgresPlatformState(observerPool);
+    const installation = await state.loadInstallation();
+    assert.ok(installation);
+    const controller = new OpenClawController(installation, { state });
+    const iam = new NativeIAMDriver(state);
+    controller.registerDriver(iam);
+    controller.selectDriver("iam", iam.id);
+    const snapshot = new PostgresMetricsSnapshot(observerPool);
+    const metrics = createOccMetrics("worker", () => snapshot.collect());
+    const listener = await startMetricsListener(metrics, { host: "127.0.0.1", port: 0 });
+    t.after(() => listener.close());
+    async function inventory() {
+      const { status, body } = await scrape(`${listener.url}/metrics`);
+      assert.equal(status, 200);
+      const count = (lifecycle_state: string) =>
+        sample(body, "occ_agents", { lifecycle_state, service: "worker" });
+      return { stopping: count("stopping"), stopped: count("stopped") };
+    }
+    const owner = await fixture.agent();
+    const candidate = await fixture.revision(owner, 1);
+    const compute = {
+      ...fixture.compute,
+      activationOrder: "beforeCommit",
+      async preflight() {},
+      async activateRevision() {},
+    } satisfies ComputeDriver;
+    await fixture.start(compute);
+    await fixture.work(candidate);
+    assert.equal(await fixture.activeRevision(owner), candidate.id);
+    await fixture.stop();
+    const before = await inventory();
+    await controller.stopAgent(actor.id, owner.namespaceId, owner.id);
+    await controller.stopAgent(actor.id, owner.namespaceId, owner.id);
+
+    // A worker skips locked queue rows. Hold the older request so the repeated
+    // stop finishes first without relying on a retry delay or worker timing.
+    const stops = await observerPool.query<{ idempotency_key: string }>(
+      `SELECT idempotency_key FROM occ.controller_work
+       WHERE agent_id = $1 AND agent_target = 'stopped' ORDER BY created_at, idempotency_key`,
+      [owner.id],
+    );
+    assert.equal(stops.rowCount, 2);
+    const first = { id: owner.id, idempotencyKey: stops.rows[0]!.idempotency_key };
+    const second = { id: owner.id, idempotencyKey: stops.rows[1]!.idempotency_key };
+    const replacement = await setupWorkerMetrics(t);
+    const locker = await observerPool.connect();
+    let during: typeof before;
+    try {
+      await locker.query("BEGIN");
+      const locked = await locker.query(
+        "SELECT state FROM occ.controller_work WHERE idempotency_key = $1 FOR UPDATE",
+        [first.idempotencyKey],
+      );
+      assert.deepEqual(locked.rows, [{ state: "queued" }]);
+      await replacement.start(compute);
+      await fixture.work(second);
+      assert.equal(await fixture.activeRevision(owner), null);
+      during = await inventory();
+    } finally {
+      try {
+        await locker.query("ROLLBACK");
+      } finally {
+        locker.release(true);
+      }
+    }
+    await fixture.work(first);
+
+    // With the active pointer cleared, only the older request kept the Agent
+    // in stopping at scrape time. Once both finish it must count as stopped.
+    assert.deepEqual(during, { stopping: before.stopping + 1, stopped: before.stopped });
+    assert.deepEqual(await inventory(), { stopping: before.stopping, stopped: before.stopped + 1 });
+  },
+);
+
 type MetricsQueryResult = { rows: PlatformMetricsSnapshot[]; rowCount: number };
 
 function metricsRows(...rows: PlatformMetricsSnapshot[]): MetricsQueryResult {
@@ -556,4 +642,66 @@ test("metrics preserves release error precedence when query and release both fai
   assert.equal(client.listenerCount("error"), 1);
   assert.doesNotThrow(() => client.emit("error", new Error("late client transport event")));
   client.removeAllListeners();
+});
+
+test("API metrics expose bounded chat interruption counters and omit them from worker registries", async () => {
+  const api = createOccMetrics("api");
+  const worker = createOccMetrics("worker", async () => ({
+    agents: { draft: 0, deploying: 0, running: 0, stopping: 0, stopped: 0, failed: 0 },
+    pending: 0,
+    oldestPendingAgeSeconds: 0,
+  }));
+  const initialApi = await api.exposition();
+  const validPairs = [
+    ["client_disconnect", "pre_headers"],
+    ["client_disconnect", "post_headers"],
+    ["deadline", "pre_headers"],
+    ["deadline", "post_headers"],
+    ["recheck_timeout", "pre_headers"],
+    ["recheck_timeout", "post_headers"],
+    ["recheck_failed", "pre_headers"],
+    ["recheck_failed", "post_headers"],
+    ["upstream", "pre_headers"],
+    ["upstream", "post_headers"],
+    ["upstream_truncated", "post_headers"],
+  ] as const;
+  for (const [reason, stage] of validPairs) {
+    assert.equal(
+      sample(initialApi, "occ_agent_chat_interruptions_total", {
+        reason,
+        stage,
+        service: "api",
+      }),
+      0,
+    );
+  }
+  assert.ok(
+    !initialApi.includes('reason="upstream_truncated",stage="pre_headers"') &&
+      !initialApi.includes('stage="pre_headers",reason="upstream_truncated"'),
+    "impossible pre_headers upstream_truncated pair must not be pre-initialized",
+  );
+  api.observeChatInterruption("recheck_timeout", "pre_headers");
+  api.observeChatInterruption("recheck_failed", "post_headers");
+  const updatedApi = await api.exposition();
+  assert.equal(
+    sample(updatedApi, "occ_agent_chat_interruptions_total", {
+      reason: "recheck_timeout",
+      stage: "pre_headers",
+      service: "api",
+    }),
+    1,
+  );
+  assert.equal(
+    sample(updatedApi, "occ_agent_chat_interruptions_total", {
+      reason: "recheck_failed",
+      stage: "post_headers",
+      service: "api",
+    }),
+    1,
+  );
+  const workerExposition = await worker.exposition();
+  assert.ok(
+    !workerExposition.includes("occ_agent_chat_interruptions_total"),
+    "worker metrics registry must omit API chat interruption counter",
+  );
 });

@@ -15,6 +15,7 @@ import type {
   HarnessExecutionMode,
   PluginApprovers,
   PluginDesiredState,
+  PluginDriver,
   PluginDriverIdentity,
   RepositoryAccess,
   SandboxPolicy,
@@ -36,7 +37,6 @@ export interface WorkspaceSetupRepository extends WorkspaceSetupReadRepository {
 }
 
 export interface SandboxPolicyReadRepository {
-  readonly supportsRepositoryNetworkPolicy?: true;
   find(namespaceId: string, agentId: string): Promise<Readonly<SandboxPolicy> | undefined>;
 }
 
@@ -49,6 +49,11 @@ export interface SandboxPolicyRepository extends SandboxPolicyReadRepository {
 
 export interface AgentRepository extends AgentReadRepository {
   /** Caller holds the Namespace and Agent locks. Never reopens a committed stop. */
+  savePlatformState(
+    namespaceId: string,
+    agentId: string,
+    state: import("../ports/agent-reads.ts").PlatformAgentState,
+  ): Promise<void>;
   recordPredecessorReplacement(
     namespaceId: string,
     agentId: string,
@@ -81,6 +86,8 @@ export interface AgentRepository extends AgentReadRepository {
     gatewayManagedMode?: boolean,
     pluginDriver?: PluginDriverIdentity | null,
     networkProxy?: AgentNetworkProxy | null,
+    modelProviderId?: string | null,
+    platformDrivers?: readonly string[],
   ): Promise<Readonly<Agent> | undefined>;
   compareAndSetActiveRevision(
     namespaceId: string,
@@ -125,5 +132,6 @@ export interface AgentRevisionRepository extends AgentRevisionReadRepository {
     revision: AgentRevision,
     firstDeploymentDigest?: string,
     selectedPluginBindings?: readonly SelectedPluginBinding[],
+    revisionSelections?: PluginDriver["revisionSelections"],
   ): Promise<Readonly<AgentRevision>>;
 }

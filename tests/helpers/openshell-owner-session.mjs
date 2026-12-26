@@ -117,13 +117,20 @@ export async function verifyOpenShellOwnerSession(input) {
   });
   const consolePage = await guarded.newPage();
   await consolePage.route("https://idp.example.test/authorize*", oidc.authorizeRoute);
-  await consolePage.goto(consoleOrigin + "/console/");
-  const callback = consolePage.waitForResponse(
-    (res) => new URL(res.url()).pathname === "/api/auth/providers/oidc/callback",
-  );
-  await consolePage.getByRole("button", { name: "Continue with Test SSO", exact: true }).click();
-  assert.equal((await callback).status(), 302);
-  await consolePage.waitForURL(consoleOrigin + "/console/");
+  // The callback cookie is valid before the Console confirms this tab's session.
+  // Let the Console restore the Agent link so a navigation cannot interrupt that exchange.
+  const detailUrl = `${consoleOrigin}/console/agents/${agent.id}?namespace=${namespaceId}&revision=${rev.id}`;
+  await consolePage.goto(detailUrl);
+  const [callback, result] = await Promise.all([
+    consolePage.waitForResponse(
+      (res) => new URL(res.url()).pathname === "/api/auth/providers/oidc/callback",
+    ),
+    consolePage.waitForResponse(consoleOrigin + "/api/auth/providers/oidc/result"),
+    consolePage.getByRole("button", { name: "Continue with Test SSO", exact: true }).click(),
+  ]);
+  assert.equal(callback.status(), 302);
+  assert.equal(result.status(), 200);
+  await consolePage.waitForURL(detailUrl);
   const session = await consoleRequest(consolePage, "GET", "/api/auth/session");
   assert.equal(session.data.user.id, account.id, "OIDC authenticated the attached collaborator");
   const parent = (await guarded.cookies(consoleOrigin)).find(
@@ -131,9 +138,6 @@ export async function verifyOpenShellOwnerSession(input) {
   );
   assert.ok(parent?.secure && parent.httpOnly);
   assert.equal(parent.domain, consoleHost, "the guarded parent cookie is host-only");
-  await consolePage.goto(
-    `${consoleOrigin}/console/agents/${agent.id}?namespace=${namespaceId}&revision=${rev.id}`,
-  );
 
   async function waitFor(description, observe) {
     const deadline = Date.now() + 120_000;
@@ -161,9 +165,11 @@ export async function verifyOpenShellOwnerSession(input) {
     );
   }
   async function launch() {
-    const popup = consolePage.waitForEvent("popup");
-    await consolePage.getByRole("link", { name: "Open Agent UI", exact: true }).click();
-    const page = await popup;
+    const link = consolePage.getByRole("link", { name: "Open Agent UI", exact: true });
+    // The Console checks access asynchronously. Start the popup deadline only
+    // once the link is actionable, without submitting a launch during the check.
+    await link.click({ trial: true, timeout: 120_000 });
+    const [page] = await Promise.all([consolePage.waitForEvent("popup"), link.click()]);
     await hello(page);
     await waitForStockUi(page);
     assert.equal(new URL(page.url()).origin, origin);

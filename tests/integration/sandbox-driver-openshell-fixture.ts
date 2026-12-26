@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
@@ -24,15 +25,13 @@ export function backendFor(
 export function openShellDriver(
   gatewayClient: Partial<OpenShellGatewayClient>,
   configuration?: OpenShellSandboxDriverOptions | null,
-  runtimeAudit?: OpenShellSandboxDriverSelection["runtimeAudit"],
 ): OpenShellSandboxDriver {
-  return new OpenShellSandboxDriver(
+  return new ManagedOpenShellSandbox(
     configuration ?? buildSandboxInstallation().drivers.sandbox.configuration,
     {
       id: "openshell-sandbox",
       implementation: "openshell",
       backend: backendFor(gatewayClient),
-      ...(runtimeAudit && { runtimeAudit }),
     },
   );
 }

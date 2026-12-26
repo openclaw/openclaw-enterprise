@@ -5,7 +5,6 @@
     "mode": "dedicated",
     "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
   },
-  "capabilities": { "gateway": [], "harness": ["mcp"] },
   "mcpServersSha256": "603e373ddecced71e6aa345b198ed1eed7750f2f26a68c63b666269a1d2cfe71",
   "credentials": {
     "account": {

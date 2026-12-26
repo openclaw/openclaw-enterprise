@@ -1,0 +1,251 @@
+{{- if .Values.tenantRoleBindings.enabled }}
+{{- if or .Values.executionCluster.enabled .Values.preprovisionedNamespace (not .Values.gatewayRouting.enabled) }}
+{{- fail "tenantRoleBindings.enabled requires single-cluster managed Namespaces with gatewayRouting.enabled" }}
+{{- end }}
+{{- $name := "openclaw-enterprise-tenant-bindings" }}
+{{- $clusterName := printf "%s-openclaw-tenant-bindings" .Release.Name }}
+{{- $markerPolicy := printf "%s-markers" $clusterName }}
+{{- $probeName := printf "%s-admission-probe" $clusterName }}
+{{- $identity := printf "system:serviceaccount:%s:%s" .Release.Namespace $name }}
+{{- $worker := printf "system:serviceaccount:%s:openclaw-enterprise-worker" .Release.Namespace }}
+{{- $membership := include "openclaw.gatewayRouting.routeNamespaceLabel" . }}
+{{/* Keep the Worker binding last. It lets provisioning report the Namespace ready. */}}
+{{- $bindings := list
+  (dict "name" "openclaw-enterprise-api-secrets" "role" (printf "%s-openclaw-tenant-api" .Release.Name) "account" "openclaw-enterprise-api")
+  (dict "name" "openclaw-enterprise-api-configuration" "role" (printf "%s-openclaw-tenant-configuration" .Release.Name) "account" "openclaw-enterprise-api")
+  (dict "name" "openclaw-enterprise-worker" "role" (printf "%s-openclaw-tenant-worker" .Release.Name) "account" "openclaw-enterprise-worker") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create, patch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    resourceNames:
+      {{- range $bindings }}
+      - {{ .name }}
+      {{- end }}
+    verbs: [get]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames:
+      {{- range $bindings }}
+      - {{ .role }}
+      {{- end }}
+    verbs: [bind]
+---
+# Retain both guards through rollback or uninstall until the operator has
+# revoked the separately managed ClusterRoleBinding.
+# Only the Worker can establish or change the managed Namespace identity.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $markerPolicy }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [namespaces]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [namespaces/status, namespaces/finalize]
+  variables:
+    - name: labels
+      expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
+    - name: annotations
+      expression: 'has(object.metadata.annotations) ? object.metadata.annotations : {}'
+    - name: oldLabels
+      expression: 'oldObject != null && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}'
+    - name: oldAnnotations
+      expression: 'oldObject != null && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}'
+  matchConditions:
+    - name: managed-namespace
+      expression: >-
+        object.metadata.name.matches('^oce-[0-9a-f]{15}$') &&
+        ((has(object.metadata.labels) &&
+          'openclaw-enterprise.io/gateway' in object.metadata.labels &&
+          object.metadata.labels['openclaw-enterprise.io/gateway'] == '{{ $membership }}' &&
+          (!has(object.metadata.annotations) || !('openclaw.dev/namespace-lifecycle' in object.metadata.annotations))) ||
+         (oldObject != null && has(oldObject.metadata.labels) &&
+          'openclaw-enterprise.io/gateway' in oldObject.metadata.labels &&
+          oldObject.metadata.labels['openclaw-enterprise.io/gateway'] == '{{ $membership }}' &&
+          (!has(oldObject.metadata.annotations) || !('openclaw.dev/namespace-lifecycle' in oldObject.metadata.annotations))))
+  validations:
+    - expression: >-
+        request.userInfo.username == '{{ $worker }}' ||
+        (['openclaw.dev/namespace-id', 'openclaw.dev/namespace-lifecycle'].all(k,
+          (k in variables.annotations) == (k in variables.oldAnnotations) &&
+          (!(k in variables.annotations) || variables.annotations[k] == variables.oldAnnotations[k])) &&
+         ['app.kubernetes.io/managed-by', 'openclaw.dev/namespace', 'openclaw.dev/gateway-namespace', 'openclaw-enterprise.io/gateway'].all(k,
+          (k in variables.labels) == (k in variables.oldLabels) &&
+          (!(k in variables.labels) || variables.labels[k] == variables.oldLabels[k])))
+      message: Only the OCC Worker can change managed Namespace identity markers.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $markerPolicy }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  policyName: {{ $markerPolicy }}
+  validationActions: [Deny]
+---
+# RBAC bind permission alone cannot restrict the target Namespace or subject.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $clusterName }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: tenant-reconciler-or-activation-probe
+      expression: >-
+        request.userInfo.username == '{{ $identity }}' ||
+        (request.dryRun == true && object.metadata.name == '{{ $probeName }}')
+  variables:
+    - name: labels
+      expression: 'namespaceObject != null && has(namespaceObject.metadata.labels) ? namespaceObject.metadata.labels : {}'
+    - name: annotations
+      expression: 'namespaceObject != null && has(namespaceObject.metadata.annotations) ? namespaceObject.metadata.annotations : {}'
+    - name: finalizers
+      expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers : []'
+    - name: oldFinalizers
+      expression: 'oldObject != null && has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []'
+    - name: bindings
+      expression: {{ $bindings | toJson | quote }}
+  validations:
+    - expression: >-
+        namespaceObject != null && namespaceObject.metadata.name.matches('^oce-[0-9a-f]{15}$') &&
+        namespaceObject.status.phase == 'Active' && !has(namespaceObject.metadata.deletionTimestamp) &&
+        !('openclaw.dev/namespace-lifecycle' in variables.annotations) &&
+        'openclaw.dev/namespace-id' in variables.annotations &&
+        variables.annotations['openclaw.dev/namespace-id'].matches('^ns_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') &&
+        'app.kubernetes.io/managed-by' in variables.labels &&
+        variables.labels['app.kubernetes.io/managed-by'] == 'openclaw-enterprise' &&
+        'openclaw.dev/namespace' in variables.labels &&
+        variables.labels['openclaw.dev/namespace'] == variables.annotations['openclaw.dev/namespace-id'] &&
+        'openclaw.dev/gateway-namespace' in variables.labels &&
+        variables.labels['openclaw.dev/gateway-namespace'] == variables.annotations['openclaw.dev/namespace-id'] &&
+        'openclaw-enterprise.io/gateway' in variables.labels &&
+        variables.labels['openclaw-enterprise.io/gateway'] == '{{ $membership }}'
+      message: Tenant bindings require an active managed Namespace of this OCC release.
+    - expression: >-
+        object.roleRef.apiGroup == 'rbac.authorization.k8s.io' && object.roleRef.kind == 'ClusterRole' &&
+        has(object.subjects) && size(object.subjects) == 1 &&
+        object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].namespace == '{{ .Release.Namespace }}' &&
+        variables.bindings.exists(binding,
+          object.metadata.name == binding.name && object.roleRef.name == binding.role &&
+          object.subjects[0].name == binding.account)
+      message: The reconciler can bind only the chart tenant roles to their OCC service accounts.
+    - expression: >-
+        request.operation == 'CREATE' ? size(variables.finalizers) == 0 :
+        variables.finalizers == variables.oldFinalizers
+      message: The reconciler cannot add or change RoleBinding finalizers.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $clusterName }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  policyName: {{ $clusterName }}
+  validationActions: [Deny]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            {{- include "openclaw.labels" (dict "root" . "component" "tenant-bindings") | nindent 12 }}
+        spec:
+          serviceAccountName: {{ $name }}
+          restartPolicy: Never
+          enableServiceLinks: false
+          securityContext:
+            {{- include "openclaw.podSecurity" . | nindent 12 }}
+          {{- with .Values.controlPlane.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: reconcile
+              image: {{ .Values.images.controller | quote }}
+              command: [node]
+              args:
+                - --input-type=module
+                - -e
+                - {{ required "chart is missing files/reconcile-tenant-bindings.mjs" (.Files.Get "files/reconcile-tenant-bindings.mjs") | quote }}
+              env:
+                - name: OCC_TENANT_BINDINGS
+                  value: {{ $bindings | toJson | quote }}
+                - name: OCC_GATEWAY_MEMBERSHIP
+                  value: {{ $membership | quote }}
+                - name: OCC_BINDING_POLICY
+                  value: {{ $clusterName | quote }}
+                - name: OCC_BINDING_ADMISSION_PROBE
+                  value: {{ $probeName | quote }}
+              securityContext:
+                {{- include "openclaw.containerSecurity" . | nindent 16 }}
+              resources:
+                requests: {cpu: 25m, memory: 64Mi}
+                limits: {cpu: 250m, memory: 128Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openclaw-enterprise
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: tenant-bindings
+  policyTypes: [Egress]
+  egress:
+    - to:
+        {{- range .Values.cluster.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.cluster.port }}
+{{- end }}

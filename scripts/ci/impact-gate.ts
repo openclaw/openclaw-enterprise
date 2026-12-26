@@ -1,30 +1,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { isRecord } from "./records.ts";
-
-const matrixLanes = new Set([
-  "checks-baseline-1",
-  "checks-baseline-2",
-  "checks-browser",
-  "checks-browser-2",
-  "postgres",
-  "postgres-application",
-  "postgres-auth",
-  "postgres-platform",
-  "images-packaging",
-  "images-runtime-startup",
-  "images-runtime-startup-2",
-  "images-runtime-startup-3",
-  "k3d-fixture-configuration",
-  "k3d-fixture-state",
-  "k3d-fixture-network",
-  "k3d-fixture-plugins",
-  "k3d-observability",
-  "logging-collector",
-  "repository-credentials-container",
-  "keycloak-oidc",
-]);
+import { ciLanes } from "./test-suites.ts";
 
 const fixtureLane = "runtime-image-fixture";
+const matrixLanes = new Set(ciLanes.filter((lane) => lane !== fixtureLane));
 
 type GateArgs = { needsPath: string; outputPath: string } & (
   { mode: "docs" | "full" } | { mode: "tests"; lanes: string[]; lanesJson: string }

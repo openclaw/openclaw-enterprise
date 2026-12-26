@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-06
-last_updated_session: authoring-run/33285a47-ebe7-402c-8f14-d371c94c6629
+updated: 2026-12-14
+last_updated_session: authoring-run/bb7ee233-be35-4111-b658-1ac48840106a
 ---
 
 # Console Agent stop and deletion
@@ -156,14 +156,20 @@ worker cleanup and the Namespace-owned resources it preserves.
 same Stop and Delete confirmations. Each row reads
 [permission advice](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
 like its deployment, and reads it again when a retained list resumes.
-Refusal disables the action and explains why; in an open confirmation, it also
-disables confirmation and focuses Cancel. A stopped Agent without a selected
+A permission denial hides the row action. If confirmation is already open,
+the Console disables it and focuses Cancel. A stopped Agent without a selected
 version has no Stop action. A response that confirms the action for the requested Agent
 updates its row without polling. If the response names a different Agent, the list reports an
 unknown outcome and keeps the last observed state of both Agents. After `404`, `409`, or an
 uncertain outcome, the requested row’s actions stay disabled until **Refresh** rereads it.
-After a `403` about grants, the refused icon stays unavailable and the row's note names the grant
-under it, until a permission answer read later allows that action. Any other `403`, such as
+After an access-related `403`, `reportFailure` shows the server message and
+request ID, retires the old permission read, and starts a fresh one. The list
+hides the action only if the permission answer denies it. A failed read keeps
+the previous answer. A generic refusal directs the caller to an Installation
+administrator. When a focused icon disappears, the list focuses the Agent name
+and scrolls it into view. The Actions column disappears when the displayed rows
+have no controls.
+Any other `403`, such as
 retry ownership on a stale row, shows the API's text, the row's note points to it, and the row's
 actions stay unavailable, described by it, until **Refresh**. A window refocus that rebuilds the
 list shows that refusal again while the Agent is listed, and keeps focus on the same row control,
@@ -213,6 +219,8 @@ checks that a failed notice leaves the JSON output intact and sends no second PO
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-14 17:24: Hide denied row actions and empty Actions columns. Recheck Agent permissions after an access-related refusal. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 
 - 2026-12-06 16:35: Trace the single CLI stop request and its acknowledgment. (authoring-run/33285a47-ebe7-402c-8f14-d371c94c6629 - e052b9a9e62976afb9433fad0d77e8c575a479e4)
 - 2026-11-24 17:24: Describe the deletion status notice in the accompanying change. (authoring-run/d736e424-120c-47a9-baef-3f33977053ac - 6666de78b66ff4b1d7d5fea1021b8cd115a2d1be)

@@ -13,7 +13,7 @@ export function registerConfigurationIAMCases(): void {
     await assert.rejects(
       controller.deployAgent(
         deployOnly,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       (error: unknown) => {

@@ -1,11 +1,13 @@
+import { revisionCredentialSourceSnapshot } from "@openclaw-enterprise/contracts";
 import type {
   AdmittedRepositoryBinding,
   AgentRevision,
   GitHubAppInstallationCredentialSource,
+  StaticCredentialSource,
   RepositoryAccess,
   RepositoryRevisionState,
   SourceBackedRepositoryRevisionState,
-  StoredCredentialSource,
+  CredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { isInstallationRepositoryProfile } from "@openclaw-enterprise/contracts";
 import { hasControlCharacter, immutableCopy } from "@openclaw-enterprise/utils";
@@ -136,7 +138,9 @@ export function validRepositoryAccess(value: unknown): value is RepositoryAccess
         ? !hasAccess ||
           (entry.access !== "read" && entry.access !== "write") ||
           (entry.profile ?? value.defaultProfile) !== "github-repository"
-        : hasAccess) ||
+        : hasAccess &&
+          ((entry.access !== "read" && entry.access !== "write") ||
+            (entry.profile ?? value.defaultProfile) !== "github-repository")) ||
       seen.has(entry.repositoryRef)
     ) {
       return false;
@@ -211,7 +215,7 @@ export function validRepositoryRevisionState(
 export type ResolveStagedRepositoryBinding = (input: {
   readonly namespaceId: string;
   readonly binding: AdmittedRepositoryBinding;
-  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+  readonly source: Readonly<GitHubAppInstallationCredentialSource | StaticCredentialSource>;
 }) => string | undefined;
 
 /**
@@ -225,12 +229,13 @@ export function repositoryAccessAuthorizesStagedRevision(
       AgentRevision,
       | "namespaceId"
       | "harnessAuth"
+      | "credentialSources"
       | "credentialDeployment"
       | "repositoryCredentials"
       | "sandboxPolicy"
     >
   >,
-  source: Readonly<StoredCredentialSource> | undefined,
+  source: Readonly<CredentialSource> | undefined,
   resolveBinding: ResolveStagedRepositoryBinding | undefined,
 ): boolean {
   const repositoryBinding = revision.credentialDeployment?.bindings.find(
@@ -238,6 +243,46 @@ export function repositoryAccessAuthorizesStagedRevision(
   );
   const repositoryCredentials = revision.repositoryCredentials;
   const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
+  if (source?.type === "static") {
+    if (
+      !access?.repositories.length ||
+      access.githubAppClientId !== undefined ||
+      !resolveBinding ||
+      !repositoryBinding ||
+      repositoryBinding.sourceRef.namespaceId !== revision.namespaceId ||
+      repositoryBinding.sourceRef.id !== source.id ||
+      source.namespaceId !== revision.namespaceId ||
+      source.state !== "ready" ||
+      repositoryCredentials?.authorization !== "credential_source" ||
+      !grants?.length ||
+      grants.length !== repositoryCredentials.bindings.length ||
+      revision.harnessAuth.method !== "credential_source" ||
+      source.tokenServiceInstanceId !==
+        revisionCredentialSourceSnapshot(revision, revision.harnessAuth.sourceId)
+          ?.tokenServiceInstanceId
+    ) {
+      return false;
+    }
+    const matched = new Set<string>();
+    return repositoryCredentials.bindings.every((binding) => {
+      const selected = access.repositories.find(
+        ({ repositoryRef, profile }) =>
+          repositoryRef === binding.repositoryRef &&
+          (profile ?? access.defaultProfile) === binding.profile,
+      );
+      const repository = resolveBinding({ namespaceId: revision.namespaceId, binding, source });
+      if (!repository || matched.has(repository) || !selected?.access) {
+        return false;
+      }
+      matched.add(repository);
+      return grants.some(
+        (grant) =>
+          grant.repository === repository &&
+          grant.apiLimits === undefined &&
+          (selected.access === "write" || grant.access === "read"),
+      );
+    });
+  }
   if (
     (!resolveBinding && !access?.githubInstallationId) ||
     !access?.githubAppClientId ||
@@ -247,7 +292,7 @@ export function repositoryAccessAuthorizesStagedRevision(
     repositoryCredentials?.authorization !== "credential_source" ||
     repositoryCredentials.bindings.length === 0 ||
     !grants?.length ||
-    source?.ownerCapability !== "token_service" ||
+    source === undefined ||
     source.type !== "github-app-installation" ||
     source.namespaceId !== revision.namespaceId ||
     source.id !== repositoryBinding.sourceRef.id ||
@@ -256,7 +301,9 @@ export function repositoryAccessAuthorizesStagedRevision(
     (access.githubInstallationId !== undefined &&
       source.scope.installationId !== access.githubInstallationId) ||
     revision.harnessAuth.method !== "credential_source" ||
-    source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
+    source.tokenServiceInstanceId !==
+      revisionCredentialSourceSnapshot(revision, revision.harnessAuth.sourceId)
+        ?.tokenServiceInstanceId
   ) {
     return false;
   }

@@ -405,7 +405,7 @@ func TestK3dRegistryAttachmentOrdering(t *testing.T) {
 "image rm ` + staging + `") ;;
 `
 	imageList += staging + " application/vnd.oci.image.manifest.v1+json " + profileTestDigest + "\n"
-	for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", "OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"} {
+	for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", "OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"} {
 		t.Setenv(key, "")
 	}
 	for key, value := range map[string]string{
@@ -452,11 +452,11 @@ func TestK3dRegistryAttachmentOrdering(t *testing.T) {
 "image import --mode direct "*) ;;
 "cluster delete ` + cluster + `") : > ` + shellQuote(filepath.Join(root, "deleted")) + ` ;;`,
 		"kubectl": `"--kubeconfig "*" --context k3d-` + cluster + ` get --raw=/version") ;;
+"--kubeconfig ` + filepath.Join(state, "kubeconfig") + ` --context k3d-` + cluster + ` --request-timeout 75s get nodes -o json") echo 'sandbox fixture refused' >&2; exit 42 ;;
 "create -f "*) while :; do :; done ;;`,
 		"helm":    `"show chart "*) exit 45 ;;`,
 		"python3": "",
 		"yq":      `"-o=json .") echo '{}' ;;`,
-		"node":    `"scripts/prepare-development-codex-seccomp.ts "*) echo 'sandbox fixture refused' >&2; exit 42 ;;`,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -493,7 +493,7 @@ func TestK3dRegistryAttachmentOrdering(t *testing.T) {
 		previous = i
 	}
 	// The probe and controller import overlap; a probe failure can cancel that pull.
-	if probe := index("node scripts/prepare-development-codex-seccomp.ts "); probe < 0 || probe >= index("k3d cluster delete "+cluster) {
+	if probe := index("kubectl --kubeconfig " + filepath.Join(state, "kubeconfig") + " --context k3d-" + cluster + " --request-timeout 75s get nodes -o json"); probe < 0 || probe >= index("k3d cluster delete "+cluster) {
 		t.Fatal("the Codex sandbox probe was not attempted before rollback")
 	}
 	disconnect := index("docker network disconnect k3d-" + cluster + " " + registryTestContainer)

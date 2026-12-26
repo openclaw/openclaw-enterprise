@@ -19,6 +19,7 @@ import {
   resources as listResources,
   missing,
   waitFor as waitForFixture,
+  waitForReadyRevision,
   waitForDeletedClaim,
   assertKubernetesFixtureAvailable,
   namespace as createNamespace,
@@ -69,8 +70,6 @@ type FixtureRevision = AgentRevision & {
   configuration: { agents: { defaults: { model: string } } };
 };
 type RevisionContext = Parameters<KubernetesComputeDriver["prepareRevision"]>[1];
-type Harness = AgentRevision["harness"];
-type Compute = AgentRevision["compute"];
 
 const resource: <K extends string>(
   kind: K,
@@ -93,6 +92,7 @@ const revision = createFixtureRevision as (
   owner: Namespace,
   agentId: string,
   number: number,
+  mode?: "dedicated" | "embedded",
 ) => FixtureRevision;
 const createDriver: (
   overrides: Partial<KubernetesComputeDriverOptions>,
@@ -394,22 +394,11 @@ test(
           assert.equal(await missing("deployment", revisionName(previous), owned[0]), true);
         }
       }
-      await waitFor(`AgentRevision ${candidate.id} to become ready`, async () => {
-        const observation = await driver.prepareRevision(candidate, revisionContext(candidate));
-        assert.deepEqual(
-          {
-            namespaceId: observation.namespaceId,
-            agentId: observation.agentId,
-            revisionId: observation.revisionId,
-          },
-          {
-            namespaceId: candidate.namespaceId,
-            agentId: candidate.agentId,
-            revisionId: candidate.id,
-          },
-        );
-        return observation.ready ? observation : undefined;
-      });
+      await waitForReadyRevision(
+        `AgentRevision ${candidate.id} to become ready`,
+        driver,
+        candidate,
+      );
       const placement = kubernetesNamespaceName(candidate.namespaceId);
       const gateway = await assertReadyGateway(
         placement,
@@ -451,9 +440,6 @@ test(
         "RuntimeDefault",
       );
       const container = deployment.spec.template.spec.containers[0];
-      const harnessAuth = revisionContext(candidate)?.harnessAuth;
-      assert.ok(harnessAuth?.method === "api_key" && "backendRef" in harnessAuth);
-      const sourceName = harnessAuth.backendRef.name;
       const mountedSecrets = [
         ...(deployment.spec.template.spec.volumes ?? []).flatMap((volume) => [
           volume.secret?.secretName,
@@ -467,13 +453,12 @@ test(
           ...(entry.envFrom ?? []).map((env) => env.secretRef?.name),
         ]),
       ].filter(Boolean);
-      assert.equal(
-        mountedSecrets.includes(sourceName),
-        false,
-        "shared placement must deliver a scoped projection rather than mount canonical sources",
-      );
       const projectionName = `harness-secrets-${hash(candidate.agentId)}-${hash(candidate.id)}`;
-      assert.ok(mountedSecrets.includes(projectionName));
+      assert.deepEqual(
+        [...new Set(mountedSecrets)],
+        [projectionName],
+        "only the revision copy can reach the Harness",
+      );
       const harnessProjection = await resource("secret", projectionName, placement);
       assert.equal(Object.keys(harnessProjection.data).length, 1);
       assert.equal(Object.hasOwn(harnessProjection.data, "gateway-password"), false);
@@ -563,15 +548,10 @@ test(
         "--replicas=1",
       );
     }
-    await waitFor(
+    await waitForReadyRevision(
       "the externally scaled Agent gateway to return to one ready replica",
-      async () => {
-        const observation = await driver.prepareRevision(
-          secondRevision,
-          revisionContext(secondRevision),
-        );
-        return observation.ready ? observation : undefined;
-      },
+      driver,
+      secondRevision,
     );
 
     const firstPod = await workloadPod(
@@ -763,15 +743,10 @@ test(
       gatewayTargets[0],
       "--wait=true",
     );
-    await waitFor(
+    await waitForReadyRevision(
       "the controller to repair only the Agent's missing owned gateway Service",
-      async () => {
-        const observation = await driver.prepareRevision(
-          secondRevision,
-          revisionContext(secondRevision),
-        );
-        return observation.ready ? observation : undefined;
-      },
+      driver,
+      secondRevision,
     );
     await assertReadyGateway(owned[0], primaryAgent, first.id);
     assert.equal(
@@ -835,38 +810,12 @@ test(
     await assertReadyGateway(owned[0], secondaryAgent, first.id);
 
     const embeddedAgent = `agt_${randomUUID()}`;
-    const embeddedRevision: Omit<FixtureRevision, "harness" | "compute"> & {
-      harness: Harness & { configuration: Harness["configuration"] };
-      compute: { -readonly [K in keyof Compute]: Compute[K] };
-    } = {
-      ...revision(driver, first, embeddedAgent, 1),
-      harness: {
-        id: "openclaw",
-        version: "1.0.0",
-        mode: "embedded",
-        overrides: {},
-        configuration: {},
-      },
-    };
-    embeddedRevision.configuration.agents.defaults.model = "openai/gpt-5";
-    embeddedRevision.harness.configuration = driver.resolveHarnessConfiguration(
-      embeddedRevision.harness,
-      embeddedRevision.harnessAuth,
-      embeddedRevision.configuration,
+    const embeddedRevision = revision(driver, first, embeddedAgent, 1, "embedded");
+    await waitForReadyRevision(
+      `embedded AgentRevision ${embeddedRevision.id} to become ready`,
+      driver,
+      embeddedRevision,
     );
-    const admission = driver.admitRevision(embeddedRevision);
-    if (admission === undefined) {
-      delete embeddedRevision.compute.admission;
-    } else {
-      embeddedRevision.compute.admission = admission;
-    }
-    await waitFor(`embedded AgentRevision ${embeddedRevision.id} to become ready`, async () => {
-      const observation = await driver.prepareRevision(
-        embeddedRevision,
-        revisionContext(embeddedRevision),
-      );
-      return observation.ready ? observation : undefined;
-    });
     await assertReadyGateway(owned[0], embeddedAgent, first.id, embeddedRevision);
     assert.equal(
       await missing("persistentvolumeclaim", harnessWorkspaceClaimName(embeddedAgent), owned[0]),

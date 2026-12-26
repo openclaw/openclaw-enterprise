@@ -1,29 +1,35 @@
 # Build complete capabilities behind small interfaces
 
-Start a design or refactor with one caller's task, the component responsible for
-it, and the outcomes that must hold. **Minimize what a caller must understand;
-make what an owner must guarantee obvious.** A useful abstraction lets callers
-complete their work while its owner manages the necessary complexity.
-
-These principles guide contributions to OpenClaw Enterprise (OCE). The
-[platform design and implementation status](../design.md#implementation-status)
-remain authoritative. Verify current behavior before relying on a target
-capability. Apply the principles to the change at hand; they do not require a
-broader rewrite.
+**Minimize what a caller must understand. Make what an owner must guarantee
+obvious.** Even for a narrow fix, follow the caller's task to its observable
+result. Use the [platform design](../design.md#implementation-status) to find
+the owner and the current reference for supported behavior. Compare the flow,
+code and tests with that contract. Check relevant RFC decisions and amendments
+when the reason for a limit is unclear.
 
 ## Define behavior before choosing an interface
 
-Describe who calls the capability, what resources and operations it covers, and
-what success means. Include lifetime, failure, cleanup, and any ordering or
-concurrency guarantees that affect the caller. Distinguish configuration from
-permission to perform a particular operation. Names such as “session,” “client,”
-or “ready” cannot establish those semantics.
+Try an ordinary change the contract already allows. If an operator changes a
+destination, adds a second binding or retries after partial failure, what should
+change and what must stay fixed? Trace who supplies each input, who can authorize
+it, what is saved and what can change before use. Follow the consequences through
+replacement or cleanup where relevant. Can the operator tell what took effect
+and how to recover?
 
-Find the existing architectural owner and follow its contract, composition, and
-lifecycle. Extend that owner when the required behavior is missing. Introduce a
-new primitive only when none fits and the architecture permits it. Connect the
-capability to a real caller in the regular Agent workflow. A helper with a suitable
-name and direct tests still needs that integration.
+Keep each decision with the component that has the authority and information
+to make it. Pass its result to consumers. If an operator must enter the same
+setting twice or a maintainer must update several lists, look for a decision
+they could share. Replace the superseded branches in scope. Keep independent
+decisions distinct. For example, two administrators can name the same host
+when one permits network access and the other approves sending a key there.
+
+When restricting behavior, explain why. A
+[Credential Proxy](../design/credential-proxy-architecture.md) that cannot
+identify the calling executable must refuse a grant limited to that executable.
+If only one destination has been tested, report that verification limit.
+To restrict the product to that destination, identify the policy or runtime
+constraint that requires it. Check the approved scope before changing a limit.
+If it is temporary, say what would let us remove it.
 
 ## Put complete tasks behind small, deep interfaces
 
@@ -49,8 +55,7 @@ Prefer a delegated tool's native configuration and extension points when they
 meet the contract. Integration glue should avoid maintaining a second parser for
 that tool's arguments, aliases, or configuration grammar. A normal hook still
 needs to see enough information, at the right time, to perform its responsibility.
-Record a material gap; resolve it at the appropriate boundary or explicitly
-narrow the supported behavior.
+Explain any gap before proposing narrower support.
 
 Keep routing and authorization separate: routing chooses a destination;
 authorization decides whether the effective operation is allowed. State whether a
@@ -81,10 +86,13 @@ ownership handles; copying their fields does not create an independent resource.
 
 ## Match precision to consequences
 
-Validate external data at the responsible trust boundary, then use the admitted
-values. Keep persisted invariants in their authoritative database constraints;
-avoid repeating validation without an additional boundary to protect. Define
-outbound data deliberately as part of the caller's contract.
+Validate external data at the responsible trust boundary. Use admitted values
+and rely on database constraints for the invariants they enforce. For each
+further check, ask what could have changed or come from a different authority.
+For example, an administrator can revoke access while an operation waits in
+the queue. The [Worker](../flows/controller-worker.md) needs a fresh authorization
+decision even though the API already checked permission. Both use the same IAM
+rules.
 
 At parsing and validation boundaries, return expected absence or rejection as
 values. Use an optional value when absence leads to one ordinary caller action;
@@ -115,12 +123,12 @@ easier to see and preserves their behavior.
 
 ## Prove the behavior through supported callers
 
-Choose observations that demonstrate the promised contract, including consequential
-failure. New platform functionality needs integration coverage through the
-supported Agent workflow and relevant dependencies. A small setup and observation
-vocabulary can make scenarios readable; keep their actions, assertions, and
-lifecycle visible. A fixture that recreates application policy proves its own
-answers.
+Choose evidence that would distinguish the intended behavior from a fix that
+works only for the reported input. Where a limit matters, check a permitted
+variation and the nearby case that must fail. Reuse existing coverage. New
+platform functionality needs integration coverage through the supported
+Agent workflow and relevant dependencies. A fixture that recreates application
+policy proves its own answers.
 
 Match the claim to what ran. Source review, composed behavior, installed runtime,
 and live external-service behavior answer different questions. When delivery is
@@ -129,6 +137,7 @@ and inputs. Confirm that the intended verification selected the required cases;
 name skips and missing prerequisites. Passing checks cannot establish behavior
 they never exercised.
 
-Use the [design-review skill](../../.agents/skills/design-review/SKILL.md) to
-apply these principles to one workflow. Favor the smallest coherent change that
-makes the caller's task simpler and the owner's guarantees clearer.
+During [design review](../../.agents/skills/design-review/SKILL.md), read the
+resulting path in order, including unchanged code. Can a maintainer find the
+decision, see why it is safe and change it in one place? Simplify within scope
+even when all checks pass.

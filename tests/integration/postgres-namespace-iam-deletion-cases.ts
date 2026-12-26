@@ -24,7 +24,7 @@ export async function grantBeforeTargetDeletion(context: TestContext) {
   const createState = new PostgresPlatformState(createPool);
   const deleteState = new PostgresPlatformState(deletePool);
   const iam = new NativeIAMDriver(createState, { id: "postgres-namespace-iam-create-race" });
-  const { installation, namespace, secret, agent } = await createNamespaceAgentState(createState);
+  const { installation, namespace, unbound, agent } = await createNamespaceAgentState(createState);
   const principal = await createHumanPrincipal(createState, installation.id);
   const role = await createState.transact((unit) =>
     iam.createNamespaceRole(
@@ -32,7 +32,7 @@ export async function grantBeforeTargetDeletion(context: TestContext) {
       {
         id: identifier("role"),
         namespaceId: namespace.id,
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        permissions: [{ action: "read", resourceKind: "configuration" }],
       },
     ),
   );
@@ -49,8 +49,8 @@ export async function grantBeforeTargetDeletion(context: TestContext) {
         subjectKind: "identity",
         subjectId: principal.id,
         roleId: role.id,
-        resourceKind: "secret",
-        resourceId: secret.id,
+        resourceKind: "configuration",
+        resourceId: unbound.id,
       },
     );
     bindingCreated.resolve();
@@ -64,7 +64,7 @@ export async function grantBeforeTargetDeletion(context: TestContext) {
     await assert.rejects(
       deleteState.transact(async (unit) => {
         await deleteState.queryInTransaction(unit, "SET LOCAL lock_timeout = '50ms'");
-        await unit.secrets.deleteSecret(namespace.id, secret.id);
+        await unit.configurations.deleteConfiguration(namespace.id, unbound.id);
       }),
       isLockTimeout,
     );
@@ -73,7 +73,7 @@ export async function grantBeforeTargetDeletion(context: TestContext) {
     binding = await create;
   }
 
-  assert.equal(binding.resourceId, secret.id);
+  assert.equal(binding.resourceId, unbound.id);
   // Existence is not enough for asynchronous Agent teardown: status changes
   // do not modify a key, so the grant must also conflict with ordinary UPDATE.
   const agentRole = await createState.transact((unit) =>
@@ -127,8 +127,8 @@ export async function grantBeforeTargetDeletion(context: TestContext) {
         {
           ...agentBinding,
           id: identifier("binding"),
-          resourceKind: "secret",
-          resourceId: secret.id,
+          resourceKind: "configuration",
+          resourceId: unbound.id,
         },
       ),
     ),
@@ -136,7 +136,9 @@ export async function grantBeforeTargetDeletion(context: TestContext) {
   );
 
   assert.equal(
-    await deleteState.transact((unit) => unit.secrets.deleteSecret(namespace.id, secret.id)),
+    await deleteState.transact((unit) =>
+      unit.configurations.deleteConfiguration(namespace.id, unbound.id),
+    ),
     true,
   );
 }
@@ -147,7 +149,7 @@ export async function targetDeletionBeforeGrant(context: TestContext) {
   const deleteState = new PostgresPlatformState(deletePool);
   const createState = new PostgresPlatformState(createPool);
   const iam = new NativeIAMDriver(createState, { id: "postgres-namespace-iam-delete-race" });
-  const { installation, namespace, secret } = await createNamespaceAgentState(deleteState);
+  const { installation, namespace, unbound } = await createNamespaceAgentState(deleteState);
   const principal = await createHumanPrincipal(deleteState, installation.id);
   const role = await createState.transact((unit) =>
     iam.createNamespaceRole(
@@ -155,7 +157,7 @@ export async function targetDeletionBeforeGrant(context: TestContext) {
       {
         id: identifier("role"),
         namespaceId: namespace.id,
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        permissions: [{ action: "read", resourceKind: "configuration" }],
       },
     ),
   );
@@ -164,7 +166,7 @@ export async function targetDeletionBeforeGrant(context: TestContext) {
   const targetDeleted = deferred();
   const releaseDelete = deferred();
   const deletion = deleteState.transact(async (unit) => {
-    assert.equal(await unit.secrets.deleteSecret(namespace.id, secret.id), true);
+    assert.equal(await unit.configurations.deleteConfiguration(namespace.id, unbound.id), true);
     targetDeleted.resolve();
     await releaseDelete.promise;
   });
@@ -182,8 +184,8 @@ export async function targetDeletionBeforeGrant(context: TestContext) {
             subjectKind: "identity",
             subjectId: principal.id,
             roleId: role.id,
-            resourceKind: "secret",
-            resourceId: secret.id,
+            resourceKind: "configuration",
+            resourceId: unbound.id,
           },
         );
       }),
@@ -204,8 +206,8 @@ export async function targetDeletionBeforeGrant(context: TestContext) {
           subjectKind: "identity",
           subjectId: principal.id,
           roleId: role.id,
-          resourceKind: "secret",
-          resourceId: secret.id,
+          resourceKind: "configuration",
+          resourceId: unbound.id,
         },
       ),
     ),

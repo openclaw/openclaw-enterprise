@@ -44,18 +44,14 @@ type RecordSelection = {
   controlUi: boolean;
 };
 
-export function usesModelSource(harness: unknown, sandboxDriver: unknown): boolean {
-  return harness === "openclaw" || sandboxDriver === "openshell";
-}
-
 // Reject an unrecognized record before enrollment can change the saved Agent.
 export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection): T {
   const saved = optionalFields(existing);
   if (
     saved?.version !== 3 ||
     saved.authMethod === undefined ||
-    (usesModelSource(saved.harness, saved.sandboxDriver) &&
-      typeof saved.credentialSourceName !== "string")
+    typeof saved.credentialSourceName !== "string" ||
+    !saved.credentialSourceName
   ) {
     throw new Error(
       "This Agent name has a saved record this helper does not recognize. The recorded resources were not changed. To keep using that Agent, recover the record with a helper that understands it. Choosing a new Agent name starts a different Agent.",

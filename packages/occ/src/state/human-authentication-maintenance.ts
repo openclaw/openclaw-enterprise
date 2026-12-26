@@ -120,12 +120,13 @@ export class PostgresHumanAuthenticationMaintenance {
     unit: PlatformUnitOfWork,
   ): Promise<HumanAuthenticationMaintenanceBackend[]> {
     // pg_stat_activity is a per-transaction snapshot; refresh it for each check.
+    // Dropping a login clears its name but leaves the connected session's role OID.
     // Without pg_read_all_stats, other roles' backend_type reads as NULL.
     await this.query(unit, `SELECT pg_stat_clear_snapshot()`);
     const rows = await this.query(
       unit,
       `SELECT pid, usename, application_name FROM pg_stat_activity
-       WHERE datname = current_database() AND pid <> pg_backend_pid() AND usename IS NOT NULL
+       WHERE datname = current_database() AND pid <> pg_backend_pid() AND usesysid IS NOT NULL
        AND coalesce(backend_type, 'client backend') = 'client backend' ORDER BY pid`,
     );
     return rows.map((row) => ({

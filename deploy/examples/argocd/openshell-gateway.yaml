@@ -1,0 +1,91 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: openshell-gateway
+  namespace: argocd
+spec:
+  project: oce
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: oce-system
+  source:
+    repoURL: https://github.com/ai-openshell/openshell.git
+    # v0.1.11. Pin each image because release packaging sets the chart version.
+    targetRevision: 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2
+    path: deploy/helm/openshell
+    helm:
+      valuesObject:
+        fullnameOverride: openshell-gateway
+        service:
+          type: ClusterIP
+        serviceAccount:
+          name: openshell-gateway
+        sandboxServiceAccount:
+          name: openshell-sandbox
+        workspaceResources:
+          enabled: false
+        nodeSelector:
+          oce-role: control
+        podSecurityContext:
+          seccompProfile:
+            type: RuntimeDefault
+        gateway:
+          image:
+            registry: quay.io
+            repository: ai-openshell/gateway
+            digest: sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e
+        sandboxRuntime:
+          image:
+            registry: quay.io
+            repository: ai-openshell/sandbox
+            digest: sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae
+        supervisor:
+          image:
+            registry: quay.io
+            repository: ai-openshell/supervisor
+            digest: sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820
+        pkiInitJob:
+          enabled: true
+          serverDnsNames:
+            - openshell-gateway.oce-system.svc
+            - openshell-gateway.oce-system.svc.cluster.local
+            - openshell.localhost
+            - "*.openshell.localhost"
+        server:
+          dataStorageClass: encrypted-gp3
+          dataStorageSize: 1Gi
+          credentialStorage:
+            # Keep this key with the Gateway database across every sync.
+            existingSecret: openshell-kek
+          sandboxUid: 10001
+          sandboxGid: 10001
+          disableTls: false
+          auth:
+            allowUnauthenticatedUsers: false
+          tls:
+            enableMtls: true
+            certSecretName: openshell-server-tls
+            clientTlsSecretName: openshell-client-tls
+          sandboxJwt:
+            signingSecretName: openshell-jwt-signing-key
+            gatewayId: openshell-gateway
+          drivers:
+            kubernetes:
+              allowDriverConfig: true
+              resourceAdmission:
+                enabled: false
+              workspaceMode: operator
+              operatorNamespaceLabel: openshell.ai/openclaw-workspace=true
+        gatewayConfig:
+          openshell.gateway:
+            enable_gateway_service_routing: true
+            mutation_admission_limit_per_caller: 5000
+          openshell.drivers.kubernetes:
+            allowed_pod_labels:
+              - openclaw.dev/*
+              - app.kubernetes.io/name
+              - app.kubernetes.io/managed-by
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - FailOnSharedResource=true

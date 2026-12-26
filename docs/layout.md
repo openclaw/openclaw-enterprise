@@ -55,7 +55,6 @@ owns their deployment, workspace resource rendering, and image import.
 | `apps/controller/src/composition/`                        | Runtime assembly and wiring of selected implementations.                                                                           |
 | `apps/controller/src/drivers/`                            | Bundled infrastructure Driver implementations, organized by capability.                                                            |
 | `apps/controller/src/drivers/credential-proxy/`           | [Credential Proxy Drivers](../apps/controller/src/drivers/credential-proxy/README.md) for OpenShell and Strands Box.               |
-| `apps/controller/src/drivers/plugin/google-workspace/`    | Reviewed Google Workspace operations and Plugin request selection.                                                                 |
 | `apps/controller/src/drivers/sandbox/`                    | [Sandbox Drivers](../apps/controller/src/drivers/sandbox/README.md) in `openshell/` and `strands-box/`, each with its own helpers. |
 | `apps/controller/src/drivers/token-service/`              | [TokenService Drivers](../apps/controller/src/drivers/token-service/README.md) in `occ/` and `openshell/`, with shared helpers.    |
 | `apps/controller/src/backends/`                           | Backend implementations.                                                                                                           |
@@ -137,7 +136,8 @@ and `drivers/repo/github/driver.ts`, respectively. Under `apps/controller/src/`,
 OCC owns immutable Agent bindings and safe session State; worker helpers connect
 those records to Compute delivery. Public status omits private cleanup diagnostics.
 The common engine's `RepositoryBackend` protocol is separate from these interfaces.
-OCC’s GitHub integration in `connections/` discovers installations and repositories.
+`apps/controller/src/connections/` contains OCC’s HTTP clients for model discovery,
+MCP discovery, OAuth token exchange and GitHub. The GitHub client discovers installations and repositories.
 TokenService holds the Client key and maintains each Source’s installation token.
 The native sender consumes prepared material without an App key.
 See the [Agent repository flow](flows/agent-repository-credentials.md).

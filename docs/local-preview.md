@@ -19,9 +19,10 @@ npm run docs:dev
 Open [the local preview](http://127.0.0.1:4173). The server binds only to loopback.
 Save an edit to rebuild the site and refresh connected tabs automatically. Each
 tab keeps its URL and heading anchor. The preview watches `docs/`, including
-shared snippets, assets, and `docs.json`, plus `scripts/docs-site/`, OpenAPI
-contracts, and deployment examples under `deploy/examples/`. File creation,
-deletion, and renames also trigger a rebuild.
+shared snippets, assets, and `docs.json`, plus `scripts/docs-site/`, the
+[scenario catalog](../scripts/ci/qa-scenarios.json), OpenAPI contracts, and
+deployment examples under `deploy/examples/`. File creation, deletion, and
+renames also trigger a rebuild.
 Markdown files elsewhere in the repository are also watched to keep checks for
 links to their headings current.
 

@@ -1,7 +1,7 @@
 # Create and deploy an Agent over HTTP
 
-Create an Agent with a dedicated Codex Harness, give its ServicePrincipal access
-to a model Secret, and request deployment. Use the [API explorer](../reference/api-explorer.md)
+Register a static model key as a Credential Source, bind it to a Dedicated
+Codex Agent, and request deployment. Use the [API explorer](../reference/api-explorer.md)
 to inspect complete request and response examples for each operation.
 
 After deployment, [submit work over HTTP](agent-http-chat.md).
@@ -9,10 +9,15 @@ After deployment, [submit work over HTTP](agent-http-chat.md).
 ## Before you start
 
 Use an existing Installation with Kubernetes Compute and the dedicated Codex
-Harness configured. Choose a model your credential can use. You need Bash,
+Harness configured. With OpenShell, Credential Proxy supplies the key to
+approved model requests. Without a Sandbox, Codex and its tools can read
+the key directly. This test placement requires
+[development mode](../reference/agents/deployment.md#development-mode).
+
+Choose a model your credential can use. You need Bash,
 `curl`, `jq`, and an Installation-scoped service API key with permission to
-create Namespaces and the resources below. The Agent's ServicePrincipal needs
-its own Secret grant; your permission does not transfer to it.
+create Namespaces and the resources below. The caller needs `operate` on
+the exact model Source.
 
 Download the OpenAPI JSON from the API explorer into `occ-api.openapi.json`.
 The example model, Driver IDs, and resource IDs are illustrative. Use your
@@ -45,7 +50,7 @@ export OCC_SERVICE_KEY_FILE='/private/path/occ-service-key.json'
 umask 077
 work="$(mktemp -d "$PWD/occ-api-example.XXXXXX")"
 printf 'Results for cleanup: %s\n' "$work"
-trap 'rm -f "$work/secret.json"' EXIT
+trap 'rm -f "$work/source.json"' EXIT
 
 occ_request() {
   local method="$1" path="$2" input="${3:-}" key status
@@ -96,21 +101,21 @@ done
 Creation returns `201` while the Namespace is `provisioning`. Continue only
 after its read response reports `ready`.
 
-## Create a model Secret and Configuration
+## Create a model Source and Configuration
 
-Read an authorized model key without echoing it. The example response contains
-only Secret metadata; a Secret read never returns the value.
+Read an authorized model key without echoing it. OCC returns Source metadata.
+Confirm the Source is ready before you bind it.
 
 ```bash
 read -rsp 'Model API key: ' model_key
 printf '\n'
 printf '%s' "$model_key" |
-  jq -Rs '{name:"model-api-key",value:.}' > "$work/secret.json"
+  jq -Rs '{name:"model-api-key",type:"static",config:{provider_preset:"openai"},secret:.}' > "$work/source.json"
 unset model_key
-occ_request POST "/namespaces/$namespace_id/secrets" "$work/secret.json" \
-  > "$work/secret-result.json"
-rm "$work/secret.json"
-secret_id="$(jq -er '.data.id' "$work/secret-result.json")"
+occ_request POST "/namespaces/$namespace_id/credential-sources" "$work/source.json" \
+  > "$work/source-result.json"
+rm "$work/source.json"
+source_id="$(jq -er '.data | select(.state=="ready") | .id' "$work/source-result.json")"
 
 jq '.paths["/namespaces/{namespaceId}/configurations"].post.requestBody
     .content["application/json"].examples.example.value' \
@@ -129,43 +134,34 @@ occ_request POST "/namespaces/$namespace_id/configurations" "$work/configuration
   > "$work/configuration-result.json"
 configuration_id="$(jq -er '.data.id' "$work/configuration-result.json")"
 
-jq -n --arg configuration "$configuration_id" --arg ns "$namespace_id" \
-  --arg secret "$secret_id" '{
+jq -n --arg configuration "$configuration_id" --arg source "$source_id" '{
     name:"Documentation assistant", configurationId:$configuration,
     executionMode:"dedicated",
-    harnessAuth:{method:"api_key",source:{kind:"secret",namespaceId:$ns,id:$secret}}
+    harnessAuth:{method:"credential_source",sourceId:$source},
+    credentialSources:[{sourceId:$source}]
   }' > "$work/agent.json"
 occ_request POST "/namespaces/$namespace_id/agents" "$work/agent.json" \
   > "$work/agent-result.json"
 agent_id="$(jq -er '.data.id' "$work/agent-result.json")"
-principal_id="$(jq -er '.data.servicePrincipalId' "$work/agent-result.json")"
+jq -r '.data.servicePrincipalId' "$work/agent-result.json"
+read -r -p 'Press Enter after checking the Agent grant requirements: '
 ```
 
-Both creates return `201`. Agent creation does not prove that its workload is running.
-
-## Grant the Agent access to its Secret
-
-```bash
-printf '%s\n' '{"name":"Model Secret access","permissions":[{"action":"operate","resourceKind":"secret"}]}' \
-  > "$work/role.json"
-occ_request POST "/namespaces/$namespace_id/iam/roles" "$work/role.json" \
-  > "$work/role-result.json"
-role_id="$(jq -er '.data.id' "$work/role-result.json")"
-
-jq -n --arg principal "$principal_id" --arg role "$role_id" --arg secret "$secret_id" \
-  '{subjectKind:"identity",subjectId:$principal,roleId:$role,
-    resourceKind:"secret",resourceId:$secret}' > "$work/binding.json"
-occ_request POST "/namespaces/$namespace_id/iam/access-bindings" "$work/binding.json" \
-  > "$work/binding-result.json"
-```
-
-The binding grants `operate` on this exact Secret. It does not grant access to
-other Secrets in the Namespace. See [authorization](../reference/authorization.md).
+Both creates return `201`. Deployment also requires the Agent service
+principal to have `operate` on the exact Source. With OCC-managed
+transactional Native IAM, deployment can add the missing grant. Otherwise,
+have the IAM administrator authorize
+`data.servicePrincipalId` from `agent-result.json` before deployment.
+See [Agent grants](../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
 
 ## Deploy and inspect the result
 
+For this example with OpenShell, keep development mode off. For a test
+without a Sandbox, change `false` to `true` for this deployment.
+
 ```bash
-occ_request POST "/namespaces/$namespace_id/agents/$agent_id/deploy" \
+printf '%s\n' '{"development":false}' > "$work/deploy.json"
+occ_request POST "/namespaces/$namespace_id/agents/$agent_id/deploy" "$work/deploy.json" \
   > "$work/deployment-result.json"
 revision_id="$(jq -er '.data.id' "$work/deployment-result.json")"
 deployment="/namespaces/$namespace_id/agents/$agent_id/deployments/$revision_id"
@@ -198,16 +194,14 @@ resource state. Do not blindly retry creation or deployment requests.
 
 Use the response files in the printed results directory to recover resource IDs.
 For example, set `work` to that directory and read the Agent ID with
-`jq -r '.data.id' "$work/agent-result.json"`. The Namespace, Configuration, Secret,
-role, and access binding have their own `*-result.json` files.
+`jq -r '.data.id' "$work/agent-result.json"`. The Namespace, Configuration,
+and Source have their own `*-result.json` files.
 
 Keep those files until cleanup finishes. Stop and delete the Agent, then wait
-until its exact read returns `404` before deleting its Configuration and Secret.
-A deletion accepted with `202` is still asynchronous.
-
-Use the explorer's delete operations to remove the access binding and role,
-then the empty Namespace. If Secret deletion reports a conflict, inspect its
-`consumers`; do not delete resources belonging to other users.
+until its exact read returns `404`. A `202` response means cleanup is pending.
+Delete the Configuration and the Source, then delete the empty Namespace.
+If [Source deletion](../reference/credential-sources/managed-static.md#delete-a-source)
+reports a conflict, check the remaining references with their owners.
 
 Delete the saved results directory only after the resources are gone. The script
 removes the temporary model-key request file on exit and keeps the other files.

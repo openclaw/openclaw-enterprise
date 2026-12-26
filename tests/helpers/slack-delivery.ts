@@ -128,6 +128,21 @@ interface DeliveryCheck<Native> {
   readonly nativeEvidence: (nonce: string) => Native | PromiseLike<Native>;
   readonly replyMode?: "thread" | "root";
   readonly observationMs?: number;
+  readonly challenge?: {
+    readonly nonce: string;
+    readonly prompt: string;
+    readonly expectedReply: string;
+  };
+}
+
+// A caller that owns cleanup can record this marker before the only send.
+export function slackReplyChallenge() {
+  const nonce = `OCC-SLACK-${randomUUID()}`;
+  return {
+    nonce,
+    prompt: `Reply with exactly this nonce and no other text: ${nonce}`,
+    expectedReply: nonce,
+  };
 }
 
 // Only the reads are polled. A lost ingress event is a failure, never a reason
@@ -139,14 +154,15 @@ export async function verifySingleSlackDelivery<Native>({
   nativeEvidence,
   replyMode = "thread",
   observationMs = 60_000,
+  challenge = slackReplyChallenge(),
 }: DeliveryCheck<Native>) {
   const botId = gatewayIdentity.bot_id ?? "";
   assert.match(botId, /^B[A-Z0-9]+$/, "auth.test must identify the expected bot");
   assert.notEqual(gatewayIdentity.user_id, senderIdentity.user_id);
   assert.equal(gatewayIdentity.team_id, senderIdentity.team_id);
   assert.ok(observationMs >= 60_000 && observationMs <= 300_000);
-  const nonce = `OCC-SLACK-${randomUUID()}`;
-  const text = `<@${gatewayIdentity.user_id}> Reply with exactly this nonce and no other text: ${nonce}`;
+  const { nonce, prompt, expectedReply } = challenge;
+  const text = `<@${gatewayIdentity.user_id}> ${prompt}`;
   const sent = await slackApi("chat.postMessage", slack.senderBotToken, {
     channel: slack.channelId,
     text,
@@ -186,7 +202,8 @@ export async function verifySingleSlackDelivery<Native>({
     const intended = matches[0];
     if (intended) {
       assertSlackBotAuthor(intended, gatewayIdentity);
-      assert.equal(intended.text?.trim(), nonce);
+      // A wrong answer can contain private provider data. Keep it out of failure output.
+      assert.ok(intended.text?.trim() === expectedReply, "Unexpected Slack reply");
       if (replyMode === "thread") {
         assert.equal(
           intended.thread_ts,

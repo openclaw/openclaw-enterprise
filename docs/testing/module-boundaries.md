@@ -27,6 +27,10 @@ edges count for dependency rules; cycles needing such an edge are reported.
 The policy checks direct imports and does not prove runtime isolation or strict
 layering across every module. Package manifests define public entrypoints.
 
+Import `@openclaw/gateway-client` and its subpaths only in
+`apps/controller/src/gateway/`. In HTTP handlers, call a Gateway adapter such
+as the [automation client](../../apps/controller/src/gateway/automations-client.ts).
+
 ### Maintain exact exceptions
 
 [Exceptions](../../scripts/module-boundaries/exceptions.json) record exact

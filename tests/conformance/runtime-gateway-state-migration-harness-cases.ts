@@ -780,7 +780,6 @@ test("Strands split file-node publishes gateway-state-lock to workspace outcome 
     ...nodeProgramArguments(
       codexLaunchEntrypoint({
         providerOwned: true,
-        protected: false,
         withNode: true,
         explicitProxy: true,
         strandsBox: true,

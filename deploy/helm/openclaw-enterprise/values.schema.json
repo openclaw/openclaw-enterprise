@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "tenantRoleBindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "namespaceWorker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantNamespace"],
+      "properties": {
+        "tenantNamespace": { "type": "string", "pattern": "^(|oce-[0-9a-f]{15})$" }
+      }
+    },
+    "googleWorkloadIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string",
+          "pattern": "^(|projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+)$"
+        }
+      }
+    },
+    "controlPlane": {
+      "type": "object",
+      "properties": {
+        "podIdentity": { "const": "admission" }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "properties": {
+        "scim": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "source", "anchor"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "source": { "type": "string", "pattern": "^(|[a-z][a-z0-9-]{0,62})$" },
+            "anchor": { "enum": ["sub", "oid"] }
+          }
+        }
+      }
+    }
+  }
+}

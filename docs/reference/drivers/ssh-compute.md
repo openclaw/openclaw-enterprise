@@ -24,8 +24,8 @@ activation. Trusted Installation YAML can select `compute-ssh` (implementation
 
 Select `harnessAuth: { "method": "runtime" }` and supply model credentials on
 the host. OCC does not deliver or validate those credentials; confirm access
-with a real model response. SSH does not support dedicated Codex, an OCC
-Secret-backed model API key, or a managed ChatGPT account. Use
+with a real model response. SSH does not support dedicated Codex, a model
+Credential Source, or a managed ChatGPT account. Use
 [Kubernetes Compute](kubernetes-compute.md) if you need those options.
 
 ## Lifecycle
@@ -292,9 +292,9 @@ Redeployment, stop, and version retirement preserve the operator file. Changing
 it can affect an existing version without redeployment; restart the process to
 load changed environment values. Agent and Namespace deletion remove this file.
 
-Enabled Slack requires [Secret-backed credential validation](slack-channel.md#credential-validation).
+Enabled Slack requires [Source validation](slack-channel.md#credential-validation).
 The host environment file cannot satisfy that requirement, and SSH does not
-deliver OCC Secrets: deployment and provisioning refuse non-empty Configuration
+deliver Sources. Deployment and provisioning refuse non-empty Configuration
 `secretBindings` with `400`. Use [Kubernetes Compute](kubernetes-compute.md) for that path.
 
 Other native channels require both OCC admission and support in the host's

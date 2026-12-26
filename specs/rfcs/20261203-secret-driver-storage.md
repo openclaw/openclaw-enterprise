@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
@@ -8,13 +8,12 @@ author: stevenlee-oai
 
 **RFC-20261203-secret-driver-storage** · Created 2026-12-03
 
-[#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190) moves Source and Client
-storage to the [Secret Driver](../../docs/reference/drivers/secret.md) and removes
-`privateSecrets` and `readCredentialInput`.
-With [Channel proxy accounts](https://github.com/openclaw/openclaw-enterprise/pull/8150)
-using Sources, `withValue` now accepts only internal TokenService addresses.
-The [remaining callers](../plans/20261126-credential-source-consolidation.md#remaining-work)
-still need public Namespace Secrets and `resolve`.
+OCC TokenService now uses the five [Secret Driver operations](../../docs/reference/drivers/secret.md)
+for Source and Client storage. [#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)
+removed `privateSecrets` and `readCredentialInput`.
+[Public Secret retirement](../plans/20261126-credential-source-consolidation.md#public-secret-retirement)
+removed `resolve` and the last public storage inputs. The proposal below
+describes the original callers and the order of those changes.
 
 ## Decision
 

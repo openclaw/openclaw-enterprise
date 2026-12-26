@@ -61,10 +61,7 @@ function checkSize(value: unknown) {
 }
 
 function scalar(value: unknown, type: PresetVariable["type"]): value is string | number | boolean {
-  return (
-    typeof value === (type === "password" ? "string" : type) &&
-    (type !== "number" || Number.isFinite(value))
-  );
+  return typeof value === type && (type !== "number" || Number.isFinite(value));
 }
 
 function closedObject(
@@ -182,9 +179,6 @@ function substitute(
   }
   const whole = !key && parts.length === 3 && parts[0] === "" && parts[2] === "";
   for (const { name } of refs) {
-    if (definitions[name]!.type === "password" && (!whole || path !== "agent.harnessAuth.secret")) {
-      fail(path, "password variables require a whole-token Harness authentication secret.");
-    }
     if (!whole && definitions[name]!.type !== "string") {
       fail(path, `variable ${name} must be a string for interpolation or object keys.`);
     }
@@ -324,16 +318,12 @@ function checkDefinitions(
     if (
       definition.type !== "string" &&
       definition.type !== "number" &&
-      definition.type !== "boolean" &&
-      definition.type !== "password"
+      definition.type !== "boolean"
     ) {
-      fail(`variables.${name}`, "type must be string, number, boolean, or password.");
+      fail(`variables.${name}`, "type must be string, number, or boolean.");
     }
     if (Object.hasOwn(definition, "description") && typeof definition.description !== "string") {
       fail(`variables.${name}`, "description must be a string.");
-    }
-    if (definition.type === "password" && Object.hasOwn(definition, "default")) {
-      fail(`variables.${name}`, "password variables cannot have stored defaults.");
     }
     if (Object.hasOwn(definition, "default") && !scalar(definition.default, definition.type)) {
       fail(`variables.${name}`, `default must match its declared type, ${definition.type}.`);
@@ -394,16 +384,6 @@ function checkTemplate(template: unknown): asserts template is PresetDraftTempla
     checkCredentialSources(template.agent.credentialSources, "agent.credentialSources");
     validateRepositorySettings(template.agent, true);
     checkInitialWorkspaceFiles(template.agent.initialWorkspaceFiles, "agent.initialWorkspaceFiles");
-  }
-  const auth = record(template.agent) ? template.agent.harnessAuth : undefined;
-  if (record(auth) && Object.hasOwn(auth, "secret")) {
-    const token = typeof auth.secret === "string" ? TOKEN.exec(auth.secret) : null;
-    if (!token || definitions[token[1]!]?.type !== "password") {
-      fail(
-        "agent.harnessAuth.secret",
-        "requires a password variable token, never a stored credential.",
-      );
-    }
   }
   if (Object.hasOwn(template, "configuration")) {
     closedObject(template.configuration, ["values", "secretBindings"], "configuration");

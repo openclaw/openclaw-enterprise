@@ -11,6 +11,21 @@ export class OpenShellGatewayFailure extends Error {}
 const GRPC_PERMISSION_DENIED = 7;
 const GRPC_UNAUTHENTICATED = 16;
 
+/** A gRPC refusal of the controller's own identity requires operator action during Namespace setup or cleanup. */
+export function namespaceIdentityRefusal(error: unknown): string | undefined {
+  const record = asRecord(error);
+  const code = typeof record?.details === "string" ? record.code : undefined;
+  const name =
+    code === GRPC_PERMISSION_DENIED
+      ? "PERMISSION_DENIED"
+      : code === GRPC_UNAUTHENTICATED
+        ? "UNAUTHENTICATED"
+        : undefined;
+  return name === undefined
+    ? undefined
+    : `OpenShell refused the controller gateway identity with gRPC ${name}.`;
+}
+
 /** Runs one gateway call; see `gatewayIdentityRefusal`. */
 export type GatewayCall = <T>(call: () => Promise<T>) => Promise<T>;
 

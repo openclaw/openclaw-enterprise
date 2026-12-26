@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type {
-  CodexRepositoryBrokerNetworkPolicy,
-  PluginRuntimeSpec,
-} from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
+import type { CodexRepositoryBrokerNetworkPolicy } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import {
   PLUGIN_RUNTIME_CODEX_CONFIG,
   PLUGIN_RUNTIME_ENVIRONMENT,
@@ -45,24 +42,6 @@ export function registerHarnessRendering(): void {
       required(data[PLUGIN_RUNTIME_CODEX_CONFIG]),
       /^\[plugins\._default\]\nenabled = false/m,
     );
-  });
-
-  test("standalone search declarations cannot enable protected provider tools", () => {
-    const runtime: PluginRuntimeSpec = {
-      kind: "codex",
-      selections: {},
-      providerTools: "none",
-      modelEndpoint: {
-        baseUrl: "https://models.example.test/v1",
-        modelProvider: "openai-compatible",
-        supportsStandaloneWebSearch: true,
-      },
-    };
-    const config = required(pluginRuntimeConfigMapData(runtime)[PLUGIN_RUNTIME_CODEX_CONFIG]);
-    assert.match(config, /^web_search = "disabled"$/m);
-    assert.equal(config.includes("supports_standalone_web_search"), false);
-    assert.match(config, /^request_max_retries = 0$/m);
-    assert.match(config, /^stream_max_retries = 0$/m);
   });
 
   test("compute pins the credential source endpoint in dedicated Codex configuration", () => {

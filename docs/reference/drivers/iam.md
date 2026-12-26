@@ -95,6 +95,15 @@ coverage. Human account controls also require native IAM, a current human sessio
 and a trusted browser origin. Changes to an enrolled account require coverage of
 its Principal's grants.
 
+The Driver must evaluate `interact` independently on the exact Agent for
+[HTTP chat](../agent-http-chat.md) and [native chat](../agent-native-admin.md#who-can-open-it).
+Only Agents support `interact`. A Driver that manages policy must accept that pair.
+For grant coverage, neither `operate` nor `administer` covers `interact`, and
+`interact` covers neither. The browser checks `administer` first. An IAM
+failure blocks admission. For an external policy store, copy matching Agent
+`operate` grants and deny Restrictions at the same scopes once at upgrade.
+Native IAM migrations cannot convert external policy.
+
 ### Namespace policy operations
 
 The [Namespace policy API](../authorization.md#manage-namespace-policy) requires
@@ -103,8 +112,8 @@ requires `read` on the target and `getNamespaceRole`. Each delete needs its
 matching get method. OCC supplies the Namespace and generates IDs for creates.
 
 For writes, declare `namespacePolicyTransaction` and use the supplied
-`IAMPolicyRepository` in the original transaction. Policy and its success audit
-must commit or roll back together. OCC rechecks authority under lock and refuses
+`IAMPolicyRepository` in the original transaction. PostgreSQL queues the success observation
+after the policy transaction commits. Delivery can fail independently. OCC rechecks authority under lock and refuses
 to invoke the write method without the declaration. The same transaction
 requirement applies to configured policy and Owner bindings.
 
@@ -147,6 +156,8 @@ the owning `parentAgentId`. Some checks omit it.
 To list Agent audit events, a human Principal needs `read_audit` directly on
 that Agent. To [open linked content](../../guides/topics/audit-log.md#open-a-linked-message-or-tool-content),
 the Principal also needs `read_audit_content` directly on the same Agent.
+The same pair permits reads of captured content. Requesting deletion of retained
+evidence or checking that request requires a separate direct `delete_audit` grant.
 
 OCC uses the decision evidence for audit. It contains optional `identityId` and
 arrays of `groupIds`, `bindingIds`, `roleIds` and `restrictionIds`. The controller

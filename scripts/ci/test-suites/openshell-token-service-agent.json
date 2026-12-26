@@ -20,6 +20,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-token-service-agent-real.test.ts",
+      "ownership": { "scenario": "drivers/sandbox/openshell/rotate-credential" },
       "expectedTests": [
         "A dedicated Agent uses its OpenShell Source through rotation and withdrawal"
       ]

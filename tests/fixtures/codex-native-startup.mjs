@@ -1,12 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
-import {
-  COMPUTE_RELEASE_PUBLIC_KEY,
-  computeReleasePublicKey,
-  harnessEgressEnrollment,
-  signComputeExecutionRelease,
-} from "../../apps/controller/src/drivers/compute/egress-enrollment.ts";
-import { pluginRuntimeEnvironment } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -89,7 +82,7 @@ export function readRuntimeStatusFromHandler(handler) {
 /**
  * Run the generated login/probe parser and readiness control flow with scripted native output.
  * @param {TestContext} t
- * @param {StartupOptions & { native: readonly NativeStep[]; protectedInference?: "signed" | "missing" }} options
+ * @param {StartupOptions & { native: readonly NativeStep[] }} options
  */
 export function createCodexStartup(
   t,
@@ -97,8 +90,7 @@ export function createCodexStartup(
     native,
     providerPat = false,
     loginMode = providerPat ? "codex_pat" : "api_key",
-    protectedInference,
-    transportToken: tokenMode = protectedInference ? "verifier" : "raw",
+    transportToken: tokenMode = "raw",
     // The retry jitter's Math.random() value, fixed so a retry's delay is exact.
     random = 0,
     // How much later than asked a login retry wait wakes (a throttled or stopped process).
@@ -134,25 +126,6 @@ export function createCodexStartup(
     credentialEnvironment.OPENAI_API_KEY = "fixture-api-key";
   }
   let statusHandler;
-  let enrollmentHandler;
-  const plan = {
-    id: "fixture-plan",
-    generation: 1,
-    routes: [{ binding: { grant: { kind: "inference" } } }],
-    execution: {
-      installationId: "installation",
-      namespaceId: "namespace",
-      agentId: "agent",
-      servicePrincipalId: "principal",
-      revisionId,
-      executionId: "execution",
-    },
-  };
-  const releaseKey = protectedInference && generateKeyPairSync("ed25519").privateKey;
-  if (protectedInference) {
-    mkdirSync(codexHome);
-  }
-
   let appServerStarts = 0;
   const appServerSpawns = [];
   const probeSpawns = [];
@@ -208,23 +181,6 @@ export function createCodexStartup(
         ...credentialEnvironment,
         OPENCLAW_HARNESS_MODEL: "codex/gpt-4.1",
         OPENCLAW_AGENT_REVISION_ID: revisionId,
-        ...(protectedInference
-          ? {
-              OPENCLAW_EGRESS_ENROLLMENT_REVISION_ID: revisionId,
-              [COMPUTE_RELEASE_PUBLIC_KEY]: computeReleasePublicKey(releaseKey),
-              ...pluginRuntimeEnvironment({
-                kind: "codex",
-                selections: {},
-                providerTools: "none",
-                egressEnrollment:
-                  protectedInference === "missing" ? undefined : harnessEgressEnrollment(plan),
-                modelEndpoint: {
-                  modelProvider: "openai-compatible",
-                  baseUrl: "https://provider.example.test/v1",
-                },
-              }),
-            }
-          : {}),
         OPENCLAW_RUNTIME_STATUS_CONTAINER: "agent",
         OPENCLAW_RUNTIME_STATUS_PORT: "18791",
         OPENCLAW_POD_UID: "pod-runtime-auth-gate",
@@ -260,18 +216,10 @@ export function createCodexStartup(
         return {
           createServer(handler) {
             return {
-              listen(port) {
-                if (port === 4500) {
-                  enrollmentHandler = handler;
-                } else {
-                  statusHandler = handler;
-                }
+              listen() {
+                statusHandler = handler;
               },
               on() {},
-              close(callback) {
-                callback();
-              },
-              closeAllConnections() {},
             };
           },
         };
@@ -337,16 +285,6 @@ export function createCodexStartup(
               } else {
                 assert.ok(args.includes("exec"));
                 probeSpawns.push({ args: Array.from(args), env: { ...childEnvironment } });
-                if (protectedInference) {
-                  assert.equal(args[args.indexOf("unbounded_connection_retries") - 1], "--disable");
-                  for (const argument of [
-                    "--ignore-user-config",
-                    "model_providers.openai-compatible.request_max_retries=0",
-                    "model_providers.openai-compatible.stream_max_retries=0",
-                  ]) {
-                    assert.ok(args.includes(argument), argument);
-                  }
-                }
                 // Check the gate while the probe is running, before any app-server spawn.
                 assert.equal(appServerStarts, 0);
                 assert.equal(
@@ -381,9 +319,6 @@ export function createCodexStartup(
           spawn(command, args, options) {
             assert.equal(command, "codex");
             assert.ok(args.includes("app-server"));
-            if (protectedInference) {
-              assert.equal(args[args.indexOf("unbounded_connection_retries") - 1], "--disable");
-            }
             // Plugin reviewer validation must observe the admitted model, not a native default.
             assert.ok(args.includes('model="gpt-4.1"'));
             assert.equal(args[args.indexOf("--ws-token-sha256") + 1], tokenDigest);
@@ -414,58 +349,10 @@ export function createCodexStartup(
     start(
       entrypoint = codexLaunchEntrypoint({
         providerOwned: true,
-        protected: Boolean(protectedInference),
         ...(providerPat && { openShellProgram: "pat" }),
       }),
     ) {
       vm.runInNewContext(entrypoint, sandbox);
-    },
-    async releaseProtectedExecution() {
-      // Exercise the generated Harness. Even an authenticated peer cannot release it by
-      // echoing the challenge; only the fresh Compute signature may start native login.
-      const exchange = async (method, body, expectedStatus) => {
-        let result;
-        await enrollmentHandler(
-          {
-            method,
-            url: "/openclaw/runtime/egress-enrollment",
-            headers: {
-              authorization: "Bearer " + transportToken,
-              "content-type": "application/json",
-            },
-            async *[Symbol.asyncIterator]() {
-              yield Buffer.from(JSON.stringify(body));
-            },
-          },
-          {
-            writeHead(status) {
-              assert.equal(status, expectedStatus);
-            },
-            on(_event, listener) {
-              this.finished = listener;
-            },
-            end(raw) {
-              result = JSON.parse(raw);
-              this.finished?.();
-            },
-          },
-        );
-        return result;
-      };
-      const challenge = await exchange("GET", undefined, 200);
-      assert.equal((await exchange("POST", challenge, 409)).error, "stale_enrollment");
-      assert.equal(nativeCalls, 0, "no native login or probe before signed release");
-      const release = signComputeExecutionRelease(releaseKey, challenge.startupId, {
-        plan,
-        sandboxId: "sandbox",
-        enforcement: {
-          instanceId: "instance",
-          configurationId: "configuration",
-          peerKeyId: "enrolled-key",
-        },
-      });
-      await exchange("POST", release, 200);
-      await new Promise((resolve) => setImmediate(resolve));
     },
     retryAfter(milliseconds) {
       clock += milliseconds;
@@ -496,23 +383,14 @@ export function createCodexStartup(
  * explicit control over login failures, retries, process results, and timeouts.
  * @param {TestContext} t
  * @param {StartupScenario} scenario
- * @returns {Promise<{ status: Record<string, unknown>; diagnostics: string[] } | undefined>}
+ * @returns {{ status: Record<string, unknown>; diagnostics: string[] }}
  */
-export async function checkCodexStartup(t, scenario) {
+export function checkCodexStartup(t, scenario) {
   const runtime = createCodexStartup(t, {
     ...scenario,
     native: scenario.native ?? [login(), probe(scenario.events, scenario.result)],
   });
-  if (scenario.protectedInference === "missing") {
-    assert.throws(() => runtime.start(), /protected inference profile is invalid/);
-    runtime.assertNativeScriptConsumed();
-    assert.equal(runtime.marker(), undefined);
-    return;
-  }
   runtime.start();
-  if (scenario.protectedInference) {
-    await runtime.releaseProtectedExecution();
-  }
   if (scenario.retryAfterMs !== undefined) {
     assert.equal(runtime.appServerStarts, 0);
     assert.equal(runtime.marker(), undefined);
@@ -633,13 +511,7 @@ function checkStartupDiagnostics(runtime, scenario) {
   // provider, credential or path value can appear in these lines.
   assert.deepEqual(
     phases.map(({ phase, outcome }) => [phase, outcome]),
-    scenario.protectedInference
-      ? [
-          ["egress-enrollment", "ok"],
-          ...expected.phases,
-          ...(expected.code === "READY" ? [["plugin-install", "ok"]] : []),
-        ]
-      : expected.phases,
+    expected.phases,
   );
   // A failed native login, like a failed probe that ran, adds only the closed-list
   // class of Codex's error output (finding 2017).

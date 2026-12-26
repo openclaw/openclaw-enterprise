@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  KubernetesComputeDriver,
-  kubernetesNamespaceName,
-} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { resourceRecord, resourceRecords } from "../helpers/kubernetes-rendered-resources.ts";
 import {
-  apiKeyAuth,
   authContext,
+  embeddedAuth,
   routedOptions,
   routedRevision,
-  tenant,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 
 function environmentVariables(entries: unknown) {
@@ -22,11 +18,6 @@ function environmentVariables(entries: unknown) {
   );
 }
 
-function secretKeyRef(environment: ReadonlyMap<string, Record<string, unknown>>, name: string) {
-  const source = resourceRecord(environment.get(name)?.valueFrom, `${name} valueFrom`);
-  return resourceRecord(source.secretKeyRef, `${name} secretKeyRef`);
-}
-
 function environmentValue(
   environment: ReadonlyMap<string, Record<string, unknown>>,
   name: string,
@@ -36,8 +27,8 @@ function environmentValue(
   return value;
 }
 
-// A custom provider must consume the admitted model Secret and retain its provider ID.
-test("embedded custom providers retain model identity and exact Secret ownership", () => {
+// A custom provider must consume the admitted model variable and retain its provider ID.
+test("embedded custom providers retain model identity and the admitted Source", () => {
   const driver = new KubernetesComputeDriver(
     routedOptions({
       runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
@@ -70,15 +61,12 @@ test("embedded custom providers retain model identity and exact Secret ownership
     configuration,
     harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
   });
-  const namespace = { name: kubernetesNamespaceName(tenant.id), plane: "execution" } as const;
   const context = authContext(candidate);
   driver.validateHarnessAuth(candidate.harness, candidate.harnessAuth, configuration, {});
-  const prepared = driver["harnessAuthForRevision"](candidate, context, namespace);
+  const prepared = driver["harnessAuthForRevision"](candidate, context);
   const environment = environmentVariables(prepared.environment);
-  assert.deepEqual(secretKeyRef(environment, environmentName), {
-    name: "occ-model-key",
-    key: "value",
-  });
+  // Only startup staging can supply the value for this variable.
+  assert.equal(environment.get(environmentName), undefined);
   assert.equal(environment.get("OPENAI_API_KEY"), undefined);
   assert.equal(environment.get("ANTHROPIC_API_KEY"), undefined);
   assert.equal(environmentValue(environment, "OPENCLAW_HARNESS_MODEL"), modelRef);
@@ -129,16 +117,12 @@ test("embedded custom providers retain model identity and exact Secret ownership
   }
   assert.throws(
     () =>
-      driver["harnessAuthForRevision"](
-        candidate,
-        {
-          harnessAuth: {
-            ...context.harnessAuth,
-            source: { ...apiKeyAuth.source, id: "other" },
-          },
+      driver["harnessAuthForRevision"](candidate, {
+        harnessAuth: {
+          ...embeddedAuth,
+          sourceId: "cs_00000000-0000-4000-8000-000000000002",
         },
-        namespace,
-      ),
+      }),
     /does not match the admitted source/,
   );
   assert.throws(
@@ -149,7 +133,6 @@ test("embedded custom providers retain model identity and exact Secret ownership
           harness: { ...candidate.harness, mode: "dedicated" },
         },
         context,
-        namespace,
       ),
     /compatible model provider/,
   );

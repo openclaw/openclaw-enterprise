@@ -546,9 +546,10 @@ async function strandsDeletion(t: TestContext) {
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
       },
-      policy: { network: { endpoints: [] } },
+      policy: { networkPolicies: [] },
     },
     {
+      excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
       id: "strands",
       authentication: api.authentication,
       dns: options.network.dns,
@@ -663,7 +664,7 @@ test("Strands revision cleanup still reports a forbidden Deployment read after n
   );
   const revision = routedRevision(
     { id: compute.id, implementation: compute.implementation },
-    { sandboxDriverId: sandbox.id },
+    { sandboxDriverId: sandbox.id, sandboxPolicy: sandbox.admitNetworkPolicy([], 1) },
   );
   await assert.rejects(sandbox.cleanup({ ...context, revision }), { code: 403 });
 });

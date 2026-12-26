@@ -412,6 +412,17 @@ void test("A return rereads only the rows the search shows", async (t) => {
     [...new Set(revisions)],
     [`/namespaces/${namespace.id}/agents/${target.id}/revisions`],
   );
+
+  // The restored query is still clearable after Back. Keyboard activation keeps typing in search.
+  const clear = page.getByRole("button", { name: "Clear search", exact: true });
+  await search.focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await hasFocus(clear));
+  await page.keyboard.press("Enter");
+  assert.equal(await search.inputValue(), "");
+  assert.ok(await hasFocus(search));
+  assert.equal(await clear.count(), 0);
+  await name(first).waitFor();
 });
 
 // A row read in the page, by kind and Agent; null for any other request.
@@ -1216,22 +1227,8 @@ void test("On a phone the Agents list stacks each row, fits the screen and still
           0,
           60,
         );
-    // The default harness Secret is named after its Agent, so it would exceed the name limit.
-    const agent = await fixture.createAgent(
-      namespace.id,
-      name,
-      nativeValues(name),
-      unbroken
-        ? {
-            harnessAuth: {
-              method: "api_key",
-              source: (
-                await fixture.createSecret(namespace.id, `Unbroken auth ${index}`, "test-key")
-              ).ref,
-            },
-          }
-        : {},
-    );
+    // The fixture truncates the default Source name independently from this full Agent name.
+    const agent = await fixture.createAgent(namespace.id, name, nativeValues(name));
     // Half the Agents have a current version, so both forms of that cell are shown.
     if (index % 2 === 0) {
       await fixture.seedActiveAgentRevision(namespace.id, agent.id);
@@ -1658,11 +1655,7 @@ void test("Agents list marks names with no break opportunity, hyphen and dash ru
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Unbroken Agent names");
   const cases = unbrokenNameCases;
   for (const [index, entry] of cases.entries()) {
-    // The default harness Secret is named after its Agent, so it would exceed the name limit.
-    const secret = await fixture.createSecret(namespace.id, `Unbroken name ${index}`, "test-key");
-    await fixture.createAgent(namespace.id, entry.name, nativeValues(`unbroken-${index}`), {
-      harnessAuth: { method: "api_key", source: secret.ref },
-    });
+    await fixture.createAgent(namespace.id, entry.name, nativeValues(`unbroken-${index}`));
   }
   for (const width of [1024, 1440]) {
     const { page } = await newPage(t, fixture, {
@@ -1756,10 +1749,7 @@ void test("Agents list search stays responsive with joiner-run names", async (t)
     `Joiners ${`a${"\u200d".repeat(19)} `.repeat(9)}`.trimEnd(),
   ];
   for (const [index, name] of names.entries()) {
-    const secret = await fixture.createSecret(namespace.id, `Joiner name ${index}`, "test-key");
-    await fixture.createAgent(namespace.id, name, nativeValues(`joiners-${index}`), {
-      harnessAuth: { method: "api_key", source: secret.ref },
-    });
+    await fixture.createAgent(namespace.id, name, nativeValues(`joiners-${index}`));
   }
   const { page } = await newPage(t, fixture, {
     browser,

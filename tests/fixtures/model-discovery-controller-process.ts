@@ -14,7 +14,6 @@ import {
 } from "../helpers/auth-session.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 export interface ControllerReady {
@@ -54,7 +53,6 @@ const iamDriver = new NativeIAMDriver(
 );
 const auditSink = new InMemoryAuditSink();
 let controller: OpenClawController | undefined;
-const native = createTestKubernetesComputeDriver("compute-model-discovery");
 const app = createFastifyApp({
   createController(installation) {
     controller = new OpenClawController(installation, {
@@ -64,10 +62,7 @@ const app = createFastifyApp({
     return controller;
   },
   iamDriver,
-  computeDriver: {
-    ...createReadyComputeDriver("compute-shipped-discovery"),
-    discoverHarnessModels: native.discoverHarnessModels,
-  },
+  computeDriver: createReadyComputeDriver("compute-shipped-discovery"),
   configurationDriver: createTestConfigurationDriver({ id: "configuration-shipped-discovery" }),
   secretDriver: createTestSecretDriver({ id: "secret-shipped-discovery" }),
   resolveHarness: resolveApprovedHarness,

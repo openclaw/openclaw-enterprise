@@ -38,6 +38,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 const productionGatewayName = "oce-agent-gateways";
 const namedResources = Type.Array(
   Type.Object({
+    apiVersion: Type.String(),
     kind: Type.String(),
     metadata: Type.Object({ name: Type.String() }),
     spec: Type.Optional(Type.Unknown()),
@@ -79,6 +80,16 @@ const envoyProxySpec = Type.Object({
 const deploymentSpec = Type.Object({
   template: Type.Object({
     spec: Type.Object({
+      initContainers: Type.Optional(
+        Type.Array(
+          Type.Object({
+            name: Type.String(),
+            env: Type.Optional(
+              Type.Array(Type.Object({ name: Type.String(), value: Type.Optional(Type.String()) })),
+            ),
+          }),
+        ),
+      ),
       containers: Type.Array(
         Type.Object({
           name: Type.String(),
@@ -533,6 +544,207 @@ export function registerExternalGatewayTrustCase({
         name: serviceName,
         type: "ClusterIP",
       });
+    },
+  );
+}
+
+export function registerExistingSecretGatewayTlsCase({ rootSecret }: { rootSecret: string }): void {
+  test(
+    "gatewayRouting.private.tlsMode existingSecret omits cert-manager objects and mounts optional CA trust",
+    tooling,
+    async () => {
+      const existingBase: ChartValues = {
+        ...gatewayRoutingValues,
+        "gatewayRouting.private.tlsMode": "existingSecret",
+        "gatewayRouting.private.tlsSecretName": "occ-private-gateway-tls",
+      };
+      const withCa = await resources(
+        (
+          await render({
+            ...existingBase,
+            "gatewayRouting.private.caSecretName": "occ-private-gateway-ca",
+            "gatewayRouting.private.caSecretKey": "ca.crt",
+          })
+        ).stdout,
+      );
+      assert.deepEqual(
+        withCa.filter(({ apiVersion }) => apiVersion.startsWith("cert-manager.io/")),
+        [],
+      );
+      assert.deepEqual(
+        httpsListener(withCa, productionGatewayName).tls?.certificateRefs.map(({ name }) => name),
+        ["occ-private-gateway-tls"],
+      );
+      for (const component of ["api", "worker"]) {
+        const pod = resourceSpec(
+          withCa,
+          "Deployment",
+          `openclaw-enterprise-${component}`,
+          deploymentSpec,
+        ).template.spec;
+        const container = pod.containers.find(({ name }) => name === component);
+        assert.ok(container, `Expected ${component} in its Deployment`);
+        assert.deepEqual(pod.volumes.find(({ name }) => name === "gateway-ca")?.secret, {
+          secretName: "occ-private-gateway-ca",
+          items: [{ key: "ca.crt", path: "ca.crt" }],
+        });
+        assert.deepEqual(
+          container.volumeMounts.find(({ name }) => name === "gateway-ca"),
+          {
+            name: "gateway-ca",
+            mountPath: "/etc/openclaw/gateway-ca",
+            readOnly: true,
+          },
+        );
+        assert.equal(
+          container.env.find(({ name }) => name === "NODE_EXTRA_CA_CERTS")?.value,
+          "/etc/openclaw/gateway-ca/ca.crt",
+        );
+      }
+
+      // When OIDC also brings a private CA, assemble-api-ca reports the operator's Gateway CA Secret.
+      const withOidcCa = await resources(
+        (
+          await render({
+            ...existingBase,
+            "gatewayRouting.private.caSecretName": "occ-private-gateway-ca",
+            "gatewayRouting.private.caSecretKey": "ca.crt",
+            "database.caSecretName": "occ-db-ca",
+            "database.caKey": "ca.pem",
+            "auth.recoveryUserId": "user_admin1",
+            "auth.oidc.enabled": "true",
+            "auth.oidc.issuer": "https://idp.example.test/realms/oce",
+            "auth.oidc.authorizationUrl": "https://idp.example.test/auth",
+            "auth.oidc.tokenUrl": "https://idp.example.test/token",
+            "auth.oidc.jwksUrl": "https://idp.example.test/jwks",
+            "auth.oidc.secretName": "occ-oidc-client",
+            "auth.oidc.caSecretName": "occ-oidc-ca",
+            "auth.oidc.caSecretKey": "ca.crt",
+          })
+        ).stdout,
+      );
+      const apiPod = resourceSpec(
+        withOidcCa,
+        "Deployment",
+        "openclaw-enterprise-api",
+        deploymentSpec,
+      ).template.spec;
+      const assembler = apiPod.initContainers?.find(({ name }) => name === "assemble-api-ca");
+      const sourcesRaw = assembler?.env?.find(({ name }) => name === "OCC_CA_SOURCES")?.value;
+      assert.ok(sourcesRaw);
+      const sources = JSON.parse(sourcesRaw) as Record<string, string>;
+      assert.match(
+        sources["/etc/openclaw/gateway-ca/ca.crt"] ?? "",
+        /gatewayRouting\.private\.caSecretName Secret "occ-private-gateway-ca" key "ca\.crt"/,
+      );
+
+      // Without caSecretName, no gateway-ca volume is mounted and the mount path stays free.
+      // The chart also does not reserve the unused chart-managed root Secret name.
+      const withoutCa = await resources(
+        (
+          await render({
+            ...existingBase,
+            "gatewayRouting.private.tlsSecretName": rootSecret,
+            "database.caSecretName": "occ-db-ca",
+            "database.caKey": "ca.pem",
+            "database.caMountPath": "/etc/openclaw/gateway-ca",
+          })
+        ).stdout,
+      );
+      assert.deepEqual(
+        withoutCa.filter(({ apiVersion }) => apiVersion.startsWith("cert-manager.io/")),
+        [],
+      );
+      for (const component of ["api", "worker"]) {
+        const pod = resourceSpec(
+          withoutCa,
+          "Deployment",
+          `openclaw-enterprise-${component}`,
+          deploymentSpec,
+        ).template.spec;
+        assert.equal(
+          pod.volumes.find(({ name }) => name === "gateway-ca"),
+          undefined,
+        );
+      }
+
+      // With caSecretName set, /etc/openclaw/gateway-ca remains reserved.
+      await assert.rejects(
+        render({
+          ...existingBase,
+          "gatewayRouting.private.caSecretName": "occ-private-gateway-ca",
+          "gatewayRouting.private.caSecretKey": "ca.crt",
+          "database.caSecretName": "occ-db-ca",
+          "database.caKey": "ca.pem",
+          "database.caMountPath": "/etc/openclaw/gateway-ca",
+        }),
+        /database\.caMountPath must be distinct/,
+      );
+
+      // Default (omitted or empty) stays cert-manager.
+      for (const override of [{}, { "gatewayRouting.private.tlsMode": "" }]) {
+        const defaultRendered = await resources(
+          (await render({ ...gatewayRoutingValues }, { strings: override })).stdout,
+        );
+        assert.ok(
+          defaultRendered.some(({ apiVersion }) => apiVersion === "cert-manager.io/v1"),
+          "default tlsMode must continue rendering cert-manager resources",
+        );
+      }
+
+      // Invalid combinations and values are rejected clearly.
+      await assert.rejects(
+        render({
+          ...gatewayRoutingValues,
+          "gatewayRouting.private.tlsMode": "existingSecret",
+        }),
+        /gatewayRouting\.private\.tlsSecretName is required when gatewayRouting\.private\.tlsMode is existingSecret/,
+      );
+      await assert.rejects(
+        render({
+          ...existingBase,
+          "gatewayRouting.private.issuerRef.name": "external-issuer",
+        }),
+        /gatewayRouting\.private\.issuerRef\.name must be empty when gatewayRouting\.private\.tlsMode is existingSecret/,
+      );
+      await assert.rejects(
+        render({
+          ...existingBase,
+          "gatewayRouting.private.caSecretName": "occ-private-gateway-ca",
+        }),
+        /gatewayRouting\.private\.caSecretName and gatewayRouting\.private\.caSecretKey must be set together/,
+      );
+      await assert.rejects(
+        render({
+          ...existingBase,
+          "gatewayRouting.private.caSecretKey": "ca.crt",
+        }),
+        /gatewayRouting\.private\.caSecretName and gatewayRouting\.private\.caSecretKey must be set together/,
+      );
+      await assert.rejects(
+        render({
+          ...existingBase,
+          "gatewayRouting.private.caSecretName": "occ-private-gateway-tls",
+          "gatewayRouting.private.caSecretKey": "ca.crt",
+        }),
+        /gatewayRouting\.private\.caSecretName must name a dedicated Secret/,
+      );
+      await assert.rejects(
+        render({
+          ...gatewayRoutingValues,
+          "gatewayRouting.private.tlsMode": "bogus",
+        }),
+        /gatewayRouting\.private\.tlsMode must be cert-manager or existingSecret/,
+      );
+      for (const nonString of ["true", "123"]) {
+        await assert.rejects(
+          render({
+            ...gatewayRoutingValues,
+            "gatewayRouting.private.tlsMode": nonString,
+          }),
+          helmRefusal(`gatewayRouting.private.tlsMode ${stringNameMessage}`),
+        );
+      }
     },
   );
 }

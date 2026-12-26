@@ -36,6 +36,8 @@ if ! observed=$(canonical_mapping "$2" 2>/dev/null) || [[ -z "$observed" ]]; the
   echo 'Cannot read observed configuration: provide one valid YAML mapping and retry.' >&2
   exit 2
 fi
+# Inherited nocasematch affects even quoted strings in [[ ... ]].
+shopt -u nocasematch
 if [[ "$protected" != "$observed" ]]; then
   echo 'Configurations differ: reconcile the protected and observed files before maintenance.' >&2
   exit 1

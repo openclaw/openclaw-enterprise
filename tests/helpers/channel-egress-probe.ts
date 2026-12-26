@@ -2,10 +2,34 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { getCACertificates } from "node:tls";
+import { isDeepStrictEqual } from "node:util";
 import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
 
 function records(value: unknown) {
   return Array.isArray(value) ? value.map(asRecord) : [];
+}
+
+// The candidate can wait for a free listener and then for activation after the
+// Gateway Pod changes. PostgreSQL can schedule up to five minutes for each.
+export function queuedGatewayWait(startedAt: number) {
+  const deploymentMs = 240_000;
+  const maxBackoffMs = 300_000;
+  const timeoutMs = deploymentMs + 2 * maxBackoffMs;
+  let previousPoll = startedAt;
+  let scheduledUntil = startedAt;
+  let activeMs = 0;
+
+  return {
+    timeoutMs,
+    expired(now: number, nextAttemptAt: number | null) {
+      // Only the previous observation can explain time already spent in the
+      // queue. A repeated timestamp must not extend the wait on every poll.
+      activeMs += Math.max(0, now - Math.max(previousPoll, scheduledUntil));
+      previousPoll = now;
+      scheduledUntil = nextAttemptAt !== null && nextAttemptAt > now ? nextAttemptAt : now;
+      return activeMs >= deploymentMs || now - startedAt >= timeoutMs;
+    },
+  };
 }
 
 export function observeRetriedGateway(
@@ -112,10 +136,13 @@ export function observeRetriedGateway(
     isNonEmptyString(expectedBinding) && matches === pods.length,
     `Missing or conflicting Gateway binding. ${message}`,
   );
+  // A retiring predecessor blocks probing, but not validation of the new Pod's addresses.
+  const readyCurrent = ready === 1 ? current : undefined;
   return {
     details: message,
+    readyCurrent,
     current,
-    target: pods.length === 1 && ready === 1 ? current : undefined,
+    target: pods.length === 1 ? readyCurrent : undefined,
   };
 }
 
@@ -146,10 +173,17 @@ export function gatewayServes(
   slices: Record<string, unknown>[],
   service: { name: string; uid: string; namespace: string },
   current: Record<string, unknown> | undefined,
-) {
+  recheck?: () => Promise<ReturnType<typeof observeRetriedGateway>>,
+): boolean | Promise<boolean> {
   const pod = asRecord(current?.metadata);
   const status = asRecord(current?.status);
   const addresses = [status?.podIP, ...records(status?.podIPs).map((ip) => ip?.ip)];
+  // Only the pre-probe wait can confirm an IP assigned between the two lists.
+  const refresh =
+    recheck &&
+    status?.phase === "Pending" &&
+    status.podIP === undefined &&
+    (status.podIPs === undefined || (Array.isArray(status.podIPs) && status.podIPs.length === 0));
   let found = false;
   for (const slice of slices) {
     const metadata = asRecord(slice.metadata);
@@ -189,12 +223,32 @@ export function gatewayServes(
           Array.isArray(endpoint?.addresses) &&
           endpoint.addresses.length > 0 &&
           endpoint.addresses.every(
-            (address) => isNonEmptyString(address) && addresses.includes(address),
+            (address) => isNonEmptyString(address) && (refresh || addresses.includes(address)),
           ),
         "Gateway Service has a conflicting or ambiguous target.",
       );
       found = true;
     }
+  }
+  if (found && refresh) {
+    return recheck().then(({ readyCurrent: ready }) => {
+      const latest = asRecord(ready?.metadata);
+      assert.ok(
+        current &&
+          ready &&
+          pod?.namespace === service.namespace &&
+          latest?.namespace === service.namespace &&
+          latest.name === pod.name &&
+          latest.uid === pod.uid &&
+          isDeepStrictEqual(
+            gatewayController(ready, "ReplicaSet"),
+            gatewayController(current, "ReplicaSet"),
+          ),
+        "Gateway Pod changed during endpoint convergence.",
+      );
+      // Revalidate every original endpoint strictly. This cannot promote the Pending Pod.
+      return gatewayServes(slices, service, ready);
+    });
   }
   return found;
 }

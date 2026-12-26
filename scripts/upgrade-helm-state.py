@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -201,6 +202,53 @@ def resource_key(value, namespace=""):
     return value["apiVersion"], value["kind"], metadata.get("namespace", namespace), metadata["name"]
 
 
+def flat_oidc_literals(resources, namespace, *, live=False):
+    target = ("apps/v1", "Deployment", namespace, "openclaw-enterprise-api")
+    # Helm can omit the release namespace. The live inventory spans all namespaces.
+    deployment, = (item for item in resources if isinstance(item, dict)
+                   and item.get("kind") == "Deployment"
+                   and resource_key(item, "" if live else namespace) == target)
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    api, = (item for item in containers if item["name"] == "api")
+    result = {}
+    for entry in api.get("env", []):
+        name = entry["name"]
+        if name not in ("OCC_AUTH_OIDC_ISSUER", "OCC_AUTH_OIDC_AUTHORIZATION_URL",
+                        "OCC_AUTH_OIDC_TOKEN_URL", "OCC_AUTH_OIDC_JWKS_URL",
+                        "OCC_AUTH_OIDC_DISPLAY_NAME", "OCC_AUTH_OIDC_ENROLLMENT",
+                        "OCC_AUTH_OIDC_SCOPES"):
+            continue
+        value = entry["value"]
+        require(name not in result and isinstance(value, str) and "valueFrom" not in entry,
+                "expected a unique literal OIDC setting")
+        # Kubelet consumes each $$ once. Ignore pairs when detecting references
+        # and lone dollars before UTF-8 characters that older kubelets can change.
+        unescaped = value.replace("$$", "")
+        start = unescaped.find("$(")
+        reference = start >= 0 and ")" in unescaped[start:]
+        require(not reference and not re.search(r"\$[^\x00-\x7f]", unescaped),
+                "cannot determine the literal OIDC setting")
+        result[name] = value.replace("$$", "$")
+    return result
+
+
+def check_oidc(directory, namespace):
+    try:
+        lines = read(directory / "preflight-rendered.jsonl").splitlines()
+        rendered = (json.loads(line) for line in lines if line.strip() not in (b"", b"---"))
+        candidate = flat_oidc_literals(rendered, namespace)
+        if not any("$" in value for value in candidate.values()):
+            return
+        manifest = load(directory / "before-helm-status.json")["manifest"]
+        installed = flat_oidc_literals(documents(manifest.encode()), namespace)
+        workloads = load(directory / "before-workloads.json")["items"]
+        live = flat_oidc_literals(workloads, namespace, live=True)
+    except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError, subprocess.SubprocessError):
+        # Parser diagnostics can include protected values. Never resolve references.
+        raise ValueError("cannot verify literal OIDC settings in the API Deployments") from None
+    require(installed == live == candidate, "single-provider OIDC settings differ after dollar expansion")
+
+
 def resource_map(values):
     result = {resource_key(value): value for value in values}
     require(len(result) == len(values), "duplicate Helm resources")
@@ -284,6 +332,12 @@ def workload_changes(submission, candidate, namespace):
     return changes
 
 
+def env_var(entry):
+    # Kubernetes omits EnvVar.value when empty. Keep the entry: even an empty
+    # variable overrides envFrom. None here means the whole entry is absent.
+    return {"value": "", **entry} if entry is not None else None
+
+
 def verify_workload_changes(changes, kubeconfig, context, namespace, retired_only=False):
     for resource, field, container_name, selections in changes:
         selected = None if selections is None else {
@@ -300,7 +354,7 @@ def verify_workload_changes(changes, kubeconfig, context, namespace, retired_onl
         entries = matches[0].get("env", [])
         actual = {item["name"]: item for item in entries}
         require(len(actual) == len(entries), "duplicate live environment selections")
-        require(all(actual.get(name) == value for name, value in selected.items()),
+        require(all(env_var(actual.get(name)) == env_var(value) for name, value in selected.items()),
                 "live environment differs from a changed candidate selection; reconcile before recovery")
 
 
@@ -314,15 +368,29 @@ def contains(actual, expected):
     return actual == expected
 
 
-def same_security_context(actual, expected):
-    # Kubernetes defaults an absent Pod context to {}; preserve every supplied
-    # setting and refuse admission rewrites, even equivalent inherited settings.
-    left, right = actual.get("securityContext"), expected.get("securityContext")
-    return ({} if left is None else left) == ({} if right is None else right)
+def same_security_context(actual, expected, *, delegated=(), defaults=None):
+    # Only expect values from the candidate, or fixed-mode defaults. A field
+    # explicitly set by the candidate is never delegated.
+    right = dict(expected.get("securityContext") or {})
+    left = {key: value for key, value in (actual.get("securityContext") or {}).items()
+            if key not in delegated or key in right}
+    for key, value in (defaults or {}).items():
+        if key in left:
+            right.setdefault(key, value)
+    return left == right
 
 
-def pod_matches(actual, expected):
-    if not same_security_context(actual, expected):
+# Fields OpenShift SCC admission sets when the Pod omits them (sccmatching
+# CreatePodSecurityContext and CreateContainerSecurityContext).
+SCC_POD_FIELDS = ("supplementalGroups", "fsGroup", "seLinuxOptions", "seccompProfile")
+SCC_CONTAINER_FIELDS = ("runAsUser", "runAsNonRoot", "seLinuxOptions", "capabilities",
+                        "readOnlyRootFilesystem", "allowPrivilegeEscalation")
+
+
+def pod_matches(actual, expected, *, admission_identity=False, pod_defaults=None):
+    pod_identity = SCC_POD_FIELDS if admission_identity else ()
+    container_identity = SCC_CONTAINER_FIELDS if admission_identity else ()
+    if not same_security_context(actual, expected, delegated=pod_identity, defaults=pod_defaults):
         return False
     normalized = json.loads(json.dumps(expected))
     normalized.pop("securityContext", None)
@@ -333,12 +401,18 @@ def pod_matches(actual, expected):
         if len(left) != len(right):
             return False
         for live, candidate in zip(left, right):
-            if not same_security_context(live, candidate):
+            if not same_security_context(live, candidate, delegated=container_identity):
                 return False
             candidate.pop("securityContext", None)
+            if "env" in live or "env" in candidate:
+                observed, desired = live.get("env"), candidate.pop("env", None)
+                if not isinstance(observed, list) or not isinstance(desired, list):
+                    return False
+                if [env_var(item) for item in observed] != [env_var(item) for item in desired]:
+                    return False
             # These fields are not harmless API defaults: additions change
             # executed code, its inputs, filesystem or execution location.
-            for key in ("command", "args", "env", "envFrom", "volumeMounts", "volumeDevices",
+            for key in ("command", "args", "envFrom", "volumeMounts", "volumeDevices",
                         "workingDir", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe"):
                 if live.get(key) != candidate.get(key):
                     return False
@@ -394,7 +468,39 @@ def release_matches(state, rendered, values, release, namespace):
     return ordinary, actual_hooks
 
 
-def verify_hook(desired, actual, nonce, kube):
+def admission_owns_pod_identity(release):
+    # Callers have checked the deployed values against the original attempt.
+    control_plane = release.get("config", {}).get("controlPlane") or {}
+    return control_plane.get("podIdentity") == "admission"
+
+
+def retained_initializer_matches(pod, expected, admission_identity):
+    actual = pod["spec"]
+    if not pod["metadata"].get("annotations", {}).get("openshift.io/scc"):
+        return pod_matches(actual, expected)
+    if admission_identity:
+        return pod_matches(actual, expected, admission_identity=True)
+
+    # Fixed identity: accept a level-only MCS label and a group that gives no
+    # container access it does not already have through its primary group.
+    security = expected.get("securityContext") or {}
+    defaults = {}
+    selinux = (actual.get("securityContext") or {}).get("seLinuxOptions") or {}
+    level = selinux.get("level") or ""
+    categories = re.fullmatch(r"s0:c([0-9]{1,4}),c([0-9]{1,4})", level)
+    if categories:
+        first, second = map(int, categories.groups())
+        if first != second and max(first, second) <= 1023:
+            defaults["seLinuxOptions"] = {"level": level}
+    gid = security.get("runAsGroup")
+    if type(gid) is int and all(
+            (container.get("securityContext") or {}).get("runAsGroup", gid) == gid
+            for placement in ("containers", "initContainers") for container in expected.get(placement, [])):
+        defaults["supplementalGroups"] = [gid]
+    return pod_matches(actual, expected, pod_defaults=defaults)
+
+
+def verify_hook(desired, actual, nonce, kube, *, admission_identity):
     metadata = actual["metadata"]
     require(metadata.get("uid") and not metadata.get("deletionTimestamp"),
             "an initialization hook is missing or being deleted")
@@ -424,7 +530,8 @@ def verify_hook(desired, actual, nonce, kube):
                 and any(owner.get("uid") == metadata["uid"] and owner.get("controller") is True
                         and owner.get("kind") == "Job" for owner in pod["metadata"].get("ownerReferences", []))
                 and pod.get("status", {}).get("phase") == "Succeeded"
-                and pod_matches(pod["spec"], desired["spec"]["template"]["spec"]),
+                and retained_initializer_matches(pod, desired["spec"]["template"]["spec"],
+                                                 admission_identity),
                 "initializer Pod identity, specification or completion differs")
         for field, spec_field in (("initContainerStatuses", "initContainers"),
                                   ("containerStatuses", "containers")):
@@ -460,6 +567,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
             and before["info"]["status"] in ("pending-upgrade", "failed"),
             "only the original interrupted candidate can be recovered")
     ordinary, hooks = release_matches(before, root / "rendered.yaml", root / "values.yaml", release, namespace)
+    admission_identity = admission_owns_pod_identity(before)
     removed = predecessor_only(submission, before, namespace)
     changed_workloads = workload_changes(submission, before, namespace)
     custom_specs = changed_custom_specs(submission, before, namespace)
@@ -473,7 +581,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
         require(metadata.get("uid") and not metadata.get("deletionTimestamp"),
                 "a recovery resource is missing or being deleted")
         if desired in hooks:
-            pod = verify_hook(desired, actual, record["nonce"], kube)
+            pod = verify_hook(desired, actual, record["nonce"], kube, admission_identity=admission_identity)
             if pod is not None:
                 observed.append((pod, pod))
         else:
@@ -607,7 +715,8 @@ def verify_installation_consumers(directory, release, kubeconfig, context, names
     require(len(jobs) == 1, "expected exactly one candidate initialization Job")
     job = get_resource(jobs[0], kubeconfig, context, namespace)
     kube = ["kubectl", "--kubeconfig", kubeconfig, "--context", context]
-    pod = verify_hook(jobs[0], job, record["nonce"], kube)
+    pod = verify_hook(jobs[0], job, record["nonce"], kube,
+                      admission_identity=admission_owns_pod_identity(current))
     for spec in (job["spec"]["template"]["spec"], pod["spec"]):
         # The migration/bootstrap containers use database inputs; only this
         # init container reads the Installation in the production chart.
@@ -679,6 +788,8 @@ def main():
     directory = Path(location)
     if action == "new":
         new_attempt(directory, args[0], Path(args[1]), args[2:])
+    elif action == "check-oidc":
+        check_oidc(directory, *args)
     elif action == "select":
         print(attempt(directory)[1]["nonce"])
     elif action == "predecessor":

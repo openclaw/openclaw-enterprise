@@ -1,8 +1,8 @@
 import type { AgentNetworkProxy, CredentialSourceReference } from "@openclaw-enterprise/contracts";
 import { button, element, field, fieldError } from "../dom.mjs";
-import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
+import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 
-type PickerContext = Parameters<typeof createInlineStaticCredentialSourcePicker>[0];
+type PickerContext = Parameters<typeof createStaticCredentialSourcePicker>[0];
 
 export interface NetworkProxyDraft {
   readonly url: string;
@@ -67,11 +67,10 @@ export function createNetworkProxyFields({
   const validation = fieldError(input);
   validation.node.setAttribute("role", "status");
   const node = element("div", { className: "network-proxy-fields" });
-  const picker = createInlineStaticCredentialSourcePicker(context, node, {
+  const picker = createStaticCredentialSourcePicker(context, node, {
     id: `${id}-credential`,
     label: "Proxy credential",
     initial: source,
-    inputClassName: "form-field",
     deliveryHint: "The credential takes effect after you save the draft and deploy a new version.",
     loadOnFocus: true,
     listLabel: "proxy credential list",
@@ -110,7 +109,7 @@ export function createNetworkProxyFields({
   function changed() {
     validation.clear();
     input.setCustomValidity("");
-    remove.hidden = source === null || picker.creating;
+    remove.hidden = source === null;
     onChange();
   }
   input.addEventListener("input", changed);
@@ -120,13 +119,13 @@ export function createNetworkProxyFields({
     node,
     input,
     get selectingCredential() {
-      return picker.creating || enrolling;
+      return enrolling;
     },
     get enrollmentPending() {
       return enrolling;
     },
     read(): AgentNetworkProxy | undefined {
-      if (picker.creating || enrolling) {
+      if (enrolling) {
         throw new Error("Finish or cancel creating the proxy credential first.");
       }
       const raw = input.value.trim();

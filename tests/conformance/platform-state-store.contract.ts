@@ -6,7 +6,7 @@ import { verifyDeletedResourceAccessBindingContract } from "./platform-state-acc
 import { seedPlatformState } from "./platform-state-contract-fixture.ts";
 import { verifyCredentialSourceContract } from "./platform-state-credential-source-contract.ts";
 import { verifyPlatformStateLifecycle } from "./platform-state-lifecycle-contract.ts";
-import { verifyStandaloneCredentialStateContract } from "./platform-state-standalone-credential-contract.ts";
+import { verifyStagedCredentialStateContract } from "./platform-state-staged-credential-contract.ts";
 import {
   verifyDuplicateNameContract,
   verifyNameLengthContract,
@@ -19,7 +19,7 @@ export async function verifyPlatformStateStoreContract(
 ) {
   const seed = await seedPlatformState(store, options.installation);
   await verifyPlatformStateTransactions(store, seed);
-  await verifyStandaloneCredentialStateContract(store, seed);
+  await verifyStagedCredentialStateContract(store, seed);
   const instance = await store.transact((transaction) =>
     transaction.installations.selectTokenServiceInstance({
       id: randomUUID(),

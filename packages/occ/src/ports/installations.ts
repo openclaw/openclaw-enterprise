@@ -1,12 +1,35 @@
 import type { TokenServiceInstance } from "./token-service.ts";
-import type { Installation } from "@openclaw-enterprise/contracts";
+import type {
+  InstallationSandboxNetworkPolicyCeiling,
+  Installation,
+} from "@openclaw-enterprise/contracts";
+
+export interface InstallationAgentSystemPrompt {
+  readonly installationId: string;
+  readonly template: string | null;
+  readonly updatedAt: string;
+  readonly updatedBy: string;
+}
 
 export interface InstallationReadRepository {
+  getAgentSystemPrompt(): Promise<Readonly<InstallationAgentSystemPrompt> | undefined>;
+  getBootstrapActor(): Promise<string | undefined>;
+  getSandboxNetworkPolicyCeiling(): Promise<
+    Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined
+  >;
   findInstallation(installationId: string): Promise<Readonly<Installation> | undefined>;
   getInstallation(): Promise<Readonly<Installation> | undefined>;
 }
 
 export interface InstallationRepository extends InstallationReadRepository {
+  saveAgentSystemPrompt(
+    prompt: InstallationAgentSystemPrompt,
+  ): Promise<Readonly<InstallationAgentSystemPrompt>>;
+  holdSandboxNetworkPolicyCeiling(mode: "shared" | "exclusive"): Promise<void>;
+  saveSandboxNetworkPolicyCeiling(
+    ceiling: InstallationSandboxNetworkPolicyCeiling,
+    expectedVersion: number,
+  ): Promise<Readonly<InstallationSandboxNetworkPolicyCeiling> | undefined>;
   createInstallation(installation: Installation): Promise<Readonly<Installation>>;
   selectTokenServiceInstance(
     candidate: TokenServiceInstance,
@@ -25,6 +48,11 @@ export interface InstallationRepository extends InstallationReadRepository {
    * while OCC applies the `iam` configuration, so the two commit one after the other.
    */
   holdIAMConfiguration(mode: "shared" | "exclusive"): Promise<void>;
+  /**
+   * Under the exclusive IAM lock, clear the pending Agent chat migration check in this
+   * transaction. If true, the caller must verify the converted policy or roll back.
+   */
+  consumeAgentInteractCheck(): Promise<boolean>;
   /** Serialize admission of Proxy-backed revisions across the Installation. */
   holdCredentialProxyAdmission(): Promise<void>;
 }

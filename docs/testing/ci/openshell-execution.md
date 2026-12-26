@@ -49,15 +49,16 @@ prepare their required cluster, database server, routing, and images; their imag
 builds now read the same cache. The runner enforces both lane-wide and per-file `requiredEnv`
 inputs, expected cases, and cleanup. A failed shard does not cancel the
 others. Each result has `scope: focused`; require every shard to pass before
-claiming full advisory OpenShell coverage. Full Integration runs two complete OpenShell lanes on separate VMs.
-Each prepares its own shared resources and runs its assigned manifest files
-serially. Each full lane includes source-build cases. The action selects one
+claiming full advisory OpenShell coverage. [Full Integration](full-integration.md) runs the policy and installer lanes alongside
+a separate job for each [private inference Harness](../openshell-coverage.md#private-inference).
+Each job prepares its own cluster. The policy and installer lanes run their assigned files
+serially and include source-build cases. The action selects one
 job-owned builder for the lane, and preparation passes that builder and
 `SOURCE_DATE_EPOCH=0` to its tests. The shared stack's image build populates that
 builder even if the Docker engine already holds the image; there is no separate
 warm build. Later installer builds still compile from the checked-out source and
 can reuse matching layers. Explicit image overrides do not populate a build
-cache. The Full Integration Aggregate requires both results for the same
+cache. The Full Integration Aggregate requires all selected results for the same
 checkout revision. First-Agent files do not request a separate CI database
 in either mode.
 
@@ -80,16 +81,14 @@ these jobs do not install an unused Playwright browser alongside it.
 ## Select candidate images and charts
 
 For local preparation of the `openshell` lane, preload the candidate images
-into the selected Docker engine. Select all six inputs together:
+into the selected Docker engine. Select all five inputs together:
 
 - `OCC_TEST_OPENSHELL_SOURCE_REVISION`: the full lowercase Git commit.
 - `OCC_TEST_OPENSHELL_GATEWAY_IMAGE`, `OCC_TEST_OPENSHELL_SANDBOX_IMAGE`, and
   `OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE`: named references with SHA-256 digests.
-- `OCC_TEST_OPENSHELL_HELM_CHART` and
-  `OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART`: absolute paths to
-  `deploy/helm/openshell` and `deploy/helm/openshell-workspace` in one checkout.
+- `OCC_TEST_OPENSHELL_HELM_CHART`: absolute path to `deploy/helm/openshell`.
 
-The checkout's HEAD must match the selected commit. Both chart directories must
+The checkout's HEAD must match the selected commit. The chart directory must
 contain exactly that commit's files, contents, and executable modes. Symlinks
 and added files, including ignored files, are rejected. Each image's
 `org.opencontainers.image.revision` label must match the same commit.
@@ -98,17 +97,17 @@ and smoke-test receipts separately.
 
 Preflight reads the gateway chart with Helm from a temporary copy of the
 verified files. It removes that copy and rejects an incomplete or mismatched
-selection before creating cluster resources. Preparation retains verified
-copies in the run's private cluster directory for Helm and the prepared
+selection before creating cluster resources. Preparation retains a verified
+copy in the run's private cluster directory for Helm and the prepared
 scenarios. Lane cleanup removes them. The prepared environment records the
 source revision and the gateway chart copy's `appVersion`. The gateway scenario
 uses that version to verify the installed StatefulSet's version label.
 Scenarios that run their own installer prepare their own inputs. Without a
-candidate selection, preparation uses the pinned release charts and images.
+candidate selection, preparation uses the pinned Gateway chart and images.
 A mirror reference with the same released image digest keeps this release path.
 An image with a different digest requires the complete candidate selection.
 
-To check a candidate before starting installation, export all six inputs above
+To check a candidate before starting installation, export all five inputs above
 and run from the OCE checkout with Node.js 24.22.1 (the repository minimum)
 or a newer supported version, Git, Docker, and Helm already available:
 
@@ -117,7 +116,7 @@ node scripts/ci/check-openshell-candidate.ts
 ```
 
 The command reuses the preparation preflight. It inspects the three local
-immutable images and verifies both charts against the selected Git commit.
+immutable images and verifies the Gateway chart against the selected Git commit.
 It rejects no selection, release-only image mirrors, incomplete tuples, and
 failed verification with exit code 1. Success prints JSON with `outcome: verified`,
 the source commit, and elapsed milliseconds; failures include a fixed reason
@@ -142,8 +141,8 @@ For a scratch run, inspect `files[].measurements` in the lane result. The
 record the outcome and elapsed milliseconds when the check finishes.
 
 For canonical `openshell` and split `openshell-policy` runs, inspect
-`files[].installationPhases` in the lane result artifact for workspace Helm,
-gateway Helm and gateway Pod readiness intervals. These records do not appear
+`files[].installationPhases` in the lane result artifact for managed workspace
+storage setup, Gateway Helm installation, and Gateway Pod readiness intervals. These records do not appear
 in the live log. Each interval identifies its invocation, entry offset and
 outcome; a settled interval also has elapsed milliseconds. An entered phase
 without a terminal record remains `unknown`, including after interruption.
@@ -236,8 +235,9 @@ setup, image builds/imports, tests, cleanup, and artifact upload in elapsed time
 Report runner allocation and protected-environment waiting separately, and keep
 failed or canceled runs separate from successful runtime measurements.
 
-The job summary records phase timings for each physical lane: `openshell`,
-`openshell-policy`, or `openshell-installers`. Use the receipt's lane, source SHA,
+The private inference jobs report file durations in their test results.
+The job summary records phase timings for `openshell`, `openshell-policy`,
+and `openshell-installers`. Use the receipt's lane, source SHA,
 run ID, and attempt to compare matching jobs. The same JSON is retained for seven
 days as `timing-<artifact-prefix>-<lane>-attempt-<attempt>`. Its elapsed time
 covers the lane action through result artifact upload; it excludes earlier checkout and runner or

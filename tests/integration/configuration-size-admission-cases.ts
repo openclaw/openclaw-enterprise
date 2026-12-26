@@ -5,6 +5,7 @@ import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers
 import type { ControllerApp } from "../../apps/controller/src/index.ts";
 import {
   ConfigurationResponse,
+  CredentialSourceResponse,
   ErrorResponse,
   JsonValue,
   type ComputeDriver,
@@ -15,7 +16,8 @@ import {
   type OpenClawConfigurationDocument,
   type Principal,
 } from "../../packages/contracts/src/index.ts";
-import type { OpenClawController } from "../../packages/occ/src/index.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import type { OpenClawController, PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
@@ -39,6 +41,7 @@ interface ConfigurationSizeAdmissionFixtures {
     computeDriver: ComputeDriver;
   }): Promise<{
     app: ControllerApp;
+    platformState: PlatformStateStore;
     principal: Principal;
     controller: OpenClawController | undefined;
     namespace: NamespaceWire;
@@ -149,11 +152,21 @@ export function registerConfigurationSizeAdmissionCases({
     await controller.transact((state) =>
       state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
     );
-    const harnessSecret = await controller.createSecret(context.principal.id, {
-      namespaceId: namespace.id,
-      name: "oversized-agent-key",
-      value: "synthetic-configuration-key",
-    });
+    await ensureStaticTokenService(controller, context.platformState);
+    const enrollment = await request(
+      context.app,
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      {
+        body: {
+          name: "oversized-agent-key",
+          type: "static",
+          secret: "synthetic-configuration-key",
+        },
+      },
+    );
+    assert.equal(enrollment.status, 201);
+    assert.ok(Check(CredentialSourceResponse, enrollment.body));
     // Called directly: the provision route's request body limit refuses a 1 MiB document first.
     await assert.rejects(
       controller.provisionAgent(context.principal.id, {
@@ -162,7 +175,7 @@ export function registerConfigurationSizeAdmissionCases({
         name: "Oversized",
         executionMode: "dedicated",
         configuration: { kind: "agent", values: over },
-        harnessAuth: { method: "api_key", source: harnessSecret.ref },
+        harnessAuth: { method: "credential_source", sourceId: enrollment.body.data.id },
       }),
       { name: "ConfigurationSizeError", message: sizeRefusal },
     );
@@ -238,24 +251,27 @@ export function registerConfigurationSizeAdmissionCases({
     assert.ok(entries, "saved Configuration must include the Agent roster");
     assert.equal(Object.keys(entries).length, 60_000);
     assert.equal(checks.length, 2);
-    // The bound is relative to a structured clone of the same document, so a slow or busy runner
-    // does not fail it. The two are timed in turn, each at its best of five. At two CPUs the
-    // save's two rules take about 2.5 clones; they took about 13 before.
+    // Both rules and the clone run synchronously. Measure CPU time on this thread to exclude
+    // time waiting for a CPU while other tests run. The per-setting scans took about 13 clones.
+    const threadCpuMs = () => {
+      const { user, system } = process.threadCpuUsage();
+      return (user + system) / 1_000;
+    };
     const timings = { checking: Infinity, cloning: Infinity };
     for (let round = 0; round < 5; round += 1) {
-      const checkingStarted = performance.now();
+      const checkingStarted = threadCpuMs();
       const results = checks.map((check) => check());
-      timings.checking = Math.min(timings.checking, performance.now() - checkingStarted);
+      timings.checking = Math.min(timings.checking, threadCpuMs() - checkingStarted);
       // Current validation does its work before returning. Also surface any rejected validation.
       await Promise.all(results);
-      const cloningStarted = performance.now();
+      const cloningStarted = threadCpuMs();
       structuredClone(values);
-      timings.cloning = Math.min(timings.cloning, performance.now() - cloningStarted);
+      timings.cloning = Math.min(timings.cloning, threadCpuMs() - cloningStarted);
     }
     const { checking, cloning } = timings;
     assert.ok(
       checking < 6 * cloning,
-      `the rules took ${checking.toFixed(0)} ms, a clone ${cloning.toFixed(0)} ms`,
+      `the rules used ${checking.toFixed(0)} ms of thread CPU time, a clone ${cloning.toFixed(0)} ms`,
     );
     // A setting an entry does hold is still checked, and named.
     values.agents.entries.a59999 = { sandbox: { ssh: { identityData: "synthetic-literal-key" } } };

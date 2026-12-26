@@ -51,7 +51,8 @@ export function normalizeOpenAiBaseUrl(value: string): string | undefined {
     endpoint.port === "0" ||
     endpoint.username !== "" ||
     endpoint.password !== "" ||
-    !path.endsWith("/v1") ||
+    // A second trailing slash would change the saved base on the next normalization.
+    path.endsWith("/") ||
     path.includes("*") ||
     endpoint.search !== "" ||
     endpoint.hash !== ""

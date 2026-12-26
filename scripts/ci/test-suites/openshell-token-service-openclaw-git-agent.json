@@ -2,6 +2,7 @@
   "env": {
     "OCC_TEST_OPENSHELL_TOKEN_SERVICE_OPENCLAW_GIT_AGENT_REAL": "1"
   },
+  "optionalEnv": ["OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY"],
   "requiredEnv": [
     "OCC_URL",
     "OCC_SERVICE_KEY_FILE",
@@ -21,6 +22,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-token-service-openclaw-git-agent-real.test.ts",
+      "ownership": { "scenario": "drivers/sandbox/openshell/git-access" },
       "expectedTests": [
         "Dedicated OpenClaw executes Git on its native worker for the selected private repository and denies the omitted repository"
       ]

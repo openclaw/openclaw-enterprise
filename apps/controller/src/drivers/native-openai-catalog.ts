@@ -1,3 +1,4 @@
+import { modelCatalogChoices } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
 /** A model reference a Dedicated OpenClaw Configuration selects, split at its first slash. */
@@ -14,11 +15,9 @@ export interface NativeOpenAiModelSelection {
 }
 
 /**
- * The models a Dedicated OpenClaw Configuration selects (`agents.defaults.model` and every
- * `agents.entries.*.model`, primary and fallbacks, once each) and the catalog entries each
- * names. Compute renders only these entries into the native worker's catalog, so the
- * Credential Gateway checks only their endpoints (finding 1686). Undefined when a selection
- * is not a nonblank string.
+ * Primary and fallback models, then session alternatives with catalog rows. Compute
+ * checks the destinations of the same entries it renders for the native worker.
+ * Undefined when a selection is not a nonblank string.
  */
 export function nativeOpenAiModelSelections(
   configuration: Readonly<Record<string, unknown>>,
@@ -41,23 +40,56 @@ export function nativeOpenAiModelSelections(
   }
   // OpenClaw trims catalog ids and merges rows whose trimmed ids collide, the earlier row's
   // fields first, so such a row also names the model: it counts as a match, and two matches
-  // are refused.
-  const sameId = (value: unknown, expected: string) =>
-    typeof value === "string" && value.trim() === expected.trim();
+  // are refused. Index by trimmed id once so admission stays linear in catalog and fallback size.
+  type IndexedCatalogEntry = {
+    readonly entry: Readonly<Record<string, unknown>>;
+    readonly index: number;
+  };
   const catalog = asRecord(asRecord(asRecord(configuration.models)?.providers)?.openai)?.models;
-  const entries = Array.isArray(catalog) ? catalog.map((value) => asRecord(value)) : [];
-  return [...new Set(references as string[])].map((reference) => {
+  const byTrimmedId = new Map<string, IndexedCatalogEntry[]>();
+  if (Array.isArray(catalog)) {
+    for (let index = 0; index < catalog.length; index += 1) {
+      const entry = asRecord(catalog[index]);
+      if (entry === undefined || typeof entry.id !== "string") {
+        continue;
+      }
+      const key = entry.id.trim();
+      const item: IndexedCatalogEntry = { entry, index };
+      const bucket = byTrimmedId.get(key);
+      if (bucket === undefined) {
+        byTrimmedId.set(key, [item]);
+      } else {
+        bucket.push(item);
+      }
+    }
+  }
+  const selected = new Set(references as string[]);
+  const choices = modelCatalogChoices(agents);
+  for (const id of byTrimmedId.keys()) {
+    // A full primary or fallback reference is already claimed by that selection.
+    if (!selected.has(id) && choices.get(`openai/${id}`)?.runtime === "openclaw") {
+      selected.add(`openai/${id}`);
+    }
+  }
+  return [...selected].map((reference) => {
     const { provider, id } = splitModelRef(reference);
+    const refKey = reference.trim();
+    const idKey = id?.trim();
+    const refMatches = byTrimmedId.get(refKey);
+    const idMatches = idKey !== undefined && idKey !== refKey ? byTrimmedId.get(idKey) : undefined;
+    const matches: readonly IndexedCatalogEntry[] =
+      refMatches !== undefined && idMatches !== undefined
+        ? [...refMatches, ...idMatches].sort((a, b) => a.index - b.index)
+        : refMatches !== undefined
+          ? [...refMatches]
+          : idMatches !== undefined
+            ? [...idMatches]
+            : [];
     return {
       reference,
       provider,
       id,
-      matches: entries.flatMap((entry, index) =>
-        entry !== undefined &&
-        ((id !== undefined && sameId(entry.id, id)) || sameId(entry.id, reference))
-          ? [{ entry, index }]
-          : [],
-      ),
+      matches,
     };
   });
 }

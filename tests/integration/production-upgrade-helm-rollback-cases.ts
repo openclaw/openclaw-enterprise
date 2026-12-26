@@ -736,6 +736,46 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
     }
   });
 
+  test("OpenShift fixed-UID recovery accepts SCC defaults only on the retained initializer Pod", async (t) => {
+    const { f, state } = await interruptedUpgradeWithCompletedHook(t);
+    const pod = state.recoveryPod;
+    const context = requiredRecord(pod.spec.securityContext, "initializer Pod security context");
+    const annotations = requiredRecord(
+      asRecord(pod.metadata)?.annotations,
+      "initializer Pod annotations",
+    );
+    annotations["openshift.io/scc"] = "fixed-uid";
+    const defaults = { seLinuxOptions: { level: "s0:c29,c9" }, supplementalGroups: [1000] };
+    Object.assign(context, defaults);
+
+    // The same fields on the live Job would change its execution template,
+    // not describe the SCC admission of the already completed child.
+    const changedJob = structuredClone(state);
+    const job = resource(changedJob, "Job/oce-initialization");
+    Object.assign(
+      requiredRecord(templateSpec(job.spec).securityContext, "Job security context"),
+      defaults,
+    );
+    await assertRecoveryRefusedBeforeRollback(f, changedJob, /initializer Job execution differs/);
+
+    // An added SELinux type or a nonredundant group changes privileges.
+    for (const change of [
+      { seLinuxOptions: { level: "s0:c29,c9", type: "spc_t" } },
+      { supplementalGroups: [1000, 2000] },
+      { runAsUser: 2000 },
+    ]) {
+      const changedPod = structuredClone(state);
+      Object.assign(
+        requiredRecord(changedPod.recoveryPod.spec.securityContext, "Pod security context"),
+        change,
+      );
+      await assertRecoveryRefusedBeforeRollback(f, changedPod, /initializer Pod identity/);
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await f.run(...recoverHelm);
+    assert.equal((await f.state()).rollbackSubmissions, 1);
+  });
+
   test("recovery compares initializer resource quantities by value and refuses changed limits", async (t) => {
     const { f, state: original } = await interruptedUpgradeWithCompletedHook(t, {
       requests: { cpu: "0.1", memory: "128Mi" },

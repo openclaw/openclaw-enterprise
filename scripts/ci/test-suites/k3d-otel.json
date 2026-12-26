@@ -35,7 +35,10 @@
       "expectedTests": [
         "production embedded runtime emits actual OTLP logs during a real model turn",
         "production dedicated runtime emits actual OTLP logs during a real model turn"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/trace-turn"
+      }
     }
   ]
 }

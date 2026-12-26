@@ -114,8 +114,10 @@ preflight leaves the original release serving; then run with a different fresh
 evidence directory and the required writer freeze.
 
 On success, the helper verifies the successor at the Installation mount in
-Helm's initializer and controller workloads. Runtime upgrades still redeploy the recorded running Agents and
-verify their selected revisions. Complete the normal
+Helm's initializer and controller workloads. The initializer uses the same
+[OpenShift security checks](production-helm-recovery.md#openshift-initializer-security-settings)
+as Helm recovery. Runtime upgrades still redeploy the recorded running Agents
+and verify their selected revisions. Complete the normal
 [application verification](production-upgrade.md#verify-the-release).
 
 Retain both Secrets and all protected inputs during recovery. Resume the same

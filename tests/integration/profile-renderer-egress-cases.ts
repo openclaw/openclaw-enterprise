@@ -7,7 +7,12 @@ import { rmSync } from "node:fs";
 import { test } from "node:test";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { parseProductionChart, renderProductionChart } from "../helpers/production-chart.ts";
-import { baseInput, managedCodexInput, externalSignInInput } from "./profile-renderer-inputs.ts";
+import {
+  baseInput,
+  codexInput,
+  managedCodexInput,
+  externalSignInInput,
+} from "./profile-renderer-inputs.ts";
 import {
   helmSkip,
   helmTemplate,
@@ -129,6 +134,17 @@ export function registerEgressCases(): void {
       undefined,
     );
     assert.match(disabled.values, /channelEgress:\n\s+enabled: false/);
+    // A separate Sandbox can still require Compute's inventory without a channel fleet.
+    const isolated = await render(
+      "codex",
+      codexInput({
+        channels: { ...input.channels, managedEgress: false },
+      }),
+    );
+    t.after(() => rmSync(isolated.directory, { recursive: true, force: true }));
+    const compute = computeConfiguration(isolated.installation);
+    assert.deepEqual(propertyAt(compute, "network", "excludedCidrs"), input.channels.excludedCidrs);
+    assert.equal(propertyAt(compute, "runtime", "channelEgress"), undefined);
   });
 
   test("managed channel egress preserves listener ownership and rejects unsupported settings", async (t) => {
@@ -138,6 +154,7 @@ export function registerEgressCases(): void {
     const compute = profileDriverConfiguration(computeConfiguration(output.installation));
     const runtime = objectAt(compute, "runtime");
     const egress = objectAt(runtime, "channelEgress");
+    assert.deepEqual(egress.excludedCidrs, propertyAt(compute, "network", "excludedCidrs"));
     assert.equal(egress.listenerPortStart, 10001);
     assert.equal(egress.listenerPortEnd, 10062);
     assert.equal(egress.occListenerPort, 10000);
@@ -148,6 +165,8 @@ export function registerEgressCases(): void {
       { inspectionPort: 10000 },
       { excludedCidrs: [] },
       { excludedCidrs: ["192.0.2.1/24"] },
+      // The channel fleet must not leave out a cluster range that Compute protects.
+      { excludedCidrs: ["10.0.0.0/8"] },
     ]) {
       runtime.channelEgress = { ...egress, ...change };
       assert.throws(

@@ -5,7 +5,10 @@ They do not prove authorization, persistence, worker provisioning, or runtime
 readiness. The browser integration suite uses the real controller and IAM with
 in-memory storage for those API boundaries.
 
-1. Open **Pages/Namespaces → Ready and provisioning**. Select **Create Namespace**.
+1. Open **Pages/Namespaces → Ready and provisioning**. Check that rows have no
+   **Import plugin** action. Plugin imports start on **Plugins**; use
+   **Pages/Plugins → Publish a Namespace plugin** to review that workflow.
+   Select **Create Namespace**.
    Enter a unique name, create it, and inspect **Namespace created**. Select
    **Done**: its card reads **Provisioning**. Repeat with another name and select
    **Open Agents** to see the new Namespace in the selector. While the
@@ -43,6 +46,6 @@ in-memory storage for those API boundaries.
    the list. The confirmation keeps the creation message.
 
 Capture desktop and phone screenshots and a short creation walkthrough outside
-the checkout. Attach them to the task and the PR's Verification section. Record
+the checkout. Attach them to the task and the PR's Evidence section. Record
 the tested revision and label this evidence as simulated UI proof. Namespace
 renaming, deletion, and infrastructure placement are outside this workflow.

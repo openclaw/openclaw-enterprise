@@ -153,7 +153,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.ok(deployed?.credentialDeployment);
     assert.equal(deployed.credentialDeployment.bindings.length, 1);
     assert.deepEqual(deployed.sandboxPolicy?.additions ?? [], []);
-    const requests = deployed.credentialDeployment.injectionPolicies[0]?.allowedRequests;
+    const requests = deployed.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests;
     assert.ok(requests);
     const networkRequests = requests.map(({ presentation, ...request }) => {
       assert.deepEqual(presentation, { header: "authorization" });
@@ -191,9 +191,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       view.credentialSources.findCredentialSource(fixture.namespace.id, login.source.id),
     );
     assert.equal(retained?.state, "ready");
-    assert.ok(
-      retained?.ownerCapability === "token_service" && retained.type === "oauth2-refresh-token",
-    );
+    assert.ok(retained?.type === "oauth2-refresh-token");
     assert.equal(retained.consent.revocationRequestedBy, undefined);
     assert.deepEqual(
       await fixture.state.read((view) =>

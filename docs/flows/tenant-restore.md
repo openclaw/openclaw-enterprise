@@ -1,7 +1,7 @@
 ---
 created: "2026-10-28"
-updated: "2026-11-22"
-last_updated_session: "authoring-run/bbd0e4a6-5fef-4a44-b20f-79d416f1af28"
+updated: "2026-12-05"
+last_updated_session: "authoring-run/fe3ce9ca-5f56-42ee-9bfd-090b78e68369"
 ---
 
 # Tenant restore flow
@@ -16,22 +16,25 @@ cover storage adoption, external credential issuance, or workspace recovery.
 ## Entry Points
 
 - Trigger: an administrator runs `node scripts/split-layout-tenants.ts import`
-  with an exported bundle, Secret values, and a saved-map path.
+  with an exported bundle, Source values, and a saved-map path.
 - Source: `scripts/split-layout-tenants.ts:main` and
   `scripts/split-layout-tenants.ts:importTenants`.
 - Assumptions: the operator has completed the export and upgrade procedure,
   selected separate destination Namespaces, and can create their tenant resources.
+  Export and discard both check the Namespace permissions response. They refuse
+  controllers that still manage Namespace Secrets. A filtered inventory could
+  hide a Secret that the bundle cannot restore.
 
 ## Flow
 
 ```mermaid
 graph TD
-    A["Read bundle, Secret values and saved IDs"] --> B["Check selected destination identities"]
+    A["Read bundle, Source values and saved IDs"] --> B["Check selected destination identities"]
     B --> C["Create or reuse Namespaces and save IDs"]
     C --> D{"Namespace state?"}
     D -->|Provisioning| E["Exit 3; grant RoleBindings and rerun"]
     D -->|Failed, deleting or invalid| N["Stop; preserve map and resolve state"]
-    D -->|Ready| F["Restore Secrets and Configurations"]
+    D -->|Ready| F["Enroll Sources and restore Configurations"]
     F --> G["Create or reuse service accounts; save IDs"]
     G --> H["Remap and create Preset templates"]
     H --> I["Restore Roles, Agents and access bindings"]
@@ -59,8 +62,10 @@ Keep the original bundle and map, if present. Correct the OCC endpoint and
 reconcile any earlier writes before resuming the original operation. This check
 also applies to export and discard; do not blindly retry a partially completed
 operation. Exact resource reads with unreadable saved settings and bundles missing
-required restoration fields are refused. Credential sources need a type; Roles
-need permissions. OCC still validates the submitted configuration and grants.
+required restoration fields are refused. The v2 bundle accepts only ready static Credential
+Sources. Roles need permissions. Discard also checks the live inventory before
+deleting anything. A Client or Connection Template owned by a moving Namespace
+requires a different restore procedure. OCC still validates the submitted configuration and grants.
 Workspace export accepts only the requested file's validated response. Only a
 verified OCC `404 NOT_FOUND` means absent; all other unreadable responses remain
 recorded so discard requires the explicit unread-workspace override.
@@ -77,7 +82,7 @@ skipped tenants whose mappings may remain from an earlier run;
 ordinary references to one identity may repeat. Discard applies the same check
 before any request, preserving resources the importer cannot restore. Export
 still preserves those opaque identities for recovery. The importer checks required
-Secret values and refuses selected sources that share a destination name or
+Source values and refuses selected sources that share a destination name or
 saved destination ID. Saved destinations remain
 reserved even when their sources are skipped. Every saved ID must be a nonempty
 string before any API request. The importer creates missing Namespaces or
@@ -90,19 +95,17 @@ with the saved map preserved.
 
 `scripts/split-layout-tenants.ts:importTenants`
 
-The importer creates or reuses named resources and saves mappings after each
-accepted create. Configurations follow Secrets and credential sources. Service
-accounts follow Configurations and precede Presets, so their new IDs exist when
-`remap` rewrites a Preset's Harness authentication source. A released
-`chatgpt_service_account` selection first becomes `codex_pat` with a
-`service_account` source. Both its Namespace and account ID are remapped.
-This preserves a legacy direct account selection in the Preset. The importer
-restores the ServiceAccount without issued provider credentials and does not
-enroll a PAT Source for it.
+The operator supplies each value separately. OCC enrolls a new Source under the
+selected TokenService. The importer saves its ID before recreating Configurations
+that bind it. If enrollment succeeded before the map was saved, import stops on
+a matching name. The operator must verify the Source and record its exact ID.
+This prevents accidental reuse of another credential.
 
-Saved IDs skip completed creates. An existing named resource can be adopted and
-is left unchanged; moving this order does not rewrite a Preset already created
-by an earlier import. Inspect such a template before retrying a historical import.
+The importer creates ServiceAccounts before Presets so it can remap account
+IDs in templates. It does not issue credentials. Deleting the original account
+revokes its token. [Issue a new token and update its consumers](../guides/deploy/split-layout-upgrade.md#restore-agents-with-legacy-serviceaccount-pats).
+
+Saved IDs skip completed creates. The importer can reuse existing Presets by name and leaves their templates unchanged. Inspect such a template before retrying a historical import.
 
 ### 3. Restore Agents and report remaining work
 
@@ -114,10 +117,8 @@ and omits bindings to old Agent revisions for every subject, even when the impor
 exits 0. It reports other unsupported bindings, including group, Installation-wide,
 and resource-less bindings, for manual recovery without creating grants.
 
-The current controller returns `409 RESOURCE_CONFLICT` when the importer tries
-to create an Agent with a direct ServiceAccount PAT binding. Import exits `1`
-before it restores that Namespace's access bindings or attempts deployment.
-`--no-deploy` still sends the create request. See [manual restore for legacy ServiceAccount PATs](../guides/deploy/split-layout-upgrade.md#restore-agents-with-legacy-serviceaccount-pats).
+The importer keeps each Agent's Channel proxy URL and remaps its credential
+to the new Source ID. The destination Installation must admit the endpoint.
 
 Running source Agents are deployed unless `--no-deploy` was selected. Failed
 deployments or bindings reported for manual recovery cause `main` to exit 4.
@@ -156,6 +157,8 @@ PostgreSQL persistence, provider-issued credentials, or live deployment.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-05 05:27: Describe v2 Source enrollment and recovery after an interrupted write. (authoring-run/fe3ce9ca-5f56-42ee-9bfd-090b78e68369 - 7443634fbe42eb20437c597da549b3ddfdadcbb4)
 
 - 2026-11-22 20:08: Correct the import exit decision and name the importer in destination checks and Namespace creation. (authoring-run/bbd0e4a6-5fef-4a44-b20f-79d416f1af28 - bc82a1499fa335fa57e96634a0ff64ff5b82fede)
 

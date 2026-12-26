@@ -235,7 +235,9 @@ export function testDeadlineWithdrawal(setup: RevisionSetup) {
         assert.equal(agent.activeRevisionId, candidate.id);
         assert.equal(agent.desiredRuntimeState, "running");
 
-        // Offboard the requester after Git withdrawal. IAM now denies this exact revision.
+        // Leave an administrator in place so offboarding denies the requester
+        // without making the persisted IAM policy empty.
+        await fixture.copyActorGrants(`remaining-admin-${candidate.id}`);
         const removed = await removeAccessBindings(fixture, fixture.actor.id);
         assert.ok((removed.rowCount ?? 0) > 0, "remove the requester's actual access bindings");
         await fixture.advanceMaintenance(candidate);

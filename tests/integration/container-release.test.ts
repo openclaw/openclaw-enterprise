@@ -30,6 +30,7 @@ import {
   releaseWorkflow,
 } from "../../scripts/ci/container-release/admission.ts";
 import { pushChart, writeBootstrapChart } from "../../scripts/ci/chart-package.ts";
+import { qaFiles } from "../../scripts/ci/direct-tests.ts";
 import { loadTestSuites } from "../../scripts/ci/test-suites.ts";
 import {
   chartArchiveContent,
@@ -1970,6 +1971,15 @@ test("the runtime release smoke runs every Image Runtime Startup file", () => {
     laneFiles.filter((path) => !Object.hasOwn(notInSmoke, path)).sort(),
     "Keep the release smoke list equal to the Image Runtime Startup lane files.",
   );
+
+  // Each native platform must select the full serial list in order. Staging
+  // runs only one runtime file and cannot qualify a native build.
+  for (const arch of ["amd64", "arm64"]) {
+    assert.deepEqual(qaFiles(`native-runtime-${arch}`), runtimeImageSmokeTests);
+    assert.deepEqual(qaFiles(`native-controller-${arch}`), [
+      "tests/integration/production-image-startup.test.ts",
+    ]);
+  }
 });
 
 test("native smoke rejects a transported image with another configuration before startup", async (t) => {

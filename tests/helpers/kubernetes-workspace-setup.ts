@@ -198,16 +198,6 @@ export function workspaceSetupFixture(
       ...(embedded ? { "gateway-password": Buffer.from("test-password").toString("base64") } : {}),
     },
   });
-  save({
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "occ-model-key",
-      namespace: control,
-      uid: "model-secret-uid",
-    },
-    data: { value: Buffer.from("fixture-model-key").toString("base64") },
-  });
   for (const target of [
     { name: namespace, plane: "execution" },
     { name: control, plane: "control" },
@@ -244,11 +234,27 @@ export function workspaceSetupFixture(
       return observed;
     };
   const write = async ({ body }: { body: FixtureObject }) => {
+    if (body.kind === "Deployment" || body.kind === "Service") {
+      const current = objects.get(key(body.kind, body.metadata.name, body.metadata.namespace));
+      const { uid, resourceVersion } = body.metadata;
+      if (
+        (uid !== undefined && uid !== current?.metadata.uid) ||
+        (resourceVersion !== undefined && resourceVersion !== current?.metadata.resourceVersion)
+      ) {
+        throw Object.assign(new Error("Object changed"), { statusCode: 409 });
+      }
+    }
     if (body.kind === "Secret" && state.secretFailure) {
       throw Object.assign(new Error(`Rejected ${JSON.stringify(body)}`), { statusCode: 403 });
     }
     records.push(structuredClone(body));
     return save(body);
+  };
+  const create = async ({ body }: { body: FixtureObject }) => {
+    if (objects.has(key(body.kind, body.metadata.name, body.metadata.namespace))) {
+      throw Object.assign(new Error("Already exists"), { statusCode: 409 });
+    }
+    return write({ body });
   };
   const remove =
     (kind: string) =>
@@ -259,6 +265,10 @@ export function workspaceSetupFixture(
       objects.delete(key(kind, name, target));
     };
   const core = {
+    readNamespacedService: read("Service"),
+    createNamespacedService: create,
+    patchNamespacedService: write,
+    deleteNamespacedService: remove("Service"),
     async listNamespace() {
       // Without a labelled namespace the resolver falls back to the canonical tenant name.
       return { items: adopted ? [structuredClone(objects.get(key("Namespace", namespace)))] : [] };
@@ -297,6 +307,12 @@ export function workspaceSetupFixture(
       return {
         items:
           state.failedInitializer &&
+          [...objects.values()].some(
+            ({ kind, metadata }) =>
+              kind === "Deployment" &&
+              metadata.namespace === target &&
+              metadata.name.startsWith(embedded ? "gateway-" : "agent-"),
+          ) &&
           labels["openclaw.dev/workload-role"] === (embedded ? "gateway" : "agent")
             ? [
                 {
@@ -348,13 +364,7 @@ export function workspaceSetupFixture(
       };
     },
   };
-  for (const kind of [
-    "ConfigMap",
-    "ServiceAccount",
-    "Service",
-    "PersistentVolumeClaim",
-    "Secret",
-  ]) {
+  for (const kind of ["ConfigMap", "ServiceAccount", "PersistentVolumeClaim", "Secret"]) {
     Object.assign(core, { [`readNamespaced${kind}`]: read(kind) });
     Object.assign(core, { [`patchNamespaced${kind}`]: write });
     Object.assign(core, { [`deleteNamespaced${kind}`]: remove(kind) });
@@ -365,6 +375,7 @@ export function workspaceSetupFixture(
     core,
     apps: {
       readNamespacedDeployment: read("Deployment"),
+      createNamespacedDeployment: create,
       patchNamespacedDeployment: write,
       deleteNamespacedDeployment: remove("Deployment"),
     },
@@ -376,12 +387,7 @@ export function workspaceSetupFixture(
     objects: {
       read: async (object: FixtureObject) =>
         read(object.kind)({ name: object.metadata.name, namespace: object.metadata.namespace }),
-      create: async (body: FixtureObject) => {
-        if (objects.has(key(body.kind, body.metadata.name, body.metadata.namespace))) {
-          throw Object.assign(new Error("Already exists"), { statusCode: 409 });
-        }
-        return write({ body });
-      },
+      create: (body: FixtureObject) => create({ body }),
       patch: async (body: FixtureObject) => write({ body }),
       delete: async (
         object: FixtureObject,
@@ -428,7 +434,7 @@ export function workspaceSetupFixture(
     files: { "AGENTS.md": "private-create-documents", "USER.md": "" },
     completed: false,
   };
-  const context = { ...authContext(revision, control), workspaceSetup: setup };
+  const context = { ...authContext(revision), workspaceSetup: setup };
   return { driver, revision, namespace, objects, records, state, setup, context, clients };
 }
 

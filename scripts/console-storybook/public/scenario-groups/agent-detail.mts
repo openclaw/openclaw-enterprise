@@ -11,18 +11,31 @@ import type {
   RepositoryAccess,
   RepositoryOption,
   RuntimeFailureCause,
-  SecretDetailResponse,
 } from "@openclaw-enterprise/contracts";
 import type { PluginFieldsOptions } from "../../../../apps/controller/src/console/agents/plugin-fields.mts";
 import type { agentSaveGap } from "../../../../apps/controller/src/console/agents/list.mts";
 import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
+import type { installFixture } from "../fixtures.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
-import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
+import {
+  previewChannelProxyCredential,
+  previewModelSources,
+  previewReportsReader,
+  previewResearchAccount,
+  previewTemplateSource,
+} from "./credential-sources.mts";
 import {
   calendarPlugin,
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
+  slackPlugin,
+  namespacePluginPicker,
+  savedCodexImportCapabilities,
+  importedSkillDiscovery,
+  openClawManagedMcp,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -47,10 +60,14 @@ type AgentDetailScenario = {
   gap?: string;
   actions?: StoryAction[];
   rules?: Parameters<typeof createFixtureFetch>[0];
+  accessPolicy?: NonNullable<Parameters<typeof installFixture>[0]["accessPolicy"]>;
   nextStory?: string;
   deployed?: true;
   auth?: "oauth" | "codex_pat" | "api-source" | null;
   harnessOverrides?: Record<string, unknown>;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  agentExecutionMode?: "embedded";
+  embeddedModelSources?: true;
   agentPlugins?: PluginDesiredState;
   agentPluginApprovers?: PluginApprovers;
   agentNetworkProxy?: AgentNetworkProxy;
@@ -58,7 +75,7 @@ type AgentDetailScenario = {
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   oauthCatalog?: string;
-  pluginDiscoveryCredential?: "none";
+  modelProviderId?: string;
   firstDeploymentFailed?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
@@ -86,12 +103,11 @@ type AgentDetailScenario = {
   gatewayPasswordAllowlistOmits?: true;
   messageQueue?: OpenClawConfigurationDocument;
   slack?: true;
-  secretOperateDenied?: string[];
   agentPermissionSummary?: PermissionSnapshot;
   harnessId?: "openclaw";
   credentialSources?: AgentCredentialSourceBinding[];
   configurationChangedElsewhere?: { values: OpenClawConfigurationDocument };
-  policyState?: "repositoryPermissions" | "repositoryPermissionsLimited";
+  policyState?: "disabled";
   repositoryAccess?: RepositoryAccess;
   repositoryAssignmentVersion?: string;
   repositoryAssignmentChangedOnSave?: {
@@ -116,8 +132,6 @@ type AgentDetailScenario = {
   clipboard?: "unavailable";
   candidateCredentialRejected?: true;
   retiredSetting?: true;
-  secretCallerPermissions?: SecretDetailResponse["data"]["callerPermissions"];
-  unreadableSecretId?: string;
   candidateModelProbeCause?: RuntimeFailureCause;
   candidateDependencyUnavailable?: true;
   candidateFailure?: AgentDeploymentStatusWire["error"];
@@ -144,6 +158,10 @@ type AgentDetailScenario = {
   nativeAdminMode?: "chat";
 };
 
+// The Settings button of the Configuration tab's Settings | JSON switch. The account menu has a
+// Settings button too, so the label alone does not find it.
+const settingsView: StoryAction = { selector: ".configuration-view-switch button", click: true };
+
 export function createAgentDetailScenarios({
   draft,
   revision,
@@ -155,6 +173,39 @@ export function createAgentDetailScenarios({
   currentVersion: string;
   candidateVersion: string;
 }) {
+  const rosterNamespaceId = "ns_00000000-0000-4000-8000-000000000001";
+  const rosterAgentId = "agt_00000000-0000-4000-8000-000000000001";
+  const rosterRoles = [
+    { name: "Research support", actions: ["read"] },
+    { name: "Research chat", actions: ["read", "interact"] },
+    { name: "Agent native administration", actions: ["read", "administer"] },
+    { name: "Research editing", actions: ["read", "update"] },
+  ] as const;
+  const rosterRole = (index: number) => `role_7e000000-0000-4000-8000-00000000000${index}`;
+  const roles = rosterRoles.map(({ name, actions }, index) => ({
+    id: rosterRole(index + 1),
+    namespaceId: rosterNamespaceId,
+    name,
+    permissions: actions.map((action) => ({ action, resourceKind: "agent" as const })),
+  }));
+  const chatPrincipal = "prn_49a93c18-631e-40ad-99c4-e8443e9c3b6e";
+  const adminPrincipal = "prn_7b422ce0-028e-46b2-aec2-f59a1340ae0c";
+  const subjects = [
+    [chatPrincipal, 2],
+    [chatPrincipal, 1],
+    [adminPrincipal, 3],
+    ["prn_05d55728-7dc3-45c0-856c-8f2dc196db1f", 4],
+    ["spn_2faa7861-3d15-4e44-8f25-85917c574c9d", 1],
+  ] as const;
+  const bindings = subjects.map(([subjectId, role], index) => ({
+    id: `binding_26b00000-0000-4000-8000-00000000000${index + 1}`,
+    namespaceId: rosterNamespaceId,
+    subjectKind: "identity" as const,
+    subjectId,
+    roleId: rosterRole(role),
+    resourceKind: "agent" as const,
+    resourceId: rosterAgentId,
+  }));
   const longPluginId =
     "codex-plugin:example-document-review-and-records-retention-workspace@openai-curated-remote";
   const pluginSelectionsWithLongId: PluginDesiredState = {
@@ -168,6 +219,7 @@ export function createAgentDetailScenarios({
     namespaceId: "ns_00000000-0000-4000-8000-000000000001",
     agentId: "agt_00000000-0000-4000-8000-000000000001",
     revision: 8,
+    development: false,
     backendId: null,
     configurationId: "cfg_00000000-0000-4000-8000-000000000001",
     configurationGeneration: 2,
@@ -176,46 +228,6 @@ export function createAgentDetailScenarios({
     deploymentStatus: "queued",
     deploymentErrorCode: null,
   };
-
-  const repositoryPermissionsDraft = {
-    group: "Pages/Agent detail",
-    name: "Set permissions on a saved draft",
-    path: draft,
-    policyState: "repositoryPermissions",
-    repositoryAccess: {
-      defaultProfile: "git-full",
-      repositories: [{ repositoryRef: "application", profile: "github-repository" }],
-    },
-    repositoryOptions: [
-      {
-        repositoryRef: "application",
-        displayName: "example/application",
-        allowedProfiles: ["github-repository"],
-      },
-    ],
-    description:
-      "The saved Agent has a selected repository and no deployment or repository policy.",
-    steps: [
-      "Before Deploy new version, read the conditional warning about deploying without a repository policy and the need for a new Agent to add Per-repository access later.",
-      "Choose Set repository permissions above Deploy new version. In Repositories, choose Manage permissions.",
-      "Choose Enable policy editing, then Add access. Contributor is selected and Advanced is closed.",
-      "Expand Advanced, set Issues to Read-only, and save. Reopen the policy and check that Pull requests still uses the role.",
-    ],
-    gap: "The policy and deployment records are simulated. This preview cannot confirm runtime access.",
-  } satisfies AgentDetailScenario;
-
-  const repositoryPermissions = {
-    ...repositoryPermissionsDraft,
-    name: "Edit repository permissions after deployment",
-    path: `${revision}&tab=configuration`,
-    deployed: true,
-    description: "The deployed Agent has a saved Contributor policy for example/application.",
-    steps: [
-      "Choose Edit repository permissions. Check that the saved policy matches the active version. Expand Advanced and set Pull requests to No access.",
-      "Save the policy. Confirm the new policy is pending. Reopen Manage permissions and check that Issues still uses the role.",
-      "Change Contributor to Read-only and save. Reopen Manage permissions to check your choice.",
-    ],
-  } satisfies AgentDetailScenario;
 
   const configurationConflictDraft = {
     group: "Pages/Agent detail",
@@ -302,59 +314,104 @@ export function createAgentDetailScenarios({
     code: "FORBIDDEN",
   } satisfies Parameters<typeof createFixtureFetch>[0][number];
 
-  const slackPluginId = "occ-plugin:slack@1.0.0";
-
-  const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
-
-  const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
-  const googleWorkspaceEntry = {
-    id: "occ-plugin:google@1.0.0",
-    name: "Google Workspace",
+  const { entry: slackEntry, slot: slackSlot } = slackPlugin;
+  const slackPluginId = slackEntry.id;
+  const slackSourceId = slackSlot.sources[0]!.id;
+  const microsoftGraph = {
+    id: "occ-plugin:microsoft-graph@1.0.1",
+    releaseSha256: "a".repeat(64),
+    name: "Microsoft Graph",
+    description:
+      "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
     tools: [],
   };
-
-  const slackTool = {
-    id: "slack_search_public",
-    name: "slack_search_public",
-    ownerId: slackPluginId,
-  };
-  const slackSendTool = {
-    id: "slack_send_message",
-    name: "slack_send_message",
-    ownerId: slackPluginId,
-  };
+  const slackSendTool = slackPlugin.detail.tools[1]!;
   const slackMcpBase = {
     group: "Pages/Agent detail",
     path: `${draft}&tab=plugins`,
     harnessId: "openclaw",
     deployed: true,
     credentialSources: [{ sourceId: slackSourceId }],
-    pluginDiscoveryCredential: "none",
     pluginCapabilities: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      managedMcp: openClawManagedMcp,
       approvers: { agent: false, plugin: false, tools: false },
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },
       driverPolicySchema: { type: "object", properties: {} },
       policyScopeByPlugin: { [slackPluginId]: "tool_human_approval" },
-      credentialSlots: [
-        {
-          pluginId: slackPluginId,
-          releaseSha256: "a".repeat(64),
-          id: "account",
-          label: "Slack account",
-          toolDiscovery: true,
-          sources: [{ id: slackSourceId, name: "Slack search connection (simulated)" }],
-        },
-      ],
+      credentialSlots: [slackSlot],
     },
     pluginDiscovery: {
       pages: { initial: { plugins: [slackEntry], nextCursor: null } },
-      details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
+      details: { [slackPluginId]: slackPlugin.detail },
     },
   } satisfies Partial<AgentDetailScenario>;
+  function manualAccount(
+    plugin: typeof microsoftGraph,
+    label: string,
+    sources: { id: string; name: string }[] = [],
+  ) {
+    return {
+      ...slackMcpBase,
+      credentialSources: [],
+      agentPlugins: { [plugin.id]: { enabled: true } },
+      pluginCapabilities: {
+        ...slackMcpBase.pluginCapabilities,
+        policyScopeByPlugin: { [plugin.id]: "enablement_only" },
+        credentialSlots: [
+          {
+            pluginId: plugin.id,
+            releaseSha256: "a".repeat(64),
+            id: "account",
+            label,
+            recipient: { mode: "manual" },
+            sources,
+          },
+        ],
+      },
+      pluginDiscovery: {
+        pages: { initial: { plugins: [plugin], nextCursor: null } },
+        details: {},
+      },
+      actions: [
+        click("Configure plugins"),
+        { selector: `button[aria-label="${plugin.name}"]`, click: true },
+      ],
+    } satisfies Partial<AgentDetailScenario>;
+  }
+  const googleAccount = {
+    ...slackMcpBase,
+    credentialSources: [],
+    agentPlugins: {
+      [googleWorkspaceEntry.id]: {
+        enabled: true,
+        releaseSha256: googleWorkspaceEntry.releaseSha256,
+      },
+    },
+    pluginCapabilities: {
+      ...slackMcpBase.pluginCapabilities,
+      policyScopeByPlugin: { [googleWorkspaceEntry.id]: "tool_human_approval" },
+      credentialSlots: googleWorkspaceSlots,
+    },
+    pluginDiscovery: {
+      pages: { initial: { plugins: [googleWorkspaceEntry], nextCursor: null } },
+      details: {},
+    },
+    actions: [
+      click("Configure plugins"),
+      { selector: 'button[aria-label="Google Workspace"]', click: true },
+      { selector: 'input[aria-label="Use Gmail"]', click: true },
+    ],
+  } satisfies Partial<AgentDetailScenario>;
+
   const pluginsWhileLoading = {
     ...slackMcpBase,
+    pluginCapabilities: {
+      ...slackMcpBase.pluginCapabilities,
+      catalog: "combined",
+      credentialSlots: [...googleWorkspaceSlots, slackPlugin.slot],
+    },
     path: draft,
     credentialSources: [],
     pluginDiscovery: {
@@ -392,7 +449,6 @@ export function createAgentDetailScenarios({
 
   const shareExistingPerson = [
     { selector: "#share-principal-id", value: "prn_person-demo" },
-    { selector: ".agent-access-consent input", click: true },
     click("Share Agent"),
   ] satisfies StoryAction[];
   const savedChatGPTPluginCatalog = {
@@ -419,21 +475,190 @@ export function createAgentDetailScenarios({
       },
       pluginsApiKeySource: {
         group: "Pages/Agent detail",
-        name: "Hosted Apps unavailable with an API key Source",
+        name: "Imported skills with an API key Source",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
-        pluginCapabilities,
+        pluginCapabilities: savedCodexImportCapabilities,
+        pluginDiscovery: importedSkillDiscovery,
         actions: [click("Configure plugins")],
-        description: "Codex shows why the saved model API key cannot load hosted Apps.",
+        description:
+          "An API-key Codex Agent can use published skills without a hosted plugin login.",
         steps: [
-          "Read the API key explanation in Plugins. Open Configure plugins and verify that Load plugins is unavailable.",
+          "Add weekly-reports. Check that the skill has no server or account controls.",
+          "Choose Done, then Save plugin selections. Check the saved selection in the draft.",
         ],
-        gap: "This simulated Console state does not contact the hosted Apps catalog.",
+        gap: "The Agent, published release, and save are simulated. No hosted account is used.",
+      },
+      detailCodexMixed: {
+        ...namespacePluginPicker("detail", "mixed"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexMcp: {
+        ...namespacePluginPicker("detail", "mcp"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexPublicMcp: {
+        ...namespacePluginPicker("detail", "public"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexPublicMcpRejected: {
+        ...namespacePluginPicker("detail", "rejected"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailOpenClawPublicMcp: {
+        ...namespacePluginPicker("detail", "openclaw"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        harnessId: "openclaw",
       },
     } satisfies Record<string, AgentDetailScenario>,
 
     configuration: {
+      configurationSettings: {
+        group: "Pages/Agent detail",
+        name: "Configuration Settings view",
+        path: `${draft}&tab=configuration`,
+        actions: [settingsView],
+        description:
+          "The Settings card shows the saved draft as a form generated from the OpenClaw runtime schema, beside its native JSON. Nothing can be changed until Edit Configuration.",
+        steps: [
+          "Read the header row: Settings, the settings search, and the Settings | JSON switch. Hover Settings in the switch to read the runtime commit the form was generated from.",
+          "The Section select lists the runtime's sections in its own order. It opens on Gateway, the first section that sets something; a dot marks Gateway and Agents. Choose another section: its settings show, with no Reset buttons.",
+          "Select the ? beside a setting to read its full help, its path, its default and its Documentation link. Select a row with a chevron to open its nested settings.",
+          "Select JSON, then View native Configuration: the same document shows as JSON. Select Edit Configuration: the editor opens in the JSON view, the view last chosen.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsEditing: {
+        group: "Pages/Agent detail",
+        name: "Edit Configuration in the Settings view",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration"), settingsView],
+        rules: [
+          {
+            method: "PATCH",
+            suffix: "/configurations/cfg_00000000-0000-4000-8000-000000000001",
+            delayMs: 600,
+          },
+        ],
+        description:
+          "Each change in the Settings view writes the Configuration JSON, and Save Configuration saves that document.",
+        steps: [
+          "Search for log level and choose Log Level in Logging. The Logging section opens with the row marked and its control focused.",
+          "Choose debug. The status reads Save or cancel these Configuration edits before deploying, a Reset button appears on the row, and Logging gains a dot in the Section select.",
+          "Select JSON: the document now holds logging.level. Change the value there, select Settings, and check that the row shows it.",
+          "Select Reset on the row: the setting and the emptied logging group leave the JSON. Change it again, then select Save Configuration and wait for Configuration saved.",
+          "Turn on Strict mode under Collaboration and safety, then choose Messages in the Section select: the staged value shows there too.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsSearch: {
+        group: "Pages/Agent detail",
+        name: "Settings search with matches",
+        path: `${draft}&tab=configuration`,
+        actions: [
+          click("Edit Configuration"),
+          settingsView,
+          { selector: ".configuration-search-input", focus: true, value: "model fallback" },
+        ],
+        description:
+          "The search lists up to 20 settings whose name, path or help holds every word, with the section each one is in.",
+        steps: [
+          "Read the matches: each shows its name, its section, and the first sentence of its help. A match the draft sets ends with set.",
+          "Press Down and Up to move through the list, then Enter. The section opens on that setting. Press Escape instead to close the list and keep the page.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsSearchEmpty: {
+        group: "Pages/Agent detail",
+        name: "Settings search with no match",
+        path: `${draft}&tab=configuration`,
+        actions: [
+          click("Edit Configuration"),
+          settingsView,
+          { selector: ".configuration-search-input", focus: true, value: "no such setting" },
+        ],
+        description: "A search that matches no setting says so and leaves the section in place.",
+        steps: [
+          "Read No settings match. under the search. The section below is unchanged. Clear the search: the line goes.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsUnknownKeys: {
+        group: "Pages/Agent detail",
+        name: "Settings view with a key the schema does not have",
+        path: `${draft}&tab=configuration`,
+        deployed: true,
+        retiredSetting: true,
+        actions: [click("Edit Configuration"), settingsView],
+        description:
+          "The draft holds security.preset, which the pinned runtime's schema does not have. The form has no row for it, names it above the picker, and keeps it in the document.",
+        steps: [
+          "Read the line above the picker: 1 setting is not in this runtime's schema: security.preset. Edit it in JSON.",
+          "Change any setting, then select Open JSON. The JSON view opens with the editor focused; security.preset is still there beside your change.",
+          "Remove security.preset in the JSON and select Settings: the line is gone.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsUnavailable: {
+        group: "Pages/Agent detail",
+        name: "Settings view unavailable, JSON editor still works",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration"), settingsView],
+        rules: [
+          {
+            suffix: "/agents/configuration-schema",
+            status: 503,
+            code: "DEPENDENCY_UNAVAILABLE",
+          },
+        ],
+        description:
+          "The Console reads the runtime schema when a reader first selects Settings. Here that read fails: a line under the header row says so, and the JSON editor works as before.",
+        steps: [
+          "Read the line under the header row. The card still shows Configuration JSON, with JSON pressed in the switch and no settings search.",
+          "Select Settings again: the Console reads the schema again and the line stays. Change a value in the JSON, select Save Configuration, and wait for Configuration saved.",
+          "Reset the story, then compare Settings view refused: a 403 answer leaves the same line and the same JSON editor.",
+        ],
+        gap: "The failed read is simulated; the fixture does not call OCC.",
+      },
+      configurationSettingsRefused: {
+        group: "Pages/Agent detail",
+        name: "Settings view refused, JSON editor still works",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration"), settingsView],
+        rules: [{ suffix: "/agents/configuration-schema", status: 403, code: "FORBIDDEN" }],
+        description:
+          "OCC refuses the runtime schema read that the press of Settings starts. A line under the header row says that the Console cannot read the schema, and the JSON editor stays.",
+        gap: "The refusal is simulated; the fixture does not call OCC's authorization.",
+      },
+      configurationSettingsMobile: {
+        group: "Pages/Agent detail",
+        name: "Settings view at 390px",
+        path: `${draft}&tab=configuration`,
+        mobile: true,
+        actions: [click("Edit Configuration"), settingsView],
+        description:
+          "On a phone the heading and the switch share one row, the search and the Section select each take the next, and each control sits under its setting's name.",
+        steps: [
+          "Check that nothing scrolls sideways. Choose another section in the Section select.",
+          "Change a switch and a select, open a row with a chevron, and select a ?. Each stays within the card.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
       harnessOverrides: {
         group: "Pages/Agent detail",
         name: "Harness destination override",
@@ -450,10 +675,75 @@ export function createAgentDetailScenarios({
         description:
           "Submit requested overrides and inspect the resolved settings after deployment.",
         steps: [
-          "Read the requested destination beside the deployment checklist. Open Harness destination, choose Override model provider, enter an authorized HTTPS /v1 endpoint, then deploy.",
+          "Read the requested destination beside the deployment checklist. Open Harness destination, choose Override model provider, enter an authorized HTTPS base URL, then deploy.",
           "In Configuration snapshot, expand View overrides and View settings. Compare the destinations in the two JSON documents.",
         ],
         gap: "Simulated UI proof only; source consent, persistence and inference routing require integration checks.",
+      },
+      harnessStartupDestination: {
+        group: "Pages/Agent detail",
+        name: "Startup credential uses Installation destination",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "direct",
+        actions: [
+          {
+            selector:
+              ".agent-harness-settings:has(> p.hint:not([hidden]):not(:last-child)) > summary",
+            click: true,
+          },
+        ],
+        description:
+          "The startup API key uses the Installation destination and offers no model provider override.",
+        steps: [
+          "Open Harness destination and confirm the Installation destination notice appears without an override control.",
+          "Development mode starts unchecked. Try Deploy new version and read the refusal.",
+          "Select Development mode, deploy and check that the saved version shows Development mode on. Open the draft again. Development mode starts unchecked.",
+        ],
+        gap: "This is simulated UI proof; deployment admission and runtime delivery are separate checks.",
+      },
+      harnessEmbeddedDestination: {
+        group: "Pages/Agent detail",
+        name: "Embedded Source uses saved Configuration",
+        path: draft,
+        auth: "api-source",
+        harnessId: "openclaw",
+        agentExecutionMode: "embedded",
+        embeddedModelSources: true,
+        dedicatedModelDelivery: "proxy",
+        actions: [
+          {
+            selector:
+              ".agent-harness-settings:has(> p.hint:not([hidden]):not(:last-child)) > summary",
+            click: true,
+          },
+        ],
+        description:
+          "Embedded startup delivery has no Harness model provider override even when Dedicated Agents use managed Proxy delivery.",
+      },
+      harnessDeliveryUnavailable: {
+        group: "Pages/Agent detail",
+        name: "Unavailable delivery preserves requested destination",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        harnessOverrides: { modelProvider: { baseUrl: "https://evaluation.example.com/v1" } },
+        rules: [
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
+            data: { update: true, deploy: true, operate: true, delete: true },
+          },
+        ],
+        actions: [
+          {
+            selector:
+              ".agent-harness-settings:has(> p.hint:not([hidden]):not(:last-child)) > summary",
+            click: true,
+          },
+        ],
+        description:
+          "The optional delivery hint is unavailable. The previously requested destination remains selected, and the draft offers Refresh instead of silently changing it.",
       },
       harnessDeploymentPending: {
         group: "Pages/Agent detail",
@@ -481,6 +771,19 @@ export function createAgentDetailScenarios({
         ],
         description:
           "An Agent without a version can edit saved settings and deploy its first immutable version.",
+      },
+      phoneTabOverflow: {
+        ...runtimeLogsPage,
+        name: "Phone tab overflow",
+        mobile: true,
+        steps: [
+          "At 390px, the selected Logs tab sits near the end of the long strip. Both edges can show a scroll cue while Access remains clipped on the right.",
+          "Scroll the strip left and right. Each cue follows its edge and disappears when that edge has no more tabs.",
+          "Press Home, End, Left and Right. Focus moves between tabs without changing the selected panel, and each focused tab clears the cue.",
+        ],
+        description:
+          "A phone-width Agent detail with a long tab strip and a selected tab near the end shows which side still has more tabs.",
+        gap: "Simulated UI proof only; runtime log behavior is covered by browser tests.",
       },
       failedFirstVersion: {
         group: "Pages/Agent detail",
@@ -742,6 +1045,7 @@ export function createAgentDetailScenarios({
               update: true,
               deploy: false,
               operate: true,
+              interact: true,
               delete: true,
               administer: true,
               configurationUpdate: true,
@@ -749,6 +1053,7 @@ export function createAgentDetailScenarios({
               configurationSecretsOperate: true,
               configurationSecretsOperateDeniedBindings: [],
               agentSourcesOperate: true,
+              deployGrantsSources: true,
               sandboxPolicyRead: true,
               readLogs: true,
             } satisfies AgentPermissions,
@@ -855,12 +1160,78 @@ export function createAgentDetailScenarios({
         name: "Share an Agent",
         path: `${draft}&tab=access`,
         description:
-          "Grant an existing person access to this Agent's full native Gateway. Other Agents and OCE administration remain separate.",
+          "Share Chat with one person. Native administration needs a separate choice and confirmation.",
         steps: [
+          "With no direct grants, check that the form is ready and there is no Retry button.",
           "Enter prn_person-demo as the existing Principal ID.",
-          "Review the native-access disclosure and acknowledge it.",
-          "Tab to Share Agent, press Enter once, and confirm focus remains on Share Agent when Agent access is shared.",
-          "Remove the direct binding with the red-edged destructive Remove binding button (it acts at once, with no confirmation); Namespace discovery remains available.",
+          "Keep Chat selected. Read the warning about shared history, workspace files and tools.",
+          "Tab to Share Agent, press Enter once, and check that the Principal row shows Chat access · interact.",
+          "Expand the Principal row. Open the binding’s Actions menu and select Remove binding. Confirm the removal and check that Namespace discovery remains.",
+        ],
+      },
+      agentSharingReadFailed: {
+        group: "Pages/Agent detail",
+        name: "Retry a failed sharing read",
+        path: `${draft}&tab=access`,
+        accessPolicy: { roles, bindings },
+        rules: [{ suffix: "/iam/roles", status: 503, once: true }],
+        description:
+          "The first Role lookup fails. Retry reads permissions and direct grants again.",
+        steps: [
+          "Select Retry beside the policy error. Check that the roster appears and Retry disappears.",
+          "Check the request log for reads only. No sharing change was submitted.",
+        ],
+      },
+      agentDirectGrantRoster: {
+        group: "Pages/Agent detail",
+        name: "Direct Agent grant roster",
+        path: `${draft}&tab=access`,
+        accessPolicy: {
+          roles,
+          bindings,
+          displayNames: [
+            { principalId: chatPrincipal, displayName: "Morgan Chen" },
+            { principalId: adminPrincipal, displayName: "Avery Patel" },
+          ],
+        },
+        description:
+          "Inspect direct grants by account display name when available. This is not a directory or an effective-access report.",
+        steps: [
+          "Compare Morgan Chen's chat grant to Avery Patel's administration grant.",
+          "Open Morgan Chen's row to compare Research chat and Research support. The permission codes are visible for each binding.",
+          "Open Role and binding IDs for Research chat, then open its Actions menu. Select Remove binding, check that the confirmation shows Morgan Chen and the full Principal ID, then cancel.",
+          "The Principal whose name is unavailable shows the full ID once and has a View Agent in OCC badge.",
+          "Expand that Principal to inspect the Research editing binding. It shows agent:read, agent:update, and Edit Agent. The Service Principal is listed separately.",
+        ],
+        gap: "Simulated policy state and writes; no deployed Agent, account directory, or effective access check.",
+      },
+      agentDirectGrantNamesDenied: {
+        group: "Pages/Agent detail",
+        name: "Direct Agent grant names unavailable",
+        path: `${draft}&tab=access`,
+        accessPolicy: { roles, bindings },
+        rules: [{ suffix: "/access-display-names", status: 403 }],
+        description: "When the name read is refused, the roster stays usable by Principal ID.",
+      },
+      agentDirectGrantRoleUnavailable: {
+        group: "Pages/Agent detail",
+        name: "Direct Agent grant with an unavailable Role",
+        path: `${draft}&tab=access`,
+        accessPolicy: { roles, bindings },
+        // A binding and its Role can disappear between the two policy reads.
+        rules: [
+          {
+            method: "GET",
+            suffix: "/iam/roles",
+            data: roles.filter(({ id }) => id !== rosterRole(3)),
+            once: true,
+          },
+        ],
+        description:
+          "A binding whose Role was not listed stays visible without a guessed browser grant. Returning to Access loads the current Role and restores the label.",
+        steps: [
+          "Expand the Principal marked Browser grant unknown. The binding shows Permissions unavailable. Open Role and binding IDs to see both IDs.",
+          "Select Configuration, then Access. The row shows Open Agent UI · administer when the Role is returned.",
         ],
       },
       agentSharingGranted: {
@@ -869,7 +1240,22 @@ export function createAgentDetailScenarios({
         path: `${draft}&tab=access`,
         actions: shareExistingPerson,
         description:
-          "The sharing acknowledgment explains that removing the Agent grant leaves the separate Namespace discovery grant in place. Other grants may still provide access.",
+          "Expand the Principal row. Agent chat grants agent:read and agent:interact. The recipient has no direct permission to stop the Agent.",
+      },
+      agentSharingAdministration: {
+        group: "Pages/Agent detail",
+        name: "Share native administration",
+        path: `${draft}&tab=access`,
+        actions: [
+          { selector: "#share-principal-id", value: "prn_person-demo" },
+          { selector: "#share-access-level", value: "administer" },
+        ],
+        description:
+          "Read the administration warning. Confirm the grant and share. Expand the Principal row to check agent:read and agent:administer.",
+        steps: [
+          "Choose Chat and check that the confirmation disappears. Select Native administration again and check that the box is empty.",
+          "Check the box, then select Share Agent. Confirm that the row shows Open Agent UI · administer.",
+        ],
       },
       agentSharingHoldsNavigation: {
         group: "Pages/Agent detail",
@@ -936,7 +1322,13 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Direct Agent grant removed",
         path: `${draft}&tab=access`,
-        actions: [...shareExistingPerson, click("Remove binding")],
+        actions: [
+          ...shareExistingPerson,
+          { selector: ".agent-access-roster > li > details > summary", click: true },
+          { selector: ".agent-access-actions-trigger", click: true },
+          click("Remove binding"),
+          { selector: ".agent-access dialog .button--danger", click: true },
+        ],
         description:
           "The selected direct Agent binding was removed. Namespace discovery and unrelated grants are preserved.",
       },
@@ -944,7 +1336,7 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Sharing administration denied",
         path: `${draft}&tab=access`,
-        rules: [{ suffix: "/iam/roles", status: 403 }],
+        rules: [{ suffix: "/iam/access-bindings", status: 403 }],
         description:
           "An Agent's other controls retain their own permissions when sharing administration is unavailable.",
       },
@@ -953,25 +1345,25 @@ export function createAgentDetailScenarios({
         name: "Sharing refused on return",
         path: `${draft}&tab=access`,
         // The first policy read succeeds; the reread on the return to the tab is refused.
-        rules: [{ suffix: "/iam/roles", status: 403, skip: 1 }],
+        rules: [{ suffix: "/iam/access-bindings", status: 403, skip: 1 }],
         actions: [{ text: "Current policy loaded." }, click("Configuration"), click("Access")],
         description:
           "The story loads the Access tab, opens Configuration, then returns to Access, whose policy reread is refused as after a revoke. The tab gives way to Configuration and says why; the earlier grants and Remove binding are gone.",
         steps: [
           "Configuration is selected and the note reads “The Access tab needs Installation administration, which your access does not include. Showing Configuration.” The Access tab is gone.",
-          "The request log shows one refused /iam/roles read on the return and no /iam/access-bindings read after it.",
+          "The request log shows one refused /iam/access-bindings read on return and no /iam/roles read after it.",
         ],
         gap: "Simulated UI proof: the refused reread stands in for administration revoked while the page is open.",
       },
       agentSharingRegranted: {
         group: "Pages/Agent detail",
-        name: "Refresh sharing after administration is granted again",
+        name: "Retry after administration is granted again",
         path: `${draft}&tab=access`,
         rules: [
           // The page load reads the policy; the share's reread is refused, as after a revoke.
-          { suffix: "/iam/roles", status: 403, skip: 1, once: true },
+          { suffix: "/iam/roles", status: 403, once: true },
           // The permission answer that settles the refusal says "not an administrator"; the one
-          // Refresh sharing asks reports administration granted again.
+          // Retry asks reports administration granted again.
           {
             path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/permissions",
             skip: 1,
@@ -988,13 +1380,13 @@ export function createAgentDetailScenarios({
           { text: "Current policy loaded." },
           ...shareExistingPerson,
           { text: "Sharing policy requires Installation administration." },
-          click("Refresh sharing"),
+          click("Retry"),
         ],
         description:
-          "A share is refused after a revoke, and administration is granted again. Refresh sharing rereads the Agent's and the Namespace's permission answers, then the policy, one list at a time: the Access tab stays and shows the current policy without a page reload (finding 2943).",
+          "A share is refused after a revoke, and administration is granted again. Retry rereads the Agent's and the Namespace's permission answers, then the policy, one list at a time: the Access tab stays and shows the current policy without a page reload (finding 2943).",
         steps: [
           "The panel shows “Current policy loaded.” and the Share form is usable again; the Access tab is still selected.",
-          "The request log shows the Agent and Namespace /permissions reads after Refresh sharing, then one /iam/roles and one /iam/access-bindings read.",
+          "The request log shows the Agent and Namespace /permissions reads after Retry, then one /iam/access-bindings read. No direct grants require a Role lookup.",
         ],
         gap: "Simulated UI proof: the refused reread and the permission answers stand in for administration revoked and granted again while the page is open.",
       },
@@ -1005,18 +1397,18 @@ export function createAgentDetailScenarios({
         actions: shareExistingPerson,
         rules: [{ suffix: "/iam/access-bindings", method: "POST", status: 503, once: true }],
         description:
-          "A failed mutation response leaves the outcome uncertain. Refresh current policy before explicitly retrying; no automatic replay occurs.",
+          "A failed mutation response leaves the outcome uncertain. Retry checks the policy without repeating the write.",
         steps: [
-          "Tab to the Principal ID, the acknowledgement and Share Agent. Each takes focus and looks unavailable, described by the alert that asks for Refresh sharing; typing, Enter, Space or a click changes nothing.",
+          "Tab to the Principal ID, Access level and Share Agent. Each takes focus and explains why you must retry. Typing, Enter, Space and clicks leave the form unchanged.",
         ],
       },
       agentSharingRequiredFields: {
         group: "Pages/Agent detail",
         name: "Share Agent required fields",
         path: `${draft}&tab=access`,
-        actions: [click("Share Agent")],
+        actions: [{ selector: "#share-access-level", value: "administer" }, click("Share Agent")],
         description:
-          "Share Agent with no Principal ID and no acknowledgement: both fields show their errors and focus moves to the Principal ID, with no browser bubble.",
+          "Native administration requires a Principal ID and confirmation. Both controls show their errors and focus moves to the Principal ID.",
       },
       agentPluginsRequiredFields: {
         group: "Pages/Agent detail",
@@ -1033,6 +1425,28 @@ export function createAgentDetailScenarios({
           'Close Configure plugins. Paste {"sample":{“enabled":false}} into Plugin selections JSON. Tab to Save plugin selections and press Enter. Replace the curly quote at the cursor with a straight double quote. The error clears without saving the draft.',
         ],
       },
+      agentProviderMethod: {
+        group: "Pages/Agent detail",
+        name: "Change provider authentication",
+        path: `${draft}&tab=credentials`,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000027",
+        dedicatedModelDelivery: "proxy",
+        oauthCatalog: "model-providers",
+        initialCredentialSources: [
+          {
+            ...previewModelSources[0],
+            name: "Research inference key",
+            config: {},
+            connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
+          },
+          previewResearchAccount,
+        ],
+        description: "Replace the draft’s API key with an account for the same provider.",
+        steps: [
+          "Check that Research shared shows the current API key.",
+          "Select Research account in Model credential. Check the replacement before saving.",
+        ],
+      },
       agentAuthenticationRequiredFields: {
         group: "Pages/Agent detail",
         name: "Authentication source required fields",
@@ -1043,7 +1457,7 @@ export function createAgentDetailScenarios({
           click("Save authentication source"),
         ],
         description:
-          "API key with no Secret: the API key Secret field shows its error under the control and takes focus, with no browser bubble.",
+          "API key with no Source: the Model credential field shows its required error and takes focus.",
       },
       agentWorkspaceRequiredFields: {
         group: "Pages/Agent detail",
@@ -1220,7 +1634,7 @@ export function createAgentDetailScenarios({
         steps: [
           "On Configuration the hint reads Configuration setting gateway.auth.password is a SecretRef without a provider: add provider default, then says to enable access, save and deploy.",
           "In Prepare this version, the first step reads Fix the gateway password and Deploy new version is disabled with the same refusal.",
-          "Select Enable gateway password access and Save Configuration: the hint says access is enabled and the status returns to Ready to deploy.",
+          "Select Enable gateway password access and Save Configuration: the hint says access is enabled and the status returns to Credentials ready.",
         ],
         gap: "The stored reference is simulated; this story does not call OCC's save or deploy admission or start a Gateway.",
       },
@@ -1452,7 +1866,7 @@ export function createAgentDetailScenarios({
         description:
           "An older release saved a plugins.entries.File-Transfer entry, and the Namespace permission answer says this caller may not create Agents. Create Agent's preflight needs that permission, so the page does not ask it and holds nothing. Deploy stays the authority and gives Kubernetes Compute's refusal, if any.",
         steps: [
-          "Deploy new version is enabled and the draft reads Ready to deploy.",
+          "Deploy new version is enabled and the draft reads Credentials ready.",
           "The fixture would refuse the preflight, yet no refusal is shown: the page never sent it.",
         ],
         gap: "The permission answer is simulated; tests/browser/console-agent-detail.test.mjs covers a member without Agent create against the real API, with no preflight request and no audited denial.",
@@ -1580,6 +1994,7 @@ export function createAgentDetailScenarios({
           "The permission answer denies Agent and Configuration update and deploy. The draft says it is read-only with this access, the Configuration tab shows the saved JSON with no editor, and the draft card has no editor's checklist. The API still decides.",
         steps: [
           "Read the notice: Version draft · read-only with your access.",
+          "Open Repositories. Check that the empty draft distinguishes repository selections from public Git reads. Return to Configuration.",
           "Find no Edit Configuration button; View native Configuration opens the saved JSON.",
           "The draft card reads Version draft, with Deploy unavailable and its reason, and no Prepare this version steps. Tab reaches Deploy new version: it looks unavailable, its description is the reason, and Enter or Space does nothing.",
         ],
@@ -1595,6 +2010,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: false,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: true,
@@ -1602,6 +2018,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -1692,21 +2109,18 @@ export function createAgentDetailScenarios({
           "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
         steps: [
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
-          "Reset the story and open the same picker. Open occ-plugin:google@1.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset the story and open the same picker. Open occ-plugin:google@2.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.0.0 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset, choose Configured, and open occ-plugin:google@2.0.0 before the check finishes. Enable plugin stays disabled until the heading changes to Google Workspace. Then check it and verify that Plugin selections JSON contains the release digest.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
       },
       pluginsAvailableWhileLoading: {
         group: "Pages/Agent detail",
-        name: "Choose Available while the curated catalog loads",
+        name: "Choose Available while the hosted catalog loads",
         path: draft,
-        auth: null,
-        pluginDiscoveryCredential: "none",
-        pluginCapabilities,
-        pluginDiscovery,
+        ...savedChatGPTPluginCatalog,
         agentPlugins: { [calendarPlugin.id]: { enabled: false } },
         rules: pluginsWhileLoading.rules,
         description:
@@ -1747,13 +2161,23 @@ export function createAgentDetailScenarios({
         ...slackMcpBase,
         name: "Load tools with the Agent's existing account grant",
         credentialSources: [],
+        pluginDiscovery: {
+          ...slackMcpBase.pluginDiscovery,
+          details: {
+            [slackPluginId]: {
+              ...slackEntry,
+              tools: [
+                ...slackPlugin.detail.tools,
+                { id: "Slack_search_public", name: "Slack_search_public", ownerId: slackPluginId },
+              ],
+            },
+          },
+        },
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: "a".repeat(64),
-              credentials: { account: slackSourceId },
-            },
+            releaseSha256: "a".repeat(64),
+            driverPolicy: { servers: { account: { sourceId: slackSourceId, tools: {} } } },
           },
         },
         pluginCapabilities: {
@@ -1774,17 +2198,56 @@ export function createAgentDetailScenarios({
           "The caller cannot select the Source, but the saved Agent retains its verified bound grant. The current account is read-only and Load tools can use the Agent's grant.",
         steps: [
           "Check that Current account (Agent access only) is selected but cannot be chosen as a new binding.",
-          "Choose Load tools. The simulated MCP tools appear and start disabled until explicitly enabled.",
+          "Choose Load tools. Enable slack_search_public, then Slack_search_public. The two names have separate switches and policies.",
+          "Choose Enable all. Filter by send and choose Disable matching. Clear the filter. Both search tools should remain enabled. Choose Disable all.",
           "Choose Install without an account. The Agent-only account is no longer selectable; restoring it requires credential access.",
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
+      },
+      reportsPluginAccount: {
+        ...manualAccount(
+          {
+            id: "occ-plugin:reports@1.0.0",
+            releaseSha256: "a".repeat(64),
+            name: "Reports",
+            description: "Read reports using the team's Google service account.",
+            tools: [],
+          },
+          "Reports account",
+          [{ id: previewReportsReader.id, name: previewReportsReader.name }],
+        ),
+        name: "Use a Google service account for a Plugin",
+        initialCredentialSources: [previewReportsReader],
+        description:
+          "The Reports Plugin offers a compatible Google workload identity Source. Select it without starting an OAuth sign-in.",
+        steps: [
+          "Choose Reports reader under Reports account. No sign-in dialog should open.",
+          "Choose Create connection template. Only OAuth is available here. Cancel and confirm that Reports reader is still selected.",
+        ],
+        gap: "The Plugin and compatible Sources are simulated. This story does not contact Google or verify credential delivery.",
+      },
+      microsoftGraphTemplates: {
+        ...manualAccount(microsoftGraph, "Microsoft account"),
+        name: "Choose a Microsoft Graph template",
+        oauthCatalog: "microsoft-graph",
+        description:
+          "Four Microsoft Graph Templates allow inbox reads, including one for a single tenant. A fifth Template allows only Azure Management requests.",
+        steps: [
+          "Choose Connect account. Confirm the picker offers Tenant inbox and excludes Azure Management.",
+          "Choose Work or school to see the missing client message. Choose Tenant inbox to review the available client and required permissions.",
+          "Choose Microsoft Graph — Personal under Create from plugin. Inspect the inbox permissions and cancel.",
+        ],
+        gap: "The catalog and OAuth settings are simulated. This preview cannot complete Microsoft sign-in or read mail.",
       },
       pluginAccountConsent: {
         ...accountConsent,
         name: "Connect an account from a saved Plugin slot",
         description:
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
-        steps: ["Review the selected Template, eligible OAuth Client, and preselected scopes."],
+        steps: [
+          "Review the selected Template, eligible OAuth Client, and preselected scopes.",
+          "Choose Discover from MCP under Create from plugin. Only OAuth is available for sign-in. Check the server URL and run discovery.",
+        ],
         gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
       pluginAccountConsentMultipleClients: {
@@ -1843,43 +2306,37 @@ export function createAgentDetailScenarios({
         ],
         gap: "The delayed start is a Storybook fixture. It does not contact an OAuth provider.",
       },
-      pluginAccountTemplateNeedsClient: {
-        ...slackMcpBase,
-        name: "Configure an existing OAuth Template before connecting",
-        oauthCatalog: "plugin-consent",
-        credentialSources: [],
-        agentPlugins: { "occ-plugin:google@1.0.0": { enabled: true } },
-        pluginCapabilities: {
-          ...slackMcpBase.pluginCapabilities,
-          policyScopeByPlugin: { "occ-plugin:google@1.0.0": "enablement_only" },
-          credentialSlots: [
-            {
-              pluginId: "occ-plugin:google@1.0.0",
-              releaseSha256: "a".repeat(64),
-              id: "account",
-              label: "Google account",
-              issuers: ["https://accounts.google.com"],
-              recipient: { mode: "manual", tokenUrl: "https://oauth2.googleapis.com/token" },
-              sources: [],
-            },
-          ],
-        },
-        pluginDiscovery: {
-          pages: {
-            initial: {
-              plugins: [googleWorkspaceEntry],
-              nextCursor: null,
-            },
-          },
-          details: {},
-        },
-        actions: [
-          click("Configure plugins"),
-          { selector: 'button[aria-label="Google Workspace"]', click: true },
-          click("Connect account"),
-        ],
+      pluginAccountTemplateCreate: {
+        ...googleAccount,
+        name: "Create a Google template from a plugin",
+        oauthCatalog: "google-workspace",
+        actions: [...googleAccount.actions, click("Create connection template")],
         description:
-          "An Installation administrator can review and save the existing Google starter. Sign-in needs a saved template and an eligible client.",
+          "An Installation administrator can review the Google OAuth example without leaving the Agent draft. This Namespace has no saved Templates.",
+        steps: [
+          "Clear Calendar and check that Enable required Google APIs lists only the Gmail and Drive APIs. Keep one scope per selected server.",
+          "Copy the selected scopes. Check that the list contains just the two selected URLs, one per line. Inspect the Data Access and Clients links without changing Google settings.",
+          "Clear both servers to hide setup. Select Gmail and Drive again, then save the Template. The account dialog should show the missing OAuth client.",
+        ],
+        gap: "The preview simulates a compatible save and refresh. It does not register a client or contact Google.",
+      },
+      pluginAccountTemplateMember: {
+        ...googleAccount,
+        name: "Connect a plugin account without template permissions",
+        oauthCatalog: "google-workspace",
+        observabilityDenied: true,
+        actions: [...googleAccount.actions, click("Connect account")],
+        description:
+          "An Agent editor without Installation administrator access sees no template creation controls. The empty list explains who can set up the connection.",
+        gap: "The permissions and empty catalog are simulated.",
+      },
+      pluginAccountTemplateNeedsClient: {
+        ...googleAccount,
+        name: "Configure an existing OAuth Template before connecting",
+        oauthCatalog: "google-workspace-no-client",
+        actions: [...googleAccount.actions, click("Connect account")],
+        description:
+          "An Installation administrator can review and save the existing Google Template. Sign-in needs a saved template and an eligible client.",
         gap: "Template and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {
@@ -1888,21 +2345,37 @@ export function createAgentDetailScenarios({
         agentPlugins: {
           [slackPluginId]: {
             enabled: true,
+            releaseSha256: "a".repeat(64),
             driverPolicy: {
-              releaseSha256: "a".repeat(64),
-              credentials: { account: slackSourceId },
-              toolNames: [slackSendTool.id],
+              servers: {
+                account: {
+                  sourceId: slackSourceId,
+                  tools: Object.fromEntries(
+                    slackPlugin.detail.tools.map(({ id }) => [
+                      id,
+                      id === slackSendTool.id ? { approval: "all_actions" } : {},
+                    ]),
+                  ),
+                },
+              },
             },
-            tools: { [slackSendTool.id]: { approval: "all_actions" } },
           },
         },
-        rules: [{ suffix: "/plugins/details", method: "POST", status: 403, code: "FORBIDDEN" }],
+        rules: [
+          {
+            suffix: "/plugins/details",
+            method: "POST",
+            status: 503,
+            code: "DEPENDENCY_UNAVAILABLE",
+          },
+        ],
         actions: [click("Configure plugins")],
         description:
-          "A previously saved tool and its Ask policy remain visible when MCP discovery fails. The operator can revoke that tool without discovering it again or selecting another account.",
+          "Two saved tools remain visible when discovery fails. The operator can revoke them without selecting another account.",
         steps: [
           "Open Slack and choose Load tools. Inspect slack_send_message, labeled Unavailable, and open Tool policy to see Require approval for set to Every action.",
-          "Disable slack_send_message. Its saved approval policy is removed and the unavailable row disappears. Choose Done and save.",
+          "Filter by send and choose Disable matching. Clear the filter. Only slack_search_public should remain.",
+          "Choose Disable all, then Done. Check that Plugin selections JSON keeps the account but removes both tools and the approval override. Save the draft.",
         ],
         gap: "The account and discovery failure are simulated. This verifies Console recovery controls.",
       },
@@ -1971,7 +2444,7 @@ export function createAgentDetailScenarios({
           { selector: 'select[aria-label="Default plugin approvers mode"]', value: "chosen" },
           { selector: '[aria-label="Default plugin approvers people"]', focus: true },
           { selector: '[aria-label="Default plugin approvers people"]', value: "UDEMO123" },
-          { selector: ".slack-directory-panel:not([hidden]) .status:not(:empty)" },
+          { selector: ".channel-directory-panel:not([hidden]) .status:not(:empty)" },
           click("Add UDEMO123"),
           click("Save plugin selections"),
           { selector: '.content [aria-live="polite"][aria-busy="false"]' },
@@ -2188,40 +2661,6 @@ export function createAgentDetailScenarios({
         description:
           "The new version draft names Contributor and Read-only access and shows write limits.",
       },
-      repositoryPermissionsDraft,
-      repositoryPermissions,
-      repositoryPermissionsLimited: {
-        ...repositoryPermissions,
-        name: "Block unlisted API resources",
-        policyState: "repositoryPermissionsLimited",
-        description:
-          "The saved limits allow both listed resources. Namespace permissions currently block issue creation.",
-        steps: [
-          "Choose Edit repository permissions. Check that unlisted API resources are blocked.",
-          "Open Advanced. Issues allows Read and create, but current permissions limit it to Read-only.",
-          "Set Issues to Read-only and save. Reopen the pending policy. Select Reset to role defaults to remove all API limits.",
-        ],
-      },
-      repositoryPermissionsDenied: {
-        ...repositoryPermissions,
-        path: `${draft}&tab=repositories`,
-        name: "Repository policy read denied",
-        readOnlyPermissionSummary: true,
-        description: "The viewer can read this draft but cannot read the repository policy.",
-        steps: [
-          "Choose Manage permissions. Check the permission guidance. The Console shows no policy or save controls.",
-        ],
-      },
-      repositoryPermissionsLoading: {
-        ...repositoryPermissions,
-        path: `${draft}&tab=repositories`,
-        name: "Repository permissions loading",
-        rules: [{ suffix: "/sandbox-policy/networking", hold: true }],
-        description: "The policy read stays pending until the Console times out.",
-        steps: [
-          "Choose Manage permissions. Check the loading message and wait for the read error.",
-        ],
-      },
       repositoryEditor: {
         group: "Pages/Agent detail",
         name: "Edit inherited and custom repository access",
@@ -2255,7 +2694,7 @@ export function createAgentDetailScenarios({
         description:
           "The Installation has no Repo Driver: for an Installation administrator the tab links the setup guide and offers no Retry. Save repository access stays hidden while the stale binding remains.",
         steps: [
-          "Remove application. Save repository access appears, and the status says to save to continue without repository access.",
+          "Remove application. Save repository access appears, and the status says to save to continue without repository grants.",
         ],
         gap: "Simulated UI proof only; this preview does not configure a Repo Driver.",
       },
@@ -2384,7 +2823,7 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         description:
-          "A worker holds the v7 deployment claim while v6 remains selected. The API does not expose finer runtime stages.",
+          "The In progress badge for v7 shows a spinner while v6 remains selected. A worker holds the v7 deployment claim.",
         steps: [
           'Selected for service reads v6. v7\'s Configuration tab notice reads "Deploying version · read-only admitted snapshot."',
           "Open draft and select the text “v7 was in progress at the last check.” beside the enabled Deploy new version button. Leave it selected through a status poll (about 5 s) and check that the selection stays. Repeat at desktop and phone widths.",
@@ -2837,7 +3276,7 @@ export function createAgentDetailScenarios({
           "Model authentication failed when v7 started. The draft still uses the same credential.",
         steps: [
           "In Prepare this version, check that the first step has a check. The second has an open ring and reports the authentication failure on a previous deployment.",
-          "Beside Deploy new version, check that the status asks you to check the credential and replace it if needed. Deploy stays enabled because a Secret value can change in place.",
+          "Beside Deploy new version, check that the status asks you to check the credential and replace it if needed. The failed provider check does not itself prove whether the current Source is still usable.",
         ],
         gap: "This story simulates a failed deployment. It does not call a model provider.",
       },
@@ -2848,11 +3287,11 @@ export function createAgentDetailScenarios({
         deployed: true,
         retiredSetting: true,
         description:
-          "An older release saved this draft's security.preset, which the pinned OpenClaw has since retired. OCC refuses to deploy it, so Prepare this version shows OCC's refusal beside a disabled Deploy instead of Ready to deploy.",
+          "An older release saved this draft's security.preset, which the pinned OpenClaw has since retired. OCC refuses to deploy it, so Prepare this version shows OCC's refusal beside a disabled Deploy instead of Credentials ready.",
         steps: [
           "In Prepare this version, the first step has an open ring with the detail Remove the retired setting.",
           "Beside Deploy new version the status reads Configuration setting security.preset must be removed: the OpenClaw runtime retired it (configure the individual security controls explicitly). Deploy is disabled.",
-          "Open Configuration, remove security.preset and save: the status returns to Ready to deploy.",
+          "Open Configuration, remove security.preset and save: the status returns to Credentials ready.",
         ],
         gap: "The stored setting is simulated; this story does not call OCC's deploy admission.",
       },
@@ -2867,6 +3306,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: false,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: false,
@@ -2874,12 +3314,12 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: true,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: true,
         },
-        secretCallerPermissions: { update: false, delete: false },
         description:
-          "Simulated recovery for an editor with Agent update, Configuration read and bound-source operate, but no Agent deploy. Secret metadata is readable; Secret update is not needed to choose an authentication source.",
+          "Simulated recovery for an editor with Agent update, Configuration read and bound-source operate, but no Agent deploy. Choosing another Source checks the exact Source operate permission.",
         steps: [
           "Check that Deployment needs attention asks you to check the authentication source in Credentials and request Agent deploy from an Installation administrator. It must not ask you to deploy or offer Deploy again.",
           "Select Open Credentials. Confirm the draft Credentials tab is selected and focused, and Save authentication source is enabled. Save the selected source and check the saved feedback; Deploy new version remains unavailable.",
@@ -2887,20 +3327,19 @@ export function createAgentDetailScenarios({
         ],
         gap: "Simulated UI proof only. Fixture saves do not enforce IAM; this story does not prove authorization, persistence, credential validity or deployment.",
       },
-      credentialRejectedHiddenSecretUpdater: {
+      credentialRejectedSourceOperateDenied: {
         group: "Pages/Agent detail",
-        name: "Authentication failed, hidden Secret updater cannot rebind",
+        name: "Authentication failed, editor cannot operate the bound Source",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
         candidateCredentialRejected: true,
-        unreadableSecretId: "sec_demo_model",
-        secretCallerPermissions: { update: true, delete: false },
-        secretOperateDenied: ["sec_demo_model"],
+        rules: [{ suffix: "/credential-sources", method: "GET", status: 403 }],
         agentPermissionSummary: {
           update: true,
           deploy: true,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: true,
@@ -2908,18 +3347,18 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: true,
         },
         description:
-          "Simulated recovery for a known-Secret updater without Secret read or operate. Agent update and Configuration editing do not permit rebinding without source operate. Agent deploy alone does not supply Secret operate.",
+          "The editor can update the Agent, but cannot operate its bound Source and cannot discover Source metadata. Agent update and Configuration editing do not grant Source operate.",
         steps: [
-          "Check recovery explains that replacing the value needs Secret update, choosing another credential needs operate on bound sources, and deploying also needs Secret operate. It must offer no Open Credentials recovery link.",
-          "Check the draft deployment guidance also names the missing grants instead of saying update or replace it in Credentials, even though Configuration editing is available.",
-          "Check recovery and draft guidance expose neither sec_demo_model nor Demo model API key (simulated). Open Credentials through its tab only to inspect the disabled authentication editor; recovery must not send the actor there.",
-          "Repeat at 390px and check that the grant guidance remains readable.",
+          "Check that recovery names the missing Source authority without exposing Source metadata.",
+          "Open Credentials through the tab and confirm the authentication editor remains unavailable until the required grant is restored.",
+          "Repeat at 390px and check that the guidance remains readable.",
         ],
-        gap: "Simulated UI proof only. The unreadableSecretId fixture hides metadata and returns 404 before Secret PATCH handling, so it cannot demonstrate a known-Secret update. secretCallerPermissions describes update separately but is not delivered for this hidden Secret. Real IAM and in-place updates require owner-run integration proof.",
+        gap: "Simulated permission and discovery responses; real IAM is verified separately.",
       },
       deploymentFailedLogsFromDraft: {
         group: "Pages/Agent detail",
@@ -3041,6 +3480,7 @@ export function createAgentDetailScenarios({
           update: false,
           deploy: true,
           operate: false,
+          interact: false,
           readLogs: false,
           delete: false,
           administer: false,
@@ -3049,6 +3489,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -3069,6 +3510,7 @@ export function createAgentDetailScenarios({
           update: true,
           deploy: false,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: true,
@@ -3076,6 +3518,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -3118,6 +3561,27 @@ export function createAgentDetailScenarios({
           "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
         ],
         gap: "The failure is simulated; this story does not verify a live deployment.",
+      },
+      // Issue 8494.
+      deploymentFailedSnapshotConflict: {
+        group: "Pages/Agent detail",
+        name: "New version failed, immutable configuration changed",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "REVISION_SNAPSHOT_CONFLICT",
+          message:
+            "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+        },
+        description:
+          "v7 failed because Compute refused its immutable configuration after an Installation setting changed. OCC's step table says deploying again helps, because a new version gets a new configuration, so the recovery offers Deploy again first.",
+        steps: [
+          "At 1440 and 390 wide, read the message ending with 'Deploy a new version.', with no 'check the failed version's logs' sentence after it. Its first sentence ends with REVISION_SNAPSHOT_CONFLICT in code.",
+          "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
+          "Select Deploy again: the draft opens with its Deploy new version in view and focused, without deploying.",
+        ],
+        gap: "The failure is simulated; this story does not verify a live deployment or the cluster's ConfigMap.",
       },
       deploymentFailedCodexPolicy: {
         group: "Pages/Agent detail",
@@ -3177,6 +3641,27 @@ export function createAgentDetailScenarios({
         ],
         gap: "This simulated failure proves Console presentation and navigation, not credential delivery.",
       },
+      // Issue 8792.
+      deploymentFailedGatewayConfiguration: {
+        group: "Pages/Agent detail",
+        name: "New version failed, invalid Gateway configuration",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "INVALID_GATEWAY_CONFIGURATION",
+          message:
+            "This version's saved Configuration has a tools, skills or agents setting Compute cannot apply, so the controller did not retry. Fix the setting, then deploy a new version; a new deploy or the worker log names the setting.",
+        },
+        description:
+          "v7 failed because an already stored revision had a Gateway tools, skills or agents setting Compute cannot apply. OCC's step table routes this code to change, so recovery tells the operator to fix the setting without offering Deploy again.",
+        steps: [
+          "At 1440 and 390 wide, confirm INVALID_GATEWAY_CONFIGURATION and the saved-Configuration remedy appear without horizontal scrolling or appended generic logs advice.",
+          "Confirm the recovery block offers Open v7 Logs without Deploy again.",
+          "Select Open v7 Logs and confirm v7 remains selected as the Logs tab opens, with no deployment submitted.",
+        ],
+        gap: "The failure and logs are simulated; this story proves Console presentation and navigation, not live deployment refusal or worker logs.",
+      },
       deploymentFailedStoredInconsistent: {
         group: "Pages/Agent detail",
         name: "New version failed, stored records inconsistent",
@@ -3228,6 +3713,7 @@ export function createAgentDetailScenarios({
           update: false,
           deploy: true,
           operate: false,
+          interact: false,
           delete: false,
           administer: false,
           configurationUpdate: false,
@@ -3235,6 +3721,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         rules: [
@@ -4239,21 +4726,33 @@ export function createAgentDetailScenarios({
         steps: ["Read the note above the panel, then choose Plugins: the note goes away."],
         gap: "The link is simulated; a reader without Installation administration gets the same note for the Access tab.",
       },
-      deploySecretOperateDenied: {
+      deploySourceOperateDenied: {
         group: "Pages/Agent detail",
-        name: "Deployment needs Secret operate",
+        name: "Deployment needs Credential Source operate",
         path: draft,
-        secretOperateDenied: ["sec_demo_model"],
+        agentPermissionSummary: {
+          update: true,
+          deploy: true,
+          operate: true,
+          interact: true,
+          delete: true,
+          administer: true,
+          configurationUpdate: true,
+          configurationRead: true,
+          configurationSecretsOperate: true,
+          configurationSecretsOperateDeniedBindings: [],
+          agentSourcesOperate: false,
+          deployGrantsSources: true,
+          sandboxPolicyRead: true,
+          readLogs: true,
+        },
         description:
-          "The Agent's Secret answer lists the draft's model Secret as readable but not operable for this caller. Deploying needs Secret operate on every Secret the draft binds, so Deploy new version is disabled and the note beside it names the Secret and who grants it.",
-        steps: [
-          "Read the note beside Deploy new version: it names Demo model API key (simulated) and asks an Installation administrator to grant Secret operate.",
-        ],
-        gap: "The Secret answer is simulated; the API still authorizes the deployment and every Secret it binds.",
+          "The exact Agent permission summary reports that the caller cannot operate all bound Credential Sources. Deploy is held and the adjacent guidance names the missing authority.",
+        gap: "The permission summary is simulated; admission checks exact Source authority.",
       },
-      deploySecretOperateGrantedOnRefocus: {
+      deploySourceOperateGrantedOnRefocus: {
         group: "Pages/Agent detail",
-        name: "Deployment regains Secret operate on refocus",
+        name: "Deployment regains Credential Source operate on refocus",
         path: draft,
         rules: [
           {
@@ -4265,17 +4764,31 @@ export function createAgentDetailScenarios({
             once: true,
           },
           {
-            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions/secrets",
-            // The first read allows Deploy. The read after the refusal sees the changed access.
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
             skip: 1,
             once: true,
-            data: { operateDenied: ["sec_demo_model"], unreadableOperateDenied: 0 },
+            data: {
+              update: true,
+              deploy: true,
+              operate: true,
+              interact: true,
+              delete: true,
+              administer: true,
+              configurationUpdate: true,
+              configurationRead: true,
+              configurationSecretsOperate: true,
+              configurationSecretsOperateDeniedBindings: [],
+              agentSourcesOperate: false,
+              deployGrantsSources: true,
+              sandboxPolicyRead: true,
+              readLogs: true,
+            },
           },
         ],
-        description: "A Deploy request is refused. The next refocus reads a simulated grant.",
+        description:
+          "A simulated Deploy refusal is followed by a permission denial. Refocus reads the restored Source grant.",
         steps: [
-          "Open the preview in its own tab and select Deploy new version. Read the Secret operate alert beside the unavailable action.",
-          "Switch to another tab and return. Deploy new version is enabled and the refusal clears on the same draft.",
+          "Select Deploy, read the Source operate guidance, then switch away and return. The same draft can be retried after the permission summary is restored.",
         ],
       },
       deployInProgress: {
@@ -4291,7 +4804,7 @@ export function createAgentDetailScenarios({
         ],
         actions: [click("Deploy new version")],
         description:
-          "One “Deploying…” status covers the whole request and appears only if it outlasts 250 ms. It holds keyboard focus while the request runs.",
+          "One “Deploying…” status with a spinner covers the request and appears after 250 ms. Focus stays on the status while the request runs.",
       },
       deployHoldsNavigation: {
         group: "Pages/Agent detail",
@@ -4365,6 +4878,53 @@ export function createAgentDetailScenarios({
         description:
           "A typed conflict shows the API's sentence, which names the setting to change. No version is created.",
       },
+      deployRequiresStop: {
+        group: "Pages/Agent detail",
+        name: "Stop required before deploying a new version",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop the current version to remove its access to managed credentials. On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.",
+          },
+        ],
+        description: "The current Agent version uses managed credentials and must stop first.",
+        steps: [
+          "Select Deploy new version. Read why the current version must shut down and what to check before retrying.",
+          "In Danger zone, select Stop Agent and check that the confirmation names the same Agent. Cancel to replay the refusal.",
+        ],
+      },
+      deployStopAlreadyRequested: {
+        group: "Pages/Agent detail",
+        name: "Stop already requested",
+        path: draft,
+        deployed: true,
+        stopped: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed.",
+          },
+        ],
+        description: "Stop was requested and the previous version is still selected for service.",
+        steps: [
+          "Select Deploy new version. Check that the refusal sends you to Refresh stop status.",
+          "In Danger zone, select Refresh stop status and check that the current version is still listed.",
+        ],
+      },
       deployOpensVersion: {
         group: "Pages/Agent detail",
         name: "Deployment opens the new version",
@@ -4400,12 +4960,12 @@ export function createAgentDetailScenarios({
             status: 403,
             code: "FORBIDDEN",
             message:
-              "Agent agt_00000000-0000-4000-8000-000000000001 cannot use Secret sec_00000000-0000-4000-8000-000000000001: the Agent itself needs Secret operate on it. Ask an Installation administrator to give the Agent access, then deploy again.",
+              "Agent agt_00000000-0000-4000-8000-000000000001 cannot use Credential Source cs_00000000-0000-4000-8000-000000000020: the Agent itself needs Credential Source operate on it. Ask an Installation administrator to give the Agent access, then deploy again.",
           },
         ],
         actions: [click("Deploy new version")],
         description:
-          "A denial for the Agent's own service principal names the grant the Agent lacks and who gives it. The Secret is named only to a caller who may read it. A caller's own denial keeps the console's guidance.",
+          "A denial for the Agent's own service principal names the grant the Agent lacks and who gives it. The Source is named only to a caller who may read it. A caller's own denial keeps the console's guidance.",
       },
       deploySandboxPolicyReadDenied: {
         group: "Pages/Agent detail",
@@ -4536,6 +5096,7 @@ export function createAgentDetailScenarios({
           update: false,
           deploy: false,
           operate: true,
+          interact: true,
           delete: false,
           administer: false,
           configurationRead: true,
@@ -4543,6 +5104,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: false,
         },
@@ -4636,7 +5198,7 @@ export function createAgentDetailRepositoryScenarios(
   const repositoryCollaborator = {
     ...repositoryEditor,
     name: "Select repository collaborator from an empty set",
-    policyState: "repositoryPermissions",
+    policyState: "disabled",
     repositoryOptions: collaboratorRepositoryOptions,
     repositoryAccess: { defaultProfile: "git-full", repositories: [] },
     description:
@@ -4689,6 +5251,13 @@ export function createAgentDetailRepositoryScenarios(
       "Reset, remove example/application, and select example/handbook. Save succeeds with inherited Read-only access.",
     ],
   } satisfies AgentDetailScenario;
+  const repositorySaveConflict = {
+    path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
+    method: "PATCH",
+    status: 409,
+    code: "RESOURCE_CONFLICT",
+    once: true,
+  };
   const staleGitHubAccountClear = {
     ...repositoryEditor,
     name: "Reload after a stale GitHub account Clear",
@@ -4702,12 +5271,8 @@ export function createAgentDetailRepositoryScenarios(
     repositoryAssignmentVersion: "a".repeat(32),
     rules: [
       {
-        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
-        method: "PATCH",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
+        ...repositorySaveConflict,
         details: [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
-        once: true,
       },
     ],
     description:
@@ -4744,6 +5309,7 @@ export function createAgentDetailRepositoryScenarios(
       "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
     steps: [
       "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Check that one Git access selector applies to all selected repositories. Removing a repository keeps Read-only Git selected.",
       "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
       "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
     ],
@@ -4755,5 +5321,18 @@ export function createAgentDetailRepositoryScenarios(
     repositoryCollaboratorReadOnly,
     staleGitHubAccountClear,
     staleRepositorySelection,
+    repositoryApprovalConflict: {
+      ...staleGitHubAccountClear,
+      name: "Review GitHub choices after a refused save",
+      rules: [repositorySaveConflict],
+      description:
+        "The first repository save conflicts with the saved state. The response does not identify an assignment change.",
+      steps: [
+        "Select Website (acme/site) and save repository access. Check that the selection stays visible and the message explains Cancel.",
+        "Select Cancel. Check that the account stays assigned and Website is no longer selected.",
+        "Select Website again and save. Check for Repository access saved.",
+      ],
+      gap: "The preview simulates the refusal and keeps the same choices. The Controller-backed browser test changes the GitHub approval.",
+    } satisfies AgentDetailScenario,
   };
 }

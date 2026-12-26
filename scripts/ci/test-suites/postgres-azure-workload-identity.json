@@ -9,6 +9,7 @@
   "files": [
     {
       "path": "tests/integration/postgres-azure-workload-identity.test.mjs",
+      "ownership": { "scenario": "identity/connect-database" },
       "expectedTests": ["Azure workload identity opens successive real PostgreSQL TLS connections"]
     }
   ]

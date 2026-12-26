@@ -8,6 +8,9 @@ owns author, review, and merge permissions.
 
 - [ ] **Scope:** The diff implements the requested outcome through its owning
       primitive, stays within approved milestones, and preserves unrelated work.
+- [ ] **Driver behavior:** [Compare implementations](../../../../docs/contributing/driver-development.md#compare-implementations)
+      with the same requests. Report the results, unsupported cases and
+      verification gaps for each real backend.
 - [ ] **Documentation:** Affected current references, guides, cheat sheets, and
       navigation agree with the change. Non-trivial runtime changes update their
       source-backed flow; trivial maintenance records why no flow update is needed.

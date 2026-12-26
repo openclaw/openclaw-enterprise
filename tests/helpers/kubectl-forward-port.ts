@@ -1,3 +1,6 @@
+import type { ChildProcess } from "node:child_process";
+import type { Readable } from "node:stream";
+
 export function kubectlForwardPortParser(): (chunk: Buffer) => number | undefined {
   let pendingLine: string | null = "";
   return (chunk) => {
@@ -23,4 +26,50 @@ export function kubectlForwardPortParser(): (chunk: Buffer) => number | undefine
     }
     return undefined;
   };
+}
+
+export async function waitForKubectlForwardPort(child: ChildProcess & { stdout: Readable }) {
+  const { promise, resolve, reject } = Promise.withResolvers<number>();
+  const readPort = kubectlForwardPortParser();
+  const onData = (chunk: Buffer) => {
+    const port = readPort(chunk);
+    if (port !== undefined) {
+      resolve(port);
+    }
+  };
+  const onExit = () => {
+    const status = child.signalCode ?? child.exitCode;
+    reject(new Error(`kubectl port-forward exited before readiness (${status})`));
+  };
+  const onError = ({ code }: NodeJS.ErrnoException) => {
+    const detail = code === "ENOENT" || code === "EACCES" || code === "EPERM" ? ` (${code})` : "";
+    reject(new Error(`Cannot launch kubectl port-forward${detail}`));
+  };
+  const onEnd = () => reject(new Error("kubectl port-forward output ended before readiness"));
+  const timer = setTimeout(() => {
+    reject(new Error("kubectl port-forward did not become ready"));
+  }, 30_000);
+  child.once("error", onError);
+  child.once("exit", onExit);
+  child.stdout.once("error", onEnd);
+  child.stdout.once("end", onEnd);
+  child.stdout.once("close", onEnd);
+  child.stdout.on("data", onData);
+  try {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onExit();
+    } else if (child.stdout.readableEnded || child.stdout.destroyed) {
+      onEnd();
+    }
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+    child.off("error", onError);
+    child.off("exit", onExit);
+    child.stdout.off("error", onEnd);
+    child.stdout.off("end", onEnd);
+    child.stdout.off("close", onEnd);
+    child.stdout.off("data", onData);
+    child.stdout.resume();
+  }
 }
