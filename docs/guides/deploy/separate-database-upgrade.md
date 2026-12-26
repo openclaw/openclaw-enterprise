@@ -27,8 +27,22 @@ release may no longer support the database after a migration.
 
 ## Apply and verify the prepared migration
 
-After exit **3**, keep the maintenance window active. Use the same profile,
-checkout, evidence directory, and candidate options as the original upgrade.
+After exit **3**, keep writers stopped. If shutdown was forced or uncertain,
+or a write has an unknown outcome, have the database owner confirm old
+transactions ended, even if no client received a response. Check `otherBackends`
+in [`auth:maintain status`](auth-maintenance.md#run-the-command) even on exit
+zero. An empty list cannot prove a commit or rollback.
+
+Guided creation can queue work before an Agent exists. Ask an authorized reader
+to check `occ.agent_provisioning_work` on the retained database by `namespace_id`,
+initiating `actor_id` and provisioning `request_id`. Match `work_id` to
+`occ.controller_work.idempotency_key` for that actor's provisioning work in
+the same Namespace. Compare creation time, status and resource IDs.
+[Keep writers stopped and do not retry](upgrade-checklist.md#stop-and-recover-safely)
+if uncertain. Verify the same work on the isolated restore or take and
+verify a [fresh backup](upgrade-baseline.md#record-the-database).
+
+Use the original profile, checkout, evidence directory and candidate options.
 
 ```sh
 occ installation upgrade migration apply /secure/occ/upgrade-1 \
