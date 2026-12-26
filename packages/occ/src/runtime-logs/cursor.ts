@@ -12,7 +12,13 @@ const LINE_HASH_PURPOSE = "occ-runtime-logs-line-hash";
 const VERSION = "v2";
 const LEGACY_VERSION = "v1";
 export const RUNTIME_LOG_CURSOR_TTL_MS = 60 * 60 * 1000;
+export const RUNTIME_LOG_MAX_FRONTIER_HASHES = 16;
+export const MAX_RECOVERY_HASHES = 8;
+export const MAX_BLOCKED_REREADS = 5;
+export const RESUME_OVERLAP_SECONDS = 2;
 const MAX_HASHES = 48;
+// The request schema accepts 1,900 base64url payload characters.
+const MAX_PAYLOAD_BYTES = 1425;
 
 /** Identity a cursor is bound to; a cursor never crosses principals, Agents or revisions. */
 export interface RuntimeLogCursorBinding {
@@ -33,6 +39,32 @@ export interface SandboxLogWindowCheckpoint {
 
 export interface ContainerLogWindowCheckpoint {
   readonly sinceTime: string | null;
+  /** A byte cut narrowed the read, not the requested delivery interval. */
+  readonly recovery?: {
+    readonly floor: string;
+    readonly hashes: readonly string[];
+    readonly clipped: boolean;
+    /** Unreturned rows that may round out, including a timed partial behind a page cut. */
+    readonly pending?: { readonly oldest: number; readonly count: number };
+  };
+  /** A response is still draining, independently of the Driver's byte limit. */
+  readonly responsePending?: boolean;
+  /** Known unread rows. Zero marks the Driver cut that completed the response. */
+  readonly responseRemaining?: number;
+  /** Original ordered unread span, including any prefix delivered across a later byte cut. */
+  readonly responseWitness?: {
+    readonly count: number;
+    readonly depthMs: number;
+    readonly hash: string;
+  };
+  /** How far the final attempt can reach without fetching the same cut again. */
+  readonly finalOverlapMs?: number;
+  /** Consecutive byte cuts before the signed recovery prefix. */
+  readonly blocked?: number;
+  /** Recheck a hidden trailing boundary before consuming the next retry. */
+  readonly recheckOverlap?: boolean;
+  /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
+  readonly unbounded?: boolean;
   readonly tailLines: number;
   readonly count: number;
   readonly seen: number;
@@ -43,6 +75,16 @@ export interface ContainerLogWindowCheckpoint {
   readonly baseComplete: boolean;
   readonly basePositional?: boolean;
   readonly baseCount?: number;
+  /** Only the original window can overlap the pre-cut time frontier. */
+  readonly overlapEnd?: number;
+  /** Packed keyed digests of the remaining window after one to eight rows roll off. */
+  readonly suffix?: string;
+  /** Oldest time of the original signed overlap, excluding later appends. */
+  readonly oldestTime?: string;
+  /** Bit i distinguishes shift i + 1 from the unshifted prefix. */
+  readonly distinctRolls?: number;
+  /** The same bit rules out the starts at shifts 1 through i. */
+  readonly distinctShiftedRolls?: number;
 }
 
 export interface RuntimeLogCursorPosition {
@@ -66,16 +108,21 @@ export interface RuntimeLogCursorPosition {
   readonly frontierComplete?: boolean;
   /**
    * Container lines delivered at `lastTime`, including those whose hashes no longer
-   * fit in `lastHashes`; absent on legacy cursors.
+   * fit in `lastHashes`. Null means unknown even if the stored history is short;
+   * legacy cursors omit the count.
    */
-  readonly frontierCount?: number;
+  readonly frontierCount?: number | null;
   /** Container PEM context; absent on legacy cursors and unknown initial tails. */
   readonly pemOpen?: boolean;
   /** Conservative delivered-time frontier; null cannot establish forward chronology. */
   readonly pemAfterTime?: string | null;
   /** Authenticated value-prefix progress while a Sandbox response is byte-cut. */
   readonly sandboxWindow?: SandboxLogWindowCheckpoint;
-  /** Authenticated raw-window progress while a container response is byte-cut. */
+  /** Delivery bound when the Driver reads a narrower overlap. */
+  readonly sinceTime?: string;
+  /** After a Driver cut, apply the bound without rereading the entire interval. */
+  readonly afterCut?: boolean;
+  /** Authenticated raw-window progress after a page cut or a clock step. */
   readonly containerWindow?: ContainerLogWindowCheckpoint;
   readonly issuedAt: number;
 }
@@ -244,6 +291,98 @@ function containerWindow(value: unknown): ContainerLogWindowCheckpoint | undefin
   };
 }
 
+// Older v2 readers infer a complete history from a short suffix without a
+// count. If we evicted hashes, at least one more occurrence was delivered.
+function partialHistoryMinimum(retained: number) {
+  return retained < RUNTIME_LOG_MAX_FRONTIER_HASHES ? retained + 1 : undefined;
+}
+
+function containerRecovery(
+  value: unknown,
+  since: string | null | undefined,
+  pending: unknown,
+): ContainerLogWindowCheckpoint["recovery"] {
+  if (!since || !Array.isArray(value) || value.length !== 3) {
+    return undefined;
+  }
+  const [floor, packed, clipped] = value as unknown[];
+  const hashes = decodePackedHashes(packed, 16);
+  if (
+    !validRuntimeLogFrontierTime(floor) ||
+    runtimeLogTimeKey(floor) >= runtimeLogTimeKey(since) ||
+    hashes === undefined ||
+    hashes.length > MAX_RECOVERY_HASHES ||
+    typeof clipped !== "boolean" ||
+    (clipped && hashes.length !== MAX_RECOVERY_HASHES)
+  ) {
+    return undefined;
+  }
+  if (pending === undefined) {
+    return { floor, hashes, clipped };
+  }
+  if (!Array.isArray(pending) || pending.length !== 2) {
+    return undefined;
+  }
+  const [oldest, count] = pending as unknown[];
+  if (
+    typeof oldest !== "number" ||
+    !Number.isSafeInteger(oldest) ||
+    oldest < Date.parse(floor) ||
+    oldest >= Date.parse(since) ||
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1001
+  ) {
+    return undefined;
+  }
+  return { floor, hashes, clipped, pending: { oldest, count } };
+}
+
+function responseWitness(
+  value: unknown,
+  since: string | null | undefined,
+  recovery: ContainerLogWindowCheckpoint["recovery"],
+): ContainerLogWindowCheckpoint["responseWitness"] {
+  if (!since || !recovery || !Array.isArray(value) || value.length !== 3) {
+    return undefined;
+  }
+  const [count, depthMs, hash] = value as unknown[];
+  if (
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1001 ||
+    typeof depthMs !== "number" ||
+    !Number.isSafeInteger(depthMs) ||
+    depthMs < 0 ||
+    depthMs > Date.parse(since) - Date.parse(recovery.floor) ||
+    !validLineHash(hash)
+  ) {
+    return undefined;
+  }
+  return { count, depthMs, hash };
+}
+
+function validOverlapMs(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= RESUME_OVERLAP_SECONDS * 1000
+  );
+}
+
+function validRollMask(value: unknown, suffix: unknown): value is number {
+  return (
+    typeof suffix === "string" &&
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value < 2 ** (suffix.length / 16)
+  );
+}
+
 function position(value: unknown): RuntimeLogCursorPosition | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
@@ -255,10 +394,78 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   }
   const window = record.w === undefined ? undefined : sandboxWindow(record.w);
   const container = record.cw === undefined ? undefined : containerWindow(record.cw);
+  const overlapEnd = record.oe;
+  const suffix = record.cs;
+  const oldestTime = record.mt;
+  const distinctRolls = record.rd;
+  const distinctShiftedRolls = record.rs;
+  const sinceTime = record.sf;
+  const recovery = containerRecovery(record.rc, container?.sinceTime, record.rp);
+  const responseRemaining = record.rn;
+  const witness = responseWitness(record.rw, container?.sinceTime, recovery);
+  const finalOverlapMs = record.rf;
+  const blocked = record.rb;
+  const frontierComplete = record.fu === undefined ? record.fc : record.fu;
+  const frontierCount = record.fu === undefined ? record.fn : null;
   const hasPem = Object.hasOwn(record, "po") || Object.hasOwn(record, "pt");
   if (
     (record.w !== undefined && window === undefined) ||
     (record.cw !== undefined && container === undefined) ||
+    (sinceTime !== undefined && !validRuntimeLogFrontierTime(sinceTime)) ||
+    ((record.rc !== undefined || record.rp !== undefined) &&
+      (recovery === undefined || sinceTime !== undefined || record.ub !== undefined)) ||
+    (record.rr !== undefined && (record.rr !== 1 || recovery === undefined)) ||
+    (responseRemaining !== undefined &&
+      (recovery === undefined ||
+        typeof responseRemaining !== "number" ||
+        !Number.isSafeInteger(responseRemaining) ||
+        responseRemaining < 0 ||
+        responseRemaining > 1001 ||
+        responseRemaining > 0 !== (record.rr === 1) ||
+        (responseRemaining === 0 && (!container?.truncated || recovery.pending !== undefined)))) ||
+    (record.rw !== undefined &&
+      (witness === undefined || record.rr !== 1 || responseRemaining === undefined)) ||
+    (finalOverlapMs !== undefined &&
+      (record.rr !== 1 || blocked !== MAX_BLOCKED_REREADS || !validOverlapMs(finalOverlapMs))) ||
+    (blocked !== undefined &&
+      (recovery === undefined ||
+        typeof blocked !== "number" ||
+        !Number.isSafeInteger(blocked) ||
+        blocked < 1 ||
+        blocked > MAX_BLOCKED_REREADS)) ||
+    (record.rq !== undefined && (record.rq !== 1 || !recovery?.clipped)) ||
+    (record.ru !== undefined &&
+      (record.ru !== 1 ||
+        (record.rr !== 1 && recovery?.pending === undefined) ||
+        record.rq !== undefined)) ||
+    ((record.rq !== undefined || record.ru !== undefined) &&
+      (typeof blocked !== "number" || blocked >= MAX_BLOCKED_REREADS)) ||
+    (record.ub !== undefined &&
+      (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
+    (record.ac !== undefined &&
+      (record.ac !== true || sinceTime === undefined || container !== undefined)) ||
+    (oldestTime !== undefined &&
+      (container?.sinceTime == null ||
+        container.count !== container.seen ||
+        container.truncated ||
+        container.seen < 2 ||
+        !validRuntimeLogFrontierTime(oldestTime))) ||
+    (suffix !== undefined &&
+      (container === undefined ||
+        container.count !== container.seen ||
+        typeof suffix !== "string" ||
+        !/^(?:[A-Za-z0-9_-]{16}){1,8}$/.test(suffix) ||
+        suffix.length !== Math.min(8, container.seen - 2) * 16)) ||
+    (distinctRolls !== undefined &&
+      (recovery === undefined || !validRollMask(distinctRolls, suffix))) ||
+    (distinctShiftedRolls !== undefined &&
+      (recovery === undefined || !validRollMask(distinctShiftedRolls, suffix))) ||
+    (overlapEnd !== undefined &&
+      (container === undefined ||
+        typeof overlapEnd !== "number" ||
+        !Number.isSafeInteger(overlapEnd) ||
+        overlapEnd < 1 ||
+        overlapEnd > container.seen)) ||
     (record.c !== undefined &&
       (typeof record.c !== "string" || !/^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/.test(record.c))) ||
     typeof record.v !== "string" ||
@@ -272,8 +479,11 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     hashes.length > MAX_HASHES ||
     !hashes.every(validLineHash) ||
     !Number.isSafeInteger(record.i) ||
-    (record.fc !== undefined && typeof record.fc !== "boolean") ||
-    (record.fn !== undefined &&
+    (frontierComplete !== undefined && typeof frontierComplete !== "boolean") ||
+    (record.fu !== undefined &&
+      (record.fc !== undefined || record.fn !== partialHistoryMinimum(hashes.length))) ||
+    (frontierCount === null && (record.c === undefined || record.t === null)) ||
+    (record.fn != null &&
       (!Number.isSafeInteger(record.fn) ||
         (record.fn as number) < hashes.length ||
         (record.t === null && record.fn !== 0))) ||
@@ -296,10 +506,31 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     lastTime: record.t as string | null,
     lastHashes: hashes as string[],
     issuedAt: record.i as number,
+    ...(sinceTime === undefined ? {} : { sinceTime }),
+    ...(record.ac === true ? { afterCut: true } : {}),
     ...(window === undefined ? {} : { sandboxWindow: window }),
-    ...(container === undefined ? {} : { containerWindow: container }),
-    ...(record.fc === undefined ? {} : { frontierComplete: record.fc as boolean }),
-    ...(record.fn === undefined ? {} : { frontierCount: record.fn as number }),
+    ...(container === undefined
+      ? {}
+      : {
+          containerWindow: {
+            ...container,
+            ...(recovery === undefined ? {} : { recovery }),
+            ...(record.rr === 1 ? { responsePending: true } : {}),
+            ...(responseRemaining === undefined ? {} : { responseRemaining }),
+            ...(witness === undefined ? {} : { responseWitness: witness }),
+            ...(blocked === undefined ? {} : { blocked }),
+            ...(finalOverlapMs === undefined ? {} : { finalOverlapMs }),
+            ...(record.rq === 1 || record.ru === 1 ? { recheckOverlap: true } : {}),
+            ...(record.ub === 1 ? { unbounded: true } : {}),
+            ...(overlapEnd === undefined ? {} : { overlapEnd }),
+            ...(suffix === undefined ? {} : { suffix }),
+            ...(oldestTime === undefined ? {} : { oldestTime }),
+            ...(distinctRolls === undefined ? {} : { distinctRolls }),
+            ...(distinctShiftedRolls === undefined ? {} : { distinctShiftedRolls }),
+          },
+        }),
+    ...(frontierComplete === undefined ? {} : { frontierComplete }),
+    ...(frontierCount === undefined ? {} : { frontierCount: frontierCount as number | null }),
     ...(hasPem ? { pemOpen: record.po as boolean, pemAfterTime: record.pt as string | null } : {}),
   };
 }
@@ -318,7 +549,10 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
       return createHmac("sha256", lineKey).update(raw).digest("base64url").slice(0, 16);
     },
     encode(binding: RuntimeLogCursorBinding, value: RuntimeLogCursorPosition): string {
-      const payload = Buffer.from(
+      const recovery = value.containerWindow?.recovery;
+      const witness = value.containerWindow?.responseWitness;
+      let oldestTime = value.containerWindow?.oldestTime;
+      const serialized = (hashes: string, count = value.frontierCount) =>
         JSON.stringify({
           b: bindingHash(binding),
           v: value.viewId,
@@ -329,10 +563,13 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           pr: value.previous,
           t: value.lastTime,
           // Fixed-width hashes retain every ordered occurrence without punctuation.
-          h: value.lastHashes.slice(-MAX_HASHES).join(""),
+          h: hashes,
           i: value.issuedAt,
-          fc: value.frontierComplete,
-          fn: value.frontierCount,
+          // For an unknown count, keep completeness in fu. Older readers
+          // ignore it, so the lower bound cannot authorize positional skips.
+          fc: count === null ? undefined : value.frontierComplete,
+          fn: count === null ? partialHistoryMinimum(hashes.length / 16) : count,
+          fu: count === null ? value.frontierComplete === true : undefined,
           po: value.pemOpen,
           pt: value.pemAfterTime,
           // The outer t/h hold the positional baseline or advanced timed overlap.
@@ -348,6 +585,25 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
                   value.sandboxWindow.hash,
                   value.sandboxWindow.total,
                 ],
+          // Keep the compact window tuple readable by older v2 readers.
+          oe: value.containerWindow?.overlapEnd,
+          ub: value.containerWindow?.unbounded ? 1 : undefined,
+          sf: value.sinceTime,
+          ac: value.afterCut,
+          rc: recovery && [recovery.floor, recovery.hashes.join(""), recovery.clipped],
+          rp: recovery?.pending && [recovery.pending.oldest, recovery.pending.count],
+          rr: value.containerWindow?.responsePending ? 1 : undefined,
+          rn: value.containerWindow?.responseRemaining,
+          rw: witness && [witness.count, witness.depthMs, witness.hash],
+          rb: value.containerWindow?.blocked,
+          rf: value.containerWindow?.finalOverlapMs,
+          // Older v2 readers require a clipped endpoint for rq.
+          rq: value.containerWindow?.recheckOverlap && recovery?.clipped ? 1 : undefined,
+          ru: value.containerWindow?.recheckOverlap && !recovery?.clipped ? 1 : undefined,
+          cs: value.containerWindow?.suffix,
+          mt: oldestTime,
+          rd: value.containerWindow?.distinctRolls,
+          rs: value.containerWindow?.distinctShiftedRolls,
           cw:
             value.containerWindow === undefined
               ? undefined
@@ -364,8 +620,25 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
                   value.containerWindow.baseCount ?? null,
                   value.containerWindow.basePositional === true ? 1 : 0,
                 ],
-        }),
-      ).toString("base64url");
+        });
+      // Never trim the pre-cut baseline. Include the compacted count fields
+      // in each measurement and remove only whole hashes from the oldest end.
+      let hashes = value.lastHashes.slice(-MAX_HASHES).join("");
+      let json = serialized(hashes);
+      // A matching hint must not displace any delivered hashes.
+      if (oldestTime && Buffer.byteLength(json) > MAX_PAYLOAD_BYTES) {
+        oldestTime = undefined;
+        json = serialized(hashes);
+      }
+      while (
+        value.containerWindow &&
+        hashes.length > 0 &&
+        Buffer.byteLength(json) > MAX_PAYLOAD_BYTES
+      ) {
+        hashes = hashes.slice(16);
+        json = serialized(hashes, value.frontierCount ?? null);
+      }
+      const payload = Buffer.from(json).toString("base64url");
       return `${VERSION}.${payload}.${mac(secret, payload)}`;
     },
     decode(token: string, binding: RuntimeLogCursorBinding, now = Date.now()) {
