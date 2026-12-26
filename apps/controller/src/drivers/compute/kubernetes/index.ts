@@ -6608,6 +6608,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
         return { ...result, namespaceReady: true };
       }
       if (!externallyManaged && !this.preprovisionedNamespace) {
+        const current = await this.getNamespace(name);
+        if (current !== undefined && !this.namespaceAcceptsWork(current)) {
+          this.verifyNamespaceOwnership(current, ownership, false);
+          return result;
+        }
         const desired = this.manifest("v1", "Namespace", name.name, ownership);
         desired.metadata.labels = {
           ...desired.metadata.labels,
@@ -6631,10 +6636,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       } else {
         this.verifyNamespaceOwnership(observed, ownership, false);
       }
-      if (
-        observed.status?.phase !== "Active" ||
-        (externallyManaged && observed.metadata.deletionTimestamp !== undefined)
-      ) {
+      if (!this.namespaceAcceptsWork(observed)) {
         if (externallyManaged) {
           throw new OwnershipFailure(`Existing Kubernetes namespace ${name.name} must be active.`);
         }
@@ -6806,6 +6808,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
       throw new DependencyUnavailableError("The control-plane Gateway namespace is unavailable.");
     }
     return namespace;
+  }
+
+  private namespaceAcceptsWork(observed: ManagedKubernetesObject<"Namespace">): boolean {
+    return observed.status?.phase === "Active" && observed.metadata.deletionTimestamp === undefined;
   }
 
   private async gatewayNamespaceReadiness(
@@ -7813,7 +7819,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         return result;
       }
       this.verifyNamespaceOwnership(observed, { namespaceId: revision.namespaceId }, external);
-      if (observed.status?.phase !== "Active") {
+      if (!this.namespaceAcceptsWork(observed)) {
         return result;
       }
       await this.revokeUnavailablePublicGithubRead(revision, namespace);
@@ -7881,7 +7887,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return result;
     }
     this.verifyNamespaceOwnership(observed, tenantOwnership, external);
-    if (observed.status?.phase !== "Active") {
+    if (!this.namespaceAcceptsWork(observed)) {
       return result;
     }
     if (revision.credentialDeployment && context?.existingHarnessOnly) {
@@ -9229,7 +9235,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (execution === "withdraw-public-reader") {
       const { name: namespace, external } = await this.resolveNamespace(revision.namespaceId);
       const observed = await this.getNamespace(namespace);
-      if (observed === undefined || observed.status?.phase !== "Active") {
+      if (observed === undefined || !this.namespaceAcceptsWork(observed)) {
         throw new DependencyUnavailableError("The AgentRevision Namespace is unavailable.");
       }
       this.verifyNamespaceOwnership(observed, { namespaceId: revision.namespaceId }, external);

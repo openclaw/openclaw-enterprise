@@ -8,6 +8,7 @@ This record preserves the dated changes to the harness execution topology flow. 
 
 ## Changelog
 
+- 2026-12-18: A managed Namespace that Kubernetes is deleting is not ready and is not reconciled.
 - 2026-12-14 15:01: Guard shared Gateway writes during replacement. (authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9 - e924021564)
 - 2026-12-14 12:22: Remove retired Codex startup settings. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
 
