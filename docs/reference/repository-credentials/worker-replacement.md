@@ -17,7 +17,8 @@ The candidate controller cannot assess its own upgrade.
 | `unknown`                  | The API could not establish whether repository access depends on the original worker.               | No                |
 
 A missing or unrecognized value also blocks retention. An older API can omit
-the field even for an Agent without Git access. If a complete inventory shows
+the field even for an Agent without Git access. The helper reports a missing
+value as `assessment-unavailable`. If a complete inventory shows
 no revisions to retain, skip this check. Resolve a failed or denied inventory
 read before proceeding.
 
