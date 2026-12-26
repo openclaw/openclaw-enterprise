@@ -6390,6 +6390,23 @@ export class ControllerWorker {
         // Before the repository authority check, which a pending withdrawal also refuses.
         await this.assertRetainedCredentialDeploymentUnexpiredBehindWithdrawal(claim, revision);
       }
+      if (
+        revision.repositoryCredentials !== undefined &&
+        revision.credentialDeployment !== undefined &&
+        previous !== undefined &&
+        previous.revision > revision.revision
+      ) {
+        // Issue 9033: the staged authority check below accepts only the newest revision, so it
+        // can never pass again once a newer one is active. Decide supersession first, as the
+        // later check does for other revisions. A retry held the Sources of the replaced
+        // revision until the attempt budget ended.
+        await this.finalizeRevision(claim, {
+          outcome: "success",
+          code: "REVISION_SUPERSEDED",
+          supersededBy: previous,
+        });
+        return;
+      }
       if (revision.repositoryCredentials !== undefined) {
         await this.assertCurrentRepositoryAuthority(claim, revision);
       }
