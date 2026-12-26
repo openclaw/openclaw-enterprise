@@ -34,6 +34,25 @@
         "podIdentity": { "const": "admission" }
       }
     },
+    "controlPlaneAudit": {
+      "type": "object",
+      "properties": {
+        "otlpExport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "endpoint": { "type": "string" },
+            "certSha256": { "type": "string" },
+            "tokenSecretName": { "type": "string" },
+            "tokenSecretKey": { "type": "string" },
+            "caSecretName": { "type": "string" },
+            "caSecretKey": { "type": "string" }
+          }
+        }
+      }
+    },
     "auth": {
       "type": "object",
       "properties": {

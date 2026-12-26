@@ -7,19 +7,68 @@ The approval binds the Installation, Namespace, Agent, and principal IDs to
 the destination ID. The application database role cannot add or revoke
 approvals. Ledger appends queue new eligible events after approval.
 
-## Helm boundary
+<a id="helm-boundary"></a>
 
-The stock Helm chart does not expose `OCC_AUDIT_OTLP_*` worker environment
-variables, mount Collector token or CA Secrets on the worker, or manage
-database approvals yet. Enabling audit export in Kubernetes currently requires
-a custom worker deployment manifest (with dedicated Collector Secrets and
-egress policy) and manual SQL approval management run as a database operator
-(`occ_migrator` or the `occ.audit_otlp_approvals` table owner).
+## Configure export with Helm
+
+First enable [Control Plane audit](../../reference/settings/production.md#control-plane-audit).
+Confirm that the Worker can reach the approved HTTPS logs receiver. The export
+settings do not configure that Collector, change network access, grant
+`read_audit` or manage database approvals. The logging Collector is separate.
+
+In the release namespace, store the raw token (without `Bearer `) in a dedicated
+Secret. For a private certificate authority (CA), select a public PEM bundle
+from a separate Secret. Never put token or certificate contents in Helm values.
+
+For `controlPlaneAudit.otlpExport.endpoint`, use a lowercase, multi-label ASCII
+DNS hostname. The chart cannot validate internationalized domain names for
+this option. It rejects any label that starts with `xn--`, including valid
+A-labels such as `xn--bcher-kva`.
+
+Add this block to your [production values](../../../deploy/examples/production/values.yaml).
+Replace the example URL, leaf certificate fingerprint and Secret references:
+
+```yaml
+controlPlaneAudit:
+  enabled: true
+  otlpExport:
+    enabled: true
+    endpoint: https://collector.example.invalid:4318/v1/logs
+    certSha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    tokenSecretName: audit-export-token
+    tokenSecretKey: collector.token
+    # Omit both CA fields for Node.js default trust.
+    caSecretName: audit-export-roots
+    caSecretKey: roots.pem
+```
+
+For an existing release, make this change separately from an
+[image upgrade](../deploy/production-upgrade.md#include-reviewed-settings).
+The image upgrade helper does not accept export changes in `--candidate-values`.
+Use the installed release’s chart with export support. Keep the images and
+Installation unchanged. Render the complete values for your release and namespace:
+
+```sh
+helm template oce deploy/helm/openclaw-enterprise --namespace openclaw-system \
+  --is-upgrade -f site-values.yaml
+```
+
+Only the Worker should have the settings below and the read-only
+`/etc/openclaw/audit-otlp` mount. Helm validates the references, not the
+Secret contents. A missing Secret or key can prevent the Pod from starting.
+Apply the reviewed values with `helm upgrade` on the intended cluster.
+After Kubernetes projects a token update, the Worker reads it before the next
+send. Restart the Worker after changing the CA bundle in place.
+
+To stop delivery, remove `otlpExport` from the complete values or replace it
+with `otlpExport: {enabled: false}`. Do not reuse old Collector fields.
+Apply the upgrade and wait for the previous Worker to stop. This does not
+revoke approvals: eligible writes can still fill the outbox.
 
 ## Configure the worker
 
-Set all required worker environment variables together and mount the configured
-files. Setting any `OCC_AUDIT_OTLP_*` variable without a valid
+Without Helm, set the required Worker variables together and mount the files.
+Setting any `OCC_AUDIT_OTLP_*` variable without a valid
 `OCC_AUDIT_OTLP_ENDPOINT` disables export with an
 `AUDIT_OTLP_CONFIGURATION_INVALID` diagnostic.
 

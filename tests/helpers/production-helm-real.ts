@@ -80,6 +80,8 @@ type GatewayRoutingValues = {
 };
 
 type HelmOverrides = {
+  controlPlaneAudit?:
+    { enabled: boolean; otlpExport: Record<string, string | boolean> } | undefined;
   repositoryCredentials?: RepositoryCredentialsValues | undefined;
   gatewayRouting?: GatewayRoutingValues | undefined;
   controlPlane?: { nodeSelector?: Labels; installationChecksum?: string } | undefined;
@@ -248,6 +250,7 @@ async function preparePostgresAndValues({
   repositoryCredentials,
   gatewayRouting,
   controlPlane,
+  controlPlaneAudit,
   executionCluster,
   metrics,
   databaseName,
@@ -522,6 +525,7 @@ async function preparePostgresAndValues({
     gatewayRouting: gatewayRouting === undefined ? { enabled: false } : gatewayRouting,
     repositoryCredentials,
     controlPlane,
+    controlPlaneAudit,
     executionCluster,
     metrics,
   };
