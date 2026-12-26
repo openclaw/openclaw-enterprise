@@ -1,10 +1,10 @@
 diff --git a/docs/cli/gateway/query.md b/docs/cli/gateway/query.md
-index 35591e3..609a4a5 100644
+index e3369be..4d4fcb2 100644
 --- a/docs/cli/gateway/query.md
 +++ b/docs/cli/gateway/query.md
-@@ -550,6 +550,38 @@ returns the same details while draining, and each draining observation writes
- one `DRAINING` line to the Gateway log. Pending final writes remain protected
- until their persistence owner settles, even after a chat client disconnects.
+@@ -327,6 +327,38 @@ If work is still active, the command exits nonzero and lists what is blocking it
+ with run IDs and session keys. Stopping the command with Ctrl+C does not undo a
+ suspension that already succeeded; it prints the ID so that you can resume.
  
 +Planned-update controllers can call `gateway.suspend.prepare` with
 +`completionDeadlineMs`, an absolute Unix time in milliseconds no more than
@@ -40,7 +40,7 @@ index 35591e3..609a4a5 100644
 +
  ### `gateway resume <suspensionId>`
  
- Release a prepared suspension after thaw or when the host operation is
+ Resume the Gateway after the snapshot, or when you cancel it. Takes the
 diff --git a/packages/gateway-protocol/src/gateway-suspend.test.ts b/packages/gateway-protocol/src/gateway-suspend.test.ts
 index 175a725..0ab89da 100644
 --- a/packages/gateway-protocol/src/gateway-suspend.test.ts
@@ -106,10 +106,10 @@ index 45b9e35..e837620 100644
      pid: Type.Integer({ minimum: 1 }),
      processInstanceId: SuspensionTokenSchema,
 diff --git a/packages/gateway-protocol/src/schema/system-info.ts b/packages/gateway-protocol/src/schema/system-info.ts
-index 2468a82..1fd0824 100644
+index 7bb965a..cfc5204 100644
 --- a/packages/gateway-protocol/src/schema/system-info.ts
 +++ b/packages/gateway-protocol/src/schema/system-info.ts
-@@ -35,6 +35,8 @@ export const SystemInfoResultSchema = closedObject({
+@@ -36,6 +36,8 @@ export const SystemInfoResultSchema = closedObject({
    nodeVersion: Type.String(),
    pid: Type.Integer(),
    processInstanceId: Type.Optional(Type.String({ minLength: 1 })),
@@ -291,7 +291,7 @@ index 0000000..14b9215
 +  };
 +}
 diff --git a/src/cli/gateway-cli/run-loop.ts b/src/cli/gateway-cli/run-loop.ts
-index 50bb1fb..0cc26e8 100644
+index 1413ddb..49e21cc 100644
 --- a/src/cli/gateway-cli/run-loop.ts
 +++ b/src/cli/gateway-cli/run-loop.ts
 @@ -24,6 +24,7 @@ import { createGatewayHostLifecycle } from "./host-lifecycle.js";
@@ -310,7 +310,7 @@ index 50bb1fb..0cc26e8 100644
    let lock = initial.lock;
    const cleanup = createGatewayRunCleanup(
      ownsProcessLifecycle,
-@@ -877,14 +879,15 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
+@@ -886,14 +888,15 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
          request("restart", "SIGUSR2", "gateway.startup_recovery_completed");
        }
      });
@@ -328,7 +328,7 @@ index 50bb1fb..0cc26e8 100644
      if (terminalExitCode !== undefined || (hostExitRequested && action !== "stop")) {
        return;
      }
-@@ -1004,7 +1007,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
+@@ -1018,7 +1021,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
      }
      startupFailedWithoutServerHandle = false;
      runAcceptedRequest(acceptedRequest);
@@ -337,7 +337,7 @@ index 50bb1fb..0cc26e8 100644
  
    const signals = createGatewayRunSignals({
      lifecycle: eagerLifecycleRuntime,
-@@ -1073,16 +1076,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
+@@ -1087,16 +1090,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
          break;
        }
        const iterationHost = createGatewayHostLifecycle({
@@ -742,10 +742,10 @@ index da6ea6f..e4e0413 100644
        resumeScheduling: () => context.cron.resumeScheduling(),
        inspect: createGatewayServerActiveWorkInspectors(context),
 diff --git a/src/gateway/server-methods/system.ts b/src/gateway/server-methods/system.ts
-index 47fd8f8..35f7b7a 100644
+index adb268d..ca04f49 100644
 --- a/src/gateway/server-methods/system.ts
 +++ b/src/gateway/server-methods/system.ts
-@@ -170,6 +170,9 @@ async function collectSystemInfo(
+@@ -179,6 +179,9 @@ async function collectSystemInfo(
      nodeVersion: process.version,
      pid: process.pid,
      processInstanceId: getGatewayProcessInstanceId(),
@@ -795,18 +795,18 @@ index a34e628..dd876ed 100644
        getGatewayRestartDrainSignal().aborted &&
        getGatewaySuspendAdmissionPhase() === "accepting")
 diff --git a/src/gateway/server-runtime-state-prepare.ts b/src/gateway/server-runtime-state-prepare.ts
-index c608a58..aa9ff23 100644
+index bf53ad3..13f2f36 100644
 --- a/src/gateway/server-runtime-state-prepare.ts
 +++ b/src/gateway/server-runtime-state-prepare.ts
-@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
- import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
+@@ -10,6 +10,7 @@ import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity
  import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
  import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+ import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 +import { isGatewayCompletionWaitActive } from "../infra/gateway-suspend-coordinator.js";
  import { loadGatewayTlsServerRuntime } from "../infra/tls/gateway.js";
  import type { createSubsystemLogger } from "../logging/subsystem.js";
  import { runtimeForLogger } from "../logging/subsystem.js";
-@@ -485,7 +486,8 @@ export async function prepareGatewayKernelState(params: {
+@@ -492,7 +493,8 @@ export async function prepareGatewayKernelState(params: {
      startedAt: serverStartedAt,
      getStartupPending: isGatewayStartupPending,
      getStartupPendingReason: () => startupState.pendingReason,
