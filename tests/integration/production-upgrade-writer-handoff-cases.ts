@@ -2005,15 +2005,22 @@ esac`,
 
     test("the final revision Pod read shares the upgrade deadline and resumes without redeploying", async (t) => {
       const f = await fixture(t, { agent: true });
-      // The first poll uses five seconds. The next prints Ready, but kubectl
-      // takes nine more seconds to exit: too long for the remaining fleet wait.
+      // Spend five seconds in OCC. After one empty Pod list, kubectl prints
+      // Ready but takes nine seconds to exit. A fresh Pod deadline would fit it.
+      await wrapCommand(
+        f,
+        "occ",
+        `if [[ " $* " == *" agent deployment-status "* && ! -f "$0.polled" ]]; then
+  touch "$0.polled"
+  sleep 5
+fi`,
+      );
       const kubectl = await wrapCommand(
         f,
         "kubectl",
         `case " $* " in
   *" openclaw.dev/revision=rev_new "*)
     if [[ ! -f "$0.pending" ]]; then
-      sleep 5
       echo '{"items":[]}' | tee "$0.pending"
       exit 0
     fi
