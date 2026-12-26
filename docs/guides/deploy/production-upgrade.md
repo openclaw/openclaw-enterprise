@@ -348,9 +348,10 @@ After quiescing OCC, the command updates the mutable startup Secret or selects
 its staged immutable successor, then runs Helm with the selected controller. The
 checksum restarts API and Worker.
 
-After recovery, the command deploys each recorded running Agent, confirms
-success and checks that each selected version has `Running`, `Ready` Pods on
-the requested digest. If OCC refuses deployment, correct the named Agent and
+After recovery, the command redeploys recorded running Agents.
+One fleet deadline (`--timeout-seconds`) covers deployment success,
+revision selection and `Running`, `Ready` Pods on the requested digest.
+If OCC refuses deployment, correct the named Agent and
 [resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
 Stopped and deleting Agents remain untouched. An empty fleet updates defaults without proving startup.
 
