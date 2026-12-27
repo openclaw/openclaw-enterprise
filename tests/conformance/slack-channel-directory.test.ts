@@ -196,6 +196,9 @@ test("Slack search stays incomplete when the bounded page budget finds no match"
   const driver = directoryDriver((request) => {
     pages += 1;
     assert.equal(request.searchParams.get("cursor"), pages === 1 ? null : `page-${pages - 1}`);
+    if (request.searchParams.get("cursor") === "page-3") {
+      return Response.json({ ok: false, error: "invalid_cursor" });
+    }
     return Response.json({
       ok: true,
       members: [{ id: `UOTHER${pages}`, name: `other-${pages}` }],
@@ -203,13 +206,19 @@ test("Slack search stays incomplete when the bounded page budget finds no match"
     });
   });
 
-  assert.deepEqual(await driver.lookupDirectory({ token, kind: "users", query: "missing" }), {
+  const search = { token, kind: "users", query: "missing" } as const;
+  assert.deepEqual(await driver.lookupDirectory(search), {
     ...workspace,
     candidates: [],
     nextCursor: "page-3",
     complete: false,
   });
   assert.equal(pages, 3);
+  // Slack can reject the continuation between two searches, even after an empty batch.
+  await assert.rejects(driver.lookupDirectory({ ...search, cursor: "page-3" }), {
+    reason: "invalid_request",
+    details: [{ path: "/cursor", code: "INVALID_VALUE" }],
+  });
 });
 
 test("Slack resolves saved IDs directly while leaving inaccessible IDs unlabeled", async () => {

@@ -14,6 +14,7 @@ export const SlackDrawerNoAuthentication = {
 };
 export const SlackDirectoryChannels = story("slackDirectoryChannels");
 export const SlackDirectoryPageRetry = story("slackDirectoryPageRetry");
+export const SlackDirectoryPageExpired = story("slackDirectoryPageExpired");
 export const SlackDirectorySavedNames = story("slackDirectorySavedNames");
 export const SlackDirectoryQualifiedNames = story("slackDirectoryQualifiedNames");
 export const SlackDirectoryUsers = story("slackDirectoryUsers");

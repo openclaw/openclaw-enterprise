@@ -3875,6 +3875,30 @@ export function registerSharingCredentialsAndChannelsCases(
         }
         candidates = [{ id: "CTEST456", name: "release-room" }];
         nextCursor = "release-next";
+      } else if (body.query === "design") {
+        if (body.cursor === "design-expired") {
+          return route.fulfill(
+            apiErrorResponse(
+              400,
+              "INVALID_REQUEST",
+              "The directory request does not match this channel provider. Check its settings and retry.",
+              { details: [{ path: "/cursor", code: "INVALID_VALUE" }] },
+            ),
+          );
+        }
+        if (body.cursor === "design-next") {
+          return route.fulfill(
+            apiErrorResponse(
+              403,
+              "FORBIDDEN",
+              callerDenied("Credential Source operate", "a Credential Source this request uses"),
+            ),
+          );
+        }
+        candidates = [{ id: "CDESIGN1", name: "design-room" }];
+        nextCursor = directoryBodies.some(({ cursor }) => cursor === "design-expired")
+          ? "design-next"
+          : "design-expired";
       } else {
         candidates = [
           { id: "CEXIST123", name: "existing-room" },
@@ -3904,6 +3928,14 @@ export function registerSharingCredentialsAndChannelsCases(
     const channelPicker = channelSearch.locator("..").locator("..");
     const nextPage = channelPicker.getByRole("button", { name: "Next page" });
     const previousPage = channelPicker.getByRole("button", { name: "Previous page" });
+    async function expectNoPage() {
+      assert.equal(await channelPicker.getByRole("option").count(), 0);
+      assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
+      assert.equal(await nextPage.isVisible(), false);
+      assert.equal(await previousPage.isVisible(), false);
+      assert.equal(await channelPicker.getByText(/Next page to retry/).count(), 0);
+      assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
+    }
     await channelPicker.getByText("#existing-room", { exact: true }).waitFor();
     await channelSearch.click();
     await channelPicker.getByRole("option", { name: /existing-room.*CEXIST123/ }).waitFor();
@@ -4138,10 +4170,65 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelSearch.press("Enter");
     assert.equal((await refused).status(), 403);
     await channelPicker.getByText("You can still add an exact ID above.").waitFor();
-    assert.equal(await channelPicker.getByRole("option").count(), 0);
-    assert.equal(await nextPage.isVisible(), false);
-    assert.equal(await previousPage.isVisible(), false);
-    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
+    await expectNoPage();
+
+    // A rejected cursor cannot be retried. Enter repeats the search, not the continuation.
+    const design = channelPicker.getByRole("option", { name: /design-room.*CDESIGN1/ });
+    await channelSearch.fill("design");
+    await design.waitFor();
+    const expired = responseTo(page, "POST", directoryUrl);
+    await nextPage.click();
+    assert.equal((await expired).status(), 400);
+    await channelPicker.getByText("Press Enter to search again from the first page.").waitFor();
+    assert.equal(await channelSearch.inputValue(), "design");
+    await expectNoPage();
+    const restarted = responseTo(page, "POST", directoryUrl);
+    await channelSearch.press("Enter");
+    assert.equal((await restarted).status(), 200);
+    await design.waitFor();
+
+    // Deliver the actual 403 headers, then fail the browser's body stream during json().
+    // A complete body would show the named denial, not the generic access guidance below.
+    await page.evaluate((url) => {
+      const original = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (response.url !== url || response.status !== 403 || !response.body) {
+          return response;
+        }
+        globalThis.fetch = original;
+        const interrupted = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            controller.enqueue(chunk.subarray(0, 8));
+            controller.error(new TypeError("Response body interrupted"));
+          },
+        });
+        return new Response(response.body.pipeThrough(interrupted), response);
+      };
+    }, directoryUrl);
+    const headers = responseTo(page, "POST", directoryUrl);
+    await nextPage.click();
+    assert.equal((await headers).status(), 403);
+    const denial = channelPicker.getByRole("alert").filter({ hasText: /./ });
+    assert.equal(
+      await denial.innerText(),
+      notIncluded(
+        "looking up Slack people and channels with the selected Slack bot Credential Source",
+        "Credential Source operate on it",
+      ),
+    );
+    await expectNoPage();
+    const designLookup = { ...channelLookup, query: "design" };
+    assert.deepEqual(
+      directoryBodies.filter((body) => body.query === "design"),
+      [
+        designLookup,
+        { ...designLookup, cursor: "design-expired" },
+        designLookup,
+        { ...designLookup, cursor: "design-next" },
+      ],
+    );
+
     await channelSearch.fill("CTEST456");
     await channelPicker.getByRole("option", { name: /release-room.*CTEST456/ }).waitFor();
     await channelSearch.press("ArrowDown");

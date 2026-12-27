@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-27
-last_updated_session: authoring-run/cebe8a20-8ac0-4bb2-be2b-39088363ef66
+last_updated_session: authoring-run/16c513bc-560c-4bd1-a470-27d70a9a8345
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -98,6 +98,9 @@ prefix before any provider request. It requires a bot identity from `auth.test` 
 `conversations.list`. Exact-ID searches and saved IDs use `users.info` or `conversations.info`.
 The response contains at most 100 candidates and pagination state, never the token.
 An incomplete page cannot establish that a name is absent or unique.
+If Slack returns `invalid_cursor` for a list request with a cursor,
+`SlackChannelDriver.call` reports `invalid_request`. OCC returns
+`400 INVALID_REQUEST` with `INVALID_VALUE` at `/cursor`, not a temporary 503.
 
 `apps/controller/src/drivers/channel/teams.ts:TeamsChannelDriver.lookupDirectory`
 exchanges the app password for a Graph token, resolves the native Team ID with
@@ -141,7 +144,14 @@ an active option. This requires the same search, lookup context, and workspace.
 Next retries the same cursor, even after an empty page. Enter also retries while
 the error is visible unless it selects an active option or adds exact IDs.
 The field does not retry a failed request automatically. An initial failure or
-a refusal such as 403 or 501 does not restore choices. A 401 ends the session.
+a refusal such as 403 or 501 does not restore choices. A 403 remains a refusal
+even if the browser cannot read the body after receiving the headers. A 401
+ends the session.
+
+When OCC rejects the cursor, `load` discards it and hides the results and pager.
+Enter starts the same search from the first page unless the text contains valid
+exact IDs. In that case, Escape then Down restarts the search without adding
+the IDs. Both paths keep the existing selections.
 
 Selecting a result, or typing exact IDs in the search box and pressing Enter,
 adds removable chips; search text remains separate from committed IDs. Plugin
@@ -244,6 +254,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 17:59: Distinguish rejected Slack cursors and interrupted refusals from temporary page failures in the accompanying change. (authoring-run/16c513bc-560c-4bd1-a470-27d70a9a8345 - 6d2186afd586f8f31ce7e6c0adc147cf33c07a48)
 
 - 2026-12-27 16:24: Describe how the Console restores a directory page and retries its cursor after a temporary failure in the accompanying change. (authoring-run/cebe8a20-8ac0-4bb2-be2b-39088363ef66 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 

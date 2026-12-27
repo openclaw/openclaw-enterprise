@@ -246,6 +246,11 @@ export class SlackChannelDriver implements ChannelDriver {
       if (body.error === "ratelimited") {
         throw new ChannelDirectoryError("rate_limited");
       }
+      if (body.error === "invalid_cursor" && parameters.has("cursor")) {
+        throw new ChannelDirectoryError("invalid_request", [
+          { path: "/cursor", code: "INVALID_VALUE" },
+        ]);
+      }
       throw new ChannelDirectoryError("unavailable");
     }
     return body;

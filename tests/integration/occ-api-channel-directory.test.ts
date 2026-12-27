@@ -107,6 +107,7 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
     "xoxb-directory-fixture",
   );
   let terminalCursor: null | number = null;
+  let pageError: string | undefined;
   const driver = new SlackChannelDriver(async (url) => {
     const request = new URL(url instanceof Request ? url.url : url);
     if (request.pathname === "/api/auth.test") {
@@ -116,6 +117,9 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
     const secondPage = request.searchParams.has("cursor");
     if (secondPage) {
       assert.equal(request.searchParams.get("cursor"), "page-two");
+      if (pageError) {
+        return Response.json({ ok: false, error: pageError });
+      }
     }
     return Response.json({
       ok: true,
@@ -128,7 +132,8 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
   assert(fixture.controller, "bootstrap must create the controller");
   fixture.controller.installChannelDrivers([{ provider: "slack", driver }]);
   const path = `/namespaces/${namespace.id}/channel-directory/lookup`;
-  const body = { provider: "slack", sourceId: source.id, kind: "channels", query: "ann" };
+  const browse = { provider: "slack", sourceId: source.id, kind: "channels" };
+  const body = { ...browse, query: "ann" };
   const found = await controller.request("POST", path, { body });
   assert.deepEqual(checkedInjectedBody(found, 200, ChannelDirectoryLookupResponse).data, {
     workspaceId: "TWORKSPACE",
@@ -145,6 +150,24 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
     checkedInjectedBody(invalid, 503, ErrorResponse).error.code,
     "CHANNEL_DIRECTORY_INVALID_RESPONSE",
   );
+
+  // Browsing returns the cursor to the caller. Only Slack's rejection of that cursor
+  // requires a new search; a temporary failure still permits retrying the same page.
+  const first = await controller.request("POST", path, { body: browse });
+  const { nextCursor } = checkedInjectedBody(first, 200, ChannelDirectoryLookupResponse).data;
+  assert.equal(nextCursor, "page-two");
+  const continuation = { ...browse, cursor: nextCursor };
+  pageError = "internal_error";
+  const unavailable = await controller.request("POST", path, { body: continuation });
+  assert.equal(
+    checkedInjectedBody(unavailable, 503, ErrorResponse).error.code,
+    "CHANNEL_DIRECTORY_UNAVAILABLE",
+  );
+  pageError = "invalid_cursor";
+  const expired = await controller.request("POST", path, { body: continuation });
+  const error = checkedInjectedBody(expired, 400, ErrorResponse).error;
+  assert.equal(error.code, "INVALID_REQUEST");
+  assert.deepEqual(error.details, [{ path: "/cursor", code: "INVALID_VALUE" }]);
 });
 
 test("Channel directory lookup reaches only the named provider's Driver", async (t) => {

@@ -2,7 +2,7 @@ import type {
   ChannelDirectoryLookupInput,
   ChannelDirectoryResult,
 } from "@openclaw-enterprise/contracts";
-import { type RequestOptions, requestFailure } from "../api-client.mjs";
+import { type RequestOptions, requestErrorDetails, requestFailure } from "../api-client.mjs";
 import { button, element, patchChildren, statusBlock } from "../dom.mjs";
 import { createRequestTurns, type RequestInTurn } from "../request-turns.mjs";
 import { notIncluded } from "./access-reasons.mjs";
@@ -686,9 +686,24 @@ export function createChannelDirectoryField(
       if (!current(active, scope)) {
         return;
       }
-      const { status: responseStatus } = requestFailure(cause);
+      const { status: responseStatus, code } = requestFailure(cause);
       if (responseStatus === 401) {
         context.onExpired();
+        return;
+      }
+      if (
+        responseStatus === 400 &&
+        code === "INVALID_REQUEST" &&
+        requestErrorDetails(cause).some(
+          (detail) => detail.path === "/cursor" && detail.code === "INVALID_VALUE",
+        )
+      ) {
+        nextCursor = null;
+        errorText.textContent = `This ${provider.name} directory page is no longer available.`;
+        // Enter still adds a valid ID, even when it also matched a name.
+        status.textContent = addExact.hidden
+          ? "Press Enter to search again from the first page."
+          : "Press Escape, then Arrow Down to search again from the first page.";
         return;
       }
       const message = lookupError(provider, cause);
