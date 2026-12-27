@@ -48,7 +48,12 @@ func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatew
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
 	defer cancel()
-	_, config, err := verifyImportSnapshot(ctx, archive, true)
+	var config map[string]any
+	_, err := withImportSnapshot(ctx, archive, nil, func(staged string, manifest importManifest) error {
+		var err error
+		config, err = readImportConfig(ctx, staged, manifest)
+		return err
+	})
 	if err != nil {
 		return err
 	}

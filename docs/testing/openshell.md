@@ -183,7 +183,7 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Gateway checks require Python 3 and the runtime verifier. They test preflight,
+[Gateway checks](../guides/cli.md#review-workspace-files-locally) require Python 3 and the runtime verifier. They test preflight,
 consent, receipts and replay, not mid-prompt revocation.
 
 Both cases check setup, Workspace reconciliation and cleanup. Kubernetes adds

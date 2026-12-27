@@ -9,7 +9,8 @@ last_updated_session: authoring-run/5c36c466-54a6-4747-9937-fc84ca816112
 ## Overview
 
 An operator checks a local Gateway archive against the selected Installation's
-provisioning prerequisites. The CLI can also validate an unsaved Agent draft,
+provisioning prerequisites. The CLI can also review workspace files locally,
+validate an unsaved Agent draft,
 enroll a fresh key or check a Source. It never uploads the backup, binds a
 Source or creates an Agent.
 
@@ -33,7 +34,13 @@ graph TD
   D --> E{"Dedicated OpenClaw and provisioning?"}
   E -->|No| C
   E -->|Yes| Prepare{"Credential preparation?"}
-  Prepare -->|No| F["Run local backup verification"]
+  Prepare -->|No| Review{"Review workspace?"}
+  Review -->|Yes| Bound["Check archive limits and workspace ownership"]
+  Bound -->|Allowed| Verify["Verify private copy and check main configuration"]
+  Verify -->|Valid| Inventory["Hash candidates, remove copy and print private inventory"]
+  Bound -->|Refused| H
+  Verify -->|Refused| H
+  Review -->|No| F["Run local backup verification"]
   Prepare -->|Yes| P["Check model delivery and OpenAI preset"]
   P --> S["Verify private archive snapshot and remove it"]
   S --> Fresh{"Fresh key?"}
@@ -79,7 +86,7 @@ the command. The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
 
-`internal/occcli/agent_import_archive.go:verifyImportSnapshot` copies the
+`internal/occcli/agent_import_archive.go:withImportSnapshot` copies the
 archive to a private directory. `internal/occcli/agent_import.go:verifyGatewayBackupIn`
 runs OpenClaw there without an OCC service key. It discards diagnostics and
 limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
@@ -137,6 +144,35 @@ For an existing ID, `internal/occclient/client.go:GetCredentialSource` reads
 metadata without requesting key material. Neither path authorizes binding,
 checks provider-side validity or compares runtime image versions.
 
+### 5. Review captured workspace files
+
+`internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the
+archive index and the manifest before verification. The default workspace must
+belong to the state asset for one main Agent. Entry and size limits include
+omitted files. After verification, the CLI reads the declared configuration
+from the same copy and checks the workspace and Agent paths.
+
+`classifyWorkspaceFile` separates inactive bootstrap files from ordinary
+[document candidates](../guides/cli.md#review-workspace-files-locally).
+The CLI checks text and destination collisions, then reports relative paths,
+sizes and digests. Other files contribute only to the omission count.
+Cleanup precedes output. Review does not select or restore any file.
+
+- Review accepts up to 16,384 archive entries and 4 MiB of path names. Each
+  printable ASCII path can have up to 1,024 bytes, 32 components and 255 bytes
+  per component. Links and ambiguous or conflicting paths stop review.
+- The workspace limit is 1,024 entries and 16 MiB total, including omissions.
+  Each file must fit in 1 MiB. Candidates require UTF-8 without NUL. The root
+  files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a 16 KiB limit
+  each. They remain inactive.
+- Under `docs/` and `memory/`, review considers Markdown and text files. Names
+  must start with a letter or digit. Use letters, digits, spaces, underscores
+  or hyphens before the `.md` or `.txt` suffix. Review excludes nested
+  instructions, executable files, opaque identifiers, common key names,
+  markup with angle brackets, fenced code and terminal controls.
+  For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
+  file at `memory/notes/week 1.md` would cause a conflict.
+
 ## Debugging and Verification
 
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
@@ -160,6 +196,8 @@ checks provider-side validity or compares runtime image versions.
 ## Changelog
 
 - 2026-12-27 06:57: Show the Installation’s Dedicated OpenClaw refusal (authoring-run/5c36c466-54a6-4747-9937-fc84ca816112 - 6bb297a634908d807b8c26f6f6d2a091e439bc3b)
+
+- 2026-12-27 06:53: Trace local review of nested workspace files and inactive instructions (authoring-run/3e755559-7f28-4e3a-919d-d09c3197fe5f - 67527f103332175ddffebbd4a3e11cc9fe115061)
 
 - 2026-12-27 06:13: Trace prompt cancellation and confirmed Source create denial (authoring-run/f2a06dc3-ca1a-4d01-8c5d-4660a2682bcf - 57a03bced06ba890243cbe319eef9be854a8051b)
 - 2026-12-27 05:55: Resolve main preferences and report Source access separately (authoring-run/499a3e1c-103d-436f-a733-1d7ec464e3d0 - 17d97477e9097849fae65b36581b0c6fda8dcecf)

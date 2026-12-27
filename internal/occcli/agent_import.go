@@ -21,17 +21,17 @@ import (
 
 func (app *application) agentImportCommand() *cobra.Command {
 	var archive, sourceName, sourceID, receipt string
-	var check bool
+	var check, reviewWorkspace bool
 	var preview gatewaySettingsPreview
 	cmd := &cobra.Command{
-		Use:   "import --archive FILE (--check | --preview-settings | --enroll-openai NAME | --openai-source ID)",
-		Short: "Check a Gateway backup, preview Agent settings or prepare a model Credential Source",
-		Long:  "Use --check for a local report or --preview-settings to validate an unsaved draft with OCC. Use --openai-source to check a Source, or --enroll-openai with --enrollment-receipt to send a fresh project key to TokenService. No mode uploads the archive, restores sign-ins or creates an Agent.",
+		Use:   "import --archive FILE (--check | --review-workspace | --preview-settings | --enroll-openai NAME | --openai-source ID)",
+		Short: "Check a Gateway backup, review workspace files, preview settings or prepare a model Source",
+		Long:  "Use --check for backup prerequisites, --review-workspace for a private local file inventory, or --preview-settings to validate an unsaved draft with OCC. Use --openai-source to check a Source, or --enroll-openai with --enrollment-receipt to send a fresh project key to TokenService. No mode uploads the archive, restores sign-ins or creates an Agent.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// TODO: Add the confirmed upload path when Compute supports initial Gateway state.
-			if !check && !preview.enabled && sourceName == "" && sourceID == "" {
-				return errors.New("select --check, --preview-settings, --enroll-openai NAME or --openai-source ID")
+			if !check && !reviewWorkspace && !preview.enabled && sourceName == "" && sourceID == "" {
+				return errors.New("select --check, --review-workspace, --preview-settings, --enroll-openai NAME or --openai-source ID")
 			}
 			if !preview.enabled && cmd.Flags().Changed("source-id") {
 				return errors.New("--source-id requires --preview-settings")
@@ -101,10 +101,13 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
 			defer cancel()
+			if reviewWorkspace {
+				return app.reviewGatewayWorkspace(ctx, archive)
+			}
 			if !check {
 				return app.importOpenAISource(ctx, cmd, client, capabilities, archive, namespace, sourceName, sourceID, receipt)
 			}
-			version, _, err := verifyImportSnapshot(ctx, archive, false)
+			version, err := withImportSnapshot(ctx, archive, nil, nil)
 			if err != nil {
 				return err
 			}
@@ -121,11 +124,12 @@ func (app *application) agentImportCommand() *cobra.Command {
 	cmd.Flags().StringVar(&archive, "archive", "", "Local OpenClaw backup archive")
 	cmd.Flags().BoolVar(&check, "check", false, "Verify locally and check target prerequisites only")
 	_ = cmd.MarkFlagRequired("archive")
+	cmd.Flags().BoolVar(&reviewWorkspace, "review-workspace", false, "Review local workspace metadata without selecting or copying any files")
 	preview.flags(cmd)
 	cmd.Flags().StringVar(&sourceName, "enroll-openai", "", "Create a named static Source with a fresh OpenAI project key from a hidden terminal prompt")
 	cmd.Flags().StringVar(&sourceID, "openai-source", "", "Check one existing static OpenAI Source by ID without a write")
 	cmd.Flags().StringVar(&receipt, "enrollment-receipt", "", "New local attempt receipt for fresh enrollment; never overwritten or reused")
-	cmd.MarkFlagsMutuallyExclusive("check", "preview-settings", "enroll-openai", "openai-source")
+	cmd.MarkFlagsMutuallyExclusive("check", "review-workspace", "preview-settings", "enroll-openai", "openai-source")
 	return cmd
 }
 

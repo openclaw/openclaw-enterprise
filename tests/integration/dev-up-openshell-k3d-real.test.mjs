@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import {
   access,
+  mkdir,
   mkdtemp,
   readFile,
   realpath,
@@ -209,6 +210,128 @@ function developmentEngineEnvironment(environment, state) {
     engineEnvironment.OCC_CONTAINER_ENGINE_SOCKET = state.dockerHost.replace(/^unix:\/\//, "");
   }
   return engineEnvironment;
+}
+
+// Review actual stock backups in a separate home so a collision or custom
+// workspace never changes the settings and Source fixtures.
+async function verifyGatewayWorkspace({
+  root,
+  verifierPath,
+  namespaceId,
+  url,
+  keyPath,
+  inventory,
+}) {
+  const before = await inventory();
+  const home = await mkdtemp(join(root, "review-home-"));
+  const workspace = join(home, ".openclaw", "workspace");
+  const source = { cwd: home, env: { PATH: verifierPath, HOME: home, OPENCLAW_HOME: home } };
+  const core = (...args) => execute("openclaw", args, source);
+  await core("setup", "--baseline");
+  const marker = randomUUID();
+  const nested = "docs/Release notes/Phase 2.md";
+  const document = `# Progress: café\n\n- **Phase 2**: ${marker}\n`;
+  const instruction = `Private startup note: ${randomUUID()}\n`;
+  const markup = `<p>Meeting minutes: ${randomUUID()}</p>\n`;
+  const hidden = `.private-${randomUUID()}`;
+  await mkdir(join(workspace, "docs", "Release notes"), { recursive: true });
+  await writeFile(join(workspace, nested), document);
+  await writeFile(join(workspace, "AGENTS.md"), instruction);
+  await writeFile(join(workspace, "HEARTBEAT.md"), marker);
+  await writeFile(join(workspace, hidden), marker);
+  await writeFile(join(workspace, "docs", `${marker}.md`), marker);
+  await writeFile(join(workspace, "docs", "overview.md"), markup);
+  await writeFile(join(workspace, "docs", "Release notes", "USER.md"), marker);
+  await writeFile(join(workspace, "docs", "runnable.txt"), marker, { mode: 0o700 });
+  const capture = async (name) => {
+    const archive = join(root, name + ".tar.gz");
+    await core("backup", "create", "--verify", "--output", archive);
+    return archive;
+  };
+  const review = (file, output = "json") =>
+    execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", output], {
+      cwd: repository,
+      env: {
+        PATH: verifierPath,
+        OCC_NAMESPACE: namespaceId,
+        OCC_URL: url,
+        OCC_SERVICE_KEY_FILE: keyPath,
+      },
+    });
+  const digest = (text) => createHash("sha256").update(text).digest("hex");
+  const checkPrivateOutput = (text) => {
+    for (const privateValue of [
+      home,
+      root,
+      hidden,
+      "HEARTBEAT.md",
+      marker,
+      digest(marker),
+      "docs/overview.md",
+      "Release notes/USER.md",
+      "runnable.txt",
+      markup.trim(),
+      digest(markup),
+      document.trim(),
+      instruction.trim(),
+    ]) {
+      assert.ok(!text.includes(privateValue), "workspace review disclosed a private value");
+    }
+  };
+  const archive = await capture("review");
+  const reviewed = await review(archive);
+  assert.equal(reviewed.stderr, "");
+  checkPrivateOutput(reviewed.stdout);
+  const report = JSON.parse(reviewed.stdout);
+  assert.equal(report.imported, false);
+  assert.ok(report.omittedFiles >= 6);
+  assert.deepEqual(
+    report.files.find((f) => f.path === nested),
+    {
+      path: nested,
+      bytes: Buffer.byteLength(document),
+      sha256: digest(document),
+      proposedDestination: "imported/Release notes/Phase 2.md",
+      disposition: "document-not-selected",
+    },
+  );
+  assert.deepEqual(
+    report.files.find((f) => f.path === "AGENTS.md"),
+    {
+      path: "AGENTS.md",
+      bytes: Buffer.byteLength(instruction),
+      sha256: digest(instruction),
+      disposition: "bootstrap-omitted",
+    },
+  );
+  const table = await review(archive, "table");
+  assert.equal(table.stderr, "");
+  checkPrivateOutput(table.stdout);
+  assert.ok(
+    table.stdout.includes("imported/Release notes/Phase 2.md") &&
+      table.stdout.includes(digest(document)),
+  );
+  assert.ok(
+    table.stdout.includes("bootstrap-omitted") && table.stdout.includes(digest(instruction)),
+  );
+  assert.deepEqual(await inventory(), before);
+
+  // Documents with the same relative path in the two roots must not overwrite
+  // each other. A separately configured workspace must not be mistaken for main.
+  const refused = (pattern) => (error) => {
+    assert.equal(error.stdout, "");
+    checkPrivateOutput(error.stderr);
+    assert.match(error.stderr, pattern);
+    return true;
+  };
+  await mkdir(join(workspace, "memory", "Release notes"), { recursive: true });
+  await writeFile(join(workspace, "memory", "Release notes", "Phase 2.md"), "Meeting notes\n");
+  await assert.rejects(review(await capture("collision")), refused(/conflicting archive paths/u));
+  const alternate = join(root, "alternate-workspace");
+  await mkdir(alternate);
+  await core("config", "set", "agents.entries.main.workspace", alternate);
+  await assert.rejects(review(await capture("custom")), refused(/default main Agent/u));
+  assert.deepEqual(await inventory(), before);
 }
 
 // Use the runtime already selected by dev up. A missing verifier must fail this
@@ -686,6 +809,14 @@ test(
       imported: false,
     });
     assert.equal(report.stderr, "");
+    await verifyGatewayWorkspace({
+      root,
+      verifierPath,
+      namespaceId,
+      url: direct,
+      keyPath: state.keyPath,
+      inventory,
+    });
     const preview = (url, file, ...extra) =>
       importBackup(
         url,

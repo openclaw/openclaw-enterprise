@@ -21,7 +21,7 @@ retains the source.
 **Attach** is a separate design for managing a Gateway on its current host,
 including macOS. The [local check and settings preview](../../docs/guides/cli.md#check-a-gateway-backup)
 validate prerequisites and an unsaved draft. [Source preparation](../../docs/guides/cli.md#prepare-one-openai-credential-source)
-enrolls a fresh key or checks an existing Source. No mode uploads or imports a backup. The recommendations
+enrolls a fresh key or checks an existing Source. [Local workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports candidate metadata without selecting files. No mode uploads or imports a backup. The recommendations
 below are for review, not maintainer decisions.
 
 ## Motivation

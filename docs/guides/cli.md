@@ -35,6 +35,20 @@ Success reports the backup version, `versionMatch: unchecked` and
 settings, upload data or create an Agent. Keep the backup private. It can
 contain credentials. See the [check flow](../flows/gateway-import.md).
 
+### Review workspace files locally
+
+Keep the report private. Use a Linux or macOS backup with one main Agent,
+the default `.openclaw/workspace` and one JSON configuration without includes.
+
+```sh
+occ agent import --review-workspace --archive "$ARCHIVE" --output json
+```
+
+Check the relative paths, SHA-256 digests and proposed destinations under
+`imported/`. Bootstrap instructions remain inactive. Other excluded files count
+toward `omittedFiles`. Review cannot detect all secrets. It does not upload,
+approve or restore files. See [file rules and limits](../flows/gateway-import.md#5-review-captured-workspace-files).
+
 ### Preview Agent settings
 
 To check a proposed Dedicated OpenClaw draft, select a destination name and

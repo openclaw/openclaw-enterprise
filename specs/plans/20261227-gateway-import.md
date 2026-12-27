@@ -174,7 +174,9 @@ not a compilation error or skipped case.
 
 [Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
 
-[Prepare a Source](../../docs/guides/cli.md#prepare-one-openai-credential-source) with a fresh project key or check a ready OpenAI Source. Enrollment does not recover archived sign-ins, save a Configuration or bind the Source. Only settings preview checks proposed Agent use.
+[Prepare a Source](../../docs/guides/cli.md#prepare-one-openai-credential-source) with a fresh project key or check a ready OpenAI Source. Enrollment does not recover archived sign-ins, save a Configuration or bind the Source. Settings preview checks the operator’s permission to use a ready Source, not model compatibility.
+
+[Local workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports candidate digests and proposed destinations without uploading or activating files. The [OpenShell integration](../../tests/integration/dev-up-openshell-k3d-real.test.mjs) checks a nested document, inactive instructions, a destination collision and a custom workspace. Runtime proof, file approval and Sandbox delivery remain open.
 
 No migration proof yet. With each implementation change, update the affected
 [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),

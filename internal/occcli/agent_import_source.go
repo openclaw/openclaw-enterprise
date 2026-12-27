@@ -68,7 +68,7 @@ func (app *application) importOpenAISource(ctx context.Context, cmd *cobra.Comma
 			}
 		}
 	}
-	version, _, err := verifyImportSnapshot(ctx, archive, false)
+	version, err := withImportSnapshot(ctx, archive, nil, nil)
 	if err != nil {
 		return err
 	}

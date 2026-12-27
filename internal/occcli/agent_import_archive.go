@@ -13,77 +13,124 @@ import (
 	"strings"
 )
 
-// The verifier reopens a pathname. Stage once so a replacement at the original
-// path cannot change the settings between verification and projection.
-func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) (version string, config map[string]any, err error) {
+type importManifest struct {
+	Root  string `json:"archiveRoot"`
+	Paths struct {
+		Config         string   `json:"configPath"`
+		Source         string   `json:"configSourcePath"`
+		State          string   `json:"stateDir"`
+		OAuth          string   `json:"oauthDir"`
+		SharedDatabase string   `json:"sharedDatabaseSourcePath"`
+		Workspaces     []string `json:"workspaceDirs"`
+		Agents         []struct {
+			ID     string `json:"agentId"`
+			Source string `json:"sourcePath"`
+		} `json:"agentRoots"`
+	} `json:"paths"`
+	Options struct {
+		OnlyConfig       *bool `json:"onlyConfig"`
+		IncludeWorkspace bool  `json:"includeWorkspace"`
+	} `json:"options"`
+	Schema   int    `json:"schemaVersion"`
+	Platform string `json:"platform"`
+	Assets   []struct {
+		Kind    string `json:"kind"`
+		Source  string `json:"sourcePath"`
+		Archive string `json:"archivePath"`
+	} `json:"assets"`
+	Skipped []struct {
+		Kind      string `json:"kind"`
+		Source    string `json:"sourcePath"`
+		Reason    string `json:"reason"`
+		CoveredBy string `json:"coveredBy"`
+	} `json:"skipped"`
+	Postgres  []struct{} `json:"postgresSnapshots"`
+	Snapshots []struct {
+		Role   string `json:"role"`
+		Agent  string `json:"agentId"`
+		Source string `json:"sourcePath"`
+	} `json:"sqliteSnapshots"`
+}
+
+func (m importManifest) payload(source string) string { return m.Root + "/payload/posix" + source }
+
+func readImportConfig(ctx context.Context, staged string, m importManifest) (map[string]any, error) {
+	source := m.Paths.Source
+	if source == "" {
+		source = m.Paths.Config
+	}
+	if !path.IsAbs(source) || path.Clean(source) != source || strings.Contains(source, "\\") {
+		return nil, errors.New("use a backup with an absolute POSIX configuration path")
+	}
+	target := m.payload(source)
+	_, data, err := readGatewayEntry(ctx, staged, func(name string) bool { return name == target }, nil)
+	if err != nil {
+		return nil, err
+	}
+	var config map[string]any
+	if json.Unmarshal(data, &config) != nil || config == nil || hasConfigInclude(config) {
+		return nil, errors.New("use one JSON configuration object without includes; consolidate the configuration before capture")
+	}
+	return config, nil
+}
+
+// OpenClaw verifies by pathname. Inspect only the private copy it verified;
+// cleanup must succeed before the caller prints anything or contacts OCC.
+func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiveIndex, inspect func(string, importManifest) error) (version string, err error) {
 	dir, err := os.MkdirTemp("", "occ-import-*")
 	if err != nil {
-		return "", nil, errors.New("cannot create private backup staging")
+		return "", errors.New("cannot create private backup staging")
 	}
 	defer func() {
 		if os.RemoveAll(dir) != nil {
-			version, config = "", nil
+			version = ""
 			err = errors.New("private backup cleanup failed; inspect the local temporary directory before retrying")
 		}
 	}()
 	staged := filepath.Join(dir, "backup.tar.gz")
 	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
-		return "", nil, err
+		return "", err
 	}
-	// Check mode keeps the stock verifier's refusal for a damaged archive.
-	// Preview first bounds extraction because it will also read the payload.
-	if !readConfig {
+	// A plain eligibility check reports the stock verifier's diagnosis first.
+	// Modes reading the payload bound the expanded stream before verification.
+	if inspect == nil {
 		version, err = verifyGatewayBackupIn(ctx, staged, dir)
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 	}
-	// OpenClaw stores the manifest separately from its payload. Do not rely on
-	// their order, or select an unrelated workspace file also named openclaw.json.
-	var manifest struct {
-		Root  string `json:"archiveRoot"`
-		Paths struct {
-			Config string `json:"configPath"`
-			Source string `json:"configSourcePath"`
-		} `json:"paths"`
-		Options struct {
-			OnlyConfig *bool `json:"onlyConfig"`
-		} `json:"options"`
+	var headerCheck func(*tar.Header) error
+	if index != nil {
+		if err := os.Chmod(staged, 0400); err != nil {
+			return "", errors.New("cannot protect the staged workspace backup")
+		}
+		headerCheck = index.add
 	}
 	manifestName, data, err := readGatewayEntry(ctx, staged, func(name string) bool {
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
-	})
+	}, headerCheck)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	if readConfig {
-		version, err = verifyGatewayBackupIn(ctx, staged, dir)
-		if err != nil {
-			return "", nil, err
+	var manifest importManifest
+	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
+		return "", errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
+	}
+	// Use the unverified manifest only to refuse unsupported inputs and cap
+	// work. No inventory or configuration is interpreted for output yet.
+	if index != nil {
+		if err := index.checkLayout(manifest); err != nil {
+			return "", err
 		}
 	}
-	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
-		return "", nil, errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
+	if inspect != nil {
+		version, err = verifyGatewayBackupIn(ctx, staged, dir)
+		if err != nil {
+			return "", err
+		}
+		err = inspect(staged, manifest)
 	}
-	if !readConfig {
-		return version, nil, nil
-	}
-	source := manifest.Paths.Source
-	if source == "" {
-		source = manifest.Paths.Config
-	}
-	if !path.IsAbs(source) || path.Clean(source) != source || strings.Contains(source, "\\") {
-		return "", nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
-	}
-	target := manifest.Root + "/payload/posix" + source
-	_, data, err = readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
-	if err != nil {
-		return "", nil, err
-	}
-	if json.Unmarshal(data, &config) != nil || config == nil || hasConfigInclude(config) {
-		return "", nil, errors.New("settings preview requires one JSON object without includes; consolidate the configuration before capture")
-	}
-	return version, config, nil
+	return version, err
 }
 
 func hasConfigInclude(value any) bool {
@@ -136,57 +183,82 @@ func stageGatewayArchive(ctx context.Context, archive, staged string) error {
 	return nil
 }
 
-func readGatewayEntry(ctx context.Context, staged string, matches func(string) bool) (string, []byte, error) {
+func readGatewayEntry(ctx context.Context, staged string, matches func(string) bool, check func(*tar.Header) error) (string, []byte, error) {
+	var found string
+	var data []byte
+	err := scanGatewayArchive(ctx, staged, check != nil, func(header *tar.Header, r io.Reader) error {
+		if check != nil {
+			if err := check(header); err != nil {
+				return err
+			}
+		}
+		if !matches(header.Name) {
+			return nil
+		}
+		if found != "" || header.Typeflag != tar.TypeReg || header.Size > 1<<20 {
+			return errors.New("expected one regular manifest and one regular configuration, each at most 1 MiB")
+		}
+		found = header.Name
+		var err error
+		data, err = io.ReadAll(r)
+		if err != nil {
+			return errors.New("cannot read the archived manifest or configuration")
+		}
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if found == "" {
+		return "", nil, errors.New("backup lacks the declared configuration or manifest")
+	}
+	return found, data, nil
+}
+
+func scanGatewayArchive(ctx context.Context, staged string, strictEnd bool, visit func(*tar.Header, io.Reader) error) error {
 	file, err := os.Open(staged)
 	if err != nil {
-		return "", nil, errors.New("cannot read the private backup copy")
+		return errors.New("cannot read the private backup copy")
 	}
 	defer file.Close()
 	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
 	defer stop()
 	stream, err := gzip.NewReader(file)
 	if err != nil {
-		return "", nil, errors.New("select a complete gzip backup")
+		return errors.New("select a gzip backup")
 	}
 	defer stream.Close()
 	const maxScanBytes = 4 << 30
 	scan := &io.LimitedReader{R: stream, N: maxScanBytes + 1}
 	reader := tar.NewReader(scan)
-	var found string
-	var data []byte
 	for {
 		header, err := reader.Next()
 		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
+			return ctx.Err()
 		}
 		if scan.N == 0 {
-			return "", nil, errors.New("backup exceeds the 4 GiB archive scan limit")
+			return errors.New("backup exceeds the 4 GiB archive scan limit")
 		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return "", nil, errors.New("cannot scan the backup archive")
+			return errors.New("cannot scan the backup archive")
 		}
-		if !matches(header.Name) {
-			continue
-		}
-		if found != "" || header.Typeflag != tar.TypeReg || header.Size > 1<<20 {
-			return "", nil, errors.New("expected one regular manifest and one regular configuration, each at most 1 MiB")
-		}
-		found = header.Name
-		data, err = io.ReadAll(reader)
-		if err != nil {
-			return "", nil, errors.New("cannot read the archived manifest or configuration")
+		if err := visit(header, reader); err != nil {
+			return err
 		}
 	}
 	// A tar end marker can precede more compressed data. Charge that data too
 	// and let the gzip reader check its trailer before returning any contents.
+	if strictEnd {
+		var extra [1]byte
+		if n, err := io.ReadFull(scan, extra[:]); n != 0 || err != io.EOF {
+			return errors.New("workspace review requires the backup to end at the tar terminator")
+		}
+	}
 	if _, err := io.Copy(io.Discard, scan); err != nil || scan.N == 0 {
-		return "", nil, errors.New("invalid gzip stream or more than 4 GiB of expanded backup data")
+		return errors.New("invalid gzip stream or more than 4 GiB of expanded backup data")
 	}
-	if found == "" {
-		return "", nil, errors.New("backup lacks the declared configuration or manifest")
-	}
-	return found, data, nil
+	return nil
 }
