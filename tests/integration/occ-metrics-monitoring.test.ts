@@ -458,8 +458,12 @@ test(
       }
     }
     const { promURL, containers } = await startPrometheus();
-    // Use the server image's promtool for repeatable scrape timing and replica resets.
-    const rules = { fuzzy_compare: true, tests: httpPanelTests(packagedPanels) };
+    // The group interval sets sample spacing, not promtool's one-minute evaluation step.
+    const rules = {
+      evaluation_interval: "5s",
+      fuzzy_compare: true,
+      tests: httpPanelTests(packagedPanels),
+    };
     await writeFile(join(directory, "http.test.yml"), JSON.stringify(rules));
     await run(engine, [
       "exec",
@@ -553,8 +557,9 @@ test(
     const panels = httpPanelQueries(provisionedPanels);
     const proxy = `${grafanaURL}/api/datasources/proxy/uid/occ-prometheus`;
     const samples = (expr: string) => querySamples(proxy, "occ-request", expr);
-    const waitForTraffic = (successes: number, errors: number) =>
-      waitForMonitoring(
+    const waitForTraffic = async (successes: number, errors: number) => {
+      let observed: Record<string, number> | undefined;
+      await waitForMonitoring(
         "occ-request",
         async () => {
           const [reads, failures, health, rates, percentages] = await Promise.all([
@@ -568,20 +573,43 @@ test(
           ]);
           const rate = (status: string) =>
             rates.find(({ labels }) => labels?.status_class === status)?.value;
-          const share = percentages[0]?.value;
-          return (
-            reads[0]?.value === successes &&
-            failures[0]?.value === errors &&
-            health.some(({ labels, value }) => labels?.job === "occ-api" && value === 1) &&
-            (rate("2xx") ?? 0) > 0 &&
+          const reads2xx = reads[0]?.value;
+          const responses5xx = failures[0]?.value;
+          const up = health.find(({ labels }) => labels?.job === "occ-api")?.value;
+          const rps2xx = rate("2xx");
+          const rps5xx = rate("5xx");
+          const pct5xx = percentages[0]?.value;
+          if (
+            reads2xx === successes &&
+            responses5xx === errors &&
+            up === 1 &&
+            rps2xx !== undefined &&
+            rps2xx > 0 &&
+            pct5xx !== undefined &&
             (errors === 0
-              ? share === 0 && rate("5xx") === undefined
-              : share !== undefined && share > 0 && share < 100 && (rate("5xx") ?? 0) > 0)
-          );
+              ? pct5xx === 0 && rps5xx === undefined
+              : pct5xx > 0 && pct5xx < 100 && rps5xx !== undefined && rps5xx > 0)
+          ) {
+            // The panel filters zero rates. Distinguish an absent series from a measured zero.
+            observed = {
+              reads2xx,
+              responses5xx,
+              rps2xx,
+              rps5xx: rps5xx ?? 0,
+              rps5xxPresent: Number(rps5xx !== undefined),
+              pct5xx,
+              up,
+            };
+            return true;
+          }
+          return false;
         },
         [["grafana", grafana], ...containers],
         containerState,
       );
+      assert(observed && Object.values(observed).every(Number.isFinite));
+      t.diagnostic(JSON.stringify(observed));
+    };
 
     // Observe a successful scrape before the only failure. A second completed
     // read proves that the later scrape also covers recovery.
