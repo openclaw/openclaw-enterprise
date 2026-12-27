@@ -1,0 +1,81 @@
+diff --git a/src/gateway/worker-environments/worker-turn-detached-context.test.ts b/src/gateway/worker-environments/worker-turn-detached-context.test.ts
+index 23e69e1..94e1f49 100644
+--- a/src/gateway/worker-environments/worker-turn-detached-context.test.ts
++++ b/src/gateway/worker-environments/worker-turn-detached-context.test.ts
+@@ -290,13 +290,15 @@ describe("worker detached model-context branch parity", () => {
+   });
+ 
+   it.each([
+-    [false, undefined],
+-    [true, undefined],
+-    [false, "openclaw.runtime-context"],
+-    [true, "openclaw.system-update"],
++    [false, undefined, false],
++    [true, undefined, false],
++    [false, "openclaw.runtime-context", false],
++    [true, "openclaw.system-update", false],
++    [false, undefined, true],
++    [true, "openclaw.runtime-context", true],
+   ] as const)(
+-    "commits a fallback after the failed candidate's own output (tool activity: %s; context: %s)",
+-    async (withToolActivity, customType) => {
++    "commits a fallback after the failed candidate's own output (tool activity: %s; context: %s; prompt checkpoint: %s)",
++    async (withToolActivity, customType, promptCheckpoint) => {
+       const runId = "worker-model-fallback";
+       const inputRecorder = recorder();
+       const committer = createWorkerTranscriptCommitter({
+@@ -376,7 +378,12 @@ describe("worker detached model-context branch parity", () => {
+             if (launched.outcome.kind !== "rejected") {
+               throw new Error("expected primary failure");
+             }
+-            failedLeaf = (await SessionManager.openAsync(sessionTarget)).getLeafId();
++            const failed = await SessionManager.openAsync(sessionTarget);
++            if (promptCheckpoint) {
++              // The Gateway writes this entry when it settles the failed worker turn.
++              await failed.appendCustomEntryAsync("openclaw.system-prompt", { restart: true });
++            }
++            failedLeaf = failed.getLeafId();
+             throw launched.outcome.error;
+           }
+           if (launched.outcome.kind === "rejected" && launched.outcome.error !== commitComplete) {
+@@ -411,6 +418,7 @@ describe("worker detached model-context branch parity", () => {
+     "user",
+     "other-custom",
+     "other-entry",
++    "checkpoint-only",
+   ])("keeps the admission fence for a %s suffix", async (suffix) => {
+     const runId = "worker-context-fence";
+     const inputRecorder = recorder();
+@@ -420,7 +428,7 @@ describe("worker detached model-context branch parity", () => {
+     const writer = await SessionManager.openAsync(sessionTarget);
+     const context = runtimeContext();
+     await writer.appendMessageAsync(context);
+-    if (suffix !== "context-only") {
++    if (suffix !== "context-only" && suffix !== "checkpoint-only") {
+       await writer.appendMessageAsync(attachSessionTranscriptRunId(assistant("own output"), runId));
+     }
+     if (suffix === "foreign-output") {
+@@ -434,6 +442,9 @@ describe("worker detached model-context branch parity", () => {
+       await writer.appendMessageAsync({ ...context, customType: "unrelated" });
+     } else if (suffix === "other-entry") {
+       await writer.appendCustomEntryAsync("unrelated", {});
++    } else if (suffix === "checkpoint-only") {
++      // A prompt checkpoint is not run output.
++      await writer.appendCustomEntryAsync("openclaw.system-prompt", { restart: true });
+     }
+     const result = await launchProbe(runId, { userTurnTranscriptRecorder: inputRecorder });
+     expect(result.launch).toEqual({ baseLeafId: admittedLeaf, history: [] });
+diff --git a/src/gateway/worker-environments/worker-turn-user-message.ts b/src/gateway/worker-environments/worker-turn-user-message.ts
+index cf7f879..5788675 100644
+--- a/src/gateway/worker-environments/worker-turn-user-message.ts
++++ b/src/gateway/worker-environments/worker-turn-user-message.ts
+@@ -338,7 +338,8 @@ export async function readWorkerTurnInputContext(params: WorkerTurnInputParams)
+     let hasRunOutput = false;
+     const isRunContinuation = suffix.every((entry) => {
+       if (entry.type !== "message") {
+-        return false;
++        // Settling a failed worker turn writes the prompt checkpoint after the run's output.
++        return entry.type === "custom" && entry.customType === "openclaw.system-prompt";
+       }
+       const { message } = entry;
+       const runId = readSessionTranscriptRunId(message);

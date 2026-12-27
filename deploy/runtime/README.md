@@ -69,6 +69,13 @@ OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
 
+`openclaw-worker-fallback-checkpoint.patch` lets a Dedicated OpenClaw run continue
+on a fallback model after a provider error. The Gateway writes a system prompt
+checkpoint when it accepts a failed worker turn. Without the patch, the next attempt
+starts before that checkpoint, the Gateway refuses its first transcript commit with
+`stale-base-leaf`, and no fallback model receives a request. Remove this bridge when
+the source no longer starts worker turns ([OpenClaw #224889](https://github.com/openclaw/openclaw/pull/224889)).
+
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 
