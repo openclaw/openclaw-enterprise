@@ -1,18 +1,91 @@
 // Registry-only input to the existing verifier fixture. Import image data, not
 // a workload filesystem. Never attach a network or change an engine registry setting.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { get } from "node:http";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 const digest = /^sha256:[a-f0-9]{64}$/u;
-const localRef = /^127[.]0[.]0[.]1:([1-9][0-9]{0,4})\/[^:@\s]+@(sha256:[a-f0-9]{64})$/u;
+const localRef = /^127[.]0[.]0[.]1:([1-9][0-9]{0,4})\/([^:@\s]+)@(sha256:[a-f0-9]{64})$/u;
 const cacheMissPrerequisite =
-  "A registry-only verifier needs Skopeo on PATH and space for image archives in the test temp directory and layers in the selected engine.";
+  "A registry-only verifier needs Skopeo on PATH, temp space for compressed blobs and a Docker archive, and engine space for the loaded layers.";
+
+class LayerError extends Error {}
+
+// Raw transport errors can contain the request path or local filenames.
+function safeLayerError(error, signal) {
+  if (error instanceof LayerError) {
+    return error;
+  }
+  if (signal.aborted) {
+    return new Error("Verifier layer transfer deadline exceeded");
+  }
+  if (["ENOSPC", "EDQUOT"].includes(error.code)) {
+    return new Error("Insufficient verifier scratch space");
+  }
+  return new Error("Verifier layer transfer failed");
+}
+
+// node:http with an explicit IPv4 address and no pooled/proxy agent sends a
+// single GET. No credentials, redirect handling, registry config or fallback.
+async function stageLayer(port, repositoryPath, layer, directory, signal) {
+  let response;
+  try {
+    response = await new Promise((resolve, reject) => {
+      get(
+        {
+          hostname: "127.0.0.1",
+          family: 4,
+          port,
+          agent: false,
+          signal,
+          path: "/v2/" + repositoryPath + "/blobs/" + layer.digest,
+        },
+        resolve,
+      ).on("error", reject);
+    });
+    if (response.statusCode !== 200) {
+      throw new LayerError("Verifier layer GET: HTTP " + response.statusCode);
+    }
+    const length = response.headers["content-length"];
+    if (length !== undefined && length !== String(layer.size)) {
+      throw new LayerError("Verifier layer Content-Length differs from its descriptor");
+    }
+    const hash = createHash("sha256");
+    let received = 0;
+    await pipeline(
+      response,
+      async function* bounded(input) {
+        for await (const chunk of input) {
+          received += chunk.length;
+          if (received > layer.size) {
+            throw new LayerError("Verifier layer exceeds its descriptor size");
+          }
+          hash.update(chunk);
+          yield chunk;
+        }
+      },
+      createWriteStream(join(directory, layer.digest.slice(7)), { flags: "wx", mode: 0o600 }),
+      { signal },
+    );
+    if (received !== layer.size) {
+      throw new LayerError("Verifier layer is shorter than its descriptor");
+    }
+    if ("sha256:" + hash.digest("hex") !== layer.digest) {
+      throw new LayerError("Verifier layer digest mismatch");
+    }
+  } catch (error) {
+    throw safeLayerError(error, signal);
+  } finally {
+    response?.destroy();
+  }
+}
 
 export async function inspectVerifierImage(engine, ref) {
   try {
@@ -54,6 +127,7 @@ export async function withRegistryVerifierImage(
       /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(registry),
     "Select a running loopback registry container and its digest-pinned runtime",
   );
+  const [, hostPort, repository, manifestDigest] = match;
   // The explicit name or ID selects the container on this run's engine. As in
   // selectDevelopmentImageRegistry, unpublished ports do not count.
   const { stdout } = await engine(
@@ -69,7 +143,7 @@ export async function withRegistryVerifierImage(
     for (const binding of bindings ?? []) {
       assert.equal(binding.HostIp, "127.0.0.1", "All published ports must be IPv4 loopback-only");
       const tcp = /^([1-9][0-9]{0,4})\/tcp$/u.exec(port);
-      if (tcp && Number(tcp[1]) <= 65535 && binding.HostPort === match[1]) {
+      if (tcp && Number(tcp[1]) <= 65535 && binding.HostPort === hostPort) {
         matchedPort = true;
       }
     }
@@ -96,11 +170,14 @@ export async function withRegistryVerifierImage(
     .map((line) => line.trim().split(/\s+/u))
     .filter((fields) => fields[0] === image);
   assert.ok(
-    targets.length === 1 && targets[0][2] === match[2],
+    targets.length === 1 && targets[0][2] === manifestDigest,
     "The owned node must retain the selected platform manifest",
   );
-  const manifestBytes = (await engine(...ctr, "content", "get", match[2])).stdout;
-  assert.equal("sha256:" + createHash("sha256").update(manifestBytes).digest("hex"), match[2]);
+  const manifestBytes = (await engine(...ctr, "content", "get", manifestDigest)).stdout;
+  assert.ok(
+    "sha256:" + createHash("sha256").update(manifestBytes).digest("hex") === manifestDigest,
+    "Verifier node manifest digest mismatch",
+  );
   const manifest = JSON.parse(manifestBytes);
   assert.ok(
     manifest.schemaVersion === 2 &&
@@ -115,7 +192,10 @@ export async function withRegistryVerifierImage(
   );
   const config = manifest.config.digest;
   const configBytes = (await engine(...ctr, "content", "get", config)).stdout;
-  assert.equal("sha256:" + createHash("sha256").update(configBytes).digest("hex"), config);
+  assert.ok(
+    "sha256:" + createHash("sha256").update(configBytes).digest("hex") === config,
+    "Verifier node config digest mismatch",
+  );
   const record = JSON.parse(configBytes);
   assert.equal(record.os, "linux");
   assert.match(record.architecture ?? "", /^[a-z0-9_]+$/u);
@@ -135,7 +215,7 @@ export async function withRegistryVerifierImage(
   const tmp = await mkdtemp(join(root, "verifier-image-"));
   const tag = "localhost/oce-fixture-verifier:" + randomUUID();
   const archive = join(tmp, "image.tar");
-  const sourceArchive = join(tmp, "source.tar");
+  const source = join(tmp, "source");
   let loading = false;
   try {
     assert.equal(await inspectVerifierImage(engine, tag), undefined);
@@ -145,74 +225,98 @@ export async function withRegistryVerifierImage(
     } catch {
       throw new Error(cacheMissPrerequisite);
     }
-    // Export the node's bytes without changing its tags or reconnecting the
-    // registry. Never load its OCI names into the host engine.
-    const output = await open(sourceArchive, "wx", 0o600);
-    try {
-      const platform = [record.os, record.architecture, record.variant].filter(Boolean).join("/");
-      const child = spawn(
-        state.containerEngine,
-        [
-          ...ctr,
-          "images",
-          "export",
-          "--local",
-          "--skip-manifest-json",
-          "--platform",
-          platform,
-          "-",
-          image,
-        ],
-        {
-          env: environment,
-          stdio: ["ignore", output.fd, "ignore"],
-          timeout: 240000,
-          killSignal: "SIGKILL",
-        },
-      );
-      const [code] = await once(child, "close");
-      assert.equal(code, 0, "Failed to export the selected node image. " + cacheMissPrerequisite);
-    } finally {
-      await output.close();
-    }
-    const { stdout: index } = await execute("tar", ["-xOf", sourceArchive, "index.json"], {
-      env,
-      timeout: 120000,
-      maxBuffer: 4 << 20,
-    });
-    assert.deepEqual(
-      JSON.parse(index).manifests.map((descriptor) => descriptor.digest),
-      [match[2]],
+    // dir: reads manifest.json and hex-digest files. Stage only the exact
+    // config and the distinct layers authorized by the already verified manifest.
+    const segments = repository.split("/");
+    assert.ok(
+      segments.every((part) => part && part !== "." && part !== ".."),
+      "Invalid verifier repository path",
     );
-    // Local transports only. Do not permit descriptor URLs to supply missing layers.
-    assert.ok([manifest.config, ...manifest.layers].every((entry) => !entry.urls?.length));
-    try {
-      await execute(
-        "skopeo",
-        ["copy", "oci-archive:" + sourceArchive, "docker-archive:" + archive + ":" + tag],
-        { env, timeout: 240000, maxBuffer: 4 << 20 },
+    const repositoryPath = segments.map(encodeURIComponent).join("/");
+    const sizes = new Map();
+    for (const entry of [manifest.config, ...manifest.layers]) {
+      assert.ok(
+        typeof entry?.digest === "string" &&
+          digest.test(entry.digest) &&
+          Number.isSafeInteger(entry.size) &&
+          entry.size >= 0 &&
+          (entry.urls === undefined || (Array.isArray(entry.urls) && entry.urls.length === 0)),
+        "Invalid verifier blob descriptor or external URL",
       );
-    } catch {
-      throw new Error("Failed to convert the selected node image. " + cacheMissPrerequisite);
+      assert.ok(
+        !sizes.has(entry.digest) || sizes.get(entry.digest) === entry.size,
+        "Conflicting verifier blob sizes",
+      );
+      sizes.set(entry.digest, entry.size);
     }
-    await rm(sourceArchive);
+    assert.ok(
+      Buffer.byteLength(configBytes) === sizes.get(config),
+      "Verifier node config size mismatch",
+    );
+    await mkdir(source, { mode: 0o700 });
+    const privateFile = { flag: "wx", mode: 0o600 };
+    await writeFile(join(source, "manifest.json"), manifestBytes, privateFile);
+    await writeFile(join(source, config.slice(7)), configBytes, privateFile);
+    sizes.delete(config);
+    const deadline = AbortSignal.timeout(240000);
+    for (const [digest, size] of sizes) {
+      await stageLayer(hostPort, repositoryPath, { digest, size }, source, deadline);
+    }
+    try {
+      await execute("skopeo", ["copy", "dir:" + source, "docker-archive:" + archive + ":" + tag], {
+        env,
+        timeout: 240000,
+        maxBuffer: 4 << 20,
+      });
+    } catch {
+      throw new Error("Verifier archive conversion failed. " + cacheMissPrerequisite);
+    }
+    await rm(source, { recursive: true });
     // Inspect the load plan before giving it to the engine. Never let an archive
     // introduce the selected reference or replace a preexisting host tag.
-    const { stdout: plan } = await execute("tar", ["-xOf", archive, "manifest.json"], {
-      env: { PATH: environment.PATH },
-      timeout: 120000,
-      maxBuffer: 4 << 20,
-    });
-    const entries = JSON.parse(plan);
-    assert.equal(entries.length, 1);
-    assert.deepEqual(entries[0].RepoTags, [tag]);
+    async function archiveMember(name) {
+      try {
+        return (
+          await execute("tar", ["-xOf", archive, name], {
+            env,
+            encoding: "buffer",
+            timeout: 120000,
+            maxBuffer: 4 << 20,
+          })
+        ).stdout;
+      } catch {
+        throw new Error("Verifier archive member read failed");
+      }
+    }
+    let entries;
+    try {
+      entries = JSON.parse((await archiveMember("manifest.json")).toString("utf8"));
+    } catch {
+      throw new Error("Verifier archive load plan unreadable");
+    }
+    assert.ok(
+      Array.isArray(entries) &&
+        entries.length === 1 &&
+        Array.isArray(entries[0]?.RepoTags) &&
+        entries[0].RepoTags.length === 1 &&
+        entries[0].RepoTags[0] === tag,
+      "Verifier archive must contain only its fixture tag",
+    );
     assert.ok(
       [config.slice(7) + ".json", "blobs/sha256/" + config.slice(7)].includes(entries[0].Config),
       "Archive config must be the selected immutable config",
     );
+    assert.ok(
+      (await archiveMember(entries[0].Config)).equals(Buffer.from(configBytes)),
+      "Verifier archive config bytes differ from the selected config",
+    );
     assert.equal(await inspectVerifierImage(engine, tag), undefined);
     loading = true;
-    await engine("load", "--input", archive);
+    try {
+      await engine("load", "--input", archive);
+    } catch {
+      throw new Error("Verifier archive engine load failed. Check available engine space.");
+    }
     const loaded = await inspectVerifierImage(engine, tag);
     assert.ok(
       loaded &&

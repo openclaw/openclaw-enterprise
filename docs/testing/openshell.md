@@ -181,9 +181,10 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-Gateway backups require the selected runtime’s verifier. For a node-only loopback
-image, install Skopeo on the runner; reserve temp space for the export, unpacked
-OCI layout and Docker archive, plus engine space for layers.
+Gateway backups require the selected runtime’s verifier. On an engine cache miss,
+keep the selected loopback registry running. Install Skopeo; allow scratch space
+for verified layer blobs and the uncompressed Docker archive, and engine space
+for loaded layers.
 
 Each command tests its own profile’s setup, Workspace reconciliation and cleanup.
 Kubernetes tests browser access and an Agent reply with OIDC and `OPENAI_API_KEY`
