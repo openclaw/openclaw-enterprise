@@ -117,22 +117,28 @@ function httpPanelTests(panels: readonly unknown[]) {
     })),
   });
   const target = (instance: string) => `job="occ-api",instance="${instance}"`;
-  const up = (instance: string, values: string) => ({ series: `up{${target(instance)}}`, values });
   const scrape = (eval_time: string, instance: string, value?: number) => ({
     expr: health,
     eval_time,
     exp_samples: value === undefined ? [] : [{ labels: `up{${target(instance)}}`, value }],
   });
-  const labels = (instance: string, status: string) =>
-    `${target(instance)},service="api",status_class="${status}"`;
-  const responses = (pod: string, status: string, values: string, run = `run-${pod}`) => ({
-    series: `occ_http_responses_total{${labels(pod, status)},process_run_id="${run}"}`,
-    values,
-  });
-  const detail = (pod: string, status: string, values: string) => ({
-    series: `occ_http_requests_total{${labels(pod, status)},route="/installation",method="GET"}`,
-    values,
-  });
+  const seriesFor = (...extraLabels: string[]) => {
+    const podLabels = (pod: string) => [...extraLabels, target(pod)].join(",");
+    const http = (pod: string, status: string) =>
+      `${podLabels(pod)},service="api",status_class="${status}"`;
+    return {
+      up: (pod: string, values: string) => ({ series: `up{${podLabels(pod)}}`, values }),
+      responses: (pod: string, status: string, values: string, run = `run-${pod}`) => ({
+        series: `occ_http_responses_total{${http(pod, status)},process_run_id="${run}"}`,
+        values,
+      }),
+      detail: (pod: string, status: string, values: string) => ({
+        series: `occ_http_requests_total{${http(pod, status)},route="/installation",method="GET"}`,
+        values,
+      }),
+    };
+  };
+  const { up, responses, detail } = seriesFor();
 
   // A stale marker does not split a rate window. Two processes serve the
   // same version at the same address, each with its own counter history.
@@ -164,22 +170,19 @@ function httpPanelTests(panels: readonly unknown[]) {
 
   // Pod discovery assigns a new instance in the same deployment. If Prometheus
   // was down during replacement, the old address has no stale marker.
-  const demo = (input: { series: string; values: string }) => ({
-    ...input,
-    series: input.series.replace("{", '{cluster="demonstration",installation="oce",'),
-  });
+  const demo = seriesFor('cluster="demonstration"', 'installation="oce"');
   const retiredPod = [
-    up("retired", "1 1 _ _ _ _"),
-    responses("retired", "2xx", "0 3 _ _ _ _"),
-    responses("retired", "5xx", "0 1 _ _ _ _"),
-  ].map(demo);
-  const replacementUp = demo(up("replacement", "_ _ _ 1 1 1"));
+    demo.up("retired", "1 1 _ _ _ _"),
+    demo.responses("retired", "2xx", "0 3 _ _ _ _"),
+    demo.responses("retired", "5xx", "0 1 _ _ _ _"),
+  ];
+  const replacementUp = demo.up("replacement", "_ _ _ 1 1 1");
   const replacementPod = [
     replacementUp,
-    demo(responses("replacement", "2xx", "_ _ _ 0 2 3")),
-    demo(responses("replacement", "5xx", "_ _ _ 0 0 0")),
+    demo.responses("replacement", "2xx", "_ _ _ 0 2 3"),
+    demo.responses("replacement", "5xx", "_ _ _ 0 0 0"),
   ];
-  const failedUp = demo(up("retired", "1 1 0 _ _ _"));
+  const failedUp = demo.up("retired", "1 1 0 _ _ _");
   const podExpiry = [
     // At 15s the last scrape of the retired Pod is 10s old. Prometheus extends
     // its rates by half a scrape interval. At 20s only the new Pod counts.
@@ -394,7 +397,7 @@ function httpPanelTests(panels: readonly unknown[]) {
       input_series: [
         ...retiredPod,
         replacementUp,
-        demo(detail("replacement", "2xx", "_ _ _ 0 2 3")),
+        demo.detail("replacement", "2xx", "_ _ _ 0 2 3"),
       ],
       promql_expr_test: podExpiry,
     },
@@ -425,7 +428,7 @@ function httpPanelTests(panels: readonly unknown[]) {
     {
       // A stale marker removes that failure before the age limit.
       interval: "5s",
-      input_series: [demo(up("retired", "1 1 0 stale _ _")), ...replacementPod],
+      input_series: [demo.up("retired", "1 1 0 stale _ _"), ...replacementPod],
       promql_expr_test: [check("20s", 0)],
     },
   ];
