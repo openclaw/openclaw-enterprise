@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-22 10:53"
-last_updated_session: "authoring-run/0f94b0cb-db19-4249-85a4-40b650fa349a"
+updated: "2026-12-27 17:53"
+last_updated_session: "authoring-run/612114ed-b498-4a49-837e-679ce45bf103"
 ---
 
 # OpenClaw Enterprise release flow
@@ -142,9 +142,11 @@ It reads the [source selection job or image receipt](../release/receipts.md#patc
 and follows first-parent Git history after that release through the pinned SHA.
 
 `scripts/ci/release-changelog.ts:renderChangelog` selects changes that affect
-operators. Image-only notes exclude chart-only and CLI-only changes. A PR
-must match the repository and merge SHA. If GitHub is unavailable, the
-workflow uses Git titles and authors.
+operators. Image-only notes exclude chart-only and CLI-only changes. The
+renderer uses PR details only when the repository and merge SHA match.
+If a lookup fails, it uses Git titles and authors. It keeps the PR link if
+only one change cites that number. If several changes cite it, the renderer
+links each commit by SHA and counts it as a direct commit.
 
 `scripts/ci/release-changelog-llm.ts:draftNarrative` makes at most one
 OpenAI Responses API request with high reasoning effort, `store: false` and no
@@ -224,6 +226,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 17:53: Explain how the changelog links commits that cite the same PR when lookup fails. (authoring-run/612114ed-b498-4a49-837e-679ce45bf103 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
 - 2026-12-22 11:07: Share editorial rules with the changelog skill and configure the model for high reasoning effort. (authoring-run/29494c1a-1fc0-450e-9238-43d60e7e91e2 - 7211efd41ced65ac9eab15a03b8614689f80158c)
 
