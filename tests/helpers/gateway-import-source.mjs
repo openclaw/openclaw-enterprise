@@ -10,40 +10,51 @@ const execute = promisify(execFile);
 // The PTY hosts only occ. Generate the disposable value after the no-echo
 // prompt appears. Never return its bytes or a raw transcript to the test runner.
 const terminalProof = String.raw`
-import errno, os, pty, secrets, select, subprocess, sys, time
+import os, pty, secrets, select, signal, subprocess, sys, termios, time
 
 mode = sys.argv[1]
 master, slave = pty.openpty()
+original = termios.tcgetattr(slave)
 child = subprocess.Popen(sys.argv[2:], stdin=slave, stderr=slave, stdout=subprocess.PIPE)
-os.close(slave)
+transcript = bytearray()
+def receive(timeout):
+    if not select.select([master], [], [], timeout)[0]:
+        return False
+    transcript.extend(os.read(master, 8192))
+    if len(transcript) > 65536:
+        raise RuntimeError("unexpected terminal output")
+    return True
+
 try:
     deadline = time.monotonic() + 150
-    transcript = bytearray()
-    key = b"sk-proj-" + secrets.token_hex(24).encode()
-    sent = False
-    while True:
-        wait = deadline - time.monotonic()
-        if wait <= 0 or not select.select([master], [], [], wait)[0]:
-            raise RuntimeError("credential prompt timeout")
-        try:
-            chunk = os.read(master, 8192)
-        except OSError as error:
-            if error.errno != errno.EIO:
-                raise
-            break
-        if not chunk:
-            break
-        transcript.extend(chunk)
-        if len(transcript) > 65536:
-            raise RuntimeError("unexpected terminal output")
-        if not sent and b"to cancel: " in transcript:
-            if b"TokenService" not in transcript or b"No archive credential is sent" not in transcript:
-                raise RuntimeError("missing consent notice")
-            os.write(master, (key if mode == "enroll" else b"") + b"\r")
-            sent = True
-    stdout, _ = child.communicate(timeout=10)
-    if key in transcript or key in stdout or not sent:
-        raise RuntimeError("unsafe or missing credential prompt")
+    while b"to cancel: " not in transcript:
+        if child.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("credential prompt did not appear")
+        receive(0.1)
+    if b"TokenService" not in transcript or b"No archive credential is sent" not in transcript:
+        raise RuntimeError("missing consent notice")
+    if termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL | termios.ICANON):
+        raise RuntimeError("credential prompt is not hidden")
+    key = b""
+    if mode == "sigterm":
+        child.send_signal(signal.SIGTERM)
+    else:
+        if mode == "enroll":
+            key = b"sk-proj-" + secrets.token_hex(24).encode()
+        os.write(master, key + b"\r")
+    try:
+        stdout, _ = child.communicate(timeout=3 if mode == "sigterm" else 60)
+    except subprocess.TimeoutExpired:
+        if mode == "sigterm":
+            sys.exit(3)
+        raise
+    # The same slave stays open: closing stdin must not be what unblocks the CLI.
+    if termios.tcgetattr(slave) != original:
+        raise RuntimeError("credential prompt did not restore terminal settings")
+    while receive(0):
+        pass
+    if b"sk-proj-" in transcript or b"sk-proj-" in stdout or (key and (key in transcript or key in stdout)):
+        raise RuntimeError("unsafe credential output")
     if mode == "enroll":
         if child.returncode != 0:
             raise RuntimeError("credential enrollment failed")
@@ -51,10 +62,11 @@ try:
     elif child.returncode == 0 or stdout or b"no credential sent" not in transcript:
         raise RuntimeError("cancellation did not refuse enrollment")
 finally:
-    os.close(master)
     if child.poll() is None:
         child.kill()
     child.wait()
+    os.close(master)
+    os.close(slave)
 `;
 
 async function readEnrollmentReceipt(path) {
@@ -91,8 +103,22 @@ export async function verifyGatewayImportSource({
   const receiptName = name + ".jsonl";
   const receipt = join(root, receiptName);
   const enroll = [...prepare, "--enroll-openai", name, "--enrollment-receipt", receipt];
-  const terminal = (mode) =>
-    execute("python3", ["-c", terminalProof, mode, occ, ...target, ...enroll], { env });
+  const terminal = async (mode) => {
+    let timedOut;
+    try {
+      return await execute("python3", ["-c", terminalProof, mode, occ, ...target, ...enroll], {
+        env,
+      });
+    } catch (error) {
+      // Preserve only the fixed outcome. execFile errors also hold private streams and argv.
+      timedOut = mode === "sigterm" && error.code === 3;
+    }
+    throw new Error(
+      timedOut
+        ? "Idle SIGTERM did not release the hidden prompt within three seconds"
+        : "Gateway Source terminal check failed: " + mode,
+    );
+  };
   const inventory = () =>
     Promise.all(
       ["agent", "credential-source"].map(async (resource) =>
@@ -113,6 +139,9 @@ export async function verifyGatewayImportSource({
     return true;
   });
   await terminal("cancel");
+  await terminal("sigterm");
+  assert.equal((await readdir(root)).includes(receiptName), false);
+  assert.deepEqual(await inventory(), before);
 
   // A real principal with no grants must be denied before the credential prompt.
   const principal = await json("iam", "service-principal", "create");

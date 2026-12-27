@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -111,7 +112,7 @@ func readyImportOpenAISource(value any, namespace string) (string, bool) {
 		len(config) == 1 && config["provider_preset"] == "openai"
 }
 
-func promptFreshOpenAIKey(cmd *cobra.Command, origin, namespace, name string) (string, error) {
+func promptFreshOpenAIKey(cmd *cobra.Command, origin, namespace, name string) (key string, err error) {
 	input, ok := cmd.InOrStdin().(*os.File)
 	output, outputOK := cmd.ErrOrStderr().(*os.File)
 	if !ok || !outputOK || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
@@ -123,21 +124,24 @@ func promptFreshOpenAIKey(cmd *cobra.Command, origin, namespace, name string) (s
 	if err != nil {
 		return "", errors.New("cannot disable terminal echo")
 	}
+	defer func() {
+		if term.Restore(int(input.Fd()), state) != nil {
+			key, err = "", errors.New("cannot restore terminal settings; no credential sent")
+		}
+	}()
+	reader, err := importTerminalReader(cmd.Context(), input)
+	if err != nil {
+		return "", errors.New("cannot prepare cancellable terminal input; no credential sent")
+	}
 	device := struct {
 		io.Reader
 		io.Writer
-	}{input, output}
-	_, noticeErr := fmt.Fprintf(output, "Transfer one fresh OpenAI project key to TokenService at %s, Namespace %s, Source %q. No archive credential is sent.\r\n", origin, namespace, name)
-	var key string
-	if noticeErr == nil {
-		key, err = term.NewTerminal(device, "").ReadPassword("Enter the key to consent, or press Enter to cancel: ")
-	} else {
-		err = noticeErr
+	}{reader, output}
+	if _, err := fmt.Fprintf(output, "Transfer one fresh OpenAI project key to TokenService at %s, Namespace %s, Source %q. No archive credential is sent.\r\n", origin, namespace, name); err != nil {
+		return "", errors.New("cannot display enrollment prompt; no credential sent")
 	}
-	if term.Restore(int(input.Fd()), state) != nil {
-		return "", errors.New("cannot restore terminal settings; no credential sent")
-	}
-	if err != nil || key == "" {
+	key, err = term.NewTerminal(device, "").ReadPassword("Enter the key to consent, or press Enter to cancel: ")
+	if err != nil || cmd.Context().Err() != nil || key == "" {
 		return "", errors.New("enrollment canceled; no credential sent")
 	}
 	// x/term stops appending at 4096 runes. At the boundary we cannot tell
@@ -191,6 +195,13 @@ func finishImportEnrollment(attempt *os.File, namespace, name string, record any
 	// Never relay the response body or interpret a conflict as a safe retry.
 	unknown := errors.New("Source enrollment was not confirmed. Do not repeat the POST. Inspect occ credential-source list in this Namespace; if the Source is absent, have the TokenService operator reconcile custody first")
 	if err != nil {
+		if importSourceCreateDenied(err, namespace) {
+			const remedy = "OCC denied CredentialSource create before TokenService custody. Keep the receipt and ask your IAM administrator to review Source create access in this Namespace"
+			if _, writeErr := io.WriteString(attempt, "{\"event\":\"denied\",\"permission\":\"credential_source:create\"}\n"); writeErr != nil || attempt.Sync() != nil {
+				return "", errors.New(remedy + ". The receipt could not be completed")
+			}
+			return "", errors.New(remedy)
+		}
 		return "", unknown
 	}
 	id, ok := readyImportOpenAISource(record, namespace)
@@ -202,4 +213,20 @@ func finishImportEnrollment(attempt *os.File, namespace, name string, record any
 		return "", fmt.Errorf("OCC created Source %s but the receipt could not be completed; do not repeat enrollment", id)
 	}
 	return id, nil
+}
+
+// A static registration checks this grant before owner.createSource. Match
+// only OCC's two named caller denials for the requested collection, never a
+// generic 403 or a failure from the owner or the following metadata commit.
+func importSourceCreateDenied(err error, namespace string) bool {
+	var denied *occclient.APIError
+	if !errors.As(err, &denied) || denied.Status != http.StatusForbidden || denied.Code != "FORBIDDEN" || len(denied.Details) != 0 {
+		return false
+	}
+	switch denied.Message {
+	case "Not authorized: this needs CredentialSource create in Namespace " + namespace + ". Review this permission with whoever manages IAM.",
+		"Not authorized: a Restriction in Namespace " + namespace + " denies CredentialSource create, even for Installation administrators. Check your access and the applicable IAM Restriction.":
+		return true
+	}
+	return false
 }
