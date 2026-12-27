@@ -1105,7 +1105,7 @@ async function marketplaceArchive() {
   );
 }
 
-test("Marketplace bulk selection follows edited names and descriptions", async (t) => {
+async function filteredMarketplace(t: TestContext) {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Marketplace selection");
   controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
   const { page } = await newPage(t, fixture, { browser });
@@ -1124,12 +1124,10 @@ test("Marketplace bulk selection follows edited names and descriptions", async (
   const check = (name: string) => dialog.getByRole("checkbox", { name, exact: true });
   const row = (name: string) =>
     dialog.getByRole("listitem").filter({ has: page.getByRole("checkbox", { name, exact: true }) });
-  const reports = row("reports");
-  const reviews = row("reviews");
+  const details = (name: string) =>
+    dialog.getByRole("button", { name: "Details for " + name, exact: true });
   const search = dialog.getByRole("searchbox", { name: "Search marketplace" });
   const matching = check("Select all matching");
-  const server = check("MCP server reports");
-  const reviewSkill = check("Skill review");
   const publish = dialog.getByRole("button", { name: "Publish to Namespace", exact: true });
   async function preview(selection: object) {
     // Listen after inspection and submit even if the displayed count is wrong.
@@ -1146,25 +1144,38 @@ test("Marketplace bulk selection follows edited names and descriptions", async (
     await publish.waitFor();
   }
 
-  await dialog.getByRole("button", { name: "Details for reports" }).click();
-  const description = reports.getByLabel("Description");
-  await description.fill("weekly-set reports");
-  await server.uncheck();
+  await details("reports").click();
+  await row("reports").getByLabel("Description").fill("weekly-set reports");
+  await check("MCP server reports").uncheck();
   await check("reports").uncheck();
-  await dialog.getByRole("button", { name: "Details for reviews" }).click();
-  const notes = reviews.getByLabel("Description");
-  await notes.fill("weekly-set reviews");
-  await reviewSkill.uncheck();
+  await details("reviews").click();
+  await row("reviews").getByLabel("Description").fill("weekly-set reviews");
+  await check("Skill review").uncheck();
   await search.fill("weekly-set");
+  return { page, dialog, check, row, details, search, matching, publish, preview };
+}
 
+// Observe real focus before any locator action can put it back, and again after layout settles.
+async function marketplaceTab(page: Page, key: "Tab" | "Shift+Tab", target: Locator) {
+  await page.keyboard.press(key);
+  assert.ok(await hasFocus(target), key + " reaches the expected control");
+  await nextFrames(page);
+  assert.ok(await target.evaluate(hasVisibleFocus), key + " leaves focus visible");
+}
+
+test("Marketplace bulk selection follows edited names and descriptions", async (t) => {
+  const { page, dialog, check, row, search, matching, publish, preview } =
+    await filteredMarketplace(t);
+  const reviews = row("reviews");
+  const notes = reviews.getByLabel("Description");
   // Type through the first nonmatching character without refocusing the editor between keys.
   await notes.press("ControlOrMeta+a");
   await page.keyboard.type("New notes");
   assert.ok(await hasFocus(notes));
   assert.equal(await notes.inputValue(), "New notes");
-  await page.keyboard.press("Tab");
+  await marketplaceTab(page, "Tab", matching);
   const reviewsHidden = await reviews.isHidden();
-  await matching.press("Space");
+  await page.keyboard.press("Space");
   const count = await dialog.getByText(/^\d+ selected$/).textContent();
   await preview({
     marketplaceEntry: "reports",
@@ -1175,18 +1186,20 @@ test("Marketplace bulk selection follows edited names and descriptions", async (
   assert.equal(count, "1 selected");
 
   // Editing a reviewed entry invalidates approval, not the restriction to reviewed rows.
+  const description = row("reports").getByLabel("Description");
   await search.fill("weekly-set");
   await description.fill("Morning reports");
   assert.ok(await hasFocus(description));
   assert.ok(await matching.isDisabled());
   assert.ok(await publish.isHidden());
+  await marketplaceTab(page, "Tab", search);
   await search.fill("reviews");
   assert.ok(await dialog.getByText("No matching plugins").isVisible());
   await dialog.getByRole("button", { name: "Show all" }).click();
   assert.ok(await hasFocus(search));
   assert.ok(await check("external").isDisabled());
-  assert.equal(await server.isChecked(), false);
-  assert.equal(await reviewSkill.isChecked(), false);
+  assert.equal(await check("MCP server reports").isChecked(), false);
+  assert.equal(await check("Skill review").isChecked(), false);
 
   // A direct click clears only current matches. Keep the separately chosen, renamed plugin.
   const reviewsName = reviews.getByLabel("Display name");
@@ -1204,6 +1217,99 @@ test("Marketplace bulk selection follows edited names and descriptions", async (
     displayName: "Independent notes",
     description: "New notes",
   });
+});
+
+test("Marketplace edits keep Tab and Shift+Tab on visible controls", async (t) => {
+  const { page, check, row, details, search, matching } = await filteredMarketplace(t);
+  await details("reviews").click();
+  const reports = row("reports");
+  const name = reports.getByLabel("Display name");
+  const description = reports.getByLabel("Description");
+  const summary = check("Skill summary");
+  assert.ok(await summary.isEnabled());
+
+  // A matching row keeps its normal Details, metadata and component tab stops.
+  await name.focus();
+  await page.keyboard.press("Shift+Tab");
+  await nextFrames(page);
+  assert.ok(await hasFocus(details("reports")));
+  await name.focus();
+  await marketplaceTab(page, "Tab", description);
+  await marketplaceTab(page, "Tab", summary);
+  await description.fill("New reports");
+  await marketplaceTab(page, "Tab", matching);
+  assert.ok(await reports.isHidden());
+  await marketplaceTab(page, "Tab", check("reviews"));
+
+  await search.clear();
+  await name.fill("weekly-set reports");
+  await search.fill("weekly-set");
+  await name.fill("Report tools");
+  await marketplaceTab(page, "Tab", description);
+  await marketplaceTab(page, "Shift+Tab", name);
+  await marketplaceTab(page, "Shift+Tab", matching);
+  assert.ok(await reports.isHidden());
+  await marketplaceTab(page, "Shift+Tab", search);
+});
+
+test("A marketplace edit keeps the next checkbox under a single press", async (t) => {
+  const { page, check, row, details, preview } = await filteredMarketplace(t);
+  await details("reviews").click();
+  const description = row("reports").getByLabel("Description");
+  const reviews = check("reviews");
+
+  // Never retry or follow a moving checkbox: both ends of the press use the same point.
+  async function selectReviews() {
+    await reviews.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await nextFrames(page);
+    const box = await reviews.boundingBox();
+    assert.ok(box);
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const hit = () =>
+      reviews.evaluate((node, { x, y }) => document.elementFromPoint(x, y) === node, point);
+    await page.mouse.move(point.x, point.y);
+    assert.ok(await hasFocus(description));
+    assert.ok(await hit(), "press on the reviews checkbox");
+    await page.mouse.down();
+    try {
+      await nextFrames(page);
+      assert.ok(await hit(), "release on the same checkbox");
+    } finally {
+      await page.mouse.up();
+    }
+    await nextFrames(page);
+    assert.ok(await reviews.isChecked());
+  }
+
+  await description.fill("weekly-set updated");
+  await selectReviews();
+  await reviews.uncheck();
+  await description.fill("Other reports");
+  await selectReviews();
+  assert.ok(await row("reports").isHidden());
+  await preview({ marketplaceEntry: "reviews", description: "weekly-set reviews" });
+});
+
+test("Canceling a marketplace press does not redirect later focus", async (t) => {
+  const { page, check, row, search, matching } = await filteredMarketplace(t);
+  await row("reports").getByLabel("Description").fill("New reports");
+  await matching.hover();
+  await page.mouse.down();
+  try {
+    await search.hover();
+  } finally {
+    await page.mouse.up();
+  }
+  await nextFrames(page);
+  assert.ok(await row("reports").isHidden(), "canceling releases the edited row");
+  await search.click();
+  assert.equal(await check("reviews").isChecked(), false);
+
+  // Native click() activates without focusing. It must not finish the canceled press.
+  await matching.evaluate((input: HTMLInputElement) => input.click());
+  await nextFrames(page);
+  assert.ok(await hasFocus(search));
+  assert.ok(await check("reviews").isChecked());
 });
 
 test("A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL", async (t) => {

@@ -275,8 +275,8 @@ function pluginRow(
     get result() {
       return result;
     },
-    get editing() {
-      return editor?.panel.contains(document.activeElement);
+    get activeEditor() {
+      return editor?.panel.contains(document.activeElement) ? editor : undefined;
     },
     selection: (): MarketplaceSelection => ({
       marketplaceEntry: entry.name,
@@ -307,10 +307,10 @@ export function marketplacePicker(
   });
   const all = element("input", { type: "checkbox" });
   const label = element("span");
-  const bulk = element("label", {}, all, label);
   const count = element("span", { className: "hint", role: "status" });
   const heading = element("h3", { tabindex: -1 }, "Marketplace plugins");
   let reviewed: Set<string> | undefined;
+  let heldRow: HTMLLIElement | undefined;
   const showAll = button(
     "Show all",
     () => {
@@ -360,7 +360,7 @@ export function marketplacePicker(
         element("div", { className: "field" }, search),
       ),
       options.status,
-      element("div", { className: "marketplace-count" }, bulk, count),
+      element("div", { className: "marketplace-count" }, element("label", {}, all, label), count),
     ),
     list,
     empty,
@@ -376,13 +376,20 @@ export function marketplacePicker(
       available: matches.filter(({ check }) => !check.disabled),
     };
   }
+  function departingRow() {
+    const editing = rows.find((item) => item.activeEditor);
+    return editing && !matchingRows().shown.has(editing) ? editing : undefined;
+  }
   function filter() {
     const { query, shown, available } = matchingRows();
     for (const item of rows) {
       // Finish typing in place, but exclude a nonmatch from bulk actions immediately.
-      setHidden(item.row, !shown.has(item) && !item.editing);
+      setHidden(item.row, !shown.has(item) && item.row !== heldRow && !item.activeEditor);
     }
-    setHidden(empty, rows.some(({ row }) => !row.hidden));
+    setHidden(
+      empty,
+      rows.some(({ row }) => !row.hidden),
+    );
     const unfiltered = showAll.hidden ? "Select all available" : "Select all shown";
     setText(label, query ? "Select all matching" : unfiltered);
     const checked = available.filter(({ check }) => check.checked).length;
@@ -421,20 +428,42 @@ export function marketplacePicker(
     panel.scrollIntoView({ block: "start" });
     heading.focus({ preventScroll: true });
   }
-  function focusAll() {
-    all.focus({ preventScroll: true });
-  }
   search.addEventListener("input", filter);
-  bulk.addEventListener("mousedown", (event) => {
-    if (event.button !== 0 || all.disabled) {
+  list.addEventListener("keydown", (event) => {
+    const { key, altKey, ctrlKey, metaKey } = event;
+    if (key !== "Tab" || altKey || ctrlKey || metaKey || event.defaultPrevented) {
       return;
     }
-    // Hiding an edited row can move the sticky checkbox between press and release.
-    const editing = rows.find((item) => item.editing);
-    if (editing && !matchingRows().shown.has(editing)) {
+    // Only intercept an exit: the next row control would disappear during focusout.
+    const editor = departingRow()?.activeEditor;
+    if (editor && event.target === (event.shiftKey ? editor.displayName : editor.description)) {
       event.preventDefault();
-      all.addEventListener("change", focusAll, { once: true });
+      (all.disabled ? search : all).focus();
     }
+  });
+  panel.addEventListener("pointerdown", ({ button, isPrimary, pointerId }) => {
+    if (!isPrimary || button !== 0 || heldRow) {
+      return;
+    }
+    // Let the browser move focus normally without moving the pressed control before release.
+    heldRow = departingRow()?.row;
+    if (!heldRow) {
+      return;
+    }
+    const press = new AbortController();
+    function release(event: Event) {
+      if (event instanceof PointerEvent && event.pointerId !== pointerId) {
+        return;
+      }
+      press.abort();
+      heldRow = undefined;
+      // A change refreshes the rows on click. A canceled press has no change event.
+      requestAnimationFrame(filter);
+    }
+    const capture = { capture: true, signal: press.signal };
+    window.addEventListener("pointerup", release, capture);
+    window.addEventListener("pointercancel", release, capture);
+    window.addEventListener("blur", release, { signal: press.signal });
   });
   all.addEventListener("change", () => {
     for (const item of matchingRows().available) {

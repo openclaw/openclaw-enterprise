@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: "2026-12-27"
-last_updated_session: "authoring-run/fc7592ad-96e7-407f-b0d2-4bdacb225205"
+last_updated_session: "authoring-run/b4ace5f3-2a8b-4563-9c44-7ff909f54f87"
 ---
 
 # Agent Plugin Deployment Flow
@@ -82,7 +82,7 @@ graph TD
 ### Publish a plugin release
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Installation `administer` or Namespace `publish_plugins`.
-[`marketplacePicker`](../../apps/controller/src/console/plugin-marketplace-picker.mts) rechecks matches on edits without hiding the active field. [`previewMarketplace`](../../apps/controller/src/console/plugin-import.mts) sends all checked entries with their component choices.
+[`marketplacePicker`](../../apps/controller/src/console/plugin-marketplace-picker.mts) updates matches during edits without losing focus or moving pressed controls. [`previewMarketplace`](../../apps/controller/src/console/plugin-import.mts) sends checked entries and component choices.
 [GitHub imports](../../apps/controller/src/drivers/plugin/github-marketplace.ts) use public repositories. The [snapshot](../../apps/controller/src/drivers/plugin/github-snapshot.ts) includes linked packages and both commits but skips nested indexes.
 The [Driver](../../apps/controller/src/drivers/plugin/import-package.ts) checks [contents](../reference/namespace-plugin-releases.md#package-contents). [OCC](../../packages/occ/src/plugin-releases.ts) verifies both hashes and atomically saves the [release summary and files](../../packages/occ/src/ports/plugin-releases.ts) with the audit record. Overlapping publications share one digest per ID. Declared versions stay immutable per scope after unpublishing.
 The [endpoint check](../../apps/controller/src/drivers/plugin/import-mcp-url.ts) preserves public query options. [Credential routes](../../apps/controller/src/drivers/plugin/managed-catalog.ts) cover every query on the approved path.
@@ -328,6 +328,6 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
-- 2026-12-27 22:53: Trace marketplace edits through preview. (authoring-run/fc7592ad-96e7-407f-b0d2-4bdacb225205 - 826c58775ee6ce27229cd377b94cef0a8155577f)
+- 2026-12-27 23:24: Preserve marketplace focus and presses. (authoring-run/b4ace5f3-2a8b-4563-9c44-7ff909f54f87 - 20cde5a6596491712577221f089d3e9159afbfeb)
 
 [Earlier entries](agent-plugins/history.md)

@@ -58,7 +58,9 @@ OCC checks that each name exists and that at least one item is selected. It pres
 
 ### Import multiple plugins
 
-The Console searches entry names, display names and summaries. **Select all matching** changes only enabled matches. A row that stops matching stays visible while you type, but the action leaves its selection and components intact. Preview includes every checked plugin. Search then covers the reviewed entries until you choose **Show all**.
+The Console searches entry names, display names and summaries. **Select all matching** changes only enabled matches. A row that stops matching stays visible while you type, but the action leaves its selection and components intact. When Tab or Shift+Tab leaves that editor, focus moves to **Select all matching**, or to search if the checkbox is disabled.
+
+Preview includes every checked plugin. Search then covers the reviewed entries until you choose **Show all**.
 
 Use `/marketplace` with `archiveBase64` to list entries in an upload. For either marketplace, send the same source to `/preview` with a `selections` array in place of `marketplaceEntry`. For GitHub use the resolved commit. Each selection names one entry and can override its display name and description.
 
