@@ -141,6 +141,12 @@ export function resourceQuantityPairProblem(
   return compareAmounts(requested, limited) > 0 ? "request-exceeds-limit" : undefined;
 }
 
+/** Equal quantities share one spelling. A malformed quantity is returned as is. */
+export function canonicalResourceQuantity(value: string): string {
+  const amount = parsed(value);
+  return amount ? `${amount.sign < 0 ? "-" : ""}${amount.digits}e${amount.exponent}` : value;
+}
+
 export function isNonNegativeResourceQuantity(value: string): boolean {
   const amount = parsed(value);
   return amount !== undefined && amount.sign >= 0;

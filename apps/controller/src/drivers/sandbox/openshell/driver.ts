@@ -179,6 +179,7 @@ import {
   RUNTIME_WRAPPER_COMMAND,
 } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
+  canonicalResourceQuantity,
   compareResourceQuantities,
   isNonNegativeResourceQuantity,
 } from "../../compute/kubernetes/resource-quantities.ts";
@@ -1786,6 +1787,16 @@ function withoutSyntheticOneofs(
   );
 }
 
+function canonicalResources(value: unknown): unknown {
+  const record = asRecord(value);
+  if (record === undefined) {
+    return typeof value === "string" ? canonicalResourceQuantity(value) : value;
+  }
+  return Object.fromEntries(
+    Object.entries(record).map(([key, entry]) => [key, canonicalResources(entry)]),
+  );
+}
+
 export function canonicalSandboxSpec(spec: Readonly<Record<string, unknown>> | undefined): unknown {
   const template = asRecord(spec?.template);
   if (spec === undefined || template === undefined) {
@@ -1801,7 +1812,7 @@ export function canonicalSandboxSpec(spec: Readonly<Record<string, unknown>> | u
       : { restart_policy: restartPolicy }),
     template: {
       ...withoutSyntheticOneofs(template),
-      resources: canonicalProtobufValues(template.resources),
+      resources: canonicalResources(canonicalProtobufValues(template.resources)),
       ...(template.driver_config === undefined
         ? {}
         : { driver_config: canonicalProtobufValues(template.driver_config) }),
