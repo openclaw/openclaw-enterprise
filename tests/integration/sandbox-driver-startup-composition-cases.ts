@@ -37,7 +37,7 @@ export function verifyDedicatedHarnessSelection({
   assert.deepEqual(
     asRecord(asRecord(asRecord(asRecord(codex.plugins)?.entries)?.codex)?.config)?.appServer,
     {
-      sandbox: "danger-full-access",
+      sandbox: "read-only",
       approvalsReviewer: "user",
     },
   );

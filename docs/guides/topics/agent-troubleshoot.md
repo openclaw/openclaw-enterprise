@@ -7,17 +7,20 @@ API keys, tokens, or Secret values.
 
 For `RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE`, find the revision's
 `worker.completed` event. Its `failure` field (`occ.failure` in the Collector) lists
-`sandbox-mode-denied`, `named-profile-denied`, or `reviewer-denied`, separated by
+`sandbox-mode-denied` or `reviewer-denied`, separated by
 underscores. Ask the policy owner to check
 [OpenShell's requirements](../../reference/drivers/openshell-sandbox.md#codex-permission-profile).
 For `RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE`, ask the policy owner to reduce the reply
 to at most 1 MiB, then redeploy.
 
-If a dedicated Codex Agent on OpenShell reports `Codex did not grant the requested :danger-full-access profile`, inspect the error's `comparison` category:
-
-- `sandbox-readOnly` or `sandbox-workspaceWrite`: Codex returned a restricted sandbox. Ask the account administrator to check its managed permission requirements against [OpenShell's requirement](../../reference/drivers/openshell-sandbox.md#codex-permission-profile).
-- `sandbox-externalSandbox`: Codex returned a different sandbox mode. Ask the operator to check the selected native profile and runtime compatibility.
-- `nonobject-result`, `field-absent`, `field-null`, `field-not-object`, `type-not-string`, or `type-unrecognized`: the response did not provide a recognized sandbox. Check the packaged runtime version and response contract before attributing the failure to account policy.
+If a provider-owned Codex Agent reports `Codex provider sandbox`, use the named
+failed step. A thread-setup refusal requires read-only setup; an update refusal
+requires managed permission for `external-sandbox`. A settings mismatch, missing
+notification or unsupported RPC requires matching controller, Gateway and Codex
+versions. Ask the account administrator to check
+[OpenShell's requirements](../../reference/drivers/openshell-sandbox.md#codex-permission-profile).
+Reconnect after a timeout; the Gateway retires that connection to prevent a late
+notification from authorizing another attempt. Do not select full access to retry.
 
 Login, source readiness, and a model reply under another profile cannot prove compatibility. Use an approved compatible credential or policy change. [Update copied API-key or PAT sources](../../reference/credential-sources.md#update-a-source). For device login, sign in again and replace the Agent binding. Redeploy, then [verify a model response from the Agent](../operate/model-verification.md). Keep the Gateway permission check and OpenShell isolation in place.
 

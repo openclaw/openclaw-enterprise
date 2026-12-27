@@ -101,7 +101,7 @@ function startReply() {
     modelProvider: "openai",
     approvalPolicy: "on-request",
     approvalsReviewer: "user",
-    sandbox: { type: "dangerFullAccess" },
+    sandbox: { type: "readOnly" },
     activePermissionProfile: { id: ":danger-full-access", extends: sensitive },
   };
 }
@@ -200,6 +200,25 @@ async function fixture(t: TestContext, options: Options = {}) {
             requiresOpenaiAuth: true,
             account: sensitive,
           });
+        } else if (message.method === "thread/settings/update") {
+          result({});
+          peer.send(
+            JSON.stringify({
+              method: "thread/settings/updated",
+              params: {
+                threadId: message.params?.threadId,
+                threadSettings: {
+                  sandboxPolicy: { type: "externalSandbox", networkAccess: "restricted" },
+                  approvalPolicy: "on-request",
+                  approvalsReviewer: "user",
+                },
+              },
+            }),
+          );
+          if (options.scenario === "stubborn-close") {
+            peer.pause();
+            pausedPeers.push(peer);
+          }
         } else if (message.method === "thread/start") {
           const reply: Record<string, unknown> = startReply();
           const thread = reply.thread as Record<string, unknown>;
@@ -299,10 +318,6 @@ async function fixture(t: TestContext, options: Options = {}) {
               return;
           }
           result(reply);
-          if (options.scenario === "stubborn-close") {
-            peer.pause();
-            pausedPeers.push(peer);
-          }
         }
       });
     });
@@ -510,6 +525,7 @@ function assertNoTurnOrApprovalResponse(requests: Message[][]) {
         "configRequirements/read",
         "getAuthStatus",
         "thread/start",
+        "thread/settings/update",
       ].includes(message.method ?? ""),
     );
     if (message.method === "getAuthStatus") {
@@ -531,21 +547,20 @@ test("a confirmed diagnostic grant preserves the actual Driver refusal and redac
   assert.deepEqual(receipt(f), {
     revisionId,
     outcome: "accepted",
-    phase: "thread/start",
+    phase: "thread/settings/update",
     cleanup: "closed",
     requirements: {
       present: true,
       modeAllowed: false,
-      profileAllowed: true,
       reviewerAllowed: true,
       approvalAllowed: true,
     },
     authenticatedPat: true,
     grant: {
-      sandbox: "dangerFullAccess",
+      sandbox: "externalSandbox",
+      networkAccess: "restricted",
       reviewer: "user",
       onRequestApproval: true,
-      requestedProfile: true,
       ephemeral: true,
     },
   });
@@ -553,14 +568,22 @@ test("a confirmed diagnostic grant preserves the actual Driver refusal and redac
   assert.ok(diagnostic);
   assert.deepEqual(
     diagnostic.map((m) => m.method),
-    ["initialize", "initialized", "configRequirements/read", "getAuthStatus", "thread/start"],
+    [
+      "initialize",
+      "initialized",
+      "configRequirements/read",
+      "getAuthStatus",
+      "thread/start",
+      "configRequirements/read",
+      "thread/settings/update",
+    ],
   );
   assert.deepEqual(diagnostic.find((m) => m.method === "thread/start")?.params, {
     cwd: "/workspace",
     model: "fixture-model",
     approvalPolicy: "on-request",
     approvalsReviewer: "user",
-    permissions: ":danger-full-access",
+    sandbox: "read-only",
     ephemeral: true,
   });
   await assertRefusal(f);
@@ -645,13 +668,13 @@ test("a native fallback mismatch retains only closed provenance from the Harness
 });
 
 for (const [scenario, outcome] of [
-  ["wrong-profile", "mismatch"],
+  ["wrong-profile", "accepted"],
   ["wrong-reviewer", "mismatch"],
   ["wrong-approval", "mismatch"],
   ["wrong-legacy-mode", "mismatch"],
   ["persistent", "mismatch"],
-  ["unknown-profile", "unconfirmed"],
-  ["missing-profile", "unconfirmed"],
+  ["unknown-profile", "accepted"],
+  ["missing-profile", "accepted"],
   ["missing-approval", "invalid-response"],
   ["init-missing", "invalid-response"],
   ["auth-api-key", "invalid-response"],

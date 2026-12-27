@@ -50,8 +50,13 @@ code expires, and retains the original caller's authority while required-worker
 placement continues after session creation is acknowledged. Scope, role, and
 profile revocation still stop dispatch.
 [OpenClaw #196972](https://github.com/openclaw/openclaw/pull/196972) adds an opt-in wait for admitted work and final writes.
-The build also applies `openclaw-codex-full-access-profile.patch`, which selects
-the native full-access Codex profile. Remove it once upstream matches.
+The build applies `openclaw-codex-provider-sandbox.patch` to confirm external
+policy before provider-owned Codex threads receive input. It retains native
+named-profile checks. Remove it when upstream provides this contract.
+Ship matching controller and Gateway components. Redeploy existing Agents through
+normal revision creation; old revisions remain immutable. If rollout fails,
+stop it and restore the previous matched release explicitly. Provider
+qualification is tracked in [TASK-0060](../../specs/plans/0060-codex-external-sandbox.md#verification).
 OCE sets `OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1` for managed state owners,
 including Gateway, Doctor, and workspace setup. OpenClaw checks the lock
 fingerprint before releasing records that the supervisor can attribute to a

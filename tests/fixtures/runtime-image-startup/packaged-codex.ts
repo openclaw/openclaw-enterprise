@@ -76,9 +76,15 @@ export async function probePackagedCodex(
   }
   assert.deepEqual(provenance.patches, {
     "openclaw-codex-read-only-paths.patch": provenance.openclawBridgePatchSha256,
-    "openclaw-codex-full-access-profile.patch": historicalCodex
-      ? "7c95a5a3727bd4c73bb9ccf3022eb4b33d182cd7f6b761dc93ecfe08ef08e27a"
-      : "ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2",
+    ...(historicalCodex
+      ? {
+          "openclaw-codex-full-access-profile.patch":
+            "7c95a5a3727bd4c73bb9ccf3022eb4b33d182cd7f6b761dc93ecfe08ef08e27a",
+        }
+      : {
+          "openclaw-codex-provider-sandbox.patch":
+            "6a9fe55dad822e48a092c156e1cd522d8fa7ebcb420cfe8a72acfdd4d6e27dc8",
+        }),
     ...(historicalCodex
       ? {
           "openclaw-google-worker-placeholder.patch":

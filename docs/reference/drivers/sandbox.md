@@ -114,10 +114,10 @@ Construct a new Driver after changing Installation settings.
 
 ### Sandbox-provided Harness transport
 
-For a provider-owned endpoint, Compute routes Gateway traffic through the [configured peer](kubernetes-compute/networking-and-isolation.md#networking). For Codex, Compute derives the native hook credential
-directory from `harnessHome`. The Sandbox creates that owner-only directory
-outside the Harness workspace and file-transfer roots. Compute validates the path
-and owns the relay URL and authentication.
+Compute routes provider traffic through the [configured peer](kubernetes-compute/networking-and-isolation.md#networking).
+For Codex, Compute derives the native hook credential directory from `harnessHome`.
+The Sandbox creates it owner-only, outside workspace and file-transfer roots.
+Compute validates its path and owns relay authentication.
 
 Compute calls `harnessStatus(context)` with the Agent transport token. The
 Driver returns `serving` only after an authenticated handshake. It returns
@@ -134,17 +134,24 @@ temporary status endpoint. The method resolves only after a read under the
 controller's identity confirms removal. A missing response does not confirm removal.
 Compute can also call this method for a serving or permanently failed revision.
 
-The endpoint can select `codexPermissionProfile: ":danger-full-access"` when the
-provider supplies the sandbox boundary. Kubernetes Compute projects the selection
-to the Gateway. Without it, the Codex bridge keeps its configured sandbox behavior.
+An endpoint's `codexSandbox: "external"` declares provider-owned filesystem,
+process and network isolation. Compute sets
+`OPENCLAW_CODEX_PROVIDER_SANDBOX=external` on the Codex Gateway.
+Omission preserves native sandboxing. Unknown values, overrides, legacy
+profiles, native proxy conflicts and stricter request policies fail.
 
-The endpoint can supply `tls.caBundle` with public PEM CA certificates for a WSS
-origin. It accepts no private keys, client credentials, or source paths. Without a bundle, the Gateway uses system trust. Kubernetes Compute mounts one combined `NODE_EXTRA_CA_CERTS`
-bundle read-only into the dedicated Agent Gateway. Certificate and hostname
-verification remain enabled. Compute creates the revision's ConfigMap with
-`immutable: true` before Gateway rollout and removes it after the revision
-workloads terminate.
-Changing its certificates requires a new revision.
+After read-only setup, the Gateway requires a matching settings notification:
+`externalSandbox`, restricted network, effective approval policy and user reviewer.
+Every turn carries that policy. Disconnect or changed policy invalidates confirmation;
+resume repeats it, and timeout closes the connection. Managed requirements remain
+effective. Codex adds no filesystem protection.
+
+An endpoint's `tls.caBundle` accepts public PEM CA certificates for WSS, never
+private keys, client credentials or paths. Without it, the Gateway uses system
+trust. Compute mounts a combined `NODE_EXTRA_CA_CERTS` bundle read-only; certificate
+and hostname verification remain enabled. Before rollout, Compute creates the
+revision's immutable ConfigMap; after workload termination, it removes it.
+Certificate changes require a new revision.
 
 ### Harness Sandbox status
 

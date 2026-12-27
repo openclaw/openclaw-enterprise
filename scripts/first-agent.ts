@@ -20,8 +20,8 @@ import { createFirstAgentApi, type FirstAgentApi } from "./first-agent-api.ts";
 import { collectFirstAgentDiagnostics } from "./first-agent-diagnostics.ts";
 import {
   FirstAgentModelError,
-  firstAgentPriorPatPolicy,
   firstAgentPriorPatPolicyWarning,
+  firstAgentPriorSandbox,
   firstAgentRevisionValuesMatch,
   reuseFirstAgentRecord,
   selectFirstAgentModel,
@@ -744,7 +744,7 @@ function assertManagedRevision(
       "This Agent revision does not match this version of the helper. Use a new Agent name or manage this Agent through OCC.",
     );
   }
-  return firstAgentPriorPatPolicy(values, record, revision.id, priorRevisionId);
+  return firstAgentPriorSandbox(values, record, revision.id, priorRevisionId) === "workspace-write";
 }
 
 function isCredentialSourceId(id: unknown): id is string {
@@ -1290,7 +1290,7 @@ async function main(options: Options) {
         "GET",
         `${agentPath}/revisions/${encodeURIComponent(newest)}`,
       );
-      if (assertManagedRevision(revision, record, managedConfiguration, revision.id)) {
+      if (assertManagedRevision(revision, record, managedConfiguration, newest)) {
         priorPatRevisions.add(revision.id);
       }
       progress(

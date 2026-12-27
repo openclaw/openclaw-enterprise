@@ -1907,6 +1907,7 @@ export function createOpenShellKubernetesFixture({
       const items = [];
       const pendingCommands = new Map();
       let threadId, turnId, commandDeadline, turnCompletedAt, turnStatus, turnError;
+      let settingsConfirmation;
       // A final error that ended the turn while a command ran: reported once that command's
       // terminal is observed, or with the outcome unknown when the grace expires first.
       let finalError;
@@ -2117,18 +2118,30 @@ export function createOpenShellKubernetesFixture({
             model: ${JSON.stringify(providerModel)},
             approvalPolicy: "on-request",
             approvalsReviewer: "user",
-            permissions: ":danger-full-access",
+            sandbox: "read-only",
             config: { project_doc_max_bytes: 131072 },
           });
           // Fail before inference when account policy refuses the outer-sandbox mode.
-          if (started.sandbox?.type !== "dangerFullAccess") {
-            throw new Error("OpenShell requires the Codex account to allow :danger-full-access.");
+          if (started.sandbox?.type !== "readOnly") {
+            throw new Error("OpenShell Codex read-only thread setup was refused.");
           }
           threadId = started.thread.id;
+          const requirements = await request("configRequirements/read", {});
+          if (!Object.hasOwn(requirements, "requirements")) {
+            throw new Error("OpenShell Codex requirements barrier failed.");
+          }
+          const confirmed = new Promise((resolve, reject) => {
+            settingsConfirmation = { resolve, reject };
+          });
+          await Promise.all([request("thread/settings/update", {
+            threadId, approvalPolicy: "on-request", approvalsReviewer: "user",
+            sandboxPolicy: { type: "externalSandbox", networkAccess: "restricted" },
+          }), confirmed]);
+          settingsConfirmation = undefined;
           await request("turn/start", {
             threadId,
             input: [{ type: "text", text: ${JSON.stringify(prompt)} }],
-            permissions: ":danger-full-access",
+            sandboxPolicy: { type: "externalSandbox", networkAccess: "restricted" },
           });
         } catch (error) {
           fail(error);
@@ -2150,6 +2163,17 @@ export function createOpenShellKubernetesFixture({
         }
         if (${JSON.stringify(readThreadId)} !== undefined && message.id === undefined) return;
         const { method, params } = message;
+        if (method === "thread/settings/updated" && params?.threadId === threadId && settingsConfirmation) {
+          const settings = params.threadSettings;
+          if (settings?.sandboxPolicy?.type === "externalSandbox" &&
+              settings.sandboxPolicy.networkAccess === "restricted" &&
+              settings.approvalPolicy === "on-request" && settings.approvalsReviewer === "user") {
+            settingsConfirmation.resolve();
+          } else {
+            settingsConfirmation.reject(new Error("OpenShell Codex external policy confirmation failed."));
+          }
+          return;
+        }
         const item = params?.item;
         // Any server request (an approval of any API version) counts as an action too.
         if ((item?.type !== undefined && !["userMessage", "agentMessage", "reasoning"].includes(item.type)) ||

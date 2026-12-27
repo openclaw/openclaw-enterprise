@@ -7,6 +7,7 @@ import type {
   OpenClawConfigurationValue,
 } from "../../packages/contracts/src/index.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
+import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
 
 const harness: AgentRevision["harness"] = {
   id: "codex",
@@ -54,7 +55,7 @@ test("OpenShell pins the Codex sandbox and approval reviewer while preserving ot
     const expectedAppServer = {
       mode: "guardian",
       approvalPolicy: "on-request",
-      sandbox: "danger-full-access",
+      sandbox: "read-only",
       transport: "websocket",
       url: "${APP_SERVER_URL}",
       authToken: "${APP_SERVER_TOKEN}",
@@ -75,10 +76,10 @@ test("OpenShell pins the Codex sandbox and approval reviewer while preserving ot
   }
 });
 
-test("OpenShell drops the Codex network proxy so it cannot replace full access", () => {
+test("OpenShell drops the Codex network proxy so it cannot replace provider isolation", () => {
   const driver = openShellDriver();
   // The Standard Codex Preset's shape: an enabled proxy in the bridge wins over the
-  // full-access profile and selects a restricted profile OpenShell cannot run.
+  // external policy and selects a restricted profile OpenShell cannot run.
   const networkProxy = {
     enabled: true,
     mode: "limited",
@@ -97,7 +98,7 @@ test("OpenShell drops the Codex network proxy so it cannot replace full access",
     const expectedAppServer = {
       mode: "guardian",
       approvalPolicy: "on-request",
-      sandbox: "danger-full-access",
+      sandbox: "read-only",
       approvalsReviewer: "user",
     };
     const expectedPlugins = {
@@ -107,5 +108,53 @@ test("OpenShell drops the Codex network proxy so it cannot replace full access",
     assert.deepEqual(configured.plugins, expectedPlugins);
     // Reapplying the configuration hook must keep the proxy absent.
     assert.deepEqual(driver.configureAgent(configured, harness), configured);
+  }
+});
+
+test("Kubernetes admits external Codex policy only from the Sandbox endpoint", async () => {
+  for (const selected of [false, true]) {
+    const fixture = providerEndpointFixture({
+      harnessEndpoint: async () => ({
+        url: "ws://tenant--sandbox.openshell.localhost:8080/",
+        workspaceRoot: "/sandbox/enterprise",
+        ...(selected ? { codexSandbox: "external" as const } : {}),
+      }),
+    });
+    const configuration = fixture.revision.configuration;
+    // Configuration authors cannot assert provider isolation through either environment map.
+    for (const name of [
+      "OPENCLAW_CODEX_PROVIDER_SANDBOX",
+      " OPENCLAW_CODEX_PROVIDER_SANDBOX ",
+      "openclaw_codex_provider_sandbox",
+      "OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE",
+    ]) {
+      for (const env of [{ [name]: "external" }, { vars: { [name]: "external" } }]) {
+        assert.throws(
+          () => fixture.driver.validateConfiguration({ ...configuration, env }),
+          /Kubernetes Compute owns the provider Codex sandbox selection/,
+        );
+      }
+    }
+    // This is real Compute rendering over the existing simulated Kubernetes transport.
+    // It proves endpoint translation, not provider or cluster enforcement.
+    await fixture.prepare();
+    fixture.setGatewayServing();
+    fixture.setSetupAvailable(true);
+    fixture.observePods([fixture.pod("ready")]);
+    await fixture.prepare();
+    const deployment = fixture.read("Deployment", fixture.gatewayName, fixture.gatewayNamespace);
+    assert.ok(deployment);
+    const env = deployment.spec.template.spec.containers[0].env;
+    assert.deepEqual(
+      env.filter(({ name }: { name: string }) => name === "OPENCLAW_CODEX_PROVIDER_SANDBOX"),
+      selected ? [{ name: "OPENCLAW_CODEX_PROVIDER_SANDBOX", value: "external" }] : [],
+    );
+    assert.ok(
+      fixture.provisions.every(({ requirements }) =>
+        requirements.environment.every(
+          ({ name }: { name: string }) => name !== "OPENCLAW_CODEX_PROVIDER_SANDBOX",
+        ),
+      ),
+    );
   }
 });

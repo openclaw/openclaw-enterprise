@@ -177,10 +177,10 @@ RUN --mount=type=secret,id=build-ca,required=false \
 COPY deploy/runtime/openclaw-codex-read-only-paths.patch /tmp/openclaw-codex-read-only-paths.patch
 RUN echo 'c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f  /tmp/openclaw-codex-read-only-paths.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-codex-read-only-paths.patch
-# TODO: Remove this bridge patch when OpenClaw selects the native full-access profile.
-COPY deploy/runtime/openclaw-codex-full-access-profile.patch /tmp/openclaw-codex-full-access-profile.patch
-RUN echo 'ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2  /tmp/openclaw-codex-full-access-profile.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-codex-full-access-profile.patch
+# TODO: Remove this bridge when OpenClaw confirms provider external sandbox policy.
+COPY deploy/runtime/openclaw-codex-provider-sandbox.patch /tmp/openclaw-codex-provider-sandbox.patch
+RUN echo '6a9fe55dad822e48a092c156e1cd522d8fa7ebcb420cfe8a72acfdd4d6e27dc8  /tmp/openclaw-codex-provider-sandbox.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-codex-provider-sandbox.patch
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
 COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch

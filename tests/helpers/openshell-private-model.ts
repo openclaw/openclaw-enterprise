@@ -209,6 +209,8 @@ export async function startPrivateModel({
         events.some((event) => event.event === "private-result" && event.callId === call.callId),
         `Missing tool output at ${host}.`,
       );
+      assert.match(String(call.callId), /^call_private_[a-f0-9-]{36}$/u);
+      return { name: `.oce-private-tool-${call.callId}`, content: `executed-${call.callId}` };
     },
     async assertRejectedCertificate() {
       assert.ok(

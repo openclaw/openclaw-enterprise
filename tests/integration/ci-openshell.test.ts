@@ -1164,6 +1164,7 @@ test("OpenShell host probes retain the exposed hostname while connecting to loop
   const serviceUrl = `http://${serviceHostname}:${address.port}/health`;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const probe = request(serviceUrl, {
+      agent: false,
       lookup: createOpenShellServiceLoopbackLookup(serviceHostname),
     });
     probe.on("response", resolve);
@@ -1229,6 +1230,56 @@ function readPeerMessage(data: Buffer | ArrayBuffer | Buffer[]) {
   assert.ok(method === undefined || typeof method === "string");
   assert.ok(id === undefined || typeof id === "string" || typeof id === "number");
   return { method, id, params, result };
+}
+
+// Respond only to policy setup; each scenario still owns its thread and turn outcomes.
+function answerProviderPolicy(
+  message: ReturnType<typeof readPeerMessage>,
+  send: (message: object) => void,
+  threadId: string,
+): boolean {
+  const { method, id } = message;
+  if (method === "configRequirements/read") {
+    assert.deepEqual(message.params, {});
+    send({ id, result: { requirements: null } });
+    return true;
+  }
+  if (method === "thread/settings/update") {
+    const policy = { type: "externalSandbox", networkAccess: "restricted" };
+    assert.deepEqual(message.params, {
+      threadId,
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+      sandboxPolicy: policy,
+    });
+    send({ id, result: {} });
+    send({
+      method: "thread/settings/updated",
+      params: {
+        threadId,
+        threadSettings: {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandboxPolicy: policy,
+        },
+      },
+    });
+    return true;
+  }
+  if (method === "thread/start" || method === "turn/start") {
+    const params = asRecord(message.params);
+    assert.ok(params);
+    assert.equal(params.permissions, undefined);
+    if (method === "thread/start") {
+      assert.equal(params.sandbox, "read-only");
+    } else {
+      assert.deepEqual(params.sandboxPolicy, {
+        type: "externalSandbox",
+        networkAccess: "restricted",
+      });
+    }
+  }
+  return false;
 }
 
 // The probes use only local kubectl exec and the generated client. These options
@@ -1338,8 +1389,12 @@ test("model outage requires an accepted turn and its own failed terminal", async
         return;
       }
       socket.on("message", (data) => {
-        const { id, method } = readPeerMessage(data);
+        const message = readPeerMessage(data);
+        const { id, method } = message;
         const send = (message: object) => socket.send(JSON.stringify(message));
+        if (answerProviderPolicy(message, send, "thread")) {
+          return;
+        }
         if (method === "initialize") {
           return send({ id, result: {} });
         }
@@ -1348,7 +1403,7 @@ test("model outage requires an accepted turn and its own failed terminal", async
             id,
             result: {
               thread: { id: "thread" },
-              sandbox: { type: scenario === "badSandbox" ? "readOnly" : "dangerFullAccess" },
+              sandbox: { type: scenario === "badSandbox" ? "workspaceWrite" : "readOnly" },
             },
           });
         }
@@ -1418,8 +1473,12 @@ test("OpenShell probe observes its command after the turn ends, or preserves the
     const unexpected = event !== "late result" && event !== "expiry" && event !== "close";
     peer.once("connection", (socket, stream) => {
       socket.on("message", (data) => {
-        const { method, id } = readPeerMessage(data);
+        const message = readPeerMessage(data);
+        const { method, id } = message;
         const send = (message: object) => socket.send(JSON.stringify(message));
+        if (answerProviderPolicy(message, send, threadId)) {
+          return;
+        }
         // The approval response is checked below.
         if (method === undefined || method === "initialized") {
           return;
@@ -1430,7 +1489,7 @@ test("OpenShell probe observes its command after the turn ends, or preserves the
         if (method === "thread/start") {
           return send({
             id,
-            result: { thread: { id: threadId }, sandbox: { type: "dangerFullAccess" } },
+            result: { thread: { id: threadId }, sandbox: { type: "readOnly" } },
           });
         }
         assert.equal(method, "turn/start");
@@ -1654,8 +1713,12 @@ test("OpenShell probe waits for a command that outlives its turn up to the fixtu
   let turnCompletedAt: number | undefined;
   peer.on("connection", (socket) => {
     socket.on("message", (data) => {
-      const { method, id } = readPeerMessage(data);
+      const message = readPeerMessage(data);
+      const { method, id } = message;
       const send = (message: object) => socket.send(JSON.stringify(message));
+      if (answerProviderPolicy(message, send, threadId)) {
+        return;
+      }
       if (method === undefined || method === "initialized") {
         return;
       }
@@ -1665,7 +1728,7 @@ test("OpenShell probe waits for a command that outlives its turn up to the fixtu
       if (method === "thread/start") {
         return send({
           id,
-          result: { thread: { id: threadId }, sandbox: { type: "dangerFullAccess" } },
+          result: { thread: { id: threadId }, sandbox: { type: "readOnly" } },
         });
       }
       const turn = { id: turnId, status: "inProgress" };
@@ -1839,8 +1902,12 @@ test("a turn the model answered at capacity runs again only for its own final er
   peer.on("connection", (socket) => {
     connections += 1;
     socket.on("message", (data) => {
-      const { method, id } = readPeerMessage(data);
+      const message = readPeerMessage(data);
+      const { method, id } = message;
       const send = (message: object) => socket.send(JSON.stringify(message));
+      if (answerProviderPolicy(message, send, `thread-${threadStarts}`)) {
+        return;
+      }
       if (method === undefined || method === "initialized") {
         return;
       }
@@ -1861,7 +1928,7 @@ test("a turn the model answered at capacity runs again only for its own final er
           id,
           result: {
             thread: { id: `thread-${threadStarts}` },
-            sandbox: { type: "dangerFullAccess" },
+            sandbox: { type: "readOnly" },
           },
         });
       }

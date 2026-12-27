@@ -147,8 +147,8 @@ export interface SandboxHarnessEndpoint {
   readonly tlsPeerCertificate?: string;
   /** Provider-local workspace root served by the Harness workspace node. */
   readonly workspaceRoot?: string;
-  /** Request this native Codex profile when the provider supplies the sandbox boundary. */
-  readonly codexPermissionProfile?: ":danger-full-access";
+  /** Require confirmed external Codex policy when the provider supplies the sandbox boundary. */
+  readonly codexSandbox?: "external";
 }
 
 export interface SandboxNamespaceContext {

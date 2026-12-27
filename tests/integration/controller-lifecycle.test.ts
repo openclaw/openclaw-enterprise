@@ -1234,7 +1234,7 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
     assert.equal(server.url, "${APP_SERVER_URL}");
     assert.equal(server.authToken, "${APP_SERVER_TOKEN}");
     assert.equal(server.tlsPeerCertificate, "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}");
-    assert.equal(server.sandbox, "danger-full-access");
+    assert.equal(server.sandbox, "read-only");
     assert.equal(server.approvalsReviewer, "user");
     assert.equal(Object.hasOwn(server, "headers"), false);
     assert.equal(Object.hasOwn(server, "networkProxy"), false);

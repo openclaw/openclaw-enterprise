@@ -365,13 +365,11 @@ function codexPermissionReadiness(requirements: unknown): CodexPermissionReadine
   ) {
     return "starting";
   }
-  // The named profile and the effective sandbox mode have separate requirements.
+  // External policy is checked by the Gateway before each thread is used.
+  // This readiness response can only describe the read-only setup mode.
   const permissionDenials: CodexPermissionDenial[] = [];
-  if (Array.isArray(modes) && !modes.includes("danger-full-access")) {
+  if (Array.isArray(modes) && !modes.includes("read-only")) {
     permissionDenials.push("sandbox-mode-denied");
-  }
-  if (profiles !== undefined && profiles[":danger-full-access"] !== true) {
-    permissionDenials.push("named-profile-denied");
   }
   if (Array.isArray(reviewers) && !reviewers.includes("user")) {
     permissionDenials.push("reviewer-denied");

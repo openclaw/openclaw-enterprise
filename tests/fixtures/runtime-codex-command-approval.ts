@@ -16,8 +16,9 @@ interface PeerMessage extends JsonObject {
   result?: JsonValue;
   error?: JsonValue;
 }
+type NativePolicyMethod = "thread/start" | "thread/settings/update" | "turn/start";
 interface NativePolicy {
-  method: "thread/start" | "turn/start";
+  method: NativePolicyMethod;
   reviewer: JsonValue | undefined;
   access: JsonValue | undefined;
 }
@@ -153,6 +154,8 @@ const webSocketModule: unknown = require("ws");
 assertWebSocketModule(webSocketModule);
 const { WebSocketServer } = webSocketModule;
 const command = process.env.OCC_TEST_APPROVAL_COMMAND;
+const providerSandbox = process.env.OPENCLAW_CODEX_PROVIDER_SANDBOX === "external";
+const externalPolicy = { type: "externalSandbox", networkAccess: "restricted" };
 const provenance = requireRecord(
   parseJson(await readFile("/opt/oce/runtime/provenance.json", "utf8")),
   "Runtime provenance",
@@ -222,7 +225,7 @@ function threadResult(threadId: string, params: JsonObject) {
     instructionSources: [],
     approvalPolicy: params.approvalPolicy,
     approvalsReviewer: params.approvalsReviewer,
-    sandbox: { type: "dangerFullAccess" },
+    sandbox: params.sandboxPolicy ?? { type: providerSandbox ? "readOnly" : "dangerFullAccess" },
     permissionProfile: null,
     reasoningEffort: null,
   };
@@ -372,6 +375,40 @@ server.on("connection", (socket, request) => {
         reply(threadResult(threadId, thread));
         break;
       }
+      case "thread/settings/update": {
+        assert.equal(providerSandbox, true, "Only the provider case changes thread policy.");
+        const params = requireRecord(message.params, "Thread settings parameters");
+        const threadId = requireString(params.threadId, "Thread ID");
+        const thread = threads.get(threadId);
+        assert.ok(thread, "Settings must target the peer's existing thread.");
+        assert.deepEqual(params, {
+          threadId,
+          approvalPolicy: thread.approvalPolicy,
+          approvalsReviewer: "user",
+          sandboxPolicy: externalPolicy,
+        });
+        threads.set(threadId, { ...thread, sandboxPolicy: externalPolicy });
+        nativePolicies.push({
+          method: message.method,
+          reviewer: params.approvalsReviewer,
+          access: externalPolicy.type,
+        });
+        reply({});
+        socket.send(
+          JSON.stringify({
+            method: "thread/settings/updated",
+            params: {
+              threadId,
+              threadSettings: {
+                approvalPolicy: params.approvalPolicy,
+                approvalsReviewer: params.approvalsReviewer,
+                sandboxPolicy: externalPolicy,
+              },
+            },
+          }),
+        );
+        break;
+      }
       case "thread/unsubscribe":
       case "turn/interrupt":
         reply({});
@@ -390,6 +427,15 @@ server.on("connection", (socket, request) => {
         });
         const thread = threads.get(threadId);
         assert.ok(thread, "A native turn must own a fixture thread.");
+        if (providerSandbox) {
+          assert.deepEqual(
+            thread.sandboxPolicy,
+            externalPolicy,
+            "The provider turn must follow its settings confirmation.",
+          );
+          assert.deepEqual(params.sandboxPolicy, externalPolicy);
+          assert.equal(params.permissions, undefined);
+        }
         const turnId = randomUUID();
         reply({ turn: { id: turnId, status: "inProgress", items: [], error: null } });
         void runTurn(socket, threadId, turnId, params.cwd ?? thread.cwd);

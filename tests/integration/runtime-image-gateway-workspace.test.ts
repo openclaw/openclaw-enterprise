@@ -702,87 +702,111 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
     "runtime image delivers a write-scoped run's Codex command approval to the reviewer and returns the verdict",
     imageTestOptions,
     async (t) => {
-      // A dedicated Codex Agent's app-server policy: the OpenShell full-access profile with
-      // human review by the user reviewer, asking before escalated commands.
-      const configuration = codexGatewayModelConfiguration(
-        admitLoggingConfiguration(createHarnessConfiguration("codex", "gpt-5.6-luna"), "info"),
-        { baseUrl: "https://models.example.test/v1", modelProvider: "openai-compatible" },
-      );
-      Object.assign(codexAppServer(configuration), {
-        ...OPENSHELL_CODEX_APP_SERVER_POLICY,
-        approvalPolicy: "on-request",
-        remoteWorkspaceRoot: "/sandbox/enterprise",
-      });
-      // Unmanaged, as in the subagent case above: the first start applies OpenClaw's
-      // config migrations, and the projection's nativeCodexRouting opt-in keeps its
-      // codex/<model> refs selectable so the approval reaches a reviewer.
-      const { containerName } = await runGatewaySmoke(t, "codex", {
-        configuration,
-        waitUntilReady: false,
-        extraEnvironment: ["APP_SERVER_URL=ws://127.0.0.1:4500"],
-      });
-      const fixture = stripTypeScriptTypes(
-        await readFile(
-          new URL("../fixtures/runtime-codex-command-approval.ts", import.meta.url),
-          "utf8",
-        ),
-      );
-      const { commit } = await readOpenclawSource();
-      // A single command without shell separators: the approval bridge can bind it, so it
-      // must reach a reviewer (compound bash -c payloads are refused before review).
-      const command = "/bin/bash -c 'touch /etc/oce-approval-probe'";
-      let stdout: string;
-      try {
-        ({ stdout } = await runDocker(
-          [
-            "exec",
-            "-e",
-            `OCC_TEST_APPROVAL_COMMAND=${command}`,
-            "-e",
-            `OCC_TEST_OPENCLAW_COMMIT=${commit}`,
-            containerName,
-            "node",
-            "--input-type=module",
-            "-e",
-            fixture,
-          ],
-          { timeout: 240_000 * imageSmokeTimeoutMultiplier },
-        ));
-      } catch (error) {
-        const logs = await runDocker(["logs", containerName]).catch(
-          (cause: unknown) => asRecord(cause) ?? {},
+      for (const providerSandbox of [false, true]) {
+        await t.test(
+          providerSandbox ? "provider external sandbox" : "native full-access sandbox",
+          async (t) => {
+            // Keep the native approval path and exercise provider selection separately.
+            // Both use the real packaged Gateway and reviewer with a controlled Codex peer.
+            const configuration = codexGatewayModelConfiguration(
+              admitLoggingConfiguration(
+                createHarnessConfiguration("codex", "gpt-5.6-luna"),
+                "info",
+              ),
+              { baseUrl: "https://models.example.test/v1", modelProvider: "openai-compatible" },
+            );
+            Object.assign(codexAppServer(configuration), {
+              ...(providerSandbox
+                ? OPENSHELL_CODEX_APP_SERVER_POLICY
+                : { sandbox: "danger-full-access", approvalsReviewer: "user" }),
+              approvalPolicy: "on-request",
+              remoteWorkspaceRoot: "/sandbox/enterprise",
+            });
+            // Unmanaged, as in the subagent case above: the first start applies OpenClaw's
+            // config migrations, and the projection's nativeCodexRouting opt-in keeps its
+            // codex/<model> refs selectable so the approval reaches a reviewer.
+            const { containerName } = await runGatewaySmoke(t, "codex", {
+              configuration,
+              waitUntilReady: false,
+              extraEnvironment: [
+                "APP_SERVER_URL=ws://127.0.0.1:4500",
+                ...(providerSandbox ? ["OPENCLAW_CODEX_PROVIDER_SANDBOX=external"] : []),
+              ],
+            });
+            const fixture = stripTypeScriptTypes(
+              await readFile(
+                new URL("../fixtures/runtime-codex-command-approval.ts", import.meta.url),
+                "utf8",
+              ),
+            );
+            const { commit } = await readOpenclawSource();
+            // A single command without shell separators: the approval bridge can bind it, so it
+            // must reach a reviewer (compound bash -c payloads are refused before review).
+            const command = "/bin/bash -c 'touch /etc/oce-approval-probe'";
+            let stdout: string;
+            try {
+              ({ stdout } = await runDocker(
+                [
+                  "exec",
+                  "-e",
+                  `OCC_TEST_APPROVAL_COMMAND=${command}`,
+                  "-e",
+                  `OCC_TEST_OPENCLAW_COMMIT=${commit}`,
+                  containerName,
+                  "node",
+                  "--input-type=module",
+                  "-e",
+                  fixture,
+                ],
+                { timeout: 240_000 * imageSmokeTimeoutMultiplier },
+              ));
+            } catch (error) {
+              const logs = await runDocker(["logs", containerName]).catch(
+                (cause: unknown) => asRecord(cause) ?? {},
+              );
+              t.diagnostic(commandOutput(logs));
+              throw error;
+            }
+            const result = lastOutputRecord(stdout);
+            t.diagnostic(JSON.stringify(result));
+            assert.equal(result.commit, commit);
+            assert.deepEqual(
+              result.nativePolicies,
+              providerSandbox
+                ? [
+                    { method: "thread/start", reviewer: "user", access: "read-only" },
+                    {
+                      method: "thread/settings/update",
+                      reviewer: "user",
+                      access: "externalSandbox",
+                    },
+                    { method: "turn/start", reviewer: "user", access: "externalSandbox" },
+                  ]
+                : [
+                    { method: "thread/start", reviewer: "user", access: "danger-full-access" },
+                    { method: "turn/start", reviewer: "user", access: "dangerFullAccess" },
+                  ],
+            );
+            // The reviewer saw the exact command and allowed it once, and Codex got that verdict.
+            // Before the fix, the write-scoped run's wait failed with "missing scope:
+            // operator.approvals", so the peer got "decline" even after the reviewer allowed it.
+            assert.ok(Array.isArray(result.events));
+            const events = result.events.map(requiredRecord);
+            assert.deepEqual(
+              events.map(({ event, pluginId, decision }) => ({ event, pluginId, decision })),
+              [
+                { event: "plugin.approval.requested", pluginId: "codex", decision: undefined },
+                { event: "plugin.approval.resolved", pluginId: "codex", decision: "allow-once" },
+              ],
+            );
+            const description = events[0]?.description;
+            assert.ok(typeof description === "string");
+            assert.match(description, /touch \/etc\/oce-approval-probe/u);
+            assert.deepEqual(result.peerAnswer, { decision: "accept" });
+            assert.equal(result.runStatus, "ok");
+          },
         );
-        t.diagnostic(commandOutput(logs));
-        throw error;
       }
-      const result = lastOutputRecord(stdout);
-      t.diagnostic(JSON.stringify(result));
-      assert.equal(result.commit, commit);
-      // The Gateway asks Codex for full access with the user reviewer, so Codex sends the
-      // escalation to the Gateway's human reviewer. OpenClaw cannot use a model-backed reviewer
-      // (auto_review, guardian_subagent) for this model: it would force the user reviewer with a
-      // workspace-write sandbox, whose nested namespaces OpenShell blocks.
-      assert.deepEqual(result.nativePolicies, [
-        { method: "thread/start", reviewer: "user", access: "danger-full-access" },
-        { method: "turn/start", reviewer: "user", access: "dangerFullAccess" },
-      ]);
-      // The reviewer saw the exact command and allowed it once, and Codex got that verdict.
-      // Before the fix, the write-scoped run's wait failed with "missing scope:
-      // operator.approvals", so the peer got "decline" even after the reviewer allowed it.
-      assert.ok(Array.isArray(result.events));
-      const events = result.events.map(requiredRecord);
-      assert.deepEqual(
-        events.map(({ event, pluginId, decision }) => ({ event, pluginId, decision })),
-        [
-          { event: "plugin.approval.requested", pluginId: "codex", decision: undefined },
-          { event: "plugin.approval.resolved", pluginId: "codex", decision: "allow-once" },
-        ],
-      );
-      const description = events[0]?.description;
-      assert.ok(typeof description === "string");
-      assert.match(description, /touch \/etc\/oce-approval-probe/u);
-      assert.deepEqual(result.peerAnswer, { decision: "accept" });
-      assert.equal(result.runStatus, "ok");
     },
   );
 });

@@ -161,7 +161,7 @@ export function createSandboxCodexHarnessChecks({
       assert.deepEqual(await endpoint(tls.rootCertificatePath), {
         url: "wss://harness.example.test:8080/",
         workspaceRoot: "/sandbox/oce/workspace",
-        codexPermissionProfile: ":danger-full-access",
+        codexSandbox: "external",
         tls: { caBundle: tls.caBundle },
       });
       assert.equal((await endpoint()).tls, undefined, "unconfigured roots keep system trust");

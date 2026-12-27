@@ -437,7 +437,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
                 url: "${APP_SERVER_URL}",
                 authToken: "${APP_SERVER_TOKEN}",
                 tlsPeerCertificate: "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}",
-                sandbox: "danger-full-access",
+                sandbox: "read-only",
                 approvalsReviewer: "user",
               },
             },
@@ -998,7 +998,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       url: `wss://${await this.harnessServiceAddress(context, false)}`,
       tlsPeerCertificate: (await this.listenerCertificate(context)).toString(),
       workspaceRoot: "/home/node/workspace",
-      codexPermissionProfile: ":danger-full-access",
+      codexSandbox: "external",
     };
   }
 

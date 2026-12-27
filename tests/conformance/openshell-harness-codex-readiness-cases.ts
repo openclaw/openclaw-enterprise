@@ -332,12 +332,11 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
       [
         context,
         {
-          allowedSandboxModes: ["read-only", "workspace-write"],
+          allowedSandboxModes: ["workspace-write"],
           allowedPermissionProfiles: { ":danger-full-access": true },
         },
         ["sandbox-mode-denied"],
       ],
-      [context, { allowedPermissionProfiles: { ":workspace": true } }, ["named-profile-denied"]],
       [context, { allowedApprovalsReviewers: ["auto_review"] }, ["reviewer-denied"]],
       [
         apiKeyContext,
@@ -347,7 +346,7 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
           allowedApprovalsReviewers: ["guardian_subagent"],
           additionalDeveloperInstructions: "SYNTHETIC_POLICY_TEXT_MUST_STAY_PRIVATE",
         },
-        ["sandbox-mode-denied", "named-profile-denied", "reviewer-denied"],
+        ["sandbox-mode-denied", "reviewer-denied"],
       ],
     ];
     for (const [target, policy, denials] of incompatiblePolicies) {
@@ -377,7 +376,10 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
       requirements = policy;
       assert.deepEqual(await driver.harnessStatus(context), { state: "starting" });
     }
-    requirements = { allowedSandboxModes: ["danger-full-access"] };
+    requirements = {
+      allowedSandboxModes: ["read-only"],
+      allowedPermissionProfiles: { ":workspace": true },
+    };
     const beforeNonPat = requests.length;
     assert.deepEqual(await driver.harnessStatus(apiKeyContext), { state: "serving" });
     assert.ok(!requests.slice(beforeNonPat).some(({ method }) => method === "getAuthStatus"));
@@ -414,7 +416,7 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
     observePods([pod("ready")]);
     transportToken = "test-transport";
     targetPort = 18_790;
-    requirements = { allowedSandboxModes: ["read-only"] };
+    requirements = { allowedSandboxModes: ["workspace-write"] };
     await assert.rejects(prepare(), {
       code: "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE",
       permissionDenials: ["sandbox-mode-denied"],
@@ -422,7 +424,7 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
     requirements = null;
     assert.equal((await prepare()).ready, true);
     // A policy change after preparation must block Gateway replacement as well.
-    requirements = { allowedSandboxModes: ["read-only"] };
+    requirements = { allowedSandboxModes: ["workspace-write"] };
     const beforeActivation = writes.length;
     await assert.rejects(activate(), {
       code: "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE",

@@ -1,0 +1,1007 @@
+diff --git a/extensions/codex/src/app-server/bounded-turn.ts b/extensions/codex/src/app-server/bounded-turn.ts
+--- a/extensions/codex/src/app-server/bounded-turn.ts
++++ b/extensions/codex/src/app-server/bounded-turn.ts
+@@ -441,6 +441,7 @@
+         ...(modelProvider ? { modelProvider } : {}),
+         cwd: workspace.cwd,
+         approvalPolicy: "on-request",
++        ...(appServer.providerSandbox ? { approvalsReviewer: "user" as const } : {}),
+         sandbox: "read-only",
+         serviceName: "OpenClaw",
+         ...(params.requireNoExternalCapabilities ? { baseInstructions: "" } : {}),
+diff --git a/extensions/codex/src/app-server/client.ts b/extensions/codex/src/app-server/client.ts
+--- a/extensions/codex/src/app-server/client.ts
++++ b/extensions/codex/src/app-server/client.ts
+@@ -55,6 +55,7 @@
+   type RpcMessage,
+   type RpcRequest,
+ } from "./protocol.js";
++import { CodexProviderSandbox } from "./provider-sandbox.js";
+ import { dispatchCodexRequestAttempt } from "./request-admission.js";
+ import { createCodexRequestAttempt, remainingCodexRequestTime } from "./request-attempt.js";
+ import type { CodexRequestWaiterFinished } from "./request-observation.js";
+@@ -77,7 +78,7 @@
+ const CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES = 3;
+ const CODEX_APP_SERVER_OVERLOAD_RETRY_BASE_MS = 50;
+
+-type RequestOptions = {
++export type RequestOptions = {
+   timeoutMs?: number;
+   signal?: AbortSignal;
+   assertCurrent?: () => void;
+@@ -173,8 +174,15 @@
+   private readonly privateTransportSecrets = new Set<string>();
+   private privateStderrPending = "";
+
+-  private constructor(child: CodexAppServerTransport) {
++  private readonly providerSandbox: CodexProviderSandbox | undefined;
++
++  private constructor(child: CodexAppServerTransport, providerSandbox?: "external") {
+     this.child = child;
++    if (providerSandbox === "external") {
++      this.providerSandbox = new CodexProviderSandbox(this, (method, params, options) =>
++        this.requestWithOverloadRetry(method, params, options),
++      );
++    }
+     this.closeMessageReader = listenCodexAppServerLines(
+       child.stdout,
+       (line) => {
+@@ -213,7 +221,22 @@
+     options?: Partial<CodexAppServerStartOptions>,
+     assertCurrent?: () => void | Promise<void>,
+   ): Promise<CodexAppServerClient> {
+-    const defaults = resolveCodexAppServerRuntimeOptions().start;
++    const providerSelection = process.env.OPENCLAW_CODEX_PROVIDER_SANDBOX;
++    if (
++      providerSelection !== undefined &&
++      (providerSelection !== "external" || options?.providerSandbox !== providerSelection)
++    ) {
++      throw new Error("Codex provider sandbox requires resolved provider start options.");
++    }
++    // Resolve transport defaults without reconstructing runtime policy from an empty
++    // plugin config. The checked provider selection remains mandatory on start options.
++    const defaults = resolveCodexAppServerRuntimeOptions(
++      providerSelection === undefined
++        ? {}
++        : {
++            env: { ...process.env, OPENCLAW_CODEX_PROVIDER_SANDBOX: undefined },
++          },
++    ).start;
+     const startOptions = {
+       ...defaults,
+       ...options,
+@@ -224,12 +247,15 @@
+     }
+     if (startOptions.transport === "websocket" || startOptions.transport === "unix") {
+       await assertCurrent?.();
+-      return new CodexAppServerClient(createWebSocketTransport(startOptions));
++      return new CodexAppServerClient(
++        createWebSocketTransport(startOptions),
++        startOptions.providerSandbox,
++      );
+     }
+     let client!: CodexAppServerClient;
+     try {
+       await createStdioTransport(startOptions, process.env, assertCurrent, (child) => {
+-        client = new CodexAppServerClient(child);
++        client = new CodexAppServerClient(child, startOptions.providerSandbox);
+       });
+       return client;
+     } catch (error) {
+@@ -338,7 +364,111 @@
+         ),
+       );
+     }
+-    return this.requestWithOverloadRetry<T>(method, params, options);
++    if (this.providerSandbox) {
++      return this.providerSandbox.request(method, params, options) as Promise<T>;
++    }
++    const verifyPermissionProfile = (result: T): T => {
++      if (
++        (method !== "thread/start" && method !== "thread/resume" && method !== "thread/fork") ||
++        !isJsonObject(params)
++      ) {
++        return result;
++      }
++      let requestedProfile: string | undefined;
++      if (typeof params.permissions === "string") {
++        requestedProfile = params.permissions;
++      } else if (
++        isJsonObject(params.config) &&
++        typeof params.config.default_permissions === "string"
++      ) {
++        requestedProfile = params.config.default_permissions;
++      }
++      // Managed requirements can refuse an explicit profile or a loaded thread can
++      // retain its earlier profile. Do not expose that thread for a model turn.
++      if (requestedProfile === ":danger-full-access") {
++        if (
++          !(
++            isJsonObject(result) &&
++            isJsonObject(result.sandbox) &&
++            result.sandbox.type === "dangerFullAccess"
++          )
++        ) {
++          let comparison = "nonobject-result";
++          if (isJsonObject(result)) {
++            const sandbox = result.sandbox;
++            if (!Object.hasOwn(result, "sandbox")) {
++              comparison = "field-absent";
++            } else if (sandbox === null) {
++              comparison = "field-null";
++            } else if (!isJsonObject(sandbox)) {
++              comparison = "field-not-object";
++            } else if (typeof sandbox.type !== "string") {
++              comparison = "type-not-string";
++            } else if (
++              sandbox.type === "readOnly" ||
++              sandbox.type === "workspaceWrite" ||
++              sandbox.type === "externalSandbox"
++            ) {
++              comparison = "sandbox-" + sandbox.type;
++            } else {
++              comparison = "type-unrecognized";
++            }
++          }
++          throw new Error(
++            method +
++              ": Codex did not grant the requested :danger-full-access profile" +
++              " (comparison=" +
++              comparison +
++              "). " +
++              "Check native permission requirements and runtime compatibility.",
++          );
++        }
++      } else if (
++        requestedProfile !== undefined &&
++        !(
++          isJsonObject(result) &&
++          isJsonObject(result.activePermissionProfile) &&
++          result.activePermissionProfile.id === requestedProfile
++        )
++      ) {
++        const requestSource =
++          typeof params.permissions === "string" ? "permissions" : "configDefault";
++        const configDefault = isJsonObject(params.config)
++          ? params.config.default_permissions
++          : undefined;
++        let selectors = "single";
++        if (typeof params.permissions === "string" && typeof configDefault === "string") {
++          selectors = params.permissions === configDefault ? "both-equal" : "both-different";
++        }
++        let comparison = "string-id-different";
++        if (!isJsonObject(result)) {
++          comparison = "nonobject-result";
++        } else if (!Object.hasOwn(result, "activePermissionProfile")) {
++          comparison = "field-absent";
++        } else if (result.activePermissionProfile === null) {
++          comparison = "field-null";
++        } else if (!isJsonObject(result.activePermissionProfile)) {
++          comparison = "field-not-object";
++        } else if (typeof result.activePermissionProfile.id !== "string") {
++          comparison = "id-not-string";
++        }
++        throw new Error(
++          method +
++            ": Codex did not grant the requested permission profile" +
++            " (requestSource=" +
++            requestSource +
++            ", selectors=" +
++            selectors +
++            ", comparison=" +
++            comparison +
++            "). " +
++            "Ask your workspace administrator to verify profile availability and " +
++            "runtime compatibility before retrying.",
++        );
++      }
++      return result;
++    };
++    return this.requestWithOverloadRetry<T>(method, params, options).then(verifyPermissionProfile);
+   }
+
+   private async requestWithOverloadRetry<T>(
+diff --git a/extensions/codex/src/app-server/config-contracts.ts b/extensions/codex/src/app-server/config-contracts.ts
+--- a/extensions/codex/src/app-server/config-contracts.ts
++++ b/extensions/codex/src/app-server/config-contracts.ts
+@@ -61,6 +61,7 @@
+ };
+
+ export type CodexAppServerStartOptions = {
++  providerSandbox?: "external";
+   launchReason?: string;
+   boundedTurnAdmission?: "operator" | "no-operator-authority" | "unspecified";
+   transport: CodexAppServerTransportMode;
+@@ -92,6 +93,8 @@
+   approvalPolicy: CodexAppServerEffectiveApprovalPolicy;
+   sandbox: CodexSandboxMode;
+   approvalsReviewer: CodexApprovalsReviewer;
++  /** Selected only by a provider that supplies the outer sandbox boundary. */
++  providerSandbox?: "external";
+   sessionRoot?: string;
+   serviceTier?: CodexServiceTier | null;
+   enableUltrafast?: boolean;
+diff --git a/extensions/codex/src/app-server/config-options.ts b/extensions/codex/src/app-server/config-options.ts
+--- a/extensions/codex/src/app-server/config-options.ts
++++ b/extensions/codex/src/app-server/config-options.ts
+@@ -232,6 +232,32 @@
+       configuredSandbox ??
+       defaultPolicy?.sandbox ??
+       (policyMode === "guardian" ? "workspace-write" : "danger-full-access");
++    if (env.OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE !== undefined) {
++      throw new Error(
++        "Legacy provider permission profile is unsupported; use matching controller and Gateway components.",
++      );
++    }
++    const selection = env.OPENCLAW_CODEX_PROVIDER_SANDBOX;
++    if (selection !== undefined && selection !== "external") {
++      throw new Error("Unsupported provider Codex sandbox selection.");
++    }
++    const providerSandbox = selection === "external" ? ("external" as const) : undefined;
++    if (
++      providerSandbox &&
++      (transport !== "websocket" || !env.APP_SERVER_URL || url !== env.APP_SERVER_URL)
++    ) {
++      throw new Error("Provider Codex sandbox requires the Compute-owned WebSocket endpoint.");
++    }
++    if (
++      providerSandbox &&
++      (resolvedSandbox !== "read-only" ||
++        config.networkProxy?.enabled ||
++        params.openClawSandboxActive)
++    ) {
++      throw new Error(
++        "Provider Codex sandbox conflicts with the configured sandbox or native proxy.",
++      );
++    }
+     if (transport === "websocket" && !url) {
+       throw new Error(
+         "plugins.entries.codex.config.appServer.url is required when appServer.transport is websocket",
+@@ -288,6 +314,7 @@
+
+     return {
+       start: {
++        ...(providerSandbox ? { providerSandbox } : {}),
+         transport,
+         homeScope,
+         command,
+@@ -310,6 +337,7 @@
+       requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(pluginConfig),
+       approvalPolicy: forcedPolicy?.approvalPolicy ?? approvalPolicy,
+       sandbox: resolvedSandbox,
++      ...(providerSandbox ? { providerSandbox } : {}),
+       approvalsReviewer:
+         forcedPolicy?.approvalsReviewer ??
+         explicitApprovalsReviewer ??
+@@ -470,6 +498,7 @@
+   } = {},
+ ): string {
+   return JSON.stringify({
++    providerSandbox: options.providerSandbox ?? null,
+     transport: options.transport,
+     command: options.command,
+     commandSource: options.commandSource ?? null,
+diff --git a/extensions/codex/src/app-server/provider-sandbox.ts b/extensions/codex/src/app-server/provider-sandbox.ts
+new file mode 100644
+--- /dev/null
++++ b/extensions/codex/src/app-server/provider-sandbox.ts
+@@ -0,0 +1,463 @@
++import { isDeepStrictEqual } from "node:util";
++import type { CodexAppServerClient, RequestOptions } from "./client.js";
++import { isJsonObject, type JsonObject } from "./protocol.js";
++import {
++  CodexAppServerLocalRequestCancellationError,
++  CodexAppServerRpcError,
++  CodexAppServerScopedRequestRejectedError,
++} from "./rpc-error.js";
++
++export const CODEX_PROVIDER_SANDBOX_POLICY = {
++  type: "externalSandbox",
++  networkAccess: "restricted",
++} as const;
++
++type SendRequest = (method: string, params: unknown, options: RequestOptions) => Promise<unknown>;
++type ThreadPolicy = { approvalPolicy: unknown; approvalsReviewer: "user" };
++type ProviderPolicy = typeof CODEX_PROVIDER_SANDBOX_POLICY | { type: "readOnly" };
++
++type PendingSettings = {
++  threadId: string;
++  policy: ThreadPolicy;
++  sandboxPolicy: ProviderPolicy;
++  written: boolean;
++  matched: boolean;
++  resolve: () => void;
++  reject: (error: Error) => void;
++};
++
++class ProviderSandboxError extends Error {}
++
++function safeFailure(error: unknown, method: string, params: unknown): Error {
++  if (error instanceof CodexAppServerLocalRequestCancellationError) {
++    return new CodexAppServerLocalRequestCancellationError(
++      method,
++      error.reason,
++      error.mayHaveWritten,
++    );
++  }
++  if (error instanceof CodexAppServerRpcError) {
++    const threadId = isJsonObject(params) ? params.threadId : undefined;
++    // Pinned callers recognize these exact recovery states. Never forward arbitrary peer
++    // messages or data; retain only protocol fields and locally constructed descriptions.
++    const recoveryMessages =
++      typeof threadId === "string"
++        ? [
++            `thread not found: ${threadId}`,
++            `thread ${threadId} is closing; retry thread/resume after the thread is closed`,
++          ]
++        : [];
++    const missingParent = [
++      "no rollout found for thread id",
++      "includeTurns is unavailable before first user message",
++    ].find((message) => error.message.includes(message));
++    const data = isJsonObject(error.data) ? error.data : undefined;
++    const payload = isJsonObject(data?.error) ? data.error : data;
++    const info = payload?.codexErrorInfo;
++    const contextOverflow =
++      info === "contextWindowExceeded" ||
++      /context (?:window|length)|maximum context|too many tokens/iu.test(error.message);
++    const message =
++      recoveryMessages.find((message) => message === error.message) ??
++      missingParent ??
++      (contextOverflow ? "context window exceeded" : `Codex provider sandbox: ${method} rejected.`);
++    let safeInfo: JsonObject | string | undefined;
++    // Preserve only the bounded categories consumed by retry/compaction handling.
++    // Free-form diagnostics, nested messages and rate-limit payloads remain private.
++    if (
++      typeof info === "string" &&
++      [
++        "contextWindowExceeded",
++        "usageLimitExceeded",
++        "modelNotFound",
++        "rateLimitExceeded",
++        "serverOverloaded",
++        "internalServerError",
++      ].includes(info)
++    ) {
++      safeInfo = info;
++    } else if (isJsonObject(info)) {
++      if (
++        isJsonObject(info.activeTurnNotSteerable) &&
++        info.activeTurnNotSteerable.turnKind === "compact"
++      ) {
++        safeInfo = { activeTurnNotSteerable: { turnKind: "compact" } };
++      } else {
++        for (const variant of [
++          "httpConnectionFailed",
++          "responseStreamConnectionFailed",
++          "responseStreamDisconnected",
++          "responseTooManyFailedAttempts",
++        ]) {
++          const detail = info[variant];
++          const status = isJsonObject(detail) ? detail.httpStatusCode : undefined;
++          if (
++            typeof status === "number" &&
++            Number.isInteger(status) &&
++            status >= 100 &&
++            status <= 599
++          ) {
++            safeInfo = { [variant]: { httpStatusCode: status } };
++            break;
++          }
++        }
++      }
++    }
++    return new CodexAppServerRpcError(
++      {
++        code: error.code,
++        message,
++        ...(safeInfo === undefined ? {} : { data: { codexErrorInfo: safeInfo } }),
++      },
++      error.method,
++    );
++  }
++  if (
++    error instanceof ProviderSandboxError ||
++    error instanceof CodexAppServerScopedRequestRejectedError
++  ) {
++    return error;
++  }
++  if (
++    error instanceof Error &&
++    "code" in error &&
++    error.code === "CODEX_APP_SERVER_REQUEST_TRANSPORT_INDETERMINATE"
++  ) {
++    // Preserve the client's typed transport outcome without retaining its private cause.
++    error.message = `Codex provider sandbox: ${method} transport failed after request write.`;
++    delete error.cause;
++    error.stack = `${error.name}: ${error.message}`;
++    return error;
++  }
++  return failure(method);
++}
++
++function failure(step: string): Error {
++  return new ProviderSandboxError(`Codex provider sandbox: ${step} failed.`);
++}
++
++function matches(
++  settings: unknown,
++  policy: ThreadPolicy,
++  sandbox: ProviderPolicy = CODEX_PROVIDER_SANDBOX_POLICY,
++): boolean {
++  return (
++    isJsonObject(settings) &&
++    (sandbox.type === "readOnly"
++      ? isJsonObject(settings.sandboxPolicy) && settings.sandboxPolicy.type === "readOnly"
++      : isDeepStrictEqual(settings.sandboxPolicy, sandbox)) &&
++    isDeepStrictEqual(settings.approvalPolicy, policy.approvalPolicy) &&
++    settings.approvalsReviewer === policy.approvalsReviewer
++  );
++}
++
++/** Connection-owned confirmation. No policy state survives transport disposal. */
++export class CodexProviderSandbox {
++  private readonly confirmed = new Map<string, ThreadPolicy>();
++  private readonly pending = new Map<string, PendingSettings>();
++  private readonly queues = new Map<string | symbol, Promise<unknown>>();
++  private closed = false;
++
++  constructor(
++    private readonly client: CodexAppServerClient,
++    private readonly send: SendRequest,
++  ) {
++    client.addCloseHandler(() => {
++      this.closed = true;
++      this.confirmed.clear();
++      for (const pending of this.pending.values()) {
++        pending.reject(failure("connection"));
++      }
++    });
++    client.addNotificationHandler(({ method, params }) => {
++      if (
++        method !== "thread/settings/updated" ||
++        !isJsonObject(params) ||
++        typeof params.threadId !== "string"
++      ) {
++        return;
++      }
++      const policy = this.confirmed.get(params.threadId);
++      if (policy && !matches(params.threadSettings, policy)) {
++        this.confirmed.delete(params.threadId);
++      }
++      const pending = this.pending.get(params.threadId);
++      if (!pending?.written || params.threadId !== pending.threadId) {
++        return;
++      }
++      pending.matched = matches(params.threadSettings, pending.policy, pending.sandboxPolicy);
++      if (pending.matched) {
++        pending.resolve();
++      } else {
++        pending.reject(failure("thread/settings/updated"));
++      }
++    });
++  }
++
++  request(method: string, params: unknown, options: RequestOptions): Promise<unknown> {
++    const guarded = [
++      "thread/start",
++      "thread/resume",
++      "thread/fork",
++      "thread/settings/update",
++      "turn/start",
++      "turn/steer",
++      "command/exec",
++    ].includes(method);
++    if (!guarded) {
++      return this.send(method, params, options);
++    }
++    const deadline = Date.now() + (options.timeoutMs ?? 30_000);
++    // Serialize each thread's policy changes and input, without blocking other threads.
++    const key =
++      isJsonObject(params) && typeof params.threadId === "string"
++        ? params.threadId
++        : Symbol(method);
++    const result = (this.queues.get(key) ?? Promise.resolve()).then(async () => {
++      if (this.closed) {
++        throw failure("request admission");
++      }
++      if (options.signal?.aborted || Date.now() >= deadline) {
++        throw new CodexAppServerLocalRequestCancellationError(
++          method,
++          options.signal?.aborted ? "aborted" : "timed out",
++          false,
++        );
++      }
++      const current = {
++        ...options,
++        timeoutMs: Math.max(1, deadline - Date.now()),
++      };
++      try {
++        return await this.dispatch(method, params, current, deadline);
++      } catch (error) {
++        throw safeFailure(error, method, params);
++      }
++    });
++    const completed = result.then(
++      () => undefined,
++      () => undefined,
++    );
++    this.queues.set(key, completed);
++    void completed.then(() => {
++      if (this.queues.get(key) === completed) {
++        this.queues.delete(key);
++      }
++    });
++    return result;
++  }
++
++  private async dispatch(
++    method: string,
++    params: unknown,
++    options: RequestOptions,
++    deadline: number,
++  ) {
++    if (
++      !isJsonObject(params) ||
++      params.permissions != null ||
++      (isJsonObject(params.config) && params.config.default_permissions != null)
++    ) {
++      throw failure("permission selection");
++    }
++    if (method === "command/exec") {
++      if (!isDeepStrictEqual(params.sandboxPolicy, CODEX_PROVIDER_SANDBOX_POLICY)) {
++        throw failure("command/exec policy");
++      }
++      return this.send(method, params, options);
++    }
++    if (["thread/start", "thread/resume", "thread/fork"].includes(method)) {
++      if (
++        params.sandbox !== "read-only" ||
++        params.approvalsReviewer !== "user" ||
++        params.approvalPolicy == null
++      ) {
++        throw failure("thread setup policy");
++      }
++      if (method === "thread/resume" && typeof params.threadId === "string") {
++        this.confirmed.delete(params.threadId);
++      }
++      let result: unknown;
++      try {
++        result = await this.send(method, params, options);
++      } catch (error) {
++        // RPC rejection and prewrite cancellation leave sibling threads usable. An
++        // indeterminate setup may have subscribed a thread, so retire that connection.
++        if (
++          !(error instanceof CodexAppServerRpcError) &&
++          !(error instanceof CodexAppServerScopedRequestRejectedError) &&
++          !(error instanceof CodexAppServerLocalRequestCancellationError && !error.mayHaveWritten)
++        ) {
++          this.client.close();
++        }
++        throw error;
++      }
++      try {
++        if (
++          !isJsonObject(result) ||
++          !isJsonObject(result.thread) ||
++          typeof result.thread.id !== "string" ||
++          !result.thread.id ||
++          !isJsonObject(result.sandbox) ||
++          !(
++            result.sandbox.type === "readOnly" ||
++            (method === "thread/resume" &&
++              isDeepStrictEqual(result.sandbox, CODEX_PROVIDER_SANDBOX_POLICY))
++          )
++        ) {
++          throw failure("thread setup result");
++        }
++        const returnedId = result.thread.id;
++        if (
++          (method === "thread/resume" && returnedId !== params.threadId) ||
++          (method === "thread/fork" && returnedId === params.threadId) ||
++          (method !== "thread/resume" &&
++            (this.confirmed.has(returnedId) || this.pending.has(returnedId)))
++        ) {
++          throw failure("thread identity");
++        }
++        const policy: ThreadPolicy = {
++          approvalPolicy: params.approvalPolicy,
++          approvalsReviewer: "user",
++        };
++        // Confirm requirements support before changing policy. A response does not fence
++        // asynchronous notifications; confirmation still requires a post-write matching event.
++        const requirements = await this.send(
++          "configRequirements/read",
++          {},
++          {
++            ...options,
++            timeoutMs: Math.max(1, deadline - Date.now()),
++          },
++        );
++        if (!isJsonObject(requirements) || !Object.hasOwn(requirements, "requirements")) {
++          throw failure("requirements barrier");
++        }
++        if (result.sandbox.type === "externalSandbox") {
++          // Codex suppresses unchanged-settings notifications. Loaded resume must first
++          // confirm read-only, then request external policy again; never infer confirmation.
++          await this.update(result.thread.id, policy, {}, options, deadline, {
++            type: "readOnly",
++          });
++        }
++        await this.update(result.thread.id, policy, {}, options, deadline);
++        return result;
++      } catch (error) {
++        this.client.close();
++        throw error;
++      }
++    }
++    const threadId = params.threadId;
++    const policy = typeof threadId === "string" ? this.confirmed.get(threadId) : undefined;
++    if (typeof threadId !== "string" || !policy) {
++      throw failure("unconfirmed thread");
++    }
++    if (
++      (params.sandboxPolicy != null &&
++        !isDeepStrictEqual(params.sandboxPolicy, CODEX_PROVIDER_SANDBOX_POLICY)) ||
++      (params.approvalPolicy != null &&
++        !isDeepStrictEqual(params.approvalPolicy, policy.approvalPolicy)) ||
++      (params.approvalsReviewer != null && params.approvalsReviewer !== policy.approvalsReviewer)
++    ) {
++      throw failure("conflicting request policy");
++    }
++    if (method === "thread/settings/update") {
++      return this.update(threadId, policy, params, options, deadline);
++    }
++    // Check at the wire boundary too: admission can wait while a policy notification arrives.
++    const assertCurrent = () => {
++      options.assertCurrent?.();
++      if (this.confirmed.get(threadId) !== policy) {
++        throw failure("changed thread policy");
++      }
++    };
++    return this.send(
++      method,
++      method === "turn/start"
++        ? {
++            ...params,
++            ...policy,
++            sandboxPolicy: CODEX_PROVIDER_SANDBOX_POLICY,
++          }
++        : params,
++      { ...options, assertCurrent },
++    );
++  }
++
++  private async update(
++    threadId: string,
++    policy: ThreadPolicy,
++    params: JsonObject,
++    options: RequestOptions,
++    deadline: number,
++    sandboxPolicy: ProviderPolicy = CODEX_PROVIDER_SANDBOX_POLICY,
++  ): Promise<unknown> {
++    this.confirmed.delete(threadId);
++    let resolve!: () => void;
++    let reject!: (error: Error) => void;
++    const notification = new Promise<void>((ok, fail) => {
++      resolve = ok;
++      reject = fail;
++    });
++    const pending: PendingSettings = {
++      threadId,
++      policy,
++      sandboxPolicy,
++      written: false,
++      matched: false,
++      resolve,
++      reject,
++    };
++    if (this.pending.has(threadId)) {
++      throw failure("concurrent settings update");
++    }
++    this.pending.set(threadId, pending);
++    const timeoutMs = Math.max(1, deadline - Date.now());
++    const timer = setTimeout(() => reject(failure("settings confirmation timeout")), timeoutMs);
++    const abort = () => reject(failure("settings confirmation cancelled"));
++    options.signal?.addEventListener("abort", abort, { once: true });
++    try {
++      if (options.signal?.aborted) {
++        abort();
++      }
++      const result = await Promise.all([
++        this.send(
++          "thread/settings/update",
++          {
++            ...params,
++            threadId,
++            ...policy,
++            sandboxPolicy,
++          },
++          {
++            ...options,
++            timeoutMs,
++            assertCurrent: () => {
++              options.assertCurrent?.();
++              pending.written = true;
++            },
++          },
++        ),
++        notification,
++      ]);
++      if (this.closed || !pending.matched) {
++        throw failure("settings confirmation");
++      }
++      if (sandboxPolicy.type === "externalSandbox") {
++        this.confirmed.set(threadId, policy);
++      }
++      return result[0];
++    } catch (error) {
++      // An update already on the wire may still emit a notification after its waiter
++      // ends. Retire that connection so a later request cannot consume that event.
++      if (pending.written) {
++        this.client.close();
++      }
++      throw error;
++    } finally {
++      clearTimeout(timer);
++      options.signal?.removeEventListener("abort", abort);
++      this.pending.delete(threadId);
++    }
++  }
++}
+diff --git a/extensions/codex/src/app-server/remote-workspace-media.ts b/extensions/codex/src/app-server/remote-workspace-media.ts
+--- a/extensions/codex/src/app-server/remote-workspace-media.ts
++++ b/extensions/codex/src/app-server/remote-workspace-media.ts
+@@ -11,6 +11,8 @@
+   normalizeMediaReferenceForComparison,
+   saveMediaBuffer,
+ } from "openclaw/plugin-sdk/media-store";
++import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
++import { codexProviderSandboxPolicy } from "./sandbox-selection.js";
+ import type { CodexCommandExecParams, CodexCommandExecResponse } from "./command-exec-protocol.js";
+ import {
+   isCodexPassThroughMediaSource,
+@@ -36,6 +38,7 @@
+     ) => Promise<CodexCommandExecResponse>;
+   },
+   authority: Pick<CodexBindingAuthority, "assertCurrent" | "withCurrent">,
++  appServer?: Pick<CodexAppServerRuntimeOptions, "providerSandbox" | "networkProxy">,
+ ): RemoteWorkspaceFileReader {
+   const read = createBoundedRemoteFileReader({
+     outputBytesCap: 1024 * 1024,
+@@ -46,6 +49,7 @@
+           "command/exec",
+           {
+             command,
++            ...(appServer ? { sandboxPolicy: codexProviderSandboxPolicy(appServer) } : {}),
+             env: { NODE_OPTIONS: null, NODE_PATH: null },
+             ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+           },
+diff --git a/extensions/codex/src/app-server/run-attempt-active-turn.ts b/extensions/codex/src/app-server/run-attempt-active-turn.ts
+--- a/extensions/codex/src/app-server/run-attempt-active-turn.ts
++++ b/extensions/codex/src/app-server/run-attempt-active-turn.ts
+@@ -119,6 +119,7 @@
+   const readRemoteWorkspaceFile = createCodexRemoteWorkspaceFileReader(
+     resourceState.client,
+     connection.authority,
++    connection.appServer,
+   );
+   const prepareReplyMedia =
+     hostPrepareReplyMedia && remoteWorkspaceRoot
+diff --git a/extensions/codex/src/app-server/run-attempt-start.ts b/extensions/codex/src/app-server/run-attempt-start.ts
+--- a/extensions/codex/src/app-server/run-attempt-start.ts
++++ b/extensions/codex/src/app-server/run-attempt-start.ts
+@@ -185,7 +185,11 @@
+     await attemptTools.captureCronCreatorToolAllowlist();
+     pluginAppServer = startupResult.pluginAppServer;
+     toolBridge.setRemoteWorkspaceFileReader?.(
+-      createCodexRemoteWorkspaceFileReader(startupResult.client, connection.authority),
++      createCodexRemoteWorkspaceFileReader(
++        startupResult.client,
++        connection.authority,
++        startupResult.pluginAppServer,
++      ),
+     );
+     if (
+       usesSupervisionConnection &&
+diff --git a/extensions/codex/src/app-server/sandbox-selection.ts b/extensions/codex/src/app-server/sandbox-selection.ts
+new file mode 100644
+--- /dev/null
++++ b/extensions/codex/src/app-server/sandbox-selection.ts
+@@ -0,0 +1,48 @@
++import { isDeepStrictEqual } from "node:util";
++import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
++import { codexSandboxPolicyForTurn } from "./config-options.js";
++import type { CodexSandboxPolicy, CodexTurnStartParams } from "./protocol.js";
++import { CODEX_PROVIDER_SANDBOX_POLICY } from "./provider-sandbox.js";
++
++type SandboxOptions = Pick<
++  CodexAppServerRuntimeOptions,
++  "providerSandbox" | "networkProxy" | "sandbox" | "sessionRoot" | "start"
++>;
++
++export function codexProviderSandboxPolicy(
++  appServer: Pick<SandboxOptions, "providerSandbox" | "networkProxy">,
++  explicitPolicy?: CodexSandboxPolicy,
++): CodexSandboxPolicy | undefined {
++  if (!appServer.providerSandbox) {
++    return explicitPolicy;
++  }
++  if (
++    appServer.networkProxy ||
++    (explicitPolicy !== undefined &&
++      !isDeepStrictEqual(explicitPolicy, CODEX_PROVIDER_SANDBOX_POLICY))
++  ) {
++    throw new Error("Provider Codex sandbox conflicts with a per-request policy or native proxy.");
++  }
++  return CODEX_PROVIDER_SANDBOX_POLICY;
++}
++
++export function codexTurnSandboxOrPermissions(
++  appServer: SandboxOptions,
++  cwd: string,
++  explicitPolicy?: CodexSandboxPolicy,
++): Pick<CodexTurnStartParams, "sandboxPolicy"> & { permissions?: string } {
++  const sandboxPolicy = codexProviderSandboxPolicy(appServer, explicitPolicy);
++  if (sandboxPolicy) {
++    return { sandboxPolicy };
++  }
++  if (appServer.networkProxy) {
++    return { permissions: appServer.networkProxy.profileName };
++  }
++  return {
++    sandboxPolicy: codexSandboxPolicyForTurn(
++      appServer.sandbox,
++      appServer.sessionRoot ?? cwd,
++      appServer.start?.args,
++    ),
++  };
++}
+diff --git a/extensions/codex/src/app-server/side-question.ts b/extensions/codex/src/app-server/side-question.ts
+--- a/extensions/codex/src/app-server/side-question.ts
++++ b/extensions/codex/src/app-server/side-question.ts
+@@ -81,6 +81,7 @@
+ } from "./protocol-validators.js";
+ import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
+ import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
++import { codexTurnSandboxOrPermissions } from "./sandbox-selection.js";
+ import { readRecentCodexRateLimits } from "./rate-limit-cache.js";
+ import { formatCodexUsageLimitErrorMessage } from "./rate-limits.js";
+ import {
+@@ -136,6 +137,7 @@
+   CodexThreadPolicyHandoffError,
+   refreshCodexThreadPolicy,
+ } from "./thread-policy.js";
++import { codexThreadSandboxOrPermissions } from "./thread-requests.js";
+ import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
+ import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
+ import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
+@@ -784,6 +786,9 @@
+                         approvalPolicy,
+                         approvalsReviewer: appServer.approvalsReviewer,
+                         ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
++                        ...(!sandboxEnvironment && appServer.networkProxy
++                          ? codexThreadSandboxOrPermissions(appServer)
++                          : {}),
+                         ...(serviceTier ? { serviceTier } : {}),
+                         config: await buildCodexSideForkThreadConfig({
+                           webSearchThreadConfig: webSearchPlan.threadConfig,
+@@ -910,7 +915,12 @@
+                           nativeToolSurfaceEnabled,
+                         ),
+                       }
+-                    : { cwd }),
++                    : {
++                        cwd,
++                        ...(appServer.providerSandbox || appServer.networkProxy
++                          ? codexTurnSandboxOrPermissions(appServer, cwd)
++                          : {}),
++                      }),
+                   model: modelSelection.model,
+                   ...(usesSupervisionConnection
+                     ? {}
+diff --git a/extensions/codex/src/app-server/thread-requests.ts b/extensions/codex/src/app-server/thread-requests.ts
+--- a/extensions/codex/src/app-server/thread-requests.ts
++++ b/extensions/codex/src/app-server/thread-requests.ts
+@@ -778,10 +778,16 @@
+ }
+
+ export function codexThreadSandboxOrPermissions(
+-  appServer: Pick<CodexAppServerRuntimeOptions, "networkProxy" | "sandbox">,
+-): Pick<CodexThreadStartParams, "sandbox"> {
++  appServer: Pick<CodexAppServerRuntimeOptions, "networkProxy" | "providerSandbox" | "sandbox">,
++): Pick<CodexThreadStartParams, "sandbox"> & { permissions?: string } {
+   if (appServer.networkProxy) {
+-    return {};
++    return { permissions: appServer.networkProxy.profileName };
++  }
++  if (appServer.providerSandbox) {
++    if (appServer.sandbox !== "read-only") {
++      throw new Error("Provider Codex thread setup requires read-only mode.");
++    }
++    return { sandbox: "read-only" };
+   }
+   return { sandbox: appServer.sandbox };
+ }
+diff --git a/extensions/codex/src/app-server/turn-params.ts b/extensions/codex/src/app-server/turn-params.ts
+--- a/extensions/codex/src/app-server/turn-params.ts
++++ b/extensions/codex/src/app-server/turn-params.ts
+@@ -9,7 +9,7 @@
+ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+ import { resolveCodexCyberAccessProgram } from "./access-program.js";
+ import type { CodexRunAttemptParams } from "./attempt-params.js";
+-import { codexSandboxPolicyForTurn, type CodexAppServerRuntimeOptions } from "./config.js";
++import type { CodexAppServerRuntimeOptions } from "./config.js";
+ import {
+   neutralizeCodexExplicitMentionSigils,
+   type CodexProjectedImageGroup,
+@@ -23,6 +23,7 @@
+   type CodexTurnStartParams,
+   type CodexUserInput,
+ } from "./protocol.js";
++import { codexTurnSandboxOrPermissions } from "./sandbox-selection.js";
+ import {
+   readCodexSupportedReasoningEfforts,
+   resolveCodexAppServerReasoningEffort,
+@@ -115,7 +116,6 @@
+   if (collaborationMode && options.parentLocalEgress) {
+     collaborationMode.settings.developer_instructions = null;
+   }
+-  const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
+   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
+   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
+     ...buildCodexTemporalAdditionalContext(params, {
+@@ -181,17 +181,7 @@
+       : {}),
+     approvalPolicy: options.appServer.approvalPolicy,
+     approvalsReviewer: options.appServer.approvalsReviewer,
+-    ...(useThreadPermissionProfile
+-      ? {}
+-      : {
+-          sandboxPolicy:
+-            options.sandboxPolicy ??
+-            codexSandboxPolicyForTurn(
+-              options.appServer.sandbox,
+-              options.appServer.sessionRoot ?? options.cwd,
+-              options.appServer.start?.args,
+-            ),
+-        }),
++    ...codexTurnSandboxOrPermissions(options.appServer, options.cwd, options.sandboxPolicy),
+     ...(modelSelection
+       ? { model: modelSelection.model, personality: CODEX_NATIVE_PERSONALITY_NONE }
+       : {}),
+diff --git a/extensions/codex/src/conversation-binding.ts b/extensions/codex/src/conversation-binding.ts
+--- a/extensions/codex/src/conversation-binding.ts
++++ b/extensions/codex/src/conversation-binding.ts
+@@ -22,7 +22,7 @@
+   isCodexAppServerOverloadError,
+   type CodexAppServerClient,
+ } from "./app-server/client.js";
+-import { codexSandboxPolicyForTurn } from "./app-server/config.js";
++import { codexTurnSandboxOrPermissions } from "./app-server/sandbox-selection.js";
+ import {
+   assertCodexThreadAcceptsDirectInput,
+   assertCodexThreadStartResponse,
+@@ -150,7 +150,7 @@
+       });
+       using _ = { [Symbol.dispose]: release };
+       const incognito = sourceIncognito ?? params.incognito;
+-      const { sessionRoot, approvalPolicy, sandbox } = runtime;
++      const { sessionRoot, approvalPolicy } = runtime;
+       const permissionProfile = runtime.networkProxy?.profileName;
+       const networkProxyConfigFingerprint = runtime.networkProxy?.configFingerprint;
+       const networkProxyBindingChanged =
+@@ -397,11 +397,9 @@
+               ...(sessionRoot ? { runtimeWorkspaceRoots: [sessionRoot] } : {}),
+               approvalPolicy,
+               approvalsReviewer: runtime.approvalsReviewer,
+-              ...(useStickyNetworkProfile
++              ...(useStickyNetworkProfile && !runtime.providerSandbox
+                 ? {}
+-                : {
+-                    sandboxPolicy: codexSandboxPolicyForTurn(sandbox, sessionRoot ?? workspaceDir),
+-                  }),
++                : codexTurnSandboxOrPermissions(runtime, workspaceDir)),
+               ...(modelSelection?.model ? { model: modelSelection.model } : {}),
+               personality: CODEX_NATIVE_PERSONALITY_NONE,
+               ...(serviceTier ? { serviceTier } : {}),

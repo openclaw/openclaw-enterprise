@@ -197,7 +197,7 @@ For dedicated Codex, OpenShell's `configureAgent` hook removes
         "enabled": true,
         "config": {
           "appServer": {
-            "sandbox": "danger-full-access",
+            "sandbox": "read-only",
             "approvalsReviewer": "user"
           }
         }
@@ -209,14 +209,19 @@ For dedicated Codex, OpenShell's `configureAgent` hook removes
 
 <a id="codex-permission-profile"></a>
 
-Codex requires `danger-full-access` mode, the `:danger-full-access` profile,
-and `user` review. Readiness refusal produces
-`RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE` with fixed
-[worker diagnostic categories](../../guides/topics/agent-troubleshoot.md#codex-refuses-the-required-permission-profile).
+Codex uses read-only thread setup and `user` review, followed by the
+[confirmed external policy](sandbox.md#harness-transport). Managed requirements
+must permit `external-sandbox`. Readiness checks authentication and restrictions
+on read-only setup and the reviewer; its mode list cannot establish external
+policy support. The Gateway confirms that policy before sending input and requires its WebSocket
+URL to match Compute's `APP_SERVER_URL`.
+A readiness refusal produces `RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE`
+with fixed [diagnostic categories](../../guides/topics/agent-troubleshoot.md#codex-refuses-the-required-permission-profile).
 The [read limits](../../flows/openshell-sandbox-provisioning.md) distinguish
 `RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE` from incomplete evidence.
-OpenShell isolates all login modes and blocks restricted profiles' nested bubblewrap
-namespaces. The Gateway rejects constrained threads.
+OpenShell owns isolation for every login mode; Codex must not start nested
+Bubblewrap. Real-provider qualification is recorded in
+[TASK-0060](../../../specs/plans/0060-codex-external-sandbox.md#verification).
 
 Native OpenClaw disables inner isolation. Its hook sets `agents.defaults.workspace`
 and any `agents.entries.main.workspace` to `sandboxDataMount.mountPath` for the Gateway,

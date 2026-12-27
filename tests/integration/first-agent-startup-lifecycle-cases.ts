@@ -254,10 +254,13 @@ export function registerFirstAgentDeploymentCases({
                 break;
               case `POST ${agentPath}/deploy`: {
                 assert.deepEqual(body, { development: !proxied });
-                if (replaced) {
+                if (replaced && embedded) {
                   response.writeHead(503, { "content-type": "application/json" });
                   response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
                   return;
+                }
+                if (replaced) {
+                  revisionId = "rev_00000000-0000-4000-8000-000000000003";
                 }
                 status = 202;
                 assert.ok(agent);
@@ -275,7 +278,7 @@ export function registerFirstAgentDeploymentCases({
                   const appServer = record(
                     record(record(record(record(values.plugins).entries).codex).config).appServer,
                   );
-                  appServer.sandbox = "danger-full-access";
+                  appServer.sandbox = "read-only";
                   appServer.approvalsReviewer = "user";
                 }
                 revision = {
@@ -536,6 +539,19 @@ export function registerFirstAgentDeploymentCases({
         assert.ok(repeated.includes(`The Agent deployment failed (${code})`), repeated);
         assert.doesNotMatch(repeated, /Checking the managed Agent Sandbox controller/);
         assert.equal(deploymentReads, pendingReads + 2);
+        if (resume) {
+          // An existing installation can replace its key after upgrading from full access.
+          assert.ok(revision);
+          const plugins = record(record(revision.configuration).plugins);
+          const config = record(record(record(plugins.entries).codex).config);
+          record(config.appServer).sandbox = "danger-full-access";
+          await writeFile(credentialFile, "replacement-model-key", { mode: 0o600 });
+          const upgrade = await runFirstAgentAsync(env, "--harness", "codex", "--replace-key");
+          assert.ok(upgrade.includes(`The Agent deployment failed (${code})`), upgrade);
+          const saved = record(JSON.parse(await readFile(recordPath, "utf8")));
+          assert.equal(saved.revisionId, "rev_00000000-0000-4000-8000-000000000003");
+          assert.equal(replaced, true);
+        }
         assert.deepEqual(unexpected, [], "no runtime or model request follows failed deployment");
         await assert.rejects(readFile(engineLog), { code: "ENOENT" });
       });

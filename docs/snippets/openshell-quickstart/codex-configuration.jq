@@ -41,7 +41,7 @@
               # OpenShell supplies the outer sandbox. Keep the human approval policy enabled.
               approvalPolicy: "on-request",
               approvalsReviewer: "user",
-              sandbox: "danger-full-access"
+              sandbox: "read-only"
             }
           }
         }

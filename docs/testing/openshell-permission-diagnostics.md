@@ -3,15 +3,16 @@
 After the real Driver classifies a Codex PAT permission refusal, the fixture
 collects one diagnostic per revision before rethrowing that failure. One
 connection through the same OpenShell exposure reads requirements and PAT status,
-then requests an ephemeral `:danger-full-access` thread with user review.
+then requests an ephemeral read-only thread with user review. It subscribes before
+requesting external policy and waits for the matching settings notification.
 
-The receipt compares approval/profile requirements and the returned profile,
-reviewer, approval policy, ephemeral flag, and legacy sandbox representation.
-`accepted` requires matching permission settings and an ephemeral thread; unconfirmed profile provenance is
-`unconfirmed`, and different settings are `mismatch`. RPC errors do not establish
-a policy denial. Receipts include the fixture revision ID and fixed phase,
-outcome and cleanup classifications. Peer fields contain known enums and boolean
-or null comparisons; credentials, account details, instructions and peer text are excluded.
+The receipt compares read-only setup and reviewer requirements, then verifies
+`externalSandbox`, restricted network access, approval policy and reviewer in
+`threadSettings`. The update reply confirms queuing only. `accepted` requires
+the matching notification and an ephemeral thread; different settings are
+`mismatch`. RPC errors do not establish a policy denial. Receipts include the
+fixture revision ID and fixed phase, outcome and cleanup classifications.
+Credentials, account details, instructions and peer text are excluded.
 
 For a mismatching grant, `permissionProfileFallback` records whether the selected
 Harness logged a native permission-profile fallback warning. `observed` includes

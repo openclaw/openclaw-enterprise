@@ -45,8 +45,8 @@ const appliedPatches: readonly AppliedPatch[] = [
     field: "openclawBridgePatchSha256",
   },
   {
-    file: "openclaw-codex-full-access-profile.patch",
-    sha256: "ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2",
+    file: "openclaw-codex-provider-sandbox.patch",
+    sha256: "6a9fe55dad822e48a092c156e1cd522d8fa7ebcb420cfe8a72acfdd4d6e27dc8",
   },
   {
     file: "stock-codex-0.164.0-dependency-pin.patch",
