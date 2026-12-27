@@ -73,13 +73,15 @@ Verify every expected replica appears in Prometheus Targets. Each must have
 
 ```promql
 sum by (cluster, installation) (
-  (
-    (rate(occ_http_responses_total[5m]) and occ_http_responses_total)
-    or (
-      (rate(occ_http_requests_total[5m]) and occ_http_requests_total)
-      unless on (job, instance, cluster, installation) occ_http_responses_total
-    )
-  ) and on (job, instance, cluster, installation) (up == 1)
+  (rate(occ_http_responses_total[5m]) or rate(occ_http_requests_total[5m]))
+  and (
+    timestamp(occ_http_responses_total)
+      == on (job, instance, cluster, installation) group_left timestamp(up)
+    or on (job, instance, cluster, installation)
+    timestamp(occ_http_requests_total)
+      == on (job, instance, cluster, installation) group_left timestamp(up)
+  )
+  and on (job, instance, cluster, installation) (up == 1)
 )
 
 histogram_quantile(0.95,
@@ -102,16 +104,22 @@ histogram_quantile(0.95,
 
 On the [demo dashboard](demo.md), **Requests per second** shows positive
 one-minute rates by status class. **API 5xx percentage** divides the five-minute
-5xx rate by the total response rate. For each target, the panels use only
-`occ_http_responses_total` as soon as it appears. Keep `process_run_id` through
-`rate()` and the match against the current counter, then sum the rates.
-A decrease within one run is a counter reset. A replacement starts a new series
-even at the same address. Its first scrape establishes a baseline, not a rate.
+5xx rate by the total response rate.
 
-For older targets, the panels use only [per-route counters](../../reference/metrics.md#application-families)
-still present at the latest scrape. These counters start with the first
-response of each class on a route and method, so rates can miss that response.
-Without a run ID, identical route series can span restarts at the same address.
+A remote-write agent can stop without marking old series as stale. Match each
+counter’s sample timestamp to the latest `up` sample for its target. The
+`or on` operator selects `occ_http_responses_total` if that scrape includes it,
+even before it has a rate. Otherwise, it selects only the
+[per-route counters](../../reference/metrics.md#application-families) from that scrape.
+
+The `and` operator without a label list matches each rate to the selected series
+with the same labels. Keep `process_run_id` through this match and apply `rate()`
+before summing. A decrease within one run is a counter reset. A replacement at
+the same address starts a new series. Its first scrape establishes a baseline.
+
+Older controllers start each route, method and status counter with the first
+response, so rates can miss that response. Without a run ID, identical route
+series can span restarts at the same address.
 
 A value of 0% means Prometheus measured traffic but no increase in 5xx responses.
 The percentage stays blank without traffic or if a current API target fails a
