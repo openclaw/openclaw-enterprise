@@ -69,6 +69,7 @@ import {
   insertNativeIAMPrincipal,
   readNativeIAMState,
   removeLocalGroupMemberships,
+  type NativeIAMReadContext,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
 } from "./postgres-native-iam.ts";
@@ -233,7 +234,7 @@ interface TransactionContext {
   /** Statements issued on this unit so far, counted when each is issued. */
   statements: number;
   /** The policy this unit last read, with the statement count of the read that produced it. */
-  nativeIAM: { readonly state: PersistedNativeIAMState; readonly statement: number } | undefined;
+  nativeIAM: NativeIAMReadContext["nativeIAM"];
   readonly auditEvents: AuditEvent[];
   auditBytes: number;
   readonly auditDrops: Map<string, number>;

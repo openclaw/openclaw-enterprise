@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537"
+updated: "2026-12-25"
+last_updated_session: "authoring-run/fa158057-973e-4e31-84d9-07ea2b620517"
 ---
 
 # Namespace IAM Policy Flow
@@ -140,14 +140,12 @@ transaction after commit, rollback, or an unknown outcome, without obtaining a
 new client. Phases 2 and 3 describe write ordering. Human HTTP writes use
 `holdAuthenticationSession` in the original PostgreSQL unit.
 
-`readNativeIAMState` caches a policy snapshot per transaction. A read-only
-REPEATABLE READ unit reuses it for every decision and lookup, including every
-item in a list. A writing unit reuses it until the next statement, so IAM
-writes and locks precede the next read. Decisions sharing a snapshot miss
-intervening commits. `freezeSnapshot` makes it immutable. The native Driver
-validates and indexes it once by ID and issuer/subject for identities, by
-subject for bindings, and by action and kind for Restrictions. The next unit
-reads fresh policy.
+`readNativeIAMState` reads six ordered collections together. Read-only REPEATABLE
+READ transactions share one snapshot across decisions. Writers reread the
+full policy after intervening statements, including `lockNamespace`, to see
+committed revocations and their own writes. Within a transaction, identical
+JSON lets OCC reuse the immutable snapshot and its validated indexes. Decisions
+sharing a snapshot miss intervening commits.
 
 `packages/occ/src/agent-drafts.ts:updateAgent` rechecks Agent `update` after the Namespace lock. IAM writes share this lock. If a withdrawal commits first and leaves no Agent update grant, save returns `403` and preserves the draft.
 
@@ -258,7 +256,9 @@ See [Default users](../reference/authorization/default-users.md).
 - `node --test tests/conformance/occ-api-security.test.ts` checks that Agent
   responses expose `servicePrincipalId` without accepting caller-supplied values.
 - `node --test tests/integration/postgres-namespace-iam-policy.test.ts` checks
-  PostgreSQL persistence, audit delivery and deletion behavior with real state.
+  pending writes, rollback, audit delivery and deletion order.
+  `tests/integration/postgres-namespace-locking.test.ts` checks policy reuse
+  across concurrent deployments in one Namespace.
 - `node --test tests/conformance/postgres-transaction-unknown-commit.test.ts`
   checks that an unknown commit does not wait for a later rollback query.
 - The production bootstrap Sharing case in
@@ -291,6 +291,8 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-25 01:56: Clarify snapshot reuse. (authoring-run/fa158057-973e-4e31-84d9-07ea2b620517 - c362e40d597bfa5555921080876cd15df008cd92)
+- 2026-12-19 07:23: Trace policy reads and snapshot reuse during deployment. (authoring-run/3c8e9d26-3eea-44f1-a67e-0baefcc0804f - 786f7fd0fe2ed1f7f4b6933d59f3d0c75d15317e)
 - 2026-12-16 15:07: Trace the first startup check and Owner chat grants. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
 - 2026-12-14 18:49: Trace provisioning grant audits. (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 2045b64290ef1b771bd5530ed88b718d414086b0)
 - 2026-12-14 23:41: Trace filtered AccessBinding and Role lists. (authoring-run/fa2cd8e4-72d0-4a9c-8184-b3ff430c5d98 - f4ba5878a0c0fa407e3a2e3a8121f9e51833e489)
