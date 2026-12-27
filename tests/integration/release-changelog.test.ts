@@ -191,6 +191,7 @@ test("release notes keep commits that share an unverified PR number", async (t) 
   );
   const tests = commit("tests/retry.ts", "fix: stop flaky retries (#22)");
   const mismatch = commit("input.ts", "fix: handle empty input (#23)");
+  const missing = commit("filters.ts", "fix: restore saved filters (#24)");
   const search = commit("search.ts", "feat: improve search (#21)", "Lee");
   const source = commit("deploy/helm/chart.yaml", "fix: keep chart values (#25)");
   const input = { version: "0.1.11", source, previous, index: "", imagesOnly: true };
@@ -201,9 +202,13 @@ test("release notes keep commits that share an unverified PR number", async (t) 
     setEnvironment(t, { GH_TOKEN: undefined });
     const offline = await renderChangelog({ ...input, source: tests });
 
-    // Only #21 verifies. #23 belongs to another commit, and #22 and #25 are unavailable.
+    // #21 verifies, #23 points to another commit, and #22 and #25 return 403.
+    // A 404 rules out a PR link even for the single reference to #24.
     t.mock.method(globalThis, "fetch", async (url: string) => {
       const number = Number(url.split("/").at(-1));
+      if (number === 24) {
+        return new Response(null, { status: 404 });
+      }
       if (number !== 21 && number !== 23) {
         return new Response(null, { status: 403 });
       }
@@ -219,17 +224,19 @@ test("release notes keep commits that share an unverified PR number", async (t) 
     const partial = await renderChangelog(input);
     for (const [{ page, record }, counts] of [
       [offline, /0 pull requests, 2 direct commits, 3 contributors/u],
-      [partial, /2 pull requests, 3 direct commits, 4 contributors/u],
+      [partial, /2 pull requests, 4 direct commits, 4 contributors/u],
     ] as const) {
       assert.match(page, counts);
       assert.match(record, counts);
       assert.ok(record.includes(`- ${link(tests)} fix: stop flaky retries · Sam`));
       assert.ok(record.includes(`- ${link(fix)} fix: remove stale items · Alex, Jo`));
       assert.ok(page.includes(`- Remove stale items. ${link(fix)}`));
-      assert.doesNotMatch(page + record, /pull\/(?:22|23)|example\.test/u);
+      assert.doesNotMatch(page + record, /pull\/(?:22|23|24)|example\.test/u);
       assert.doesNotMatch(page, /flaky retries|chart values/u);
     }
     assert.ok(partial.record.includes(`- ${link(mismatch)} fix: handle empty input · Sam`));
+    assert.ok(partial.record.includes(`- ${link(missing)} fix: restore saved filters · Sam`));
+    assert.ok(partial.page.includes(`- Restore saved filters. ${link(missing)}`));
     assert.match(partial.record, /\[#21\].*\[@search-author\]/u);
     assert.ok(partial.record.includes(`[#25](${repo}/pull/25)`));
     assert.deepEqual(await renderChangelog({ ...input, index: partial.index }), partial);
