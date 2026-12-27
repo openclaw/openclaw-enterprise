@@ -82,11 +82,13 @@ Attach is not part of this plan.
   Only the Installation supplies `images.gatewayManifestBase64` (canonical Base64,
   64 KiB raw maximum). Compute verifies SHA-256, format and observed image as
   for anonymous HTTPS. Test offline success and stale evidence without fallback.
-- Reconcile by identity on success, failure, expiry or restart. Absence alone
-  cannot prove non-creation.
-  Retire cleanup and publish a terminal comparison or refusal only after
-  confirmed non-creation or verified UID-based deletion and Pod removal. Never
-  retry CREATE during cleanup. Use queue retry delays and fair claim order.
+- On success, failure, expiry or restart, use the [chart worker role](../../deploy/helm/openclaw-enterprise/templates/rbac.yaml).
+  Delete the owning Job with its UID precondition and `Foreground` propagation.
+  Kubernetes removes dependent Pods. Verify Job absence and no Pods owned by
+  that UID before settlement. Test delayed deletion without Pod delete rights.
+  Absence alone cannot prove non-creation. Never retry CREATE. Retry fairly
+  with delays. Publish terminal results only after verified cleanup or confirmed
+  non-creation.
 - Interrupt before send; separately delay CREATE beyond takeover. Exercise
   second-check progress, stale replay, the two-unsettled bound and a known UID
   with a gate update in flight. Crash again after late UID recording while
@@ -99,25 +101,21 @@ Attach is not part of this plan.
 
 ### 2. Preview a backup without creating an Agent
 
-- Add the proposed preview command in [occ](../../internal/occcli/cli.go) and
-  stream the archive through [the Go client](../../internal/occclient/client.go).
-  Require an explicit destination and consent. Never read live Gateway state.
-- Register the [route](../../packages/contracts/src/api/routes.ts) and wire
-  [Agent handlers](../../apps/controller/src/http/agents.ts) to OCC. Check
-  Namespace grants before consuming the body. Apply upload limits even when
-  the client omits the length. Audit refusal without recording the payload.
+- After explicit destination and consent, stream the archive from [occ](../../internal/occcli/cli.go)
+  through the [client](../../internal/occclient/client.go). Never read live state.
+  Register the [route](../../packages/contracts/src/api/routes.ts). [Agent handlers](../../apps/controller/src/http/agents.ts)
+  check Namespace grants before reading, enforce limits without `Content-Length`
+  and audit refusals without payloads.
 - Extend the [Compute contract](../../packages/contracts/src/drivers/compute/index.ts)
   for preview and initial state. Refuse unsupported Drivers, runtime images and
   placements before upload. Keep storage and helper execution inside
   [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts).
   Use an isolated Job without a service account token or network access.
-- Before receiving data, require the [protected staging contract](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy).
-  Give the Job a read-only root and a per-import encrypted volume. Resolve
-  `os.tmpdir()`, the restore target, home and database scratch under that mount.
-  Verify that extraction and conversion cannot fall back to node storage.
-  Count the archive, expanded snapshots, journals and outputs together. Test
-  quota exhaustion, cleanup after a killed Job and expired unclaimed previews.
-  The worker must reconcile abandoned volumes and keys (AC-6).
+- Require [protected staging](../rfcs/20261227-gateway-import.md#protect-the-archive-and-every-temporary-copy)
+  before upload. Verify `os.tmpdir()`, home, restore target and SQLite scratch
+  on that encrypted mount. Require a read-only root and no node fallback. Test
+  quota exhaustion with simultaneous copies, killed helpers,
+  expired previews and worker recovery of abandoned volumes and keys (AC-6).
 - Compute hashes the immutable upload with SHA-256. Return that digest, distinct
   from the inventory digest, on both authorized preview creation and retrieval.
   Freeze the name, reviewed Configuration, execution mode, model, Source bindings,
@@ -154,25 +152,21 @@ Attach is not part of this plan.
   receipt path or failed write.
   Resume only with the authenticated actor and selected OCC origin, Installation
   and Namespace matching the receipt. Never take a connection or credential from it.
-- Extend [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts)
-  with a separate `gatewayImport` variant of [ProvisionAgentBody](../../packages/contracts/src/api/common.ts).
-  Accept exactly the six [RFC fields](../rfcs/20261227-gateway-import.md#apis).
-  Require a Boolean `development`, false unless explicitly selected. Store the
-  complete body in the local receipt. Fingerprint its canonical JSON, including
-  the discriminator and deployment choice, without resolving the preview.
-  Under the Namespace lock in the [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
-  call `findByRequest` before checking preview expiry. Reauthorize a saved record.
-  Return its handle on an exact match or a conflict on changed input without
-  touching staging. Otherwise lock the unused preview, recheck owner, grants,
-  expiry and destination, and validate each choice against the displayed inventory.
-  For new admission only, resolve the frozen inputs from protected staging, add the
-  explicit development choice and repeat normal provisioning and binding checks.
-  Refuse inline Configuration or authentication overrides. Reject stale, duplicate,
-  unknown or missing decisions. Consume the preview
-  and bind the selection before queuing in that transaction. Save only the
-  protected reference and digests for file delivery. Transfer cleanup to the
-  job with a fixed retention limit. Its expiry must stop restore and clean up,
-  not extend the preview or permit a second admission.
+- Add the six-field [import variant](../rfcs/20261227-gateway-import.md#apis)
+  to [ProvisionAgentBody](../../packages/contracts/src/api/common.ts). Require
+  Boolean `development`, default false in the CLI. Refuse inline overrides.
+  Save the entire request privately; fingerprint canonical JSON including mode
+  and discriminator. In [admission](../../packages/occ/src/agent-provisioning-requests.ts),
+  lock the Namespace and call `findByRequest` before expiry checks. Reauthorize
+  existing work. Return its handle on exact replay; otherwise conflict without
+  reading staging. For new requests, lock the unused preview. Recheck owner,
+  grants, expiry, destination and choices against the displayed inventory.
+  Reject stale, duplicate, missing or unknown decisions. Resolve frozen inputs,
+  repeat provisioning and binding checks, consume the preview, bind selections
+  and enqueue in [one transaction](../../packages/occ/src/state/postgres-provisioning.ts).
+  Only protected references and digests travel with work for file delivery.
+  Transfer cleanup to the job. At its deadline stop restore and clean staging;
+  never extend preview or admit twice.
 
 ### 4. Restore once and start through normal provisioning
 
@@ -211,13 +205,16 @@ Attach is not part of this plan.
   instruction marker in the destination only. Check its absence from the work
   plan, setup rows, database backup, Secrets, audit and logs before and after
   cleanup. Verify that expiry or a failed transfer leaves no readable copy.
-- After both receipts, start the Gateway and wait for enrollment readiness.
-  Supply fresh node setup to the reserved instance. Recheck instance, storage
-  identity and completion marker before Harness activation. Keep user access
-  closed until enrollment and activation succeed. If the reservation changes,
-  stop the target and hold for recovery. Refuse incapable providers before upload.
-  Test a first deployment with no existing node, restart between these phases,
-  and replace the Sandbox before activation. Require no early start or replay.
+- After both receipts, start the Gateway for enrollment only. Omit and report
+  archived channels. Reject effective channel settings, credentials or network
+  grants before start. Supply fresh node setup to the reserved instance.
+  Recheck storage, instance and completion marker before Harness activation.
+  Keep user access closed until enrollment and activation succeed. Stop on
+  reservation changes. Test first start without a node, restart between phases
+  and Sandbox replacement without early start or replay.
+  Pause enrollment with [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation)
+  enabled in the backup. Verify no channel Secret, egress, socket or inbound
+  traffic through activation. Require separate authorized deployment afterward.
 - After a lost admission reply, resend the receipt to recover the work handle.
   Check fresh-process Apply, denied inventory reads by another actor or Namespace,
   revoked grants, an expired unused preview, and replay after cleanup with
@@ -230,22 +227,27 @@ Attach is not part of this plan.
 
 ## Verification
 
-Use a fresh [local k3d stack](../../docs/guides/deploy/local-kubernetes-development.md)
-with `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell occ dev up` and its private
-PostgreSQL database. Check that the Installation advertises Dedicated native
-OpenClaw and that the Sandbox provisions its Harness. A missing capability
-blocks this scenario. Do not substitute Embedded or Codex.
+Extend [First Agent](../../tests/integration/local-first-agent-real.test.mjs)'s
+[OpenShell k3d fixture](../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs)
+with Dedicated native OpenClaw. Keep ordinary coverage. Neither Codex nor
+stock `occ dev up` proves import. The First Agent fixture owner must:
 
-Extend the [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts)
-for admission, ownership and recovery. Extend the Dedicated OpenClaw subtest in
-[First Agent](../../tests/integration/local-first-agent-real.test.mjs) through
-its [OpenShell k3d entry point](../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs).
-Reuse the native worker workspace reads, same-session turns and redeployment
-checks. Keep the ordinary first-Agent case. A Codex turn cannot prove native
-continuity. Separate archive and file checks from provider-dependent assertions.
-Register new coverage in the owning CI suite. Run each new scenario against
-the parent and changed commits. Record the expected failure and passing output,
-not a compilation error or skipped case.
+- Extend [cluster creation](../../internal/occdev/openshell_k3d.go) before
+  `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell occ dev up` with private API audit
+  capture scoped to commissioning. Use the Kubernetes control plane and in-cluster
+  PostgreSQL. Verify native Harness support. Require the administrator's
+  attributable denial and positive controls before AC-2.
+- Extend [Installation generation](../../internal/occdev/kubernetes.go) with
+  approved isolated helper placement outside the inspection tenant. Supply a
+  fresh, exclusive, hard-limited ext4 volume with [fscrypt v2](https://docs.kernel.org/filesystems/fscrypt.html)
+  per import, not `local-path`. Before AC-6, demonstrate scratch containment,
+  quota enforcement, verified key removal and volume disposal on a disposable
+  sample. Pod deletion is insufficient. Missing evidence blocks upload. Remove
+  fixture resources and private audit output on failure too.
+
+Extend [provisioning integration](../../tests/integration/kubernetes-compute-provisioning-api-case.ts)
+for admission, ownership and recovery. Register scenarios. Record behavioral
+failure on the parent and success on the candidate. Keep provider proof separate.
 
 1. In the disposable environment, start an isolated standalone Gateway with
    several identifiable sessions, workspace files, a non-default setting and
@@ -272,6 +274,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27: Define channel exclusion, fixture prerequisites and Job cleanup after `2154e006d46c` review.
 
 - 2026-12-27: Scope inspection to one server after `2154e006d46c`.
 

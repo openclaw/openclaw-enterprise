@@ -103,14 +103,16 @@ history as untrusted content, never as authority to grant access or run tools.
 
 ### Apply the reviewed result
 
-For supported providers and channels, select a [Credential Source](../../docs/reference/credential-sources.md)
-or explicitly enroll a static key through TokenService. Repeat preview with
-its Source ID. Send new keys only to the Source enrollment API. Require fresh
-OAuth login and Gateway credentials.
-Do not infer a destination from an archived endpoint. Use `harnessAuth` for
-models and [SecretRefs and bindings](../../docs/reference/configuration/secrets.md)
-for Gateway settings. No credential values enter Configuration, revisions,
-work records, reports, logs or audit events.
+Select a [Credential Source](../../docs/reference/credential-sources.md) or explicitly
+enroll a static provider key through TokenService. Send keys only to the Source
+enrollment API. Repeat preview with its ID. Require fresh OAuth and Gateway
+credentials. Ignore archived endpoints. Use `harnessAuth` for models and
+[SecretRefs](../../docs/reference/configuration/secrets.md) for Gateway settings.
+Exclude credential values from Configuration, revisions, work, reports, logs and audit.
+
+Report channel omissions. Exclude channel settings, credentials and network grants. [Slack Socket Mode](../../docs/reference/drivers/slack-channel.md#credential-validation)
+receives messages without an inbound route. Channels require separate authorized
+deployment after activation.
 
 `occ agent import --apply PREVIEW_ID --receipt FILE` fetches the preview
 from OpenClaw Control Plane (OCC). Default each file to omission. Prompt for
@@ -182,25 +184,23 @@ Compute restores the clean stores to a fresh Agent-owned Gateway volume.
 Exclude other writers; a ReadWriteOnce claim alone does not guarantee this.
 Restrict initial access to the importing operator and authorized administrators, or refuse.
 
-Before node setup, the Sandbox reserves the instance and initializes its workspace
-without Gateway enrollment or Harness execution. Record durable receipts bound
-to Agent, archive digest, workspace manifest and storage identities. Verify both,
-start the Gateway, then issue node setup to the same instance. Recheck the workspace
-receipt before starting the Harness. Allow user access only after node enrollment.
-Hold partial writes or identity changes for recovery; never overwrite later
-work. Recover lost replies from provisioning status. Report retained resources,
-including enrolled Sources; never delete shared Sources. Stop and isolate failed
-targets before restarting the source.
+Reserve the Sandbox instance and initialize its workspace without enrollment
+or Harness execution. Bind durable receipts to Agent, archive digest, workspace
+manifest and storage identities. Verify both before starting the enrollment-only
+Gateway. Enroll the reserved instance and recheck its workspace receipt before
+Harness activation. Only then admit authorized users. Hold partial writes or identity changes for recovery;
+never overwrite later work. Recover lost replies from provisioning status.
+Report retained resources, including enrolled Sources. Preserve shared Sources.
+Stop and isolate failed targets before restarting the source.
 
 ### Attach: design only
 
-Propose an enrolled-host Compute Driver with outbound authentication, instance
-identity and supervision: launchd on macOS, systemd on Linux. Bind one Gateway
-to one Agent with a short-lived challenge and local confirmation. Retain host
-files and service. Scope configuration, restart and health checks to that
-instance and its reported capabilities. Refuse unsupported policy or credential
-delivery. Disconnection prevents new operations; health becomes unknown. Detach
-revokes access without deletion. URLs and SSH are not ownership.
+Recommend an enrolled-host Compute Driver: outbound authentication, instance
+identity, launchd on macOS and systemd on Linux. Bind one Gateway to one Agent
+by short-lived challenge and local confirmation, not SSH or URL. Scope settings,
+restart and health to that instance and its capabilities. Refuse unsupported
+policy or credential delivery. Disconnect blocks new operations; health becomes
+unknown. Detach revokes access but preserves files and service.
 
 ## Interface changes
 
@@ -280,13 +280,14 @@ Namespace and verified creator, not labels or names. Leave Deployment Pods and
 other Namespaces unaffected. No new worker/API grants. Without evidence, refuse
 before CREATE. Exclude preview and restore Jobs.
 
-Protect updates, deletes and both binding endpoints. Only the worker releases a gate after
-lease-bound UID recording. Guard late submissions; name reuse never transfers
-eligibility. Fence writers and verify cleanup before decommissioning. For late
-Jobs, verify ownership, record UID under lease and delete by UID with their Pods
-without releasing gates. Never retry CREATE as a fence. Confirmed rejection proves
-non-creation; expiry and absence do not. Withhold terminal comparisons and
-refusals until non-creation or verified cleanup. No archive staging.
+Protect updates, deletes and both binding endpoints. Only the worker releases
+gates after lease-bound UID recording. Name reuse never transfers eligibility.
+Fence writers and verify cleanup before decommissioning. For late Jobs, verify
+ownership, record UID under lease and delete the Job with that UID precondition
+and foreground propagation. Never release gates or retry CREATE during recovery.
+Verify Job and dependent Pod absence. Withhold terminal results until verified
+cleanup or confirmed non-creation. Confirmed rejection proves non-creation;
+expiry and absence do not.
 
 Optional [Compute](../../packages/contracts/src/drivers/compute/index.ts) initial state validates placement and capacity,
 accepts an Agent-bound restore reference in `prepareRevision`, reports completion
@@ -327,7 +328,7 @@ Compute and a matching runtime. No acceptance criterion is complete.
 - **AC-2:** Before upload, verify a match and refuse an older backup with both
   versions and a remedy. Verify Job cleanup; repeat comparison at preview.
   Interrupt before CREATE; separately delay CREATE past takeover. A second check
-  must finish without redispatch. Delete late Pods by UID without gate release;
+  must finish without redispatch. Verify foreground cleanup without gate release;
   crash after recording the late UID without reclaiming the slot. Verify the
   two-unsettled limit, placement-drift refusal and known-UID retention through
   in-flight gate updates and cleanup. Test corruption, unsupported layouts,
@@ -335,7 +336,8 @@ Compute and a matching runtime. No acceptance criterion is complete.
   writes or Gateway start.
 - **AC-3:** Apply from a fresh CLI. Lose the reply; replay after cleanup.
   Expect one handle and Agent. Refuse changed choices and expired unused
-  previews. Interrupt restore; verify no start on partial state.
+  previews. Interrupt restore; verify no start on partial state. Stall enrollment;
+  verify no channel traffic through activation.
 - **AC-5:** Verify file bytes for a nested document and approved startup file
   in the real Harness. Keep unapproved instructions and hooks absent. Reject
   changed approval digests; preserve later edits on retry. Refuse unsupported
