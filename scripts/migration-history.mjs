@@ -443,6 +443,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 164 && completedCount > 164) {
     return "preGatewayVersionPlacements";
   }
+  if (count === 165 && completedCount > 165) {
+    return "preGatewayVersionContinuations";
+  }
   if (count === completedCount) {
     return "completed";
   }

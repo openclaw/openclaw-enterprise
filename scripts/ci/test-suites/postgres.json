@@ -29,6 +29,7 @@
       "ownership": {
         "cases": {
           "Native restart migration removes recovery metadata and preserves immutable admitted revisions": "installation/upgrade",
+          "Gateway continuation upgrade preserves completed and active 0167 placement receipts": "installation/upgrade",
           "Separate database deployment verifies the exact candidate history without applying pending SQL": "installation/upgrade",
           "Separate migration Jobs guard the expected Installation before applying or verifying SQL": "installation/upgrade",
           "Current canonical logical restore preserves data and refuses catalog tampering": "installation/upgrade",
@@ -96,6 +97,7 @@
       ],
       "expectedTests": [
         "Native restart migration removes recovery metadata and preserves immutable admitted revisions",
+        "Gateway continuation upgrade preserves completed and active 0167 placement receipts",
         "Separate database deployment verifies the exact candidate history without applying pending SQL",
         "Separate migration Jobs guard the expected Installation before applying or verifying SQL",
         "Current canonical logical restore preserves data and refuses catalog tampering",
