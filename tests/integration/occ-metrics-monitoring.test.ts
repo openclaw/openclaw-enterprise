@@ -90,64 +90,137 @@ function dashboardQueries(panels: readonly unknown[]) {
   });
 }
 
-function httpPanelTests(panels: readonly unknown[]) {
+function httpPanelQueries(panels: readonly unknown[]) {
   const query = (id: number) => {
-    const [expr] = dashboardQueries([panels.find((panel) => asRecord(panel)?.id === id)]);
+    const panel = asRecord(panels.find((value) => asRecord(value)?.id === id));
+    assert.equal(asRecord(panel?.datasource)?.uid, "occ-prometheus");
+    const [expr] = dashboardQueries([panel]);
     assert(expr, `Expected a query for panel ${id}`);
     return expr;
   };
-  const percentage = query(14);
+  return { requests: query(3), percentage: query(14), health: query(1) };
+}
+
+function httpPanelTests(panels: readonly unknown[]) {
+  const { requests, percentage, health } = httpPanelQueries(panels);
   const check = (eval_time: string, value?: number) => ({
     expr: percentage,
     eval_time,
     exp_samples: value === undefined ? [] : [{ labels: "{}", value }],
   });
-  const responses = (instance: string, status: string, values: string) => ({
-    series: `occ_http_responses_total{job="occ-api",instance="${instance}",service="api",status_class="${status}"}`,
+  const rates = (eval_time: string, expected: Record<string, number>) => ({
+    expr: requests,
+    eval_time,
+    exp_samples: Object.entries(expected).map(([status, value]) => ({
+      labels: `{status_class="${status}"}`,
+      value,
+    })),
+  });
+  const target = (instance: string) => `job="occ-api",instance="${instance}"`;
+  const up = (instance: string, values: string) => ({ series: `up{${target(instance)}}`, values });
+  const labels = (instance: string, status: string) =>
+    `${target(instance)},service="api",status_class="${status}"`;
+  const responses = (pod: string, status: string, values: string) => ({
+    series: `occ_http_responses_total{${labels(pod, status)}}`,
+    values,
+  });
+  const detail = (pod: string, status: string, values: string) => ({
+    series: `occ_http_requests_total{${labels(pod, status)},route="/installation",method="GET"}`,
     values,
   });
 
-  // Each replica serves one 5xx. At 55s there are ten responses. At 60s A restarts
-  // while B serves six more successes, hiding A's reset if rates follow aggregation.
-  return {
-    interval: "5s",
-    input_series: [
-      { series: 'up{job="occ-api",instance="a"}', values: "1 1 1 stale 0 1 _ _ _ 1 1 1 1" },
-      { series: 'up{job="occ-api",instance="b"}', values: "1+0x12" },
-      responses("a", "2xx", "0 0 1 stale _ 2 _ _ _ 2 3 4 0"),
-      responses("a", "5xx", "0 0 0 stale _ 0 _ _ _ 0 1 1 0"),
-      responses("b", "2xx", "0 0 1 2 2 2 2 2 2 2 2 3 9"),
-      responses("b", "4xx", "0 0 0 0 0 0 0 0 0 0 1 1 1"),
-      responses("b", "5xx", "0 0 0 0 0 0 0 0 0 0 1 1 1"),
-    ],
-    promql_expr_test: [
-      // A single scrape and idle traffic have no percentage. Successes alone give 0%.
-      check("0s"),
-      check("5s"),
-      check("10s", 0),
-      // B keeps reporting while A disappears from discovery, then fails a scrape.
-      check("15s"),
-      check("20s"),
-      // A recovers, then stops reporting. Its last up=1 must not mask the gap.
-      check("25s", 0),
-      check("40s"),
-      check("45s", 0),
-      check("50s", 25),
-      check("55s", 20),
-      check("60s", 12.5),
-      check("6m"),
-      { expr: query(3), eval_time: "5s", exp_samples: [] },
-      {
-        expr: query(3),
-        eval_time: "55s",
-        exp_samples: [
-          { labels: '{status_class="2xx"}', value: 7 / 60 },
-          { labels: '{status_class="4xx"}', value: 1 / 60 },
-          { labels: '{status_class="5xx"}', value: 2 / 60 },
-        ],
-      },
-    ],
-  };
+  return [
+    {
+      // A disappears, fails a scrape, then stops reporting without a stale marker.
+      // B keeps serving. Only current targets determine scrape health.
+      interval: "5s",
+      input_series: [
+        up("a", "1 1 1 stale 0 1 _ _ _ 1 1 1 1"),
+        up("b", "1+0x12"),
+        responses("a", "2xx", "0 0 1 stale _ 2 _ _ _ 2 3 4 0"),
+        responses("a", "5xx", "0 0 0 stale _ 0 _ _ _ 0 1 1 0"),
+        responses("b", "2xx", "0 0 1 2 2 2 2 2 2 2 2 3 9"),
+        responses("b", "4xx", "0 0 0 0 0 0 0 0 0 0 1 1 1"),
+        responses("b", "5xx", "0 0 0 0 0 0 0 0 0 0 1 1 1"),
+      ],
+      promql_expr_test: [
+        check("0s"),
+        check("5s"),
+        rates("5s", {}),
+        check("10s", 0),
+        check("15s", 0),
+        check("20s"),
+        check("25s", 0),
+        check("40s"),
+        check("45s", 0),
+        // Each replica serves one 5xx. A then resets while B adds six successes.
+        check("50s", 25),
+        check("55s", 20),
+        rates("55s", { "2xx": 7 / 60, "4xx": 1 / 60, "5xx": 2 / 60 }),
+        check("60s", 12.5),
+        check("6m"),
+      ],
+    },
+    {
+      // A legacy route starts at one. Prometheus extrapolates 1 → 3 back to zero
+      // over half a scrape interval, giving 3/60 per second without a 5xx series.
+      interval: "5s",
+      input_series: [up("old", "1 1 0"), detail("old", "2xx", "1 3 stale")],
+      promql_expr_test: [
+        rates("5s", { "2xx": 3 / 60 }),
+        check("5s", 0),
+        check("10s"),
+        rates("10s", {}),
+        {
+          expr: health,
+          eval_time: "10s",
+          exp_samples: [{ labels: 'up{job="occ-api",instance="old"}', value: 0 }],
+        },
+      ],
+    },
+    {
+      // Use the new target's first error and the old target's measurable errors.
+      // Counting both views of the new target would also inflate the success rate.
+      interval: "5s",
+      input_series: [
+        up("new", "1 1 1 1"),
+        responses("new", "2xx", "1 3 stale _"),
+        responses("new", "5xx", "0 1 stale _"),
+        detail("new", "2xx", "1 3 1 3"),
+        detail("new", "5xx", "_ 1 stale _"),
+        up("old", "1 1 stale _"),
+        detail("old", "2xx", "1 3 stale _"),
+        detail("old", "5xx", "1 3 stale _"),
+      ],
+      promql_expr_test: [
+        rates("5s", { "2xx": 6 / 60, "5xx": 4 / 60 }),
+        check("5s", 40),
+        // The same address now serves only the old family. A stale aggregate
+        // still has a historical rate but must not shadow current traffic.
+        check("15s", 0),
+      ],
+    },
+    {
+      // A replacement running the same version needs its own baseline. Retired
+      // errors must neither count toward its traffic nor veto its healthy result.
+      interval: "5s",
+      input_series: [
+        up("retired", "1 1 stale _"),
+        responses("retired", "2xx", "0 3 stale _"),
+        responses("retired", "5xx", "0 1 stale _"),
+        up("replacement", "_ _ 1 1"),
+        responses("replacement", "2xx", "_ _ 0 2"),
+        responses("replacement", "5xx", "_ _ 0 0"),
+      ],
+      promql_expr_test: [
+        check("5s", 25),
+        check("10s"),
+        rates("10s", {}),
+        check("15s", 0),
+        rates("15s", { "2xx": 2 / 60 }),
+      ],
+    },
+  ];
 }
 
 async function readGrafanaDashboard(origin: string, uid: string) {
@@ -159,17 +232,18 @@ async function readGrafanaDashboard(origin: string, uid: string) {
   return dashboardPanels(asRecord(body)?.dashboard, uid);
 }
 
-async function querySampleValues(origin: string, stage: PrometheusStage, expression: string) {
+async function querySamples(origin: string, stage: PrometheusStage, expression: string) {
   const result = await queryPrometheus(origin, stage, expression);
   return result.map((series) => {
-    const sample = asRecord(series)?.value;
+    const row = asRecord(series);
+    const sample = row?.value;
     assert(isUnknownArray(sample) && sample.length === 2, "Expected a Prometheus sample pair");
     const [timestamp, value] = sample;
     assert(
       typeof timestamp === "number" && Number.isFinite(timestamp) && typeof value === "string",
       "Expected a numeric timestamp and a string value in the Prometheus sample",
     );
-    return value;
+    return { labels: asRecord(row?.metric), value: Number(value) };
   });
 }
 
@@ -352,8 +426,8 @@ test(
           await waitForMonitoring(
             "prometheus-up",
             async () =>
-              (await querySampleValues(promURL, "prometheus-up", 'up{job="occ-api"}')).includes(
-                "1",
+              (await querySamples(promURL, "prometheus-up", 'up{job="occ-api"}')).some(
+                ({ value }) => value === 1,
               ),
             containers,
             containerState,
@@ -385,7 +459,7 @@ test(
     }
     const { promURL, containers } = await startPrometheus();
     // Use the server image's promtool for repeatable scrape timing and replica resets.
-    const rules = { fuzzy_compare: true, tests: [httpPanelTests(packagedPanels)] };
+    const rules = { fuzzy_compare: true, tests: httpPanelTests(packagedPanels) };
     await writeFile(join(directory, "http.test.yml"), JSON.stringify(rules));
     await run(engine, [
       "exec",
@@ -395,21 +469,6 @@ test(
       "rules",
       "/etc/occ-test/http.test.yml",
     ]);
-    const status: unknown = (await fixture.request("GET", "/installation")).status;
-    assert(status === 200, "Expected the authenticated Installation request to succeed");
-    await waitForMonitoring(
-      "occ-request",
-      async () =>
-        (
-          await querySampleValues(
-            promURL,
-            "occ-request",
-            'sum(occ_http_requests_total{route="/installation",method="GET"})',
-          )
-        ).some((value) => Number(value) >= 1),
-      containers,
-      containerState,
-    );
     // Prometheus validates every target, including expressions that return
     // scalars, range vectors, or histogram samples.
     for (const expression of expressions) {
@@ -489,5 +548,49 @@ test(
       [["grafana", grafana], containers[0]],
       containerState,
     );
+
+    // Query the expressions Grafana actually provisioned through its datasource proxy.
+    const panels = httpPanelQueries(provisionedPanels);
+    const proxy = `${grafanaURL}/api/datasources/proxy/uid/occ-prometheus`;
+    const samples = (expr: string) => querySamples(proxy, "occ-request", expr);
+    const waitForTraffic = (successes: number, errors: number) =>
+      waitForMonitoring(
+        "occ-request",
+        async () => {
+          const [reads, failures, health, rates, percentages] = await Promise.all([
+            samples(
+              'occ_http_requests_total{route="/installation",method="GET",status_class="2xx"}',
+            ),
+            samples('occ_http_responses_total{status_class="5xx"}'),
+            samples(panels.health),
+            samples(panels.requests),
+            samples(panels.percentage),
+          ]);
+          const rate = (status: string) =>
+            rates.find(({ labels }) => labels?.status_class === status)?.value;
+          const share = percentages[0]?.value;
+          return (
+            reads[0]?.value === successes &&
+            failures[0]?.value === errors &&
+            health.some(({ labels, value }) => labels?.job === "occ-api" && value === 1) &&
+            (rate("2xx") ?? 0) > 0 &&
+            (errors === 0
+              ? share === 0 && rate("5xx") === undefined
+              : share !== undefined && share > 0 && share < 100 && (rate("5xx") ?? 0) > 0)
+          );
+        },
+        [["grafana", grafana], ...containers],
+        containerState,
+      );
+
+    // Observe a successful scrape before the only failure. A second completed
+    // read proves that the later scrape also covers recovery.
+    const getInstallation = () => fixture.request("GET", "/installation");
+    assert.equal((await getInstallation()).status, 200);
+    await waitForTraffic(1, 0);
+    const outage = await fixture.withIamOutage(() => true, getInstallation);
+    assert.equal(outage.status, 503);
+    assert.equal((await getInstallation()).status, 200);
+    await waitForTraffic(2, 1);
   },
 );

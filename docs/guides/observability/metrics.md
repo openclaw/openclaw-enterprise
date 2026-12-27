@@ -72,7 +72,12 @@ Verify every expected replica appears in Prometheus Targets. Each must have
 `up == 1`. For a selected deployment, useful queries are:
 
 ```promql
-sum by (cluster, installation) (rate(occ_http_responses_total[5m]))
+sum by (cluster, installation) (
+  (
+    (rate(occ_http_responses_total[5m]) and occ_http_responses_total)
+    or ignoring (route, method) rate(occ_http_requests_total[5m])
+  ) and on (job, instance, cluster, installation) (up == 1)
+)
 
 histogram_quantile(0.95,
   sum by (cluster, installation, le)
@@ -92,17 +97,20 @@ histogram_quantile(0.95,
     (rate(occ_agent_operation_duration_seconds_bucket[5m])))
 ```
 
-On the [demo dashboard](demo.md), **Requests per second** shows status classes
-with a positive one-minute rate. **API 5xx percentage** compares the five-minute
-5xx rate with the rate for all completed responses. A value of 0% means that
-Prometheus measured traffic but no increase in the 5xx counters.
+On the [demo dashboard](demo.md), **Requests per second** shows positive
+one-minute rates by status class. **API 5xx percentage** divides the five-minute
+5xx rate by the total response rate. The queries prefer `occ_http_responses_total`
+for each target and status class. Where that rate is unavailable, they use the
+[per-route counters](../../reference/metrics.md#application-families) instead,
+never both. An older API exposes a route counter only after its first response
+of that class, so the dashboard can miss that response.
 
-The percentage requires a positive total rate and a fresh, successful scrape
-for each `occ-api` target seen in the five-minute window. The demo scrapes every
-five seconds. Each target’s latest `up` sample must equal 1 and be less than
-15 seconds old. If a target disappears, the percentage can stay blank until
-its last scrape leaves the window. Check **Scrape health** and the
-[HTTP scrape requirements](../../reference/metrics.md#application-families).
+A value of 0% means Prometheus measured traffic but no increase in 5xx responses.
+The percentage stays blank without traffic or if a current API target fails a
+scrape. Check **Scrape health**: the demo scrapes every five seconds. Each
+current target’s latest `up` sample must equal 1 and be less than 15 seconds
+old. A retired target no longer contributes. A replacement can show a
+percentage as soon as scrapes establish a positive response rate.
 
 Never sum Agent inventory, queue depth, or oldest work age across workers: each reports shared
 database state. Monitor `up` alongside inventory so no data is not mistaken for
