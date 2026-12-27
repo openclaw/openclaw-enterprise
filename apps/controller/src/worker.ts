@@ -187,6 +187,7 @@ import {
   RevisionGatewayConfigurationError,
 } from "./drivers/compute/configuration-failure.ts";
 import {
+  GatewayVersionEvidenceFailure,
   OwnershipFailure as ComputeOwnershipFailure,
   RevisionSnapshotConflict,
 } from "./drivers/compute/ownership-failure.ts";
@@ -4468,13 +4469,28 @@ export class ControllerWorker {
     const controller = this.provisioningController;
     const compute = this.compute;
     let started = claim.gatewayVersionStarted === true;
+    const report = (
+      code: string,
+      outcome: "success" | "failure" | "retry",
+      reasonCode?: string,
+    ) => {
+      this.emit({
+        event: "worker.completed",
+        ...workLogFields(claim),
+        code,
+        outcome,
+        ...(reasonCode === undefined ? {} : { reasonCode }),
+      });
+    };
     if (!controller || !compute.cleanupGatewayVersion) {
       if (started && claim.gatewayVersionCreation !== null) {
         await this.queue.retry(claim, { code: "GATEWAY_VERSION_DRIVER_UNAVAILABLE" });
         this.passOutcome = "retry";
+        report("GATEWAY_VERSION_DRIVER_UNAVAILABLE", "retry");
       } else {
         await this.queue.fail(claim, { code: "GATEWAY_VERSION_UNSUPPORTED" });
         this.passOutcome = "permanent";
+        report("GATEWAY_VERSION_UNSUPPORTED", "failure");
       }
       return;
     }
@@ -4505,6 +4521,9 @@ export class ControllerWorker {
       await controller.authorizeGatewayVersionCheck(claim.actorId, namespace, work);
     };
     let version: string | undefined;
+    let failureCode = started
+      ? "GATEWAY_VERSION_CLEANUP_RECOVERY"
+      : "GATEWAY_VERSION_NOT_DISPATCHED";
     try {
       // Recovery discharges cleanup; it must not start another execution.
       if (
@@ -4513,9 +4532,11 @@ export class ControllerWorker {
         this.workAgeMs(claim) < 900_000 &&
         claim.attemptCount <= this.maxAttempts
       ) {
+        failureCode = "GATEWAY_VERSION_DISPATCH_AUTHORIZATION";
         await this.state.transactWithQueue(async (unit, queue) => {
           await authorize(unit, queue);
         }, this.queueOptions);
+        failureCode = "GATEWAY_VERSION_COMPUTE_PREFLIGHT";
         version = await this.withClaimHeartbeat(claim, (signal) => {
           if (!compute.measureGatewayVersion || !claim.gatewayImageDigest) {
             throw new Error("Gateway version inspection is unsupported.");
@@ -4527,11 +4548,13 @@ export class ControllerWorker {
             signal,
             recordCreation,
             beginCreation: async () => {
+              failureCode = "GATEWAY_VERSION_CREATE_AUTHORIZATION";
               await this.state.transactWithQueue(async (unit, queue) => {
                 await authorize(unit, queue);
                 await queue.startGatewayVersion(claim);
               }, this.queueOptions);
               started = true;
+              failureCode = "GATEWAY_VERSION_MEASUREMENT_FAILED";
             },
           });
         });
@@ -4540,7 +4563,8 @@ export class ControllerWorker {
       if (error instanceof WorkClaimLostError || this.stopping) {
         throw error;
       }
-      // Fixed outcome only. Kubernetes errors can contain workload or credential material.
+      // Never forward a Driver's error text, termination message or arbitrary code.
+      failureCode = GatewayVersionEvidenceFailure.codeFor(error) ?? failureCode;
       version = undefined;
     }
     const current = await this.queue.findWork(claim.idempotencyKey);
@@ -4560,6 +4584,11 @@ export class ControllerWorker {
         }
         await this.queue.retry(claim, { code: "GATEWAY_VERSION_CLEANUP_PENDING" });
         this.passOutcome = "retry";
+        report(
+          "GATEWAY_VERSION_CLEANUP_PENDING",
+          "retry",
+          version === undefined && !claim.gatewayVersionStarted ? failureCode : undefined,
+        );
         return;
       }
     }
@@ -4568,12 +4597,16 @@ export class ControllerWorker {
       if (version !== undefined) {
         try {
           await authorize(unit, queue);
-        } catch {
+        } catch (error) {
+          if (error instanceof WorkClaimLostError || this.stopping) {
+            throw error;
+          }
+          failureCode = "GATEWAY_VERSION_SETTLEMENT_AUTHORIZATION";
           version = undefined;
         }
       }
       if (version === undefined) {
-        await queue.fail(claim, { code: "GATEWAY_VERSION_CHECK_FAILED" });
+        await queue.fail(claim, { code: failureCode });
         this.passOutcome = "permanent";
       } else {
         await queue.complete(claim, {
@@ -4583,6 +4616,11 @@ export class ControllerWorker {
         this.passOutcome = "success";
       }
     }, this.queueOptions);
+    if (version === undefined) {
+      report(failureCode, "failure");
+    } else {
+      report("GATEWAY_VERSION_CHECKED", "success");
+    }
   }
 
   private async processAgentProvisioning(claim: ClaimedWork): Promise<void> {

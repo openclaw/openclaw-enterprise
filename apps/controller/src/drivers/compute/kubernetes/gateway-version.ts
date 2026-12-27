@@ -8,6 +8,7 @@ import type {
 } from "@kubernetes/client-node";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
+import { GatewayVersionEvidenceFailure } from "../ownership-failure.ts";
 import { OwnershipFailure, ConfigurationFailure } from "./failures.ts";
 import { gatewayPlatformManifest } from "./gateway-version-image.ts";
 import { NETWORK_PROFILE_LABEL } from "./resources/network.ts";
@@ -102,7 +103,7 @@ function owned(ctx: InspectionContext, job: V1Job): string {
     job.metadata.annotations?.[CHECK] !== ctx.checkId ||
     Object.entries(labels).some(([k, v]) => job.metadata?.labels?.[k] !== v)
   ) {
-    throw new OwnershipFailure("Refusing an unowned Gateway version Job.");
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_IDENTITY");
   }
   return job.metadata.uid;
 }
@@ -130,13 +131,13 @@ async function pods(ctx: InspectionContext): Promise<V1Pod[]> {
     result.metadata?.remainingItemCount ||
     !Array.isArray(result.items)
   ) {
-    throw new OwnershipFailure("Incomplete Gateway version Pod inventory.");
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
   }
   return result.items;
 }
 function selected(selector: V1LabelSelector | undefined, labels: Record<string, string>): boolean {
   if (!selector) {
-    throw new OwnershipFailure("Missing Kubernetes policy selector.");
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
   }
   if (Object.entries(selector.matchLabels ?? {}).some(([key, value]) => labels[key] !== value)) {
     return false;
@@ -153,7 +154,7 @@ function selected(selector: V1LabelSelector | undefined, labels: Record<string, 
       case "DoesNotExist":
         return value === undefined;
       default:
-        throw new OwnershipFailure("Unsupported Kubernetes policy selector.");
+        throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
     }
   });
 }
@@ -165,7 +166,7 @@ async function requireIsolation(
     ctx.networking.listNamespacedNetworkPolicy({ namespace: ctx.namespace }),
   );
   if (list.metadata?._continue || list.metadata?.remainingItemCount || !Array.isArray(list.items)) {
-    throw new OwnershipFailure("Incomplete Gateway version network-policy inventory.");
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
   }
   let ingress = false;
   let egress = false;
@@ -174,13 +175,13 @@ async function requireIsolation(
       continue;
     }
     if ((policy.spec?.ingress?.length ?? 0) > 0 || (policy.spec?.egress?.length ?? 0) > 0) {
-      throw new OwnershipFailure("Gateway version inspection requires deny-all network policy.");
+      throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
     }
     ingress ||= policy.spec?.policyTypes?.includes("Ingress") ?? false;
     egress ||= policy.spec?.policyTypes?.includes("Egress") ?? false;
   }
   if (!ingress || !egress) {
-    throw new OwnershipFailure("Gateway version isolation is unavailable.");
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
   }
 }
 function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: string): void {
@@ -225,7 +226,7 @@ function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: strin
     !container.securityContext.capabilities?.drop?.includes("ALL") ||
     (container.securityContext.capabilities.add?.length ?? 0) !== 0
   ) {
-    throw new OwnershipFailure("Gateway version Pod identity or isolation changed.");
+    throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
   }
 }
 
@@ -368,18 +369,18 @@ export async function measureGatewayVersion(
       ctx.signal.throwIfAborted();
       const current = await find(ctx);
       if (!current || owned(ctx, current) !== uid) {
-        throw new OwnershipFailure("Gateway version Job identity changed.");
+        throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_IDENTITY");
       }
       const children = await pods(ctx);
       if (children.length > 1) {
-        throw new OwnershipFailure("Ambiguous Gateway version Job result.");
+        throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
       }
       const pod = children[0];
       if (pod) {
         verifyPod(ctx, pod, uid, image);
         const labels = pod.metadata?.labels;
         if (!labels) {
-          throw new OwnershipFailure("The admitted Pod labels are missing.");
+          throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
         }
         if (releasedUID === undefined) {
           if (
@@ -388,7 +389,7 @@ export async function measureGatewayVersion(
             (pod.spec.nodeName ?? "") !== "" ||
             pod.status?.containerStatuses?.length
           ) {
-            throw new OwnershipFailure("Gateway inspection was not gated before execution.");
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_ISOLATION");
           }
           await requireIsolation(ctx, labels);
           await ctx.releaseGate(pod);
@@ -396,7 +397,7 @@ export async function measureGatewayVersion(
           continue;
         }
         if (pod.metadata!.uid !== releasedUID || (pod.spec?.schedulingGates?.length ?? 0) !== 0) {
-          throw new OwnershipFailure("Gateway inspection identity changed after admission.");
+          throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_IDENTITY");
         }
         const status = pod.status?.containerStatuses;
         const terminated = status?.[0]?.state?.terminated;
@@ -407,15 +408,19 @@ export async function measureGatewayVersion(
             status?.length !== 1 ||
             status[0]?.name !== "measure" ||
             status[0]?.restartCount !== 0 ||
-            terminated.exitCode !== 0 ||
-            pod.status?.phase !== "Succeeded" ||
-            (observedManifestDigest(imageID) !== imageDigest &&
-              observedManifestDigest(imageID) !== configDigest) ||
-            typeof version !== "string" ||
-            version.length > 64 ||
-            !VERSION.test(version)
+            terminated.exitCode !== 0
           ) {
-            throw new OwnershipFailure("Gateway package measurement was not verified.");
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
+          }
+          if (pod.status?.phase !== "Succeeded") {
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_PHASE");
+          }
+          const observed = observedManifestDigest(imageID);
+          if (observed !== imageDigest && observed !== configDigest) {
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_IMAGE_IDENTITY");
+          }
+          if (typeof version !== "string" || version.length > 64 || !VERSION.test(version)) {
+            throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_TERMINATION_MESSAGE");
           }
           if (
             current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")
@@ -426,7 +431,7 @@ export async function measureGatewayVersion(
         }
       }
       if (current.status?.failed || Date.now() >= until) {
-        throw new Error("Gateway package measurement failed or timed out.");
+        throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_COMPLETION");
       }
       await delay(500, undefined, { signal: ctx.signal });
     }

@@ -1,6 +1,36 @@
 /** A definitive Compute resource ownership refusal, independent of the selected Driver. */
 export class OwnershipFailure extends Error {}
 
+// Only fixed evidence categories cross the Compute boundary. Neither the image
+// reference nor a failed helper's termination message belongs in a work record.
+const versionFailures = [
+  "GATEWAY_VERSION_JOB_IDENTITY",
+  "GATEWAY_VERSION_POD_IDENTITY",
+  "GATEWAY_VERSION_POD_PHASE",
+  "GATEWAY_VERSION_POD_EXIT",
+  "GATEWAY_VERSION_IMAGE_IDENTITY",
+  "GATEWAY_VERSION_TERMINATION_MESSAGE",
+  "GATEWAY_VERSION_JOB_COMPLETION",
+  "GATEWAY_VERSION_ISOLATION",
+] as const;
+
+type VersionFailure = (typeof versionFailures)[number];
+
+export class GatewayVersionEvidenceFailure extends OwnershipFailure {
+  readonly code: VersionFailure;
+
+  constructor(code: VersionFailure) {
+    super("Gateway package measurement was not verified.");
+    this.code = code;
+  }
+
+  static codeFor(error: unknown): VersionFailure | undefined {
+    return error instanceof GatewayVersionEvidenceFailure
+      ? versionFailures.find((code) => code === error.code)
+      : undefined;
+  }
+}
+
 /**
  * A revision's immutable snapshot already holds content other than what this pass renders: an
  * input the snapshot embeds changed after an earlier pass wrote it, or the object was replaced.

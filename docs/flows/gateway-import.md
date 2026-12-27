@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/2cb3aa00-8345-4609-b7f7-d9a5d52cc050
+last_updated_session: authoring-run/dbe71132-1c37-4fed-9ce9-bf3ef2746d4e
 ---
 
 # Gateway backup check and credential preparation flow
@@ -269,6 +269,12 @@ can produce a CLI match. No Agent, Configuration or Source is created.
 
 ## Debugging and Verification
 
+For a refused target check, inspect `worker.completed` for `agent.import_version`.
+The `GATEWAY_VERSION_` code distinguishes Pod phase, exit, image identity,
+termination message, Job completion, cleanup and authorization. The event
+contains neither the raw error nor the termination message. A cleanup retry
+retains the initial refusal in `reasonCode` if measurement failed.
+
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
 - On `404 NOT_FOUND` with `--source-id`, check the Namespace, Source ID and
   operate access. OCC does not distinguish a hidden resource from a missing one.
@@ -288,6 +294,8 @@ can produce a CLI match. No Agent, Configuration or Source is created.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 13:06: Distinguish target measurement and settlement refusals (authoring-run/dbe71132-1c37-4fed-9ce9-bf3ef2746d4e - 605eecef23f0bc878805a1beadb522f21e2e65b7)
 
 - 2026-12-27 12:32: Trace the verified Gateway version queue migration (authoring-run/2cb3aa00-8345-4609-b7f7-d9a5d52cc050 - ddd32df8452c3747059ebc31fbe03d06de24ced7)
 
