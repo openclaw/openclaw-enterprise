@@ -27866,6 +27866,7 @@
                             { "const": "package", "type": "string" },
                             { "const": "authorization", "type": "string" },
                             { "const": "dependency", "type": "string" },
+                            { "const": "commissioning", "type": "string" },
                             { "const": "interrupted", "type": "string" },
                             { "const": "measurement", "type": "string" }
                           ]
@@ -28073,6 +28074,7 @@
                             { "const": "package", "type": "string" },
                             { "const": "authorization", "type": "string" },
                             { "const": "dependency", "type": "string" },
+                            { "const": "commissioning", "type": "string" },
                             { "const": "interrupted", "type": "string" },
                             { "const": "measurement", "type": "string" }
                           ]

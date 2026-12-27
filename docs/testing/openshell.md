@@ -181,16 +181,17 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
-[Gateway checks](../guides/cli.md#review-workspace-files-locally) require Python 3 and the selected runtime’s verifier.
-They test preflight, consent, receipts and replay, not mid-prompt revocation.
-On a cache miss, keep the loopback registry running. Install Skopeo. Reserve
-scratch for verified blobs and the uncompressed Docker archive, plus engine
-space for loaded layers.
+[Gateway checks](../guides/cli.md#review-workspace-files-locally) use Python 3 and the selected runtime’s verifier
+for preflight, consent, receipts and replay, not mid-prompt revocation. On cache
+miss, keep the loopback registry running; provide Skopeo, scratch for blobs and
+the uncompressed archive, and engine space for layers. Verify candidate workers
+first: never submit to old or mixed workers. Stock requires refusal; positive
+inspection and Stop ordering require genuine commissioning.
 
-Each command tests its own profile’s setup, Workspace reconciliation and cleanup.
-Kubernetes tests browser access and an Agent reply with OIDC and `OPENAI_API_KEY`
-or `OPENAI_API_KEY_FILE`, never PATs. Compose needs no model call or credential.
-Docker is default; select Podman with `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman`.
+Both profiles check setup, Workspace reconciliation and cleanup. Kubernetes adds
+browser OIDC and an Agent reply with `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`,
+never PATs. Compose needs no model call or credential. For Podman instead of
+Docker, set `OCC_TEST_DEV_UP_CONTAINER_ENGINE=podman`.
 
 To replace all five Compose builds without changing assertions, pin
 `OCC_TEST_DEV_UP_COMPOSE_CONTROLLER_IMAGE` under

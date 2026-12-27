@@ -659,6 +659,7 @@
       "expectedTests": [
         "revocation at released-version observation retains a genuine denial privately until cleanup",
         "released Gateway handoffs are private and single-use across PostgreSQL claim recovery",
+        "uncommissioned Gateway checks fail before dispatch and preserve legacy cleanup custody",
         "gate release rechecks preserve the observed identity and real refusal across cleanup retry",
         "a bounded pre-gate admission wait yields known Job custody to an unrelated Agent Stop",
         "a queued Gateway version check audits the exact Namespace create denial",

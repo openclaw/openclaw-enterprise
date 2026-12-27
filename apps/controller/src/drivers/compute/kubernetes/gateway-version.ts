@@ -9,6 +9,7 @@ import type {
 } from "@kubernetes/client-node";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
+import { requireGatewayVersionCommissioning } from "../gateway-version-commissioning.ts";
 import { computeWorkWaiting } from "../operation-context.ts";
 import {
   GatewayPodAdmissionWaitEnded,
@@ -397,6 +398,7 @@ export async function observeReleasedGatewayVersion(
   image: string,
   released: ReleasedGatewayInspection,
 ): Promise<string | "pending"> {
+  requireGatewayVersionCommissioning();
   ctx.signal.throwIfAborted();
   if (Date.now() >= released.deadlineMs) {
     throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_COMPLETION");
@@ -445,6 +447,7 @@ export async function measureGatewayVersion(
   nodeSelector: Readonly<Record<string, string>>,
   prepareReleaseForDeferral?: (released: ReleasedGatewayInspection) => Promise<void>,
 ): Promise<string | ReleasedGatewayInspection> {
+  requireGatewayVersionCommissioning();
   let creationAttempted = false;
   try {
     const { name, labels, annotations } = identity(ctx);

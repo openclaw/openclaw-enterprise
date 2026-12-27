@@ -426,6 +426,7 @@ const gatewayVersionResponse = Type.Object(
             Type.Literal("package"),
             Type.Literal("authorization"),
             Type.Literal("dependency"),
+            Type.Literal("commissioning"),
             Type.Literal("interrupted"),
             Type.Literal("measurement"),
           ]),

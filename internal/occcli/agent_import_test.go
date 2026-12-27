@@ -219,6 +219,7 @@ func TestGatewaySettingsMainIdentity(t *testing.T) {
 // Rendering a terminal result does not retry admission or echo a Driver's text.
 func TestGatewayVersionTerminalRemedies(t *testing.T) {
 	for _, tc := range []struct{ category, remedy string }{
+		{"commissioning", "Gateway inspection requires independently verified admission commissioning by a security administrator. This release cannot verify that evidence; do not retry until a supported verifier is available."},
 		{"dependency", "Restore the unavailable authorization or admission dependency, then start a new check with a new request ID."},
 		{"authorization", "Check Namespace readiness and both Agent and Configuration create permissions."},
 		{"unrecognized-detail", "Inspect the worker's version-check outcome and Job readiness before trying again."},

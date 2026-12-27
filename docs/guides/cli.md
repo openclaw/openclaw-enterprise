@@ -36,20 +36,19 @@ See the [check flow](../flows/gateway-import.md).
 
 ### Compare the target package before uploading
 
-Use a ready Namespace with Agent and Configuration create access. Dedicated
-OpenClaw requires a [single-platform Gateway manifest digest and matching
-evidence](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources),
-not a multi-platform index.
+Select a ready Namespace with Agent and Configuration create access.
 
 ```sh
 occ agent import --check-target-version --archive "$ARCHIVE" \
   --url "$OCC_URL" --namespace "$NAMESPACE_ID" --timeout-seconds 240 --output json
 ```
 
-No upload. Recover within 15 minutes using `--version-request-id`, the printed
-ID, destination and archive. If busy, wait and retry. For a dependency failure, restore
-the dependency and use a new request ID; do not change grants.
-A match does not authorize import. See [limits and cleanup](../flows/gateway-import.md#6-measure-the-target-without-uploading).
+Stock k3d and other unverified Installations return `commissioning`: no Job,
+comparison or upload. This release cannot verify independent admission
+commissioning. Grants, [image pins](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources)
+and flags cannot enable inspection. Recover the recorded result within
+15 minutes with the printed `--version-request-id`, destination and archive.
+See [limits and cleanup](../flows/gateway-import.md#6-measure-the-target-without-uploading).
 
 ### Review workspace files locally
 

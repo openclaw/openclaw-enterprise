@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { GatewayVersionEvidenceFailure } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { GatewayPodAdmissionWaitEnded } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { checkGatewayPodAdmissionWait } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version.ts";
 import { withComputeWorkWaiting } from "../../apps/controller/src/drivers/compute/operation-context.ts";
@@ -1164,6 +1165,217 @@ test(
         0,
         "no terminal decision receipt before verified physical cleanup",
       );
+    }
+  },
+);
+
+test(
+  "uncommissioned Gateway checks fail before dispatch and preserve legacy cleanup custody",
+  { ...requiresPostgres, timeout: 60000 },
+  async (context) => {
+    const openShell = await openShellDelivery(context, true);
+    const computeDriver = withProvisioningLifecycle(openShell.computeDriver);
+    let legacyId = "";
+    const fixture = await createFixture(context, {
+      openShell,
+      computeDriver,
+      iam: retainedProvisioningRoles(),
+      stopWorkerAfter: (event) =>
+        Boolean(
+          legacyId &&
+          event.workId === legacyId &&
+          event.code === "GATEWAY_VERSION_REFUSAL_CLEANUP_DEFERRED",
+        ),
+    });
+    const ns = await fixture.bootstrapNamespace("uncommissioned-" + randomUUID().slice(0, 8));
+    const route = `/namespaces/${ns.id}/agents/import-version-checks`;
+    const tx = fixture.state.transactWithQueue.bind(fixture.state);
+    async function admit() {
+      const body = { requestId: "req_" + randomUUID(), backupVersion: "2026.12.14" };
+      const reply = await fixture.request("POST", route, { body });
+      assert.equal(reply.status, 202);
+      const pending = asRecord(asRecord(reply.body)?.data);
+      assert.ok(pending && pending.status === "pending" && typeof pending.checkId === "string");
+      return { id: pending.checkId, pending, body };
+    }
+
+    // The concrete Driver must refuse even a direct invocation, without
+    // resolving workloads, creating intent or declaring another CREATE absent.
+    assert.ok(openShell.computeDriver.measureGatewayVersion);
+    const callbacks: string[] = [];
+    await assert.rejects(
+      openShell.computeDriver.measureGatewayVersion({
+        namespaceId: ns.id,
+        checkId: "ivc_" + "a".repeat(64),
+        imageDigest: "sha256:" + "b".repeat(64),
+        signal: new AbortController().signal,
+        beginCreation: async () => {
+          callbacks.push("intent");
+          throw new Error("unexpected dispatch");
+        },
+        recordCreation: async () => {
+          callbacks.push("receipt");
+        },
+        prepareReleaseForDeferral: async () => {
+          callbacks.push("gate");
+          throw new Error("unexpected gate");
+        },
+      }),
+      (error) =>
+        GatewayVersionEvidenceFailure.codeFor(error) === "GATEWAY_VERSION_COMMISSIONING_REQUIRED",
+    );
+    assert.deepEqual(callbacks, []);
+
+    const ids = new Set<string>();
+    for (let index = 0; index < 2; index++) {
+      const { id, pending, body } = await admit();
+      ids.add(id);
+      try {
+        await fixture.startWorker();
+        await waitFor("confirmed uncommissioned non-creation", async () => {
+          const { rows } = await fixture.pool.query(
+            `SELECT state,reason_code,gateway_version_started,gateway_creation_resolved,
+            gateway_creation_receipt,gateway_package_version FROM occ.controller_work WHERE namespace_id=$1 AND idempotency_key=$2`,
+            [ns.id, id],
+          );
+          if (rows[0]?.state !== "failed_permanent") {
+            return undefined;
+          }
+          assert.deepEqual(rows[0], {
+            state: "failed_permanent",
+            reason_code: "GATEWAY_VERSION_COMMISSIONING_REQUIRED",
+            gateway_version_started: false,
+            gateway_creation_resolved: true,
+            gateway_creation_receipt: null,
+            gateway_package_version: null,
+          });
+          return true;
+        });
+      } finally {
+        await fixture.stopWorker();
+      }
+      const get = await fixture.request("GET", route + "/" + id);
+      const replay = await fixture.request("POST", route, { body });
+      assert.equal(get.status, 200);
+      assert.equal(replay.status, 202);
+      for (const reply of [get, replay]) {
+        assert.deepEqual(asRecord(reply.body)?.data, {
+          ...pending,
+          status: "failed",
+          failure: "commissioning",
+        });
+      }
+    }
+    assert.equal(ids.size, 2);
+
+    // Model only a pre-upgrade unpublished database result. These IDs are
+    // not admission evidence and must never permit redispatch or publication.
+    const { id, pending, body } = await admit();
+    legacyId = id;
+    const priorPlacement = "fixture:" + randomUUID();
+    const priorObserved = await tx(async (_unit, q) => {
+      const work = await q.claim();
+      assert.ok(work && work.idempotencyKey === id && work.gatewayImageDigest);
+      const observed = {
+        jobUid: randomUUID(),
+        podUid: randomUUID(),
+        podName: "legacy",
+        configDigest: "sha256:" + "a".repeat(64),
+        imageDigest: work.gatewayImageDigest,
+        deadlineMs: Date.now() + 120000,
+      };
+      await q.startGatewayVersion(work, priorPlacement);
+      await q.recordGatewayVersionCreation(work, observed.jobUid);
+      await q.recordGatewayRelease(work, observed);
+      await q.saveGatewayContinuation(work, "2026.12.14");
+      await q.defer(work, { code: "GATEWAY_VERSION_RESULT_CLEANUP_DEFERRED" }, { delayMs: 1 });
+      return observed;
+    });
+    try {
+      assert.ok(openShell.computeDriver.observeReleasedGatewayVersion);
+      await assert.rejects(
+        openShell.computeDriver.observeReleasedGatewayVersion({
+          namespaceId: ns.id,
+          checkId: id,
+          placementReceipt: priorPlacement,
+          released: priorObserved,
+          signal: new AbortController().signal,
+        }),
+        (error) =>
+          GatewayVersionEvidenceFailure.codeFor(error) === "GATEWAY_VERSION_COMMISSIONING_REQUIRED",
+      );
+      await fixture.startWorker();
+      await waitFor("uncommissioned private result withheld for cleanup", async () => {
+        const { rows } = await fixture.pool.query(
+          `SELECT w.state,c.refusal_code,c.denied_kind,c.grant_evidence,c.private_version,w.gateway_package_version,
+          w.gateway_version_started,w.gateway_creation_receipt=c.job_uid AS owns_job
+          FROM occ.controller_work w JOIN occ.gateway_version_continuations c ON c.work_id=w.idempotency_key
+          WHERE w.namespace_id=$1 AND w.idempotency_key=$2 AND c.refusal_code IS NOT NULL`,
+          [ns.id, id],
+        );
+        if (!rows[0]) {
+          return undefined;
+        }
+        assert.deepEqual(rows[0], {
+          state: "queued",
+          refusal_code: "GATEWAY_VERSION_COMMISSIONING_REQUIRED",
+          denied_kind: null,
+          grant_evidence: null,
+          private_version: null,
+          gateway_package_version: null,
+          gateway_version_started: true,
+          owns_job: true,
+        });
+        return true;
+      });
+      await fixture.stopWorker();
+      const get = await fixture.request("GET", route + "/" + id);
+      const replay = await fixture.request("POST", route, { body });
+      assert.equal(get.status, 200);
+      assert.equal(replay.status, 202);
+      for (const reply of [get, replay]) {
+        assert.deepEqual(asRecord(reply.body)?.data, pending);
+      }
+      const conflict = await fixture.request("POST", route, {
+        body: { ...body, requestId: "req_" + randomUUID() },
+      });
+      assert.equal(conflict.status, 409);
+      assert.equal(
+        (
+          await fixture.pool.query(
+            "SELECT 1 FROM occ.audit_events WHERE namespace_id=$1 AND kind='authorization_denial' AND action='openclaw.agents.import_version.create'",
+            [ns.id],
+          )
+        ).rowCount,
+        0,
+      );
+    } finally {
+      await fixture.stopWorker();
+      // Never delete the row or claim unrelated work for fixture teardown.
+      const token = randomUUID();
+      const acquired = await waitFor("exact synthetic disposal lease", async () => {
+        const r = await fixture.pool.query(
+          `UPDATE occ.controller_work SET state='claimed',attempt_count=attempt_count+1,
+          claim_token=$3::uuid,lease_expires_at=clock_timestamp()+interval '1 minute'
+          WHERE namespace_id=$1 AND idempotency_key=$2 AND work_kind='gateway_version'
+            AND state='queued' AND available_at<=clock_timestamp() RETURNING idempotency_key`,
+          [ns.id, id, token],
+        );
+        if (r.rowCount === 1) {
+          return { claimed: true };
+        }
+        const saved = await tx((_u, q) => q.findWork(id));
+        return saved?.state === "failed_permanent" || saved?.state === "succeeded"
+          ? { claimed: false }
+          : undefined;
+      });
+      if (acquired.claimed) {
+        await tx(async (_u, q) => {
+          const claim = { idempotencyKey: id, claimToken: token };
+          assert.equal(await q.takeGatewayContinuation(claim), undefined);
+          await q.fail(claim, { code: "GATEWAY_VERSION_CLEANUP_RECOVERY" });
+        });
+      }
     }
   },
 );

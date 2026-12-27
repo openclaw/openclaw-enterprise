@@ -1,3 +1,4 @@
+import { requireGatewayVersionCommissioning } from "../gateway-version-commissioning.ts";
 import {
   reservedGatewayPluginIds,
   gatewayExtensionConflict,
@@ -12522,6 +12523,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         ? {}
         : { gatewayManifestBase64: this.options.images.gatewayManifestBase64 }),
       beginCreation: async () => {
+        requireGatewayVersionCommissioning();
         if (!input.beginCreation) {
           throw new ConfigurationFailure("Cleanup cannot create inspection Jobs.");
         }
@@ -12531,6 +12533,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       },
       namespace: name.name,
       releaseGate: async (pod: import("@kubernetes/client-node").V1Pod) => {
+        requireGatewayVersionCommissioning();
         await requirePlacement(dispatchPlacement);
         await this.request(
           () =>
@@ -12590,6 +12593,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly released: ReleasedGatewayInspection;
   }): Promise<string | "pending"> {
     return withComputeAbortSignal(input.signal, async () => {
+      requireGatewayVersionCommissioning();
       if (this.gatewayVersionImageDigest() !== input.released.imageDigest) {
         throw new OwnershipFailure("The inspection image changed.");
       }
@@ -12622,6 +12626,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly beginCreation: (placementReceipt: string) => Promise<void>;
   }): Promise<string | ReleasedGatewayInspection> {
     return withComputeAbortSignal(input.signal, async () => {
+      // Refuse without touching workload state or invoking any callback. Only
+      // the worker can prove non-creation for its specific never-started claim.
+      requireGatewayVersionCommissioning();
       let handedOff = false;
       try {
         if (this.gatewayVersionImageDigest() !== input.imageDigest) {

@@ -105,11 +105,7 @@ export async function verifyGatewayVersionRefusals(options: VersionRefusalProof)
   return verifyVersionQueue(options);
 }
 
-async function verifyVersionQueue(
-  options: VersionRefusalProof,
-  lifecycle?: { id: string; stop(): Promise<void> },
-): Promise<void> {
-  assert.equal(options.sourceVersion, options.targetVersion);
+async function versionProofHandles(options: VersionRefusalProof) {
   assert.equal(new URL(options.url).hostname, "127.0.0.1");
   const kube = (...args: string[]) =>
     execute("kubectl", [...options.kubectl, ...args], {
@@ -212,6 +208,96 @@ async function verifyVersionQueue(
         timeout: 260_000,
       },
     );
+  const read = async (checkId: string) => {
+    const response = await fetch(path + "/" + checkId, {
+      headers: { "x-api-key": key },
+      signal: AbortSignal.timeout(15000),
+      redirect: "error",
+    });
+    return { status: response.status, data: decode(await response.text()).data };
+  };
+  return { kube, decode, object, selector, worker, workerArgs, scale, request, read, cli };
+}
+
+/** Real stock workflow: two different requests, never a successful inspection. */
+export async function verifyUncommissionedGatewayVersion(
+  options: VersionRefusalProof,
+): Promise<void> {
+  const { kube, workerArgs, request, read, cli } = await versionProofHandles(options);
+  const before = await options.inventory();
+  await options.assertCleanup();
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const requestId = "req_" + randomUUID();
+    const refused = await cli(requestId).then(
+      () => false,
+      (error: unknown) => {
+        const result = error as { code?: number; stdout?: string; stderr?: string };
+        return (
+          result.code !== undefined &&
+          result.code !== 0 &&
+          result.stdout === "" &&
+          typeof result.stderr === "string" &&
+          result.stderr.includes("independently verified admission commissioning") &&
+          result.stderr.includes("No archive was uploaded or imported")
+        );
+      },
+    );
+    assert.ok(refused, "CLI must give the commissioning remedy without claiming a comparison");
+    const replay = await request(requestId);
+    const terminal = replay.body.data;
+    assert.ok(
+      replay.status === 202 &&
+        terminal?.status === "failed" &&
+        terminal.failure === "commissioning" &&
+        typeof terminal.checkId === "string" &&
+        /^ivc_[a-f0-9]{64}$/u.test(terminal.checkId) &&
+        Object.keys(terminal).sort().join(",") === "backupVersion,checkId,expiresAt,failure,status",
+      "bounded commissioning refusal",
+    );
+    const status = await read(terminal.checkId);
+    assert.ok(
+      status.status === 200 && isDeepStrictEqual(status.data, terminal),
+      "authorized commissioning GET and replay agree",
+    );
+    ids.push(terminal.checkId);
+  }
+  assert.equal(new Set(ids).size, 2, "refusal releases the active slot");
+  // Only a boolean leaves the owned worker. Empty inventory alone is not proof
+  // that a Job was never dispatched and then cleaned up.
+  const program = `const {createRequire}=await import("node:module");
+const {resolve}=await import("node:path");
+const pg=createRequire(resolve("apps/controller/package.json"))("pg");
+const db=new pg.Client({connectionString:process.env.OCC_DATABASE_URL,connectionTimeoutMillis:5000,statement_timeout:2000});
+try {await db.connect();const [ns,...checks]=process.argv.slice(1);
+const result=await db.query("SELECT count(*)=2 AND bool_and(w.state='failed_permanent' AND w.reason_code='GATEWAY_VERSION_COMMISSIONING_REQUIRED' AND NOT w.gateway_version_started AND w.gateway_creation_resolved AND w.gateway_creation_receipt IS NULL AND w.gateway_package_version IS NULL AND p.work_id IS NULL AND c.work_id IS NULL) AS refused FROM occ.controller_work w LEFT JOIN occ.gateway_version_placements p ON p.work_id=w.idempotency_key LEFT JOIN occ.gateway_version_continuations c ON c.work_id=w.idempotency_key WHERE w.namespace_id=$1 AND w.work_kind='gateway_version' AND w.idempotency_key=ANY($2::text[])",[ns,checks]);
+if(result.rows[0]?.refused===true) process.stdout.write("not-dispatched"); else process.exitCode=2;
+} catch {process.exitCode=1;} finally {await db.end().catch(()=>{process.exitCode=1;});}`;
+  const observed = await kube(
+    "exec",
+    ...workerArgs,
+    "-c",
+    "worker",
+    "--",
+    "node",
+    "--input-type=module",
+    "-e",
+    program,
+    options.namespaceId,
+    ...ids,
+  );
+  assert.ok(observed.stdout === "not-dispatched", "stock commissioning non-creation");
+  await options.assertCleanup();
+  assert.deepEqual(await options.inventory(), before);
+}
+
+async function verifyVersionQueue(
+  options: VersionRefusalProof,
+  lifecycle?: { id: string; stop(): Promise<void> },
+): Promise<void> {
+  assert.equal(options.sourceVersion, options.targetVersion);
+  const { kube, decode, object, selector, worker, workerArgs, scale, request, cli } =
+    await versionProofHandles(options);
   const before = await options.inventory();
   await options.assertCleanup();
   const firstId = "req_" + randomUUID();

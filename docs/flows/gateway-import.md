@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/e8e8fc98-7cc5-4b4e-b495-ce217ebddaad
+last_updated_session: authoring-run/98243c94-f507-4f1d-b687-df229a7eebb4
 ---
 
 # Gateway backup check and credential preparation flow
@@ -231,40 +231,29 @@ and before settlement. When IAM denies a grant, the worker records the original
 actor, denied action, resource and decision evidence in the transaction that
 fails the work. GET and replay distinguish `authorization` from `dependency`.
 Restore an unavailable dependency and start a new check; no denial is audited.
-Unknown failures remain `measurement`. Only managed single-cluster Kubernetes Compute measures the package.
-`internal/occdev/kubernetes.go:importRuntime` supplies a digest-verified platform
-manifest (64 KiB before Base64). Only absent evidence permits an anonymous,
-bounded, same-origin HTTPS registry lookup. Reject indexes and unverified images.
+Unknown failures remain `measurement`.
 
-Under lease, record [original placement](../../migrations/0167_gateway_version_placements.sql)
-before CREATE. HTTP 401 proves non-creation; 403/422 require matching Kubernetes
-failure Status and reason within 64 KiB. An uncertain CREATE retains cleanup:
-one absent read proves nothing. No Job TTL removes late evidence.
+**Current release:** `gateway-version-commissioning.ts` refuses new execution
+because no trusted source verifies independent security-administrator commissioning.
+After authorization, the worker atomically records non-creation and failure under
+the live never-started claim. No registry lookup, workload discovery, Job or
+package comparison occurs. GET and exact replay return `commissioning`. This
+releases the execution slot. A second request gets its own refusal, not a busy
+error. No grant, image manifest, label or configuration flag substitutes for
+[commissioning evidence](https://github.com/openclaw/openclaw-enterprise/blob/ecea518e83a9ef2e864b402af723e148a79f0991/specs/rfcs/20261227-gateway-import.md#driver-contracts).
 
-After recording a Job UID, allow five seconds for Pod admission. Yield to queued
-work after that, or end the wait at fifteen seconds. The claim defers for cleanup
-without arming observation; a late Pod cannot resume measurement.
+**Existing custody:** Do not mark an earlier uncertain CREATE absent. Retain
+its [original placement](../../migrations/0167_gateway_version_placements.sql),
+Job and Pod UIDs and cleanup obligation. Reauthorize before continuing a
+[private handoff](../../migrations/0168_gateway_version_continuations.sql).
+Missing commissioning withholds any unpublished version, permits no gate patch,
+and leaves cleanup pending until absence is verified. Cleanup itself does not
+require commissioning. Historical terminal receipts retain their actor, image
+and expiry checks; they are not authority for a new measurement or import.
 
-Persist the observed Pod before reauthorization. Commit a denial with its grant
-evidence; retain only the code for dependency outages. Neither permits a gate
-patch. Audit denial only after cleanup.
-
-Compute checks deny-all policy and the exact gated Pod. The credential-free
-Job has a 120-second deadline. Before the sole gate patch, save Job and Pod
-identities and the inspection deadline. Only confirmed release arms an
-[observation handoff](../../migrations/0168_gateway_version_continuations.sql).
-Saving and deferring share a transaction. The next claim consumes the right
-once, even if its worker crashes before reading it. Continuation reauthorizes
-and checks original placement, deadline, Job, Pod, image and live isolation.
-It never submits a Job or removes a gate. Exit zero alone is insufficient:
-the exact Pod must succeed and the Job complete.
-
-Foreground deletion uses the Job UID. Pending cleanup yields the worker to
-other lifecycle work. A measured version remains private until verified absence
-and reauthorization. A saved refusal permits only cleanup; a real grant denial
-retains scoped evidence for one terminal audit. Lease loss discards permission
-to publish a match but not cleanup custody. No early slot release, commissioning,
-Agent provisioning or archive upload is authorized by deferral.
+The pre-gate fork qualification exercised version comparison and unrelated Stop
+progress. It did not verify independent commissioning. Those positive assertions
+remain separate obligations; a stock refusal proves neither.
 
 ## Debugging and Verification
 
@@ -293,6 +282,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 23:50: Require independent commissioning before inspection (authoring-run/98243c94-f507-4f1d-b687-df229a7eebb4 - f338a9dec1bb5337578d6000b2323a3f646e53a7)
 
 - 2026-12-27 23:41: Retain gate recheck decisions before cleanup (authoring-run/e8e8fc98-7cc5-4b4e-b495-ce217ebddaad - 2201dd57e6a5e82091220ffb160dcf798c18173a)
 

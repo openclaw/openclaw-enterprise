@@ -62,12 +62,11 @@ workloads. This setting does not select the identity of provider-owned Sandboxes
 | `resources.namespace.quota`             | string map | Required    | Nonempty Kubernetes resource quota; non-negative quantity strings.                                                      |
 | `resources.namespace.containerDefaults` | object     | Required    | Namespace default `requests` and `limits`, each with non-negative `cpu` and `memory` quantities.                        |
 
-[Version checks](../../../flows/gateway-import.md#6-measure-the-target-without-uploading)
-require a platform manifest matching the Gateway digest. Supply it inline or
-allow anonymous HTTPS registry access. Invalid inline data stops inspection.
-Dispatch and cleanup read `kube-system` and the original tenant Namespace.
-Cleanup also gets the observed Pod by name and checks its UID; replacement
-does not prove absence.
+[Version inspection](../../../flows/gateway-import.md#6-measure-the-target-without-uploading)
+requires independently verified commissioning. No verifier ships; stock k3d
+refuses before CREATE. Manifest bytes and digest pins do not enable it.
+Cleanup reads `kube-system`, the original Namespace and exact Pod UID;
+replacement does not prove absence.
 
 Quotas and defaults cover both roles per tenant namespace, separately on each
 cluster. Quote quantities such as `cpu: "4"`. See [profile memory defaults](../../../guides/deploy/installation-profiles.md).

@@ -1,3 +1,7 @@
+import {
+  gatewayVersionCommissioningRefusal,
+  requireGatewayVersionCommissioning,
+} from "./drivers/compute/gateway-version-commissioning.ts";
 import { authorizeObservedGatewayGate } from "./worker/gateway-version-gate.ts";
 import { OpenShellCredentialProxyDriver } from "./drivers/credential-proxy/openshell/driver.ts";
 import { runtimeAuditReference } from "@openclaw-enterprise/audit";
@@ -4599,6 +4603,8 @@ export class ControllerWorker {
           (unit, queue) => authorize(unit, queue, "GATEWAY_VERSION_DISPATCH_AUTHORIZATION"),
           this.queueOptions,
         );
+        // A private pre-upgrade result is not authority to publish today.
+        requireGatewayVersionCommissioning();
         failureCode = "GATEWAY_VERSION_MEASUREMENT_FAILED";
         if (resumed.version !== undefined) {
           version = resumed.version; // Still private, until cleanup and settlement reauthorization.
@@ -4635,9 +4641,27 @@ export class ControllerWorker {
         this.workAgeMs(claim) < 900_000 &&
         claim.attemptCount <= this.maxAttempts
       ) {
-        await this.state.transactWithQueue(async (unit, queue) => {
+        const refused = await this.state.transactWithQueue(async (unit, queue) => {
           await authorize(unit, queue, "GATEWAY_VERSION_DISPATCH_AUTHORIZATION");
+          const commissioning = gatewayVersionCommissioningRefusal();
+          if (!commissioning) {
+            return undefined;
+          }
+          // The lease and Namespace lock are current and Compute has not been
+          // called. Never resolve an earlier, possibly in-flight CREATE as null.
+          const work = await queue.findWork(claim.idempotencyKey);
+          if (work?.gatewayVersionStarted !== false || work.gatewayVersionCreation !== undefined) {
+            throw new WorkClaimLostError();
+          }
+          await queue.recordGatewayVersionCreation(claim, null);
+          await queue.fail(claim, { code: commissioning.code });
+          return commissioning.code;
         }, this.queueOptions);
+        if (refused) {
+          this.passOutcome = "permanent";
+          report(refused, "failure");
+          return;
+        }
         failureCode = "GATEWAY_VERSION_COMPUTE_PREFLIGHT";
         const measured = await this.withClaimHeartbeat(claim, (signal) => {
           if (!compute.measureGatewayVersion || !claim.gatewayImageDigest) {
@@ -4797,10 +4821,12 @@ export class ControllerWorker {
       if (version !== undefined) {
         try {
           await authorize(unit, queue, "GATEWAY_VERSION_SETTLEMENT_AUTHORIZATION");
+          requireGatewayVersionCommissioning();
         } catch (error) {
           if (error instanceof WorkClaimLostError || this.stopping) {
             throw error;
           }
+          failureCode = GatewayVersionEvidenceFailure.codeFor(error) ?? failureCode;
           version = undefined;
           // Native IAM reads through this transaction. If its dependency failed,
           // roll back instead of attempting another statement on a broken client.

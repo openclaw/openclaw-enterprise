@@ -9387,7 +9387,7 @@ Example request
 | `data.backupVersion` | `string` | Yes | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
 | `data.checkId` | `string` | Yes | pattern: `^ivc_[0-9a-f]{64}$` |
 | `data.expiresAt` | `string (date-time)` | Yes | — |
-| `data.failure` | `"isolation" or "image" or "package" or "authorization" or "dependency" or "interrupted" or "measurement"` | No | — |
+| `data.failure` | `"isolation" or "image" or "package" or "authorization" or "dependency" or "commissioning" or "interrupted" or "measurement"` | No | — |
 | `data.status` | `"pending" or "failed" or "completed"` | Yes | — |
 | `data.targetVersion` | `string` | No | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
 | `data.versionMatch` | `boolean` | No | — |
@@ -9452,7 +9452,7 @@ Read your unexpired package comparison, not approval to import
 | `data.backupVersion` | `string` | Yes | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
 | `data.checkId` | `string` | Yes | pattern: `^ivc_[0-9a-f]{64}$` |
 | `data.expiresAt` | `string (date-time)` | Yes | — |
-| `data.failure` | `"isolation" or "image" or "package" or "authorization" or "dependency" or "interrupted" or "measurement"` | No | — |
+| `data.failure` | `"isolation" or "image" or "package" or "authorization" or "dependency" or "commissioning" or "interrupted" or "measurement"` | No | — |
 | `data.status` | `"pending" or "failed" or "completed"` | Yes | — |
 | `data.targetVersion` | `string` | No | max length: 64; pattern: `^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+\|-(alpha\|beta\|rc)[.][0-9]+)?$` |
 | `data.versionMatch` | `boolean` | No | — |

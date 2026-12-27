@@ -40,6 +40,7 @@ import {
   verifyGatewayTargetVersion,
   verifyGatewayVersionRefusals,
   verifyGatewayVersionStopProgress,
+  verifyUncommissionedGatewayVersion,
 } from "../helpers/gateway-import-version.ts";
 import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
@@ -898,6 +899,29 @@ test(
   },
 );
 
+// Positive qualification remains a separate obligation. A commissioning
+// refusal is not a passing match, mismatch, busy or isolation assertion.
+test(
+  "commissioned Gateway inspection verifies the package and preserves refusal controls",
+  { skip: selected ? false : "Requires the disposable OpenShell k3d workflow.", timeout: 1200000 },
+  async () => {
+    const { versionOptions, versionProfile } = await versionProbeContext();
+    await withImportScratch(versionOptions.root, (relativeTmpdir) =>
+      verifyGatewayTargetVersion({ ...versionOptions, relativeTmpdir }),
+    );
+    await withImportScratch(versionOptions.root, (relativeTmpdir) =>
+      verifyGatewayVersionRefusals({
+        relativeTmpdir,
+        ...versionOptions,
+        kubectl: versionProfile.kubectl,
+        environment: versionProfile.environment,
+        tenantNamespace: versionProfile.namespace,
+        platformNamespace: versionProfile.state.platformNamespace,
+      }),
+    );
+  },
+);
+
 test(
   "Gateway import checks full and config-only backups without creating resources",
   {
@@ -938,12 +962,9 @@ test(
     assert.equal(report.stderr, "");
     const { versionOptions, versionProfile } = await versionProbeContext();
     await withImportScratch(root, (relativeTmpdir) =>
-      verifyGatewayTargetVersion({ ...versionOptions, relativeTmpdir }),
-    );
-    await withImportScratch(root, (relativeTmpdir) =>
-      verifyGatewayVersionRefusals({
-        relativeTmpdir,
+      verifyUncommissionedGatewayVersion({
         ...versionOptions,
+        relativeTmpdir,
         kubectl: versionProfile.kubectl,
         environment: versionProfile.environment,
         tenantNamespace: versionProfile.namespace,

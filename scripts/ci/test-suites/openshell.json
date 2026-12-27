@@ -180,6 +180,7 @@
       "ownership": {
         "cases": {
           "a released Gateway inspection yields the single worker to an unrelated Agent stop": "agent/recover",
+          "commissioned Gateway inspection verifies the package and preserves refusal controls": "agent/recover",
           "Gateway import checks full and config-only backups without creating resources": "agent/recover",
           "Gateway Source enrollment checks access, consent and replay": "credentials/manage-source",
           "dev-up installs the pinned OpenShell profile in its owned k3d cluster": {
@@ -200,6 +201,7 @@
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"],
       "expectedTests": [
         "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
+        "commissioned Gateway inspection verifies the package and preserves refusal controls",
         "Gateway import checks full and config-only backups without creating resources",
         "a released Gateway inspection yields the single worker to an unrelated Agent stop",
         "Gateway Source enrollment checks access, consent and replay",

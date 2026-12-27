@@ -13,6 +13,7 @@ export class GatewayPodAdmissionWaitEnded extends Error {
 // Only fixed evidence categories cross the Compute boundary. Neither the image
 // reference nor a failed helper's termination message belongs in a work record.
 const versionFailures = [
+  "GATEWAY_VERSION_COMMISSIONING_REQUIRED",
   "GATEWAY_VERSION_JOB_IDENTITY",
   "GATEWAY_VERSION_POD_IDENTITY",
   "GATEWAY_VERSION_POD_PHASE",
