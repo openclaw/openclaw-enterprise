@@ -182,6 +182,9 @@ func projectGatewaySettings(config map[string]any, model string) (map[string]any
 	default:
 		report(modelPath, "replaced", "Use the operator selection instead of an archived or missing primary model.")
 	}
+	// The draft replaces routing policy, not necessarily the model ID. Do
+	// not guess which source policy or plugin would win at runtime.
+	report("agents.defaults.models.*.agentRuntime.id", "replaced", "The selected model uses the native OpenClaw Harness instead of source routing, even when the model ID is kept.")
 	target := map[string]any{
 		"model":  model,
 		"models": map[string]any{model: map[string]any{"agentRuntime": map[string]string{"id": "openclaw"}}},

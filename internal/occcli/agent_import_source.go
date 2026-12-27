@@ -197,9 +197,8 @@ func finishImportEnrollment(attempt *os.File, namespace, name string, record any
 	// Never relay the response body or interpret a conflict as a safe retry.
 	unknown := errors.New("Source enrollment was not confirmed. Do not repeat the POST. Inspect occ credential-source list in this Namespace; if the Source is absent, have the TokenService operator reconcile custody first")
 	if err != nil {
-		if importSourceCreateDenied(err, namespace) {
-			const remedy = "OCC denied CredentialSource create before TokenService custody. Keep the receipt and ask your IAM administrator to review Source create access in this Namespace"
-			if _, writeErr := io.WriteString(attempt, "{\"event\":\"denied\",\"permission\":\"credential_source:create\"}\n"); writeErr != nil || attempt.Sync() != nil {
+		if event, remedy := importSourceRefusal(err, namespace); event != "" {
+			if _, writeErr := io.WriteString(attempt, event+"\n"); writeErr != nil || attempt.Sync() != nil {
 				return "", errors.New(remedy + ". The receipt could not be completed")
 			}
 			return "", errors.New(remedy)
@@ -217,18 +216,25 @@ func finishImportEnrollment(attempt *os.File, namespace, name string, record any
 	return id, nil
 }
 
-// A static registration checks this grant before owner.createSource. Match
-// only OCC's two named caller denials for the requested collection, never a
-// generic 403 or a failure from the owner or the following metadata commit.
-func importSourceCreateDenied(err error, namespace string) bool {
+// Only recognize OCC's admission refusal and the two collection denials
+// that precede TokenService custody. A proxy 401 is not an OCC decision.
+func importSourceRefusal(err error, namespace string) (event, remedy string) {
 	var denied *occclient.APIError
-	if !errors.As(err, &denied) || denied.Status != http.StatusForbidden || denied.Code != "FORBIDDEN" || len(denied.Details) != 0 {
-		return false
+	if !errors.As(err, &denied) || len(denied.Details) != 0 {
+		return "", ""
 	}
-	switch denied.Message {
-	case "Not authorized: this needs CredentialSource create in Namespace " + namespace + ". Review this permission with whoever manages IAM.",
-		"Not authorized: a Restriction in Namespace " + namespace + " denies CredentialSource create, even for Installation administrators. Check your access and the applicable IAM Restriction.":
-		return true
+	if denied.Status == http.StatusUnauthorized && denied.Code == "UNAUTHENTICATED" &&
+		denied.Message == "A valid session cookie or service API key is required: the credential sent is missing, invalid, expired, or revoked. Sign in again, or use a current service API key." {
+		return `{"event":"unauthenticated"}`,
+			"OCC rejected the service key before TokenService custody. Keep the receipt and ask an Installation administrator for a new service key"
 	}
-	return false
+	if denied.Status == http.StatusForbidden && denied.Code == "FORBIDDEN" {
+		switch denied.Message {
+		case "Not authorized: this needs CredentialSource create in Namespace " + namespace + ". Review this permission with whoever manages IAM.",
+			"Not authorized: a Restriction in Namespace " + namespace + " denies CredentialSource create, even for Installation administrators. Check your access and the applicable IAM Restriction.":
+			return `{"event":"denied","permission":"credential_source:create"}`,
+				"OCC denied CredentialSource create before TokenService custody. Keep the receipt and ask your IAM administrator to review Source create access in this Namespace"
+		}
+	}
+	return "", ""
 }

@@ -40,7 +40,8 @@ contain credentials. See the [check flow](../flows/gateway-import.md).
 ### Review workspace files locally
 
 Use the local OpenClaw verifier. You do not need an OCC connection, key or
-Namespace for this review. Keep the report private. Use a Linux or macOS backup with one main Agent,
+Namespace for review. Keep the report private: filenames can be sensitive.
+Use a Linux or macOS backup with one main Agent,
 the default `.openclaw/workspace` and one JSON configuration without includes.
 
 ```sh
@@ -49,7 +50,7 @@ occ agent import --review-workspace --archive "$ARCHIVE" --output json
 
 Check the relative paths, SHA-256 digests and proposed destinations under
 `imported/`. Bootstrap instructions remain inactive. Other excluded files count
-toward `omittedFiles`. Review cannot detect all secrets. It does not upload,
+toward `omittedFiles`. Inspect the files yourself for secrets. Review does not upload,
 approve or restore files. See [file rules and limits](../flows/gateway-import.md#5-review-captured-workspace-files).
 
 ### Preview Agent settings
@@ -72,6 +73,8 @@ Preview requires Namespace read and Agent create, not Installation read.
 With `--source-id "$SOURCE_ID"`, `sourceAccessChecked: true` confirms Source
 readiness and your operate permission in this Namespace, not model compatibility
 or deployed Agent access. OCC neither saves the draft nor reserves the name.
+A kept model ID does not preserve its Harness. The draft replaces source
+routing with native OpenClaw.
 
 Preview uses your model and the standard OpenAI Responses endpoint. For an
 `unresolved` model, check the alias or profile on the source. Main thinking and
@@ -119,6 +122,8 @@ occ --url "$OCC_URL" --namespace "$NAMESPACE_ID" agent import \
 This checks readable metadata without changing the Source or testing the key
 against OpenAI. To check your operate access, [preview the settings](#preview-agent-settings)
 with `--source-id`.
+If the receipt says `unauthenticated`, keep it and ask an Installation
+administrator for a new service key. OCC refused the request before custody.
 If OCC denies Source create permission before TokenService receives the key,
 keep the receipt and ask your IAM administrator to review that permission in
 the selected Namespace. If custody is unknown, **do not repeat enrollment**.

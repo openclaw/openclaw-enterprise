@@ -175,6 +175,7 @@ async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run)
           observations.push(
             defaults.verboseDefault === verbosity &&
               defaults.model === "openai/gpt-5.1" &&
+              defaults.models[defaults.model].agentRuntime.id === "openclaw" &&
               !text.includes(marker) &&
               !text.includes("IMPORT_MARKER"),
           );
@@ -237,7 +238,12 @@ async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
   await writeFile(join(workspace, "AGENTS.md"), instruction);
   await writeFile(join(workspace, "HEARTBEAT.md"), marker);
   await writeFile(join(workspace, hidden), marker);
-  await writeFile(join(workspace, "docs", `${marker}.md`), marker);
+  await writeFile(join(workspace, "docs", `.${marker}.md`), marker);
+  // Private inventory names are metadata. The file contents remain private.
+  const reviewable = ["Private cloud setup.md", `${randomUUID()}.md`];
+  for (const name of reviewable) {
+    await writeFile(join(workspace, "docs", name), document);
+  }
   await writeFile(join(workspace, "docs", "overview.md"), markup);
   await writeFile(join(workspace, "docs", "Release notes", "USER.md"), marker);
   await writeFile(join(workspace, "docs", "runnable.txt"), marker, { mode: 0o700 });
@@ -279,6 +285,12 @@ async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
   const report = JSON.parse(reviewed.stdout);
   assert.equal(report.imported, false);
   assert.ok(report.omittedFiles >= 6);
+  for (const name of reviewable) {
+    const row = report.files.find((f) => f.path === `docs/${name}`);
+    assert.equal(row?.proposedDestination, `imported/${name}`);
+    assert.equal(row.disposition, "document-not-selected");
+    assert.equal(row.sha256, digest(document));
+  }
   assert.deepEqual(
     report.files.find((f) => f.path === nested),
     {
@@ -853,7 +865,12 @@ test(
       config,
       JSON.stringify({
         agents: {
-          defaults: { verboseDefault: "full", model: defaultModel, workspace: defaultWorkspace },
+          defaults: {
+            verboseDefault: "full",
+            model: defaultModel,
+            workspace: defaultWorkspace,
+            models: { [defaultModel]: { agentRuntime: { id: "codex" } } },
+          },
           entries: { main: { verboseDefault: "off", model: mainModel, workspace, agentDir } },
         },
         gateway: { mode: "local", bind: "loopback" },
@@ -872,6 +889,7 @@ test(
       JSON.parse((await authored("config", "get", name, "--json")).stdout);
     assert.equal(await setting("agents.defaults.verboseDefault"), "full");
     assert.equal(await setting("agents.defaults.model"), defaultModel);
+    assert.equal((await setting("agents.defaults.models"))[defaultModel].agentRuntime.id, "codex");
     assert.equal(await setting("agents.entries.main.verboseDefault"), "off");
     assert.deepEqual(await setting("agents.entries.main.model"), mainModel);
     assert.ok((await setting("agents.defaults.workspace")) === defaultWorkspace);
@@ -886,7 +904,9 @@ test(
     const effective = new Map(
       JSON.parse(changed.stdout).settings.map(({ path, disposition }) => [path, disposition]),
     );
+    // Keeping a model ID does not preserve its source Harness.
     assert.equal(effective.get("agents.defaults.model"), "kept");
+    assert.equal(effective.get("agents.defaults.models.*.agentRuntime.id"), "replaced");
     assert.equal(effective.get("agents.entries.main.model.fallbacks"), "omitted");
     assert.equal(effective.get("agents.defaults.verboseDefault"), "replaced");
     assert.equal(effective.get("agents.entries.main.verboseDefault"), "kept");

@@ -267,7 +267,6 @@ type workspaceCandidate struct {
 // Only list document metadata in the operator's private report. A file suffix
 // never grants consent to place a file or activate instructions.
 var documentPart = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _-]*$`)
-var opaquePart = regexp.MustCompile(`(?i)(?:[a-f0-9-]{32,}|[a-z0-9_]{32,}|(?:^|[-_ ])(?:token|secret|credentials?|password|private|api[-_ ]?key|sk-proj)(?:$|[-_ ]))`)
 
 func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
 	switch name {
@@ -279,9 +278,9 @@ func classifyWorkspaceFile(name string) (workspaceCandidate, bool) {
 		return workspaceCandidate{}, false
 	}
 	// Do not offer nested startup files, Skills, hooks or hidden directories
-	// as inert documents. Avoid printing opaque identifiers and key names.
+	// as inert documents. Names do not establish sensitivity.
 	for part := range strings.SplitSeq(strings.TrimSuffix(rel, path.Ext(rel)), "/") {
-		if !documentPart.MatchString(part) || opaquePart.MatchString(part) || strings.TrimSpace(part) != part {
+		if !documentPart.MatchString(part) || strings.TrimSpace(part) != part {
 			return workspaceCandidate{}, false
 		}
 		switch strings.ToLower(part) {

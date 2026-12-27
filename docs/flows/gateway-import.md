@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/53f650d7-f33b-4649-99ac-a89e0f641a57
+last_updated_session: authoring-run/aa25e290-7b85-4b18-8727-a58b8f5ec525
 ---
 
 # Gateway backup check and credential preparation flow
@@ -54,6 +54,7 @@ graph TD
   Receipt -->|Saved| Acl{"OCC permits Source create?"}
   Acl -->|Yes| U["Register Source with TokenService"]
   Acl -->|Named denial| Denied["Record denial and request IAM review"]
+  Acl -->|Service key rejected| Auth["Record refusal and request a new service key"]
   Receipt -->|Failed| H
   T -->|Cancel| H
   U -->|Confirmed| Y["Report Source ID without binding it"]
@@ -123,6 +124,8 @@ the native OpenClaw Harness. No archived endpoint or credential is a draft input
 Preview refuses an ACP main Agent before it sends a native draft. It compares
 literal OpenAI model IDs. It marks aliases and other indirect model references
 as unresolved without loading source plugins or looking up a provider.
+It reports the replacement of Harness routing separately. The draft always
+sets the selected model’s `agentRuntime.id` to `openclaw`.
 The report marks each configured workspace and the main Agent directory as
 replaced. Neither the report nor the draft contains the source paths.
 
@@ -156,7 +159,10 @@ requested name in the selected Namespace.
 `packages/occ/src/managed-credential-sources.ts:enrollManagedCredentialSource`
 checks Create before it calls TokenService. If OCC returns the named denial for
 that grant and Namespace, the CLI records `denied` and asks for IAM review.
-Other failures, including other HTTP 403 responses, do not establish whether
+For the service key refusal from `apps/controller/src/http/errors.ts:requestFailure`,
+`internal/occcli/agent_import_source.go:importSourceRefusal` recognizes the exact
+OCC HTTP 401 response. The CLI records `unauthenticated` and requests a new
+service key. Other failures, including unrecognized 401 and 403 responses, do not establish whether
 custody began. The CLI keeps the attempt receipt and does not retry.
 
 For an existing ID, `internal/occclient/client.go:GetCredentialSource` reads
@@ -187,8 +193,8 @@ Cleanup precedes output. Review does not select or restore any file.
 - Under `docs/` and `memory/`, review considers Markdown and text files. Names
   must start with a letter or digit. Use letters, digits, spaces, underscores
   or hyphens before the `.md` or `.txt` suffix. Review excludes nested
-  instructions, executable files, opaque identifiers, common key names,
-  markup with angle brackets, fenced code and terminal controls.
+  instructions, executable files, markup with angle brackets, fenced code and
+  terminal controls. It does not infer sensitivity from file names.
   For `docs/notes/week 1.md` it proposes `imported/notes/week 1.md`. A second
   file at `memory/notes/week 1.md` would cause a conflict.
 
@@ -213,6 +219,10 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 09:25: Record confirmed admission failures and list candidate names without guessing sensitivity (authoring-run/aa25e290-7b85-4b18-8727-a58b8f5ec525 - a3a8979de0ea1c6eff2a9ae815d7e468ef99d643)
+
+- 2026-12-27 09:23: Distinguish a retained model ID from replaced Harness routing (authoring-run/706d0a60-d7f4-4342-9879-9473efa95969 - a7dd856fa61816702c64ab0d8b7ecb9e01d63ca0)
 
 - 2026-12-27 08:40: Review files offline and validate Source names before enrollment (authoring-run/53f650d7-f33b-4649-99ac-a89e0f641a57 - ec3f2b94c7da1a42ca5fff7d48025cfcbcf4ada0)
 

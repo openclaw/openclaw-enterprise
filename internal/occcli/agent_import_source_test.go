@@ -19,16 +19,22 @@ func TestGatewayImportSourceReceipt(t *testing.T) {
 	denial := func(message string) error {
 		return &occclient.APIError{Status: http.StatusForbidden, Code: "FORBIDDEN", Message: message}
 	}
+	const denied = "denied"
+	const unknown = ""
+	const admission = "A valid session cookie or service API key is required: the credential sent is missing, invalid, expired, or revoked. Sign in again, or use a current service API key."
 	for _, tc := range []struct {
-		name   string
-		err    error
-		denied bool
+		name    string
+		err     error
+		outcome string
 	}{
-		{"missing grant", denial(missing), true},
-		{"restriction", denial(restricted), true},
-		{"other namespace", denial(strings.Replace(missing, ns, "ns_22222222-2222-4222-8222-222222222222", 1)), false},
-		{"generic forbidden", denial("Not authorized."), false},
-		{"unconfirmed", errors.New("private transport diagnostic"), false},
+		{"missing grant", denial(missing), denied},
+		{"restriction", denial(restricted), denied},
+		{"service key", &occclient.APIError{Status: http.StatusUnauthorized, Code: "UNAUTHENTICATED", Message: admission}, "unauthenticated"},
+		{"upstream unauthorized", &occclient.APIError{Status: http.StatusUnauthorized, Code: "UNAUTHENTICATED", Message: "Authentication was not accepted."}, unknown},
+		{"proxy unauthorized", &occclient.APIError{Status: http.StatusUnauthorized}, unknown},
+		{"other namespace", denial(strings.Replace(missing, ns, "ns_22222222-2222-4222-8222-222222222222", 1)), unknown},
+		{"generic forbidden", denial("Not authorized."), unknown},
+		{"unconfirmed", errors.New("private transport diagnostic"), unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			receipt, err := os.CreateTemp(t.TempDir(), "attempt-*")
@@ -42,7 +48,11 @@ func TestGatewayImportSourceReceipt(t *testing.T) {
 			}
 			id, result := finishImportEnrollment(receipt, ns, "model", nil, tc.err)
 			want, remedy := attempt, "reconcile custody"
-			if tc.denied {
+			switch tc.outcome {
+			case "unauthenticated":
+				want += `{"event":"unauthenticated"}` + "\n"
+				remedy = "ask an Installation administrator for a new service key"
+			case denied:
 				want += `{"event":"denied","permission":"credential_source:create"}` + "\n"
 				remedy = "ask your IAM administrator"
 			}
