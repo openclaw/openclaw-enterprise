@@ -1561,6 +1561,23 @@ export class PostgresWorkQueue {
     }
   }
 
+  /** Use the bound queue: leave dispatch intent and the UID in place, but
+   * do not arm a continuation. The next claim can only verify cleanup. */
+  async deferGatewayAdmissionCleanup(claim: WorkClaim, jobUid: string): Promise<void> {
+    const current = await this.heartbeat(claim);
+    if (
+      !current ||
+      current.kind !== "gateway_version" ||
+      !current.gatewayVersionStarted ||
+      current.gatewayVersionCreation !== jobUid ||
+      !jobUid ||
+      (await this.gatewayReleasedIdentity(claim))
+    ) {
+      throw new WorkClaimLostError();
+    }
+    await this.defer(claim, { code: "GATEWAY_VERSION_POD_ADMISSION_DEFERRED" }, { delayMs: 1000 });
+  }
+
   /** Save immutable cleanup evidence before the initial gate patch, never a right to resume. */
   async recordGatewayRelease(claim: WorkClaim, released: ReleasedGatewayInspection): Promise<void> {
     validateClaim(claim);

@@ -9,7 +9,11 @@ import type {
 } from "@kubernetes/client-node";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
-import { GatewayVersionEvidenceFailure } from "../ownership-failure.ts";
+import { computeWorkWaiting } from "../operation-context.ts";
+import {
+  GatewayPodAdmissionWaitEnded,
+  GatewayVersionEvidenceFailure,
+} from "../ownership-failure.ts";
 import { OwnershipFailure, ConfigurationFailure } from "./failures.ts";
 import { gatewayPlatformManifest } from "./gateway-version-image.ts";
 import { NETWORK_PROFILE_LABEL } from "./resources/network.ts";
@@ -36,6 +40,17 @@ interface InspectionContext {
 }
 const CHECK = "openclaw.dev/version-check";
 const GATE = "openclaw.dev/version-isolation";
+
+// A cold image belongs to post-release observation. Waiting for the Job
+// controller to admit any Pod is optional and must not monopolize the worker.
+export async function checkGatewayPodAdmissionWait(
+  jobUid: string,
+  elapsedMs: number,
+): Promise<void> {
+  if (elapsedMs >= 15_000 || (elapsedMs >= 5_000 && (await computeWorkWaiting()))) {
+    throw new GatewayPodAdmissionWaitEnded(jobUid);
+  }
+}
 
 function observedManifestDigest(imageID: string): string | undefined {
   const normalized = imageID.replace(/^(?:docker-pullable|containerd|docker):\/\//u, "");
@@ -506,6 +521,7 @@ export async function measureGatewayVersion(
     const uid = owned(ctx, job);
     creationAttempted = true;
     await ctx.recordCreation(uid);
+    const admissionStart = performance.now();
     const until = Date.now() + 150_000;
     let releasedUID: string | undefined;
     for (;;) {
@@ -563,6 +579,9 @@ export async function measureGatewayVersion(
         if (observed !== undefined) {
           return observed;
         }
+      }
+      if (!pod && releasedUID === undefined) {
+        await checkGatewayPodAdmissionWait(uid, performance.now() - admissionStart);
       }
       if (current.status?.failed || Date.now() >= until) {
         throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_COMPLETION");

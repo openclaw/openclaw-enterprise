@@ -1183,6 +1183,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         "claimableWorkWaiting",
         "startGatewayVersion",
         "gatewayVersionPlacement",
+        "deferGatewayAdmissionCleanup",
         "recordGatewayRelease",
         "gatewayReleasedIdentity",
         "saveGatewayContinuation",

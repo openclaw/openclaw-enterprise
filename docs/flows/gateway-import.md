@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/6f447aa4-ab91-417e-a418-a9cf9b75f2c6
+last_updated_session: authoring-run/c9f66838-36e9-4dd0-a501-8857d40ada84
 ---
 
 # Gateway backup check and credential preparation flow
@@ -241,6 +241,10 @@ before CREATE. HTTP 401 proves non-creation; 403/422 require matching Kubernetes
 failure Status and reason within 64 KiB. An uncertain CREATE retains cleanup:
 one absent read proves nothing. No Job TTL removes late evidence.
 
+After recording a Job UID, allow five seconds for Pod admission. Yield to queued
+work after that, or end the wait at fifteen seconds. The claim defers for cleanup
+without arming observation; a late Pod cannot resume measurement.
+
 Compute checks deny-all policy and the exact gated Pod. The credential-free
 Job has a 120-second deadline. Before the sole gate patch, save Job and Pod
 identities and the inspection deadline. Only confirmed release arms an
@@ -285,6 +289,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 23:33: Bound the pre-gate wait (authoring-run/c9f66838-36e9-4dd0-a501-8857d40ada84 - 4b6bf601dfcaba0b8a6793f3caab106fbb4a013d)
 
 - 2026-12-27 21:17: Trace single-use post-release observations and deferred result cleanup (authoring-run/6f447aa4-ab91-417e-a418-a9cf9b75f2c6 - 668d5153c24191a8b3e42ceadfecd9ab3388f3f9)
 

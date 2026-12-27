@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { GatewayPodAdmissionWaitEnded } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
+import { checkGatewayPodAdmissionWait } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version.ts";
+import { withComputeWorkWaiting } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import Type from "typebox";
@@ -880,5 +883,111 @@ test(
         );
       }
     }
+  },
+);
+
+test(
+  "a bounded pre-gate admission wait yields known Job custody to an unrelated Agent Stop",
+  { ...requiresPostgres, timeout: 60000 },
+  async (context) => {
+    const openShell = await openShellDelivery(context, true);
+    let stopId = "";
+    const fixture = await createFixture(context, {
+      openShell,
+      iam: retainedProvisioningRoles(),
+      computeDriver: withProvisioningLifecycle(openShell.computeDriver),
+      stopWorkerAfter: (event) =>
+        Boolean(stopId && event.event === "worker.completed" && event.workId === stopId),
+    });
+    const ns = await fixture.bootstrapNamespace("version-admission-" + randomUUID().slice(0, 8));
+    const base = "/namespaces/" + ns.id;
+    const route = base + "/agents/import-version-checks";
+    const body = { requestId: "req_" + randomUUID(), backupVersion: "2026.12.14" };
+    const response = await fixture.request("POST", route, { body });
+    assert.equal(response.status, 202);
+    const check = asRecord(asRecord(response.body)?.data);
+    assert.ok(check?.status === "pending" && typeof check.checkId === "string");
+    const tx = fixture.state.transactWithQueue.bind(fixture.state);
+    const jobUid = randomUUID();
+    // Opaque Job evidence models the no-Pod observation at the Compute/queue
+    // boundary. Do not create a workload or change a quota to force starvation.
+    const claim = await tx(async (_u, q) => {
+      const work = await q.claim();
+      assert.ok(work && work.idempotencyKey === check.checkId && work.namespaceId === ns.id);
+      await q.startGatewayVersion(work, "fixture:" + randomUUID());
+      await q.recordGatewayVersionCreation(work, jobUid);
+      return work;
+    });
+    const config = await fixture.request("POST", base + "/configurations", {
+      body: { kind: "agent", values: {} },
+    });
+    assert.equal(config.status, 201);
+    const configurationId = asRecord(asRecord(config.body)?.data)?.id;
+    assert.equal(typeof configurationId, "string");
+    const created = await fixture.request("POST", base + "/agents", {
+      body: { name: "admission-stop-" + randomUUID(), executionMode: "dedicated", configurationId },
+    });
+    assert.equal(created.status, 201);
+    const agent = asRecord(asRecord(created.body)?.data)?.id;
+    assert.equal(typeof agent, "string");
+    assert.equal((await fixture.request("POST", base + "/agents/" + agent + "/stop")).status, 202);
+    const stopping = await fixture.pool.query(
+      "SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped' AND state='queued'",
+      [ns.id, agent],
+    );
+    assert.equal(stopping.rowCount, 1);
+    stopId = stopping.rows[0].idempotency_key;
+    const owner = () => tx((_u, q) => q.claimableWorkWaiting());
+    await withComputeWorkWaiting(owner, async () => {
+      await checkGatewayPodAdmissionWait(jobUid, 4999);
+      await assert.rejects(
+        checkGatewayPodAdmissionWait(jobUid, 5000),
+        (error) => error instanceof GatewayPodAdmissionWaitEnded && error.jobUid === jobUid,
+      );
+    });
+    // With no worker context the time limit still applies.
+    await assert.rejects(checkGatewayPodAdmissionWait(jobUid, 15000), GatewayPodAdmissionWaitEnded);
+    await assert.rejects(
+      tx((_u, q) => q.deferGatewayAdmissionCleanup(claim, randomUUID())),
+      WorkClaimLostError,
+    );
+    await tx((_u, q) => q.deferGatewayAdmissionCleanup(claim, jobUid));
+    const busy = await fixture.request("POST", route, {
+      body: { ...body, requestId: "req_" + randomUUID() },
+    });
+    assert.equal(busy.status, 409);
+    try {
+      await fixture.startWorker();
+      await waitFor("unrelated Stop completed before Gateway cleanup", async () => {
+        const { rows } = await fixture.pool.query(
+          `SELECT s.state='succeeded' AND v.state='queued'
+          AND v.gateway_version_started AND v.gateway_creation_receipt=$4 AND v.gateway_package_version IS NULL
+          AND v.updated_at <= s.completed_at AS proved FROM occ.controller_work v
+          JOIN occ.controller_work s ON s.namespace_id=v.namespace_id
+          WHERE v.namespace_id=$1 AND v.idempotency_key=$2 AND s.idempotency_key=$3`,
+          [ns.id, check.checkId, stopId, jobUid],
+        );
+        return rows[0]?.proved === true ? true : undefined;
+      });
+    } finally {
+      await fixture.stopWorker();
+    }
+    await waitFor("cleanup claim available", async () =>
+      tx(async (_u, q) => {
+        const work = await q.findWork(claim.idempotencyKey);
+        return work?.state === "queued" && work.availableAt.getTime() <= Date.now()
+          ? true
+          : undefined;
+      }),
+    );
+    await tx(async (_u, q) => {
+      const cleanup = await q.claim();
+      assert.ok(cleanup && cleanup.idempotencyKey === claim.idempotencyKey);
+      assert.equal(await q.takeGatewayContinuation(cleanup), undefined);
+      assert.equal(await q.gatewayReleasedIdentity(cleanup), undefined);
+      assert.equal(cleanup.gatewayVersionCreation, jobUid);
+      // Dispose only this SQL fixture, not evidence of Kubernetes cleanup.
+      await q.fail(cleanup, { code: "GATEWAY_VERSION_CLEANUP_RECOVERY" });
+    });
   },
 );

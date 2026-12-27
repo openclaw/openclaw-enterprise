@@ -1,6 +1,15 @@
 /** A definitive Compute resource ownership refusal, independent of the selected Driver. */
 export class OwnershipFailure extends Error {}
 
+/** The known Job must be cleaned up. Not permission to retry CREATE or remove a gate. */
+export class GatewayPodAdmissionWaitEnded extends Error {
+  readonly jobUid: string;
+  constructor(jobUid: string) {
+    super("Gateway inspection yielded before Pod admission.");
+    this.jobUid = jobUid;
+  }
+}
+
 // Only fixed evidence categories cross the Compute boundary. Neither the image
 // reference nor a failed helper's termination message belongs in a work record.
 const versionFailures = [

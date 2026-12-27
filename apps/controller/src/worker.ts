@@ -189,6 +189,7 @@ import {
 } from "./drivers/compute/configuration-failure.ts";
 import {
   GatewayVersionEvidenceFailure,
+  GatewayPodAdmissionWaitEnded,
   OwnershipFailure as ComputeOwnershipFailure,
   RevisionSnapshotConflict,
 } from "./drivers/compute/ownership-failure.ts";
@@ -4678,6 +4679,15 @@ export class ControllerWorker {
     } catch (error) {
       if (error instanceof WorkClaimLostError || this.stopping) {
         throw error;
+      }
+      if (error instanceof GatewayPodAdmissionWaitEnded && started && !released && !resumed) {
+        await this.state.transactWithQueue(
+          (_unit, queue) => queue.deferGatewayAdmissionCleanup(claim, error.jobUid),
+          this.queueOptions,
+        );
+        this.passOutcome = "pending";
+        report("GATEWAY_VERSION_POD_ADMISSION_DEFERRED", "pending");
+        return;
       }
       // Never forward a Driver's error text, termination message or arbitrary code.
       failureCode = GatewayVersionEvidenceFailure.codeFor(error) ?? failureCode;
