@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import Type from "typebox";
 
+import { asRecord } from "../../packages/utils/src/objects.ts";
+import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
+import { withProvisioningLifecycle } from "./postgres-agent-provisioning-transport-fixture.ts";
 import { Meta } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentProvisioningResponse,
@@ -376,6 +379,140 @@ test(
         provisioningError(refused).message,
         /changing gatewayManagedMode needs Installation administer/,
       );
+    }
+  },
+);
+
+test(
+  "a queued Gateway version check audits the exact Namespace create denial",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) => {
+    const openShell = await openShellDelivery(context, true);
+    // Real version capability from the selected immutable Kubernetes image.
+    // Namespace bootstrap uses the usual provisioning fixture lifecycle.
+    const computeDriver = withProvisioningLifecycle(openShell.computeDriver);
+    // Tripwires only: a denied dispatch must not contact a registry, cluster or Job.
+    assert.ok(computeDriver.measureGatewayVersion && computeDriver.cleanupGatewayVersion);
+    let backendCalls = 0;
+    const unexpectedEffect = async (): Promise<never> => {
+      backendCalls++;
+      throw new Error("Gateway version denial reached a backend effect");
+    };
+    Object.assign(computeDriver, {
+      measureGatewayVersion: unexpectedEffect,
+      cleanupGatewayVersion: unexpectedEffect,
+    });
+    const name = "version-grants-" + randomUUID().slice(0, 8);
+    const kinds = ["agent", "configuration"] as const;
+    const groups = kinds.map((kind) => name + "-" + kind);
+    const defaults = defaultUsersIAM();
+    const iam = controllerIAMConfiguration({
+      ...defaults,
+      defaultUserGroups: groups,
+      roles: [
+        ...defaults.roles,
+        ...kinds.map((kind) => ({
+          id: "version_" + kind,
+          permissions: [`${kind}:create` as const],
+        })),
+      ],
+      roleBindings: kinds.map((kind, i) => ({
+        group: groups[i]!,
+        role: "version_" + kind,
+        scope: { namespace: name },
+      })),
+    });
+    const fixture = await createFixture(context, { openShell, computeDriver, iam });
+    const namespace = await fixture.bootstrapNamespace(name);
+    const caller = await member(fixture, "version");
+    const { principalId: actor, session } = caller;
+    const route = `/namespaces/${namespace.id}/agents/import-version-checks`;
+    for (const [i, kind] of kinds.entries()) {
+      const body = { requestId: "req_" + crypto.randomUUID(), backupVersion: "2026.12.14" };
+      const admitted = await fixture.request("POST", route, { body, session });
+      assert.equal(admitted.status, 202);
+      const data = asRecord(asRecord(admitted.body)?.data);
+      assert.ok(data && typeof data.checkId === "string");
+      assert.equal(data.status, "pending");
+      assert.match(data.checkId, /^ivc_[a-f0-9]{64}$/u);
+      const id = data.checkId;
+      // Memberships are assigned on account creation. Remove only this member's
+      // path to one Namespace create grant, leaving the other grant in place.
+      const removed = await fixture.pool.query<{
+        namespace_id: string | null;
+        group_id: string;
+        principal_id: string;
+      }>(
+        `DELETE FROM occ.iam_group_memberships m USING occ.iam_groups g, occ.iam_access_bindings b
+           WHERE m.principal_id=$1 AND m.group_id=g.id AND g.name=$2 AND b.group_subject_id=g.id
+             AND b.namespace_id=$3 AND b.role_id=$4
+           RETURNING m.namespace_id,m.group_id,m.principal_id`,
+        [actor, groups[i], namespace.id, "role_config_version_" + kind],
+      );
+      assert.equal(removed.rowCount, 1);
+      const membership = removed.rows[0]!;
+      try {
+        await fixture.startWorker();
+        const terminal = await waitFor("Gateway version dispatch refusal", async () => {
+          const row = (
+            await fixture.pool.query(
+              "SELECT state,actor_id,reason_code,gateway_version_started,gateway_package_version FROM occ.controller_work WHERE idempotency_key=$1 AND namespace_id=$2",
+              [id, namespace.id],
+            )
+          ).rows[0];
+          return row?.state === "failed_permanent" ? row : undefined;
+        });
+        assert.deepEqual(terminal, {
+          state: "failed_permanent",
+          actor_id: actor,
+          reason_code: "GATEWAY_VERSION_DISPATCH_AUTHORIZATION",
+          gateway_version_started: false,
+          gateway_package_version: null,
+        });
+        const events = await fixture.pool.query(
+          `SELECT actor_id,resource_kind,resource_id,outcome,details FROM occ.audit_events
+              WHERE namespace_id=$1 AND kind='authorization_denial' AND action='openclaw.agents.import_version.create'
+                AND details->>'workId'=$2`,
+          [namespace.id, id],
+        );
+        assert.equal(events.rowCount, 1);
+        const event = events.rows[0]!;
+        assert.equal(event.actor_id, actor);
+        assert.equal(event.resource_kind, kind);
+        assert.equal(event.resource_id, namespace.id);
+        assert.equal(event.outcome, "denied");
+        const meta = event.details.__occAuditMetadata;
+        assert.equal(meta.reasonCode, "AUTHORIZATION_DENIED");
+        assert.equal(meta.iamDriverId, "native-iam");
+        assert.equal(meta.decisionReason, "No matching access binding was reported.");
+        assert.equal(backendCalls, 0);
+        assert.deepEqual(meta.authorization, {
+          principalId: actor,
+          action: "create",
+          resource: { kind, namespaceId: namespace.id, id: namespace.id },
+        });
+        assert.equal(event.details.code, terminal.reason_code);
+        assert.deepEqual(event.details.iamEvidence, {
+          identityId: actor,
+          groupIds: [],
+          bindingIds: [],
+          roleIds: [],
+          restrictionIds: [],
+        });
+      } finally {
+        await fixture.stopWorker();
+        await fixture.pool.query(
+          "INSERT INTO occ.iam_group_memberships(namespace_id,group_id,principal_id) VALUES($1,$2,$3)",
+          [membership.namespace_id, membership.group_id, membership.principal_id],
+        );
+      }
+      const reply = await fixture.request("GET", route + "/" + id, { session });
+      assert.equal(reply.status, 200);
+      assert.deepEqual(asRecord(reply.body)?.data, {
+        ...data,
+        status: "failed",
+        failure: "authorization",
+      });
     }
   },
 );

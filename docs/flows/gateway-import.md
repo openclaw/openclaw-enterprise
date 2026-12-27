@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/f202d197-68bc-455e-938c-bb2d5b3389ed
+last_updated_session: authoring-run/fdc2e1cc-9976-44f8-b66b-621e7c44a956
 ---
 
 # Gateway backup check and credential preparation flow
@@ -224,7 +224,10 @@ rechecks actor, grants and 15-minute expiry. The CLI maps fixed failure categori
 to remedies without echoing Driver errors.
 
 `apps/controller/src/worker.ts:processGatewayVersion` renews the claim and
-reauthorizes dispatch and settlement. Only managed single-cluster Kubernetes
+rechecks both Namespace create grants at dispatch, immediately before CREATE,
+and before settlement. When IAM denies a grant, the worker records the original
+actor, denied action, resource and decision evidence in the transaction that
+fails the claimed work. Public status reports only `authorization` for that denial. Only managed single-cluster Kubernetes
 Compute implements measurement and cleanup.
 `apps/controller/src/drivers/compute/kubernetes/gateway-version.ts:measureGatewayVersion`
 checks the admitted Pod, labels and deny-all policy before releasing its gate
@@ -285,6 +288,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 18:13: Trace version-check IAM denials through worker settlement (authoring-run/fdc2e1cc-9976-44f8-b66b-621e7c44a956 - eea0d82962ec6c51c0974369538a6edc81d733e1)
 
 - 2026-12-27 14:03: Report version failures and occupied checks without disclosing other requests (authoring-run/f202d197-68bc-455e-938c-bb2d5b3389ed - 169d6af58a90b80eb23f62b03dbdacac6699d905)
 

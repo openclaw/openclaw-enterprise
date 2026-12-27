@@ -36,8 +36,10 @@ See the [check flow](../flows/gateway-import.md).
 
 ### Compare the target package before uploading
 
-Requires a ready Namespace, Agent and Configuration create access, and
-Dedicated OpenClaw on Kubernetes Compute:
+Use a ready Namespace with Agent and Configuration create access. Dedicated
+OpenClaw requires a [single-platform Gateway manifest digest and matching
+evidence](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources),
+not a multi-platform index.
 
 ```sh
 occ agent import --check-target-version --archive "$ARCHIVE" \

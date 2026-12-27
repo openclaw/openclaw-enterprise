@@ -123,6 +123,7 @@ import {
   CredentialSourceRevisionError,
   CredentialWithdrawalRefusedError,
   AuditAppendUnavailableError,
+  AuthorizationDeniedError,
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
   KubernetesSecretWriteForbiddenError,
@@ -4518,8 +4519,23 @@ export class ControllerWorker {
       if (!namespace || !work) {
         throw new Error("The Gateway version owner is unavailable.");
       }
-      await controller.authorizeGatewayVersionCheck(claim.actorId, namespace, work);
+      try {
+        await controller.authorizeGatewayVersionCheck(claim.actorId, namespace, work);
+      } catch (error) {
+        // Capture only the actual grant decision. Dependency outages, placement
+        // changes and Driver failures must not be recorded as an IAM denial.
+        if (
+          error instanceof AuthorizationDeniedError &&
+          !(error instanceof DependencyUnavailableError) &&
+          error.checkedPrincipalId === claim.actorId &&
+          error.authorization
+        ) {
+          denial = error;
+        }
+        throw error;
+      }
     };
+    let denial: AuthorizationDeniedError | undefined;
     let version: string | undefined;
     let failureCode = started
       ? "GATEWAY_VERSION_CLEANUP_RECOVERY"
@@ -4607,6 +4623,32 @@ export class ControllerWorker {
       }
       if (version === undefined) {
         await queue.fail(claim, { code: failureCode });
+        if (denial?.authorization) {
+          if (!this.installation) {
+            throw new Error("The Gateway version audit owner is unavailable.");
+          }
+          const { authorization, evidence } = denial;
+          // A staged diagnostic could be lost after commit; require this receipt on the queue transaction.
+          await this.state.appendAuditReceipt(unit, {
+            ...this.auditIdentity(this.installation, claim),
+            kind: "authorization_denial",
+            action: "openclaw.agents.import_version.create",
+            resource: authorization.resource,
+            authorization: { principalId: claim.actorId, ...authorization },
+            reasonCode: "AUTHORIZATION_DENIED",
+            ...(evidence && evidence.bindingIds.length === 0
+              ? { decisionReason: "No matching access binding was reported." }
+              : evidence?.restrictionIds.length
+                ? { decisionReason: "A matching Restriction denied the operation." }
+                : {}),
+            outcome: "denied",
+            details: {
+              workId: claim.idempotencyKey,
+              code: failureCode,
+              ...(evidence ? { iamEvidence: evidence } : {}),
+            },
+          });
+        }
         this.passOutcome = "permanent";
       } else {
         await queue.complete(claim, {

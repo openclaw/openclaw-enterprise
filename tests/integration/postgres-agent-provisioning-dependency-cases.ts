@@ -119,7 +119,7 @@ const missingCodexPluginCatalog =
   "No Plugin Driver is enabled for the codex Harness. Remove the Agent's plugins or enable its catalog.";
 
 // These requests need the real Sandbox and Proxy pair. Admission ends before runtime creation.
-async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
+export async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
   const installation = buildSandboxInstallation();
   Object.assign(installation.drivers, {
     token_service: { id: "occ", configuration: {} },

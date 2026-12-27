@@ -50,6 +50,14 @@ export function createRuntimeComputeDriver(
     gatewayRuntime: true,
     privateStatus: true,
   });
+  return withProvisioningLifecycle(compute, options);
+}
+
+// Keep the selected driver's admission and the fixture's controlled lifecycle separate.
+export function withProvisioningLifecycle(
+  compute: ComputeDriver,
+  options: RuntimeComputeDriverOptions = {},
+): RuntimeComputeDriver {
   const base = createReadyComputeDriver(compute.id);
   const calls: RuntimeComputeCall[] = [];
   const runtimeStatus = new Map<string, RuntimeCredentialStatus>();
