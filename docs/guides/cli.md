@@ -24,7 +24,9 @@ The command checks Dedicated OpenClaw provisioning and runs
 no symbolic links and a recognized release version. Run `openclaw backup create
 --verify` without `--only-config`. Do not use a local-companion checkpoint.
 Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
-and verifier scratch. The manifest scan reads up to 4 GiB of expanded data.
+and verifier scratch. Before verification, the CLI rejects archives that
+expand beyond 4 GiB. If the Installation read rejects a Namespace key, use
+an Installation-scoped key. Changing `--namespace` does not fix that error.
 The manifest and verification report must each fit in 1 MiB. Increase
 `--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
 restore it and check `occ installation get` before retrying. If a Sandbox
@@ -65,7 +67,9 @@ expanded stream to 4 GiB, and the manifest and configuration to 1 MiB each.
 Use a protected local temporary directory with space for a private copy and
 uncompressed database snapshots. Check it after an interruption.
 
-You need Agent create access. Add `--source-id "$SOURCE_ID"` to check a
+Preview needs Namespace read and Agent create access, not Installation read.
+It accepts a single Agent ID that normalizes to `main`, such as `Main`.
+Add `--source-id "$SOURCE_ID"` to check a
 Source in the selected Namespace. A report with `sourceAccessChecked: true`
 means OCC confirmed that the Source is ready and that you can operate it.
 It does not mean the Source works with the selected model or that the Agent

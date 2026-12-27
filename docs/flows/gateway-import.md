@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/5c36c466-54a6-4747-9937-fc84ca816112
+last_updated_session: authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d
 ---
 
 # Gateway backup check and credential preparation flow
@@ -30,13 +30,16 @@ graph TD
   Access -->|Refused| C
   A --> B{"Ready?"}
   B -->|No| C["Stop before reading the archive"]
-  B -->|Yes| D["Read Installation capabilities"]
+  B -->|Yes| Mode{"Settings preview?"}
+  Mode -->|Yes| D["Read Namespace Agent capabilities"]
+  Mode -->|No| Installation["Read Installation capabilities"]
+  Installation --> E
   D --> E{"Dedicated OpenClaw and provisioning?"}
   E -->|No| C
   E -->|Yes| Prepare{"Credential preparation?"}
   Prepare -->|No| Review{"Review workspace?"}
-  Review -->|Yes| Bound["Check archive limits and workspace ownership"]
-  Bound -->|Allowed| Verify["Verify private copy and check main configuration"]
+  Review -->|Yes| Bound["Check archive limits and index paths"]
+  Bound -->|Allowed| Verify["Verify copy, workspace ownership and main configuration"]
   Verify -->|Valid| Inventory["Hash candidates, remove copy and print private inventory"]
   Bound -->|Refused| H
   Verify -->|Refused| H
@@ -74,20 +77,26 @@ It rejects a used receipt, then checks Source create permission by listing usabl
 Connection Templates. It does not use any Template from the response.
 
 `internal/occclient/client.go:GetNamespace` reads the requested Namespace.
-The CLI checks its ID and status. `internal/occclient/client.go:GetInstallation`
-reads the Installation. Both `openclaw` and `agentProvisioning` must advertise
+The CLI checks its ID and status. For preview, `internal/occclient/client.go:GetNamespaceAgentCapabilities`
+uses Agent create access in the selected Namespace. Other modes use
+`internal/occclient/client.go:GetInstallation` instead. Both `openclaw` and `agentProvisioning` must advertise
 `dedicated` in `executionModes`. The server derives those lists from the selected
 Drivers. If `openclaw.sandboxDriverUnavailable` is true, the CLI asks the
 operator to restore the selected Sandbox before retrying. When Dedicated
 OpenClaw is missing, the CLI shows the printable, single-line reason from
 `openclaw.settingRefusals.dedicated`, if present. Otherwise it asks the
-operator to check both Drivers. A read denial stops
-the command. The check does not establish permission to create resources.
+operator to check both Drivers. A denied read stops the command.
+`internal/occcli/refusals.go:withRefusalHint` preserves the Installation read
+remedy. Changing the selected Namespace cannot fix that refusal.
+The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
 
 `internal/occcli/agent_import_archive.go:withImportSnapshot` copies the
-archive to a private directory. `internal/occcli/agent_import.go:verifyGatewayBackupIn`
+archive to a private directory. The CLI scans the expanded archive, including
+data after the tar terminator, before the verifier can write SQLite scratch.
+It does not interpret the manifest until verification succeeds.
+`internal/occcli/agent_import.go:verifyGatewayBackupIn`
 runs OpenClaw there without an OCC service key. It discards diagnostics and
 limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
 symbolic links or an unrecognized version. A verified SQLite inventory can be
@@ -104,7 +113,8 @@ unchecked. No provisioning request follows.
 In preview mode, the same check reads the configuration declared in the verified manifest before it removes the private copy.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
-the effective verbosity and thinking preferences into a new document. Each setting in `agents.entries.main` overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
+the effective verbosity and thinking preferences into a new document. It accepts
+one entry that normalizes to `main`, including `Main`. Each setting overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
 the native OpenClaw Harness. No archived endpoint or credential is a draft input.
 
 `internal/occclient/client.go:ValidateAgentCreate` posts the draft to the
@@ -147,10 +157,10 @@ checks provider-side validity or compares runtime image versions.
 ### 5. Review captured workspace files
 
 `internal/occcli/agent_import_workspace.go:reviewGatewayWorkspace` checks the
-archive index and the manifest before verification. The default workspace must
+archive index before verification. After verification, it reads the manifest
+and declared configuration from the same copy. The default workspace must
 belong to the state asset for one main Agent. Entry and size limits include
-omitted files. After verification, the CLI reads the declared configuration
-from the same copy and checks the workspace and Agent paths.
+omitted files. The CLI checks the workspace and Agent paths before review.
 
 `classifyWorkspaceFile` separates inactive bootstrap files from ordinary
 [document candidates](../guides/cli.md#review-workspace-files-locally).
@@ -194,6 +204,10 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 07:43: Use Namespace capabilities and normalize the main Agent ID in preview (authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d - 87e6371531ea25aab7d682c199a265720969e046)
+
+- 2026-12-27 07:41: Preserve the Installation refusal and scan the expanded archive before verification (authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d - 394dd88e96f30a3d645bde9af2537573c2787d8b)
 
 - 2026-12-27 06:57: Show the Installation’s Dedicated OpenClaw refusal (authoring-run/5c36c466-54a6-4747-9937-fc84ca816112 - 6bb297a634908d807b8c26f6f6d2a091e439bc3b)
 

@@ -64,6 +64,11 @@ func (client *Client) GetNamespace(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID)
 }
 
+// GetNamespaceAgentCapabilities reads Agent creation capabilities without Installation read access.
+func (client *Client) GetNamespaceAgentCapabilities(namespaceID string) (any, error) {
+	return client.get("namespaces", namespaceID, "agent-capabilities")
+}
+
 // DeleteNamespace begins deletion of an empty Namespace.
 func (client *Client) DeleteNamespace(namespaceID string) (any, error) {
 	return client.send(http.MethodDelete, []string{"namespaces", namespaceID}, nil)

@@ -234,15 +234,11 @@ func checkWorkspaceConfig(config map[string]any, m importManifest) error {
 	if !ok {
 		return errWorkspaceLayout
 	}
-	entries, ok := workspaceObject(agents, "entries")
-	if !ok || (entries != nil && (len(entries) != 1 || !onlyWorkspaceKeys(entries, "main"))) {
+	main, ok := gatewayMainEntry(agents)
+	if !ok || (agents["entries"] != nil && main == nil) {
 		return errWorkspaceLayout
 	}
-	if ownership, exists := agents["ownership"]; exists && (ownership != "explicit" || entries == nil) {
-		return errWorkspaceLayout
-	}
-	main, ok := workspaceObject(entries, "main")
-	if !ok {
+	if ownership, exists := agents["ownership"]; exists && (ownership != "explicit" || main == nil) {
 		return errWorkspaceLayout
 	}
 	if declared, exists := main["agentDir"]; exists && declared != m.Paths.Agents[0].Source && declared != "~/.openclaw/agents/main/agent" {

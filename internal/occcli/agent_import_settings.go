@@ -94,14 +94,36 @@ func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatew
 	})
 }
 
+// Match the pinned normalization-core/agent-id rules for an explicitly
+// representable main entry. A valid ID keeps its trailing hyphen; only an
+// invalid ID undergoes separator folding and edge-hyphen removal.
+var validGatewayAgentID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+var gatewayIDSeparators = regexp.MustCompile(`[^a-z0-9_-]+`)
+
+func gatewayMainEntry(agents map[string]any) (map[string]any, bool) {
+	entries, ok := agents["entries"].(map[string]any)
+	if agents["list"] != nil || (agents["entries"] != nil && !ok) || len(entries) > 1 {
+		return nil, false
+	}
+	for key, value := range entries {
+		trimmed := strings.TrimSpace(key)
+		id := strings.ToLower(trimmed)
+		if !validGatewayAgentID.MatchString(trimmed) {
+			id = strings.Trim(gatewayIDSeparators.ReplaceAllString(id, "-"), "-")
+		}
+		entry, valid := value.(map[string]any)
+		return entry, valid && id == "main"
+	}
+	return nil, true
+}
+
 // Copy only finite, nonsecret preferences into a new document. Unknown keys can
 // themselves contain private data, so never interpolate them into diagnostics.
 func projectGatewaySettings(config map[string]any, model string) (map[string]any, []any, error) {
 	agents, _ := config["agents"].(map[string]any)
 	defaults, _ := agents["defaults"].(map[string]any)
-	entries, hasEntries := agents["entries"].(map[string]any)
-	main, hasMain := entries["main"].(map[string]any)
-	if agents["list"] != nil || (agents["entries"] != nil && !hasEntries) || len(entries) > 1 || (len(entries) == 1 && !hasMain) {
+	main, ok := gatewayMainEntry(agents)
+	if !ok {
 		return nil, nil, errors.New("settings preview supports only the default Agent, main")
 	}
 	var decisions []any

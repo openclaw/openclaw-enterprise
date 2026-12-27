@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -91,14 +92,7 @@ func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiv
 	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
 		return "", err
 	}
-	// A plain eligibility check reports the stock verifier's diagnosis first.
-	// Modes reading the payload bound the expanded stream before verification.
-	if inspect == nil {
-		version, err = verifyGatewayBackupIn(ctx, staged, dir)
-		if err != nil {
-			return "", err
-		}
-	}
+	// Bound all archive modes before the verifier can write SQLite scratch.
 	var headerCheck func(*tar.Header) error
 	if index != nil {
 		if err := os.Chmod(staged, 0400); err != nil {
@@ -110,24 +104,22 @@ func withImportSnapshot(ctx context.Context, archive string, index *reviewArchiv
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	}, headerCheck)
 	if err != nil {
+		return "", fmt.Errorf("OpenClaw could not verify the backup: local archive check failed: %w", err)
+	}
+	version, err = verifyGatewayBackupIn(ctx, staged, dir)
+	if err != nil {
 		return "", err
 	}
 	var manifest importManifest
 	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
 		return "", errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")
 	}
-	// Use the unverified manifest only to refuse unsupported inputs and cap
-	// work. No inventory or configuration is interpreted for output yet.
 	if index != nil {
 		if err := index.checkLayout(manifest); err != nil {
 			return "", err
 		}
 	}
 	if inspect != nil {
-		version, err = verifyGatewayBackupIn(ctx, staged, dir)
-		if err != nil {
-			return "", err
-		}
 		err = inspect(staged, manifest)
 	}
 	return version, err
