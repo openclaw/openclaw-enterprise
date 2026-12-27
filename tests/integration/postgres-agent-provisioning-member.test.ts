@@ -5,8 +5,19 @@ import { withComputeWorkWaiting } from "../../apps/controller/src/drivers/comput
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import Type from "typebox";
+import pg from "pg";
+import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { createControllerAuthority } from "../../packages/occ/src/controller-authority.ts";
+import { authorizeObservedGatewayGate } from "../../apps/controller/src/worker/gateway-version-gate.ts";
+import { holdWorkerStatements } from "./postgres-agent-provisioning-fixture.ts";
 
-import { WorkClaimLostError, type ClaimedWork } from "../../packages/occ/src/index.ts";
+import {
+  AuthorizationDeniedError,
+  DependencyUnavailableError,
+  PostgresPlatformState,
+  WorkClaimLostError,
+  type ClaimedWork,
+} from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
 import { withProvisioningLifecycle } from "./postgres-agent-provisioning-transport-fixture.ts";
@@ -24,7 +35,7 @@ import {
   defaultUsersIAM,
   retainedProvisioningRoles,
 } from "../helpers/default-users-iam.ts";
-import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import {
   createFixture,
@@ -989,5 +1000,170 @@ test(
       // Dispose only this SQL fixture, not evidence of Kubernetes cleanup.
       await q.fail(cleanup, { code: "GATEWAY_VERSION_CLEANUP_RECOVERY" });
     });
+  },
+);
+
+test(
+  "gate release rechecks preserve the observed identity and real refusal across cleanup retry",
+  { ...requiresPostgres, timeout: 60000 },
+  async (context) => {
+    const name = "version-gate-" + randomUUID().slice(0, 8);
+    const { groups, iam } = versionMemberIAM(name);
+    const openShell = await openShellDelivery(context, true);
+    const fixture = await createFixture(context, {
+      openShell,
+      iam,
+      computeDriver: withProvisioningLifecycle(openShell.computeDriver),
+    });
+    const ns = await fixture.bootstrapNamespace(name);
+    const { principalId, session } = await member(fixture, "gate");
+    const route = `/namespaces/${ns.id}/agents/import-version-checks`;
+    for (const reason of ["denial", "outage"] as const) {
+      const body = { requestId: "req_" + randomUUID(), backupVersion: "2026.12.14" };
+      const admitted = await fixture.request("POST", route, { session, body });
+      assert.equal(admitted.status, 202);
+      const pending = asRecord(asRecord(admitted.body)?.data);
+      assert.ok(pending && typeof pending.checkId === "string" && pending.status === "pending");
+      const id = pending.checkId;
+      const tx = fixture.state.transactWithQueue.bind(fixture.state);
+      const jobUid = randomUUID();
+      const claim = await tx(async (_unit, q) => {
+        const work = await q.claim();
+        assert.ok(
+          work &&
+            work.idempotencyKey === id &&
+            work.actorId === principalId &&
+            work.gatewayImageDigest,
+        );
+        await q.startGatewayVersion(work, "fixture:" + randomUUID());
+        await q.recordGatewayVersionCreation(work, jobUid);
+        // 0168 has not recorded a Pod or a gate release.
+        assert.equal(await q.gatewayReleasedIdentity(work), undefined);
+        return work;
+      });
+      assert.ok(claim.gatewayImageDigest);
+      const observed = {
+        jobUid,
+        podUid: randomUUID(),
+        podName: "observed",
+        imageDigest: claim.gatewayImageDigest,
+        configDigest: "sha256:" + "a".repeat(64),
+        deadlineMs: Date.now() + 120000,
+      };
+      // Only Kubernetes identity inputs are synthetic. Admission, the gate's
+      // transaction, Native IAM decision and PostgreSQL rollback/retry are real.
+      const pool = new pg.Pool({ connectionString: databaseUrl, max: 3 });
+      let disconnected = false;
+      if (reason === "outage") {
+        holdWorkerStatements(pool, async (sql, _values, _pid, closeOwnConnection) => {
+          if (!disconnected && sql.includes("FROM occ.iam_identities) v)")) {
+            disconnected = true;
+            await closeOwnConnection();
+          }
+        });
+      }
+      const state = new PostgresPlatformState(pool);
+      const driver = new NativeIAMDriver(state, { id: "native-iam", implementation: "native" });
+      const authority = createControllerAuthority({
+        selectedIAM: () => driver,
+        authorizeOverride: undefined,
+      });
+      const revoked =
+        reason === "denial"
+          ? await fixture.pool.query(
+              `DELETE FROM occ.iam_group_memberships m USING occ.iam_groups g,occ.iam_access_bindings b
+         WHERE m.principal_id=$1 AND m.group_id=g.id AND g.name=$2 AND b.group_subject_id=g.id
+         AND b.namespace_id=$3 AND b.role_id='role_config_version_configuration'
+         RETURNING m.namespace_id,m.group_id,m.principal_id`,
+              [principalId, groups[1], ns.id],
+            )
+          : undefined;
+      try {
+        if (revoked) {
+          assert.equal(revoked.rowCount, 1);
+        }
+        await assert.rejects(
+          authorizeObservedGatewayGate(state, {}, claim, observed, async (unit, q) => {
+            assert.equal((await q.heartbeat(claim))?.claimToken, claim.claimToken);
+            assert.equal((await unit.namespaces.lockNamespace(ns.id))?.status, "ready");
+            for (const kind of ["agent", "configuration"] as const) {
+              await authority.authorize(principalId, "create", {
+                kind,
+                id: ns.id,
+                namespaceId: ns.id,
+              });
+            }
+          }),
+          (error) =>
+            reason === "denial"
+              ? error instanceof AuthorizationDeniedError &&
+                !(error instanceof DependencyUnavailableError) &&
+                error.checkedPrincipalId === principalId &&
+                error.authorization?.resource.kind === "configuration"
+              : error instanceof DependencyUnavailableError,
+        );
+        assert.equal(disconnected, reason === "outage");
+      } finally {
+        if (revoked?.rowCount === 1) {
+          const m = revoked.rows[0]!;
+          await fixture.pool.query(
+            "INSERT INTO occ.iam_group_memberships(namespace_id,group_id,principal_id) VALUES($1,$2,$3)",
+            [m.namespace_id, m.group_id, m.principal_id],
+          );
+        }
+        await state.close();
+      }
+      const refusal =
+        reason === "denial"
+          ? {
+              code: "GATEWAY_VERSION_CREATE_AUTHORIZATION",
+              kind: "configuration",
+              evidence: {
+                identityId: principalId,
+                groupIds: [],
+                bindingIds: [],
+                roleIds: [],
+                restrictionIds: [],
+              },
+            }
+          : { code: "GATEWAY_VERSION_DEPENDENCY_UNAVAILABLE", kind: null, evidence: null };
+      await tx(async (_unit, q) => {
+        assert.deepEqual(await q.gatewayReleasedIdentity(claim), observed);
+        assert.deepEqual(await q.gatewaySavedRefusal(claim), refusal);
+        assert.equal(await q.takeGatewayContinuation(claim), undefined);
+        await assert.rejects(q.saveGatewayContinuation(claim, "2026.12.14"), WorkClaimLostError);
+        await q.retry(claim, { code: "GATEWAY_VERSION_CLEANUP_PENDING" });
+      });
+      const replay = await fixture.request("POST", route, { session, body });
+      assert.deepEqual(asRecord(replay.body)?.data, pending);
+      await waitFor("gate refusal available after cleanup retry", async () =>
+        tx(async (_unit, q) => {
+          const work = await q.findWork(id);
+          return work?.state === "queued" && work.availableAt.getTime() <= Date.now()
+            ? true
+            : undefined;
+        }),
+      );
+      await tx(async (_unit, q) => {
+        const recovery = await q.claim();
+        assert.ok(
+          recovery && recovery.idempotencyKey === id && recovery.claimToken !== claim.claimToken,
+        );
+        assert.deepEqual(await q.gatewayReleasedIdentity(recovery), observed);
+        assert.deepEqual(await q.gatewaySavedRefusal(recovery), refusal);
+        assert.equal(await q.takeGatewayContinuation(recovery), undefined);
+        // No Kubernetes deletion is asserted by this storage/decision case.
+        await q.fail(recovery, { code: "GATEWAY_VERSION_CLEANUP_RECOVERY" });
+      });
+      const audits = await fixture.pool.query(
+        "SELECT 1 FROM occ.audit_events WHERE kind='authorization_denial' AND details->>'workId'=$1",
+        [id],
+      );
+      assert.equal(
+        audits.rowCount,
+        0,
+        "no terminal decision receipt before verified physical cleanup",
+      );
+    }
   },
 );

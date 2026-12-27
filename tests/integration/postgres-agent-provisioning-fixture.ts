@@ -259,7 +259,7 @@ type ClientQuery = (config: unknown, values?: unknown, callback?: unknown) => un
 // An outage case can close only this fixture-owned client, without database administration.
 // Callback-style calls, such as `pool.query` for the work queue's claim and heartbeat, skip the
 // hook.
-function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
+export function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
   pool.on("connect", (client) => {
     const query = client.query.bind(client) as unknown as ClientQuery;
     const intercepted: ClientQuery = (config, values, callback) =>

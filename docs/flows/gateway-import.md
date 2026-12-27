@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/c9f66838-36e9-4dd0-a501-8857d40ada84
+last_updated_session: authoring-run/e8e8fc98-7cc5-4b4e-b495-ce217ebddaad
 ---
 
 # Gateway backup check and credential preparation flow
@@ -245,6 +245,10 @@ After recording a Job UID, allow five seconds for Pod admission. Yield to queued
 work after that, or end the wait at fifteen seconds. The claim defers for cleanup
 without arming observation; a late Pod cannot resume measurement.
 
+Persist the observed Pod before reauthorization. Commit a denial with its grant
+evidence; retain only the code for dependency outages. Neither permits a gate
+patch. Audit denial only after cleanup.
+
 Compute checks deny-all policy and the exact gated Pod. The credential-free
 Job has a 120-second deadline. Before the sole gate patch, save Job and Pod
 identities and the inspection deadline. Only confirmed release arms an
@@ -289,6 +293,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 23:41: Retain gate recheck decisions before cleanup (authoring-run/e8e8fc98-7cc5-4b4e-b495-ce217ebddaad - 2201dd57e6a5e82091220ffb160dcf798c18173a)
 
 - 2026-12-27 23:33: Bound the pre-gate wait (authoring-run/c9f66838-36e9-4dd0-a501-8857d40ada84 - 4b6bf601dfcaba0b8a6793f3caab106fbb4a013d)
 

@@ -1,3 +1,4 @@
+import { authorizeObservedGatewayGate } from "./worker/gateway-version-gate.ts";
 import { OpenShellCredentialProxyDriver } from "./drivers/credential-proxy/openshell/driver.ts";
 import { runtimeAuditReference } from "@openclaw-enterprise/audit";
 import {
@@ -4591,6 +4592,7 @@ export class ControllerWorker {
       failureCode = refusal.code;
     }
     let observationPending = false;
+    let gateRecheckInProgress = false;
     try {
       if (resumed && !refusal) {
         await this.state.transactWithQueue(
@@ -4648,10 +4650,16 @@ export class ControllerWorker {
             ...(compute.observeReleasedGatewayVersion
               ? {
                   prepareReleaseForDeferral: async (evidence) => {
-                    await this.state.transactWithQueue(async (unit, queue) => {
-                      await authorize(unit, queue, "GATEWAY_VERSION_CREATE_AUTHORIZATION");
-                      await queue.recordGatewayRelease(claim, evidence);
-                    }, this.queueOptions);
+                    gateRecheckInProgress = true;
+                    await authorizeObservedGatewayGate(
+                      this.state,
+                      this.queueOptions,
+                      claim,
+                      evidence,
+                      (unit, queue) =>
+                        authorize(unit, queue, "GATEWAY_VERSION_CREATE_AUTHORIZATION"),
+                    );
+                    gateRecheckInProgress = false;
                     released = evidence;
                     failureCode = "GATEWAY_VERSION_MEASUREMENT_FAILED";
                   },
@@ -4679,6 +4687,18 @@ export class ControllerWorker {
     } catch (error) {
       if (error instanceof WorkClaimLostError || this.stopping) {
         throw error;
+      }
+      if (gateRecheckInProgress) {
+        // Never retry the patch or publish an outcome here. A known refusal
+        // is already durable; an uncertain write must be resolved by recovery.
+        await this.queue.defer(
+          claim,
+          { code: "GATEWAY_VERSION_CLEANUP_DEFERRED" },
+          { delayMs: 1000 },
+        );
+        this.passOutcome = "pending";
+        report("GATEWAY_VERSION_GATE_RECHECK_DEFERRED", "pending");
+        return;
       }
       if (error instanceof GatewayPodAdmissionWaitEnded && started && !released && !resumed) {
         await this.state.transactWithQueue(
