@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -67,6 +69,12 @@ func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatew
 		return errors.New("cannot encode the proposed Agent settings")
 	}
 	if err := client.ValidateAgentCreate(namespace, body); err != nil {
+		// OCC deliberately gives a missing resource and a hidden one the same
+		// response. Explain the prerequisite without asserting which one failed.
+		var refusal *occclient.APIError
+		if options.sourceID != "" && errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "NOT_FOUND" {
+			return fmt.Errorf("%w; preview with --source-id requires a ready TokenService Source in the selected Namespace that you can operate; check the Namespace, ID and access", err)
+		}
 		return err
 	}
 	if app.output == "table" {

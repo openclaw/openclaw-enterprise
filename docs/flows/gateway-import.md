@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863
+last_updated_session: authoring-run/fadae319-462a-4a05-8da0-3d9d7f315f39
 ---
 
 # Gateway backup check flow
@@ -83,6 +83,8 @@ HTTP 204 response permits the CLI to print the report. No deployment follows.
 ## Debugging and Verification
 
 - Inspect `occ installation get -o json` if the target lacks Dedicated support.
+- On `404 NOT_FOUND` with `--source-id`, check the Namespace, Source ID and
+  operate access. OCC does not distinguish a hidden resource from a missing one.
 - Run `openclaw backup verify` privately for archive diagnostics. Do not publish
   raw output. A successful check does not prove a complete workspace or usable
   sessions.
@@ -100,5 +102,6 @@ HTTP 204 response permits the CLI to print the report. No deployment follows.
 
 ## Changelog
 
+- 2026-12-27 05:16: Explain the same recovery for missing and hidden Sources (authoring-run/fadae319-462a-4a05-8da0-3d9d7f315f39 - 49e7f44df091f1e77f3f26cf1de8b7599c0e76f0)
 - 2026-12-27 04:59: Trace settings projection and draft validation (authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863 - d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84)
 - 2026-12-27 04:19: Trace the local backup check and target reads (authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8 - 2d705977258a58e11b8347e8bdc7e875e94e936a)
