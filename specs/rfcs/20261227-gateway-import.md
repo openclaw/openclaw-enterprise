@@ -9,6 +9,8 @@ author: roboclaw-bot
 - **ID:** RFC-20261227-gateway-import
 - **Created:** 2026-12-27
 - **Last updated:** 2026-12-27
+- **RFC PR:** [#9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
+- **Implementation plan:** [Migrate a standalone Gateway](../plans/20261227-gateway-import.md)
 
 ## Summary
 
@@ -33,7 +35,7 @@ creates Linux systemd units and refuses units it does not own.
 
 Support one native OpenClaw agent (`main`) with SQLite state and a default
 workspace in the first release. Target a Dedicated OpenClaw Agent on
-single-cluster Kubernetes Compute. This keeps [one Gateway per Agent](../../docs/design.md#details)
+single-cluster Kubernetes Compute with a [worker-capable Sandbox](../../docs/reference/harness-execution.md#native-worker-support). This keeps [one Gateway per Agent](../../docs/design.md#details)
 and separate Gateway and Harness storage. Refuse other layouts before creating
 resources. Do not merge histories, replace an existing Agent, or resume active
 work on two hosts.
@@ -249,6 +251,5 @@ Kubernetes Compute and a matching runtime. No criteria have been verified yet.
 
 ## Delivery and verification
 
-Next, write the separate `20261227-gateway-import` implementation plan. Prove
-state conversion before enabling apply. Record reproducible commands, redacted
+Prove state conversion before enabling apply. Record reproducible commands, redacted
 output and proof gaps with each change. Attach needs separate host qualification.
