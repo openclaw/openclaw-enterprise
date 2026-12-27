@@ -1660,6 +1660,19 @@ async function assertSignInResultStorage(app) {
   );
 }
 
+// Migration 0166 adds version-check state without changing existing controller work.
+function workAfterGatewayVersionMigration(row) {
+  return {
+    ...row,
+    backup_version: null,
+    gateway_image_digest: null,
+    gateway_package_version: null,
+    gateway_version_started: false,
+    gateway_creation_resolved: false,
+    gateway_creation_receipt: null,
+  };
+}
+
 // Only upgrades that run 0060 backfill execution_admission. Revisions written
 // after 0153 omit it, and later migrations must not add it back.
 function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
@@ -1674,17 +1687,8 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
 
   return {
     ...data,
-    // Existing work must not acquire a version request, a result or cleanup ownership.
     controller_work: data.controller_work.map(({ value }) => ({
-      value: {
-        ...value,
-        backup_version: null,
-        gateway_image_digest: null,
-        gateway_package_version: null,
-        gateway_version_started: false,
-        gateway_creation_resolved: false,
-        gateway_creation_receipt: null,
-      },
+      value: workAfterGatewayVersionMigration(value),
     })),
     agents: data.agents.map(({ value }) => {
       const current = {
@@ -2056,13 +2060,15 @@ test(
           history,
         });
         await assertCompletedHistory(db, receipts);
-        // Public 0077 adds the audit-attempt column without changing queued work.
         const upgradedCustody = {
           ...before,
-          work:
-            prefix === 76
-              ? before.work.map((row) => ({ ...row, audit_attempt_id: null }))
-              : before.work,
+          work: before.work.map((row) =>
+            workAfterGatewayVersionMigration({
+              ...row,
+              // Only the 0076 predecessor also crosses the 0077 audit-attempt addition.
+              ...(prefix === 76 ? { audit_attempt_id: null } : {}),
+            }),
+          ),
         };
         assert.deepEqual(
           (await historyReceipts(db.migrator))
