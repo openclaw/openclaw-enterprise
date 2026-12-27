@@ -220,6 +220,63 @@ function httpPanelTests(panels: readonly unknown[]) {
         rates("15s", { "2xx": 2 / 60 }),
       ],
     },
+    {
+      // A new API reuses a legacy address. Scrapes stay healthy, but the first
+      // aggregate sample is only a baseline, not traffic from the old routes.
+      interval: "5s",
+      input_series: [
+        up("reused", "1 1 1 1"),
+        detail("reused", "2xx", "1 3 stale 2"),
+        detail("reused", "5xx", "1 3 stale _"),
+        responses("reused", "2xx", "_ _ 0 2"),
+        responses("reused", "5xx", "_ _ 0 0"),
+      ],
+      promql_expr_test: [
+        check("5s", 50),
+        rates("5s", { "2xx": 3 / 60, "5xx": 3 / 60 }),
+        {
+          expr: health,
+          eval_time: "10s",
+          exp_samples: [{ labels: 'up{job="occ-api",instance="reused"}', value: 1 }],
+        },
+        check("10s"),
+        rates("10s", {}),
+        check("15s", 0),
+        rates("15s", { "2xx": 2 / 60 }),
+      ],
+    },
+    {
+      // Both status classes already match on the replacement's first scrape. The aggregate
+      // exists but has no rate yet, so even present route counters must not win.
+      interval: "5s",
+      input_series: [
+        up("busy", "1 1 1 1"),
+        detail("busy", "2xx", "1 3 1 3"),
+        detail("busy", "5xx", "1 3 1 1"),
+        responses("busy", "2xx", "_ _ 1 3"),
+        responses("busy", "5xx", "_ _ 1 1"),
+      ],
+      promql_expr_test: [
+        check("10s"),
+        rates("10s", {}),
+        check("15s", 0),
+        rates("15s", { "2xx": 3 / 60 }),
+      ],
+    },
+    {
+      // An idle legacy replacement has no aggregate. Its retired route samples
+      // must not change another replica's measured error percentage.
+      interval: "5s",
+      input_series: [
+        up("idle", "1 1 1"),
+        detail("idle", "2xx", "1 3 stale"),
+        detail("idle", "5xx", "1 3 stale"),
+        up("active", "1 1 1"),
+        responses("active", "2xx", "0 1 3"),
+        responses("active", "5xx", "0 0 1"),
+      ],
+      promql_expr_test: [check("10s", 25), rates("10s", { "2xx": 3 / 60, "5xx": 1 / 60 })],
+    },
   ];
 }
 

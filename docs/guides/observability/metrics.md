@@ -75,7 +75,10 @@ Verify every expected replica appears in Prometheus Targets. Each must have
 sum by (cluster, installation) (
   (
     (rate(occ_http_responses_total[5m]) and occ_http_responses_total)
-    or ignoring (route, method) rate(occ_http_requests_total[5m])
+    or (
+      (rate(occ_http_requests_total[5m]) and occ_http_requests_total)
+      unless on (job, instance, cluster, installation) occ_http_responses_total
+    )
   ) and on (job, instance, cluster, installation) (up == 1)
 )
 
@@ -99,11 +102,13 @@ histogram_quantile(0.95,
 
 On the [demo dashboard](demo.md), **Requests per second** shows positive
 one-minute rates by status class. **API 5xx percentage** divides the five-minute
-5xx rate by the total response rate. The queries prefer `occ_http_responses_total`
-for each target and status class. Where that rate is unavailable, they use the
-[per-route counters](../../reference/metrics.md#application-families) instead,
-never both. An older API exposes a route counter only after its first response
-of that class, so the dashboard can miss that response.
+5xx rate by the total response rate. For each target, the panels use only
+`occ_http_responses_total` as soon as it appears. While waiting for a second
+sample, they ignore route history from the previous API at the same address.
+
+For older targets, the panels use only [per-route counters](../../reference/metrics.md#application-families)
+still present at the latest scrape. These counters start with the first
+response of each class on a route and method, so rates can miss that response.
 
 A value of 0% means Prometheus measured traffic but no increase in 5xx responses.
 The percentage stays blank without traffic or if a current API target fails a
