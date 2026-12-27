@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 )
@@ -55,6 +57,15 @@ func (app *application) agentImportCommand() *cobra.Command {
 				capability, _ := capabilities[name].(map[string]any)
 				modes, _ := capability["executionModes"].([]any)
 				if !slices.Contains(modes, any("dedicated")) {
+					if name == "openclaw" {
+						refusals, _ := openclaw["settingRefusals"].(map[string]any)
+						reason, _ := refusals["dedicated"].(string)
+						// OCC supplies an operator-facing admission reason. Never render
+						// terminal control sequences or multiline Driver diagnostics.
+						if strings.TrimSpace(reason) != "" && strings.IndexFunc(reason, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+							return fmt.Errorf("Dedicated OpenClaw refused: %s Select a compatible Installation", reason)
+						}
+					}
 					return errors.New("the Installation does not advertise Dedicated OpenClaw provisioning; check the Sandbox and Compute Drivers")
 				}
 			}

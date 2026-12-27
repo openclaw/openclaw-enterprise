@@ -27,7 +27,8 @@ Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
 and verifier scratch. The manifest scan reads up to 4 GiB of expanded data.
 The manifest and verification report must each fit in 1 MiB. Increase
 `--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
-restore it and check `occ installation get` before retrying.
+restore it and check `occ installation get` before retrying. If a Sandbox
+setting prevents Dedicated OpenClaw, review the reason and select a compatible Installation.
 
 Success reports the backup version, `versionMatch: unchecked` and
 `imported: false`. The check does not compare the image version, inspect all
