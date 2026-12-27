@@ -138,6 +138,8 @@ auth:
 agentNativeAdmin:
   # Agent DNS suffix: at most 214 characters, reserving the per-Agent host prefix.
   enabled: false
+  # Adds verified SSO account details to each new Agent created with browser access.
+  gitCoauthor: false
   # host-only-exchange is an explicit opt-in for guarded OIDC sign-in.
   sessionMode: shared-cookie
   # Required even when browser access is disabled; shares a non-public DNS suffix

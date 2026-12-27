@@ -394,7 +394,7 @@ test("production image upgrades preserve controller/runtime ownership and wait f
   // Evaluate the candidate's Sandbox settings before the generic fixture replies for .id.
   const dispatchJson = `if [[ "$*" == '-cn --slurpfile before '* ||
     "$*" == '-e .drivers.sandbox '* || "$*" == '-e .sandboxNetworkPolicyDefaults '* ||
-    "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
+    "$*" == '-e .profiled == true' || "$*" == '-r .retainHarness' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-21
-last_updated_session: authoring-run/5346d6c4-e25e-48bd-8dcc-cb4337f07331
+updated: "2026-12-22"
+last_updated_session: "authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32"
 ---
 
 # Production image upgrade flow
@@ -124,11 +124,21 @@ and after matching the live Secret. This guard skips controller-only upgrades
 and prepared recovery. Preparation rejects extra active Deployments or
 StatefulSets matching the drain selector.
 
-`read_restart_inventory` enforces the inventory prerequisites. Running revisions need
-saved Harness settings and an accepted [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Unknown assessments block rehearsal. Standalone preflight records original-worker requirements. Runtime upgrades record replacements and check draft images,
-sizes, baseline versions and Namespace readiness, excluding stopped/deleting
-Agents and allowing pending repository cleanup.
+`read_restart_inventory` rejects incomplete inventory and pending deployments.
+Retained running Agents need readable Harness settings and an accepted
+[restart assessment](../reference/repository-credentials/worker-replacement.md).
+Unknown assessments block rehearsal. Before switching controller digests,
+check each selected revision’s `sandboxDriverId`, including during Stop and deletion.
+Older Harness descriptors suffice for retirement. The enabled channel migration
+handles selected revisions separately.
+
+Failed activation can leave managed Box material. When controller digests change,
+the Worker Job checks managed admissions alongside Installation identity,
+including on resume. Selection, deletion, pending Stop or no successful latest
+Stop after admission blocks the switch. Verify removal separately. Superseded
+Stops can report success.
+
+Runtime upgrades record replacements and check draft images, sizes, baseline versions and Namespace readiness, excluding stopped/deleting Agents and allowing pending repository cleanup.
 
 `deploymentInventorySnapshot` refuses missing/mismatched work in one snapshot.
 PostgreSQL skips settled revision reconciliations.
@@ -148,8 +158,8 @@ appears. `unsupported` takes precedence. Qualify recovery separately.
 Resume verifies hashes. After SQL completes, retry the conversion only with the original
 `agent-interact-cutover` evidence and `--migration-history-checked` after history verification.
 
-Authorized Agent reads bracket runtime inspection. `verify_agent_continuity`
-records revision and Driver roles (`agent-continuity.json`).
+Authorized reads bracket runtime inspection. `verify_agent_continuity` records
+revision and Driver roles in `agent-continuity.json`.
 
 Repository credentials require immutable images and common node architecture.
 `scripts/upgrade-image-identity.py:read_platform` verifies OCI hashes (2 MiB per
@@ -172,6 +182,10 @@ Failure retains protected diagnostics and blocks shutdown.
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs (candidate images,
 credentials, mounts, deadline, zero retries). UID changes, extra children or
 Job failure override Pod success. Refusals report unstarted Pods' last Warning.
+
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
+policy labels. Separate mode (`--require-current`) requires
+`migration.checked-for-installation`.
 
 `migrationMode` rejects invalid/new-install Jobs; `migrationJob` keeps policy
 labels. Separate mode (`--require-current`) requires `migration.checked-for-installation`.
@@ -214,11 +228,15 @@ create intent and acknowledged UIDs; [cleanup](coordinated-production-upgrade/pr
 verifies Jobs and children are gone before deleting dependencies (unknown consumers
 retain them).
 
-After cleanup, recheck switch Secrets and record `startup-preflight-passed`.
-Standalone preflight prepares no deployment; original-worker needs emit
-`preflight-blocked-original-worker` and exit 1. Apply refreshes and binds
-inventory, candidates and targets. On interruption, retain the lock, skip cleanup,
-and reconcile before unlocking ([maintenance freeze](../guides/deploy/production-upgrade.md)).
+After cleanup, recheck recorded migrator and CA Secret identities before writing
+`startup-preflight-passed`. For immutable switches, preparation then rechecks both
+Installation Secrets. Failure leaves the marker.
+
+Standalone preflight prepares no deployment. Original-worker requirements
+produce `preflight-blocked-original-worker` and exit 1. Apply refreshes inventory
+and binds candidates, inventory and target parameters. On interruption, retain
+the lock and skip cleanup. Confirm termination and reconcile accepted operations
+before unlocking. Follow the [maintenance freeze](../guides/deploy/production-upgrade.md).
 
 ### 2. Reconcile a prior attempt
 
@@ -410,34 +428,8 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-22 22:14: Retain owner checks with managed retirement preflight. (authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32 - 71da6bf7c9fad7565a56f31b04a2b746a5d8c219)
+
 - 2026-12-21 08:51: Carry added cluster exclusions in the candidate. (authoring-run/5346d6c4-e25e-48bd-8dcc-cb4337f07331 - 97d5129ff997e36cb92c2bd3de1e666f38f4f453)
-
-- 2026-12-16 15:47: Hand replica ownership back to Helm after stopping writers. (authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b - 04327622a2f13dd2ebb99e14f453ae5d57c19263)
-
-- 2026-12-16 15:14: Trace Agent chat migration checks. (authoring-run/4bf6ab40-e9ff-4701-a5f7-bc966d230537 - 469fbe5cfeeb18a2da04515dc0710d992338d100)
-
-- 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
-
-- 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
-
-- 2026-12-11 19:39: Check retired Box grants. (authoring-run/fca778a8-408b-4a61-99b7-e040b25c14fd - cc6a0d8ce2bfd9bb81610db8b5ee51bebcd768c5)
-- 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
-- 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
-
-- 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
-
-- 2026-12-07 22:56: Recheck the run directory. (authoring-run/dfe91d90-d549-46bf-8d83-c1cd1d654dd6 - 5ce686733db72428e47ebf5463d77c98e08c14d5)
-
-- 2026-12-07 19:00: Link Bash prerequisites. (authoring-run/a0eb1bd3-b07d-49a9-b98d-4bd7589d397e - 05e929a7471626c5fed146aa25c9f904c02de1fb)
-
-- 2026-12-07 16:30: Keep YAML comparisons case-sensitive. (authoring-run/609cc6fe-5cb3-40af-bcde-ad38f0836523 - cdf084cd9894a6ee37da411de13b249b88014dd1)
-
-- 2026-12-07 11:08: Verify changed Installation bytes. (authoring-run/cf626f33-37da-4cc2-bd5e-11a3fa91bcd1 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
-
-- 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
-
-- 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
-
-- 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
 
 [History](coordinated-production-upgrade/history.md)

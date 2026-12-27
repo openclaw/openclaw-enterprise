@@ -1502,6 +1502,24 @@ export const InstallationResponse = Type.Object(
   { additionalProperties: false },
 );
 
+const AgentSystemPromptTemplate = Type.Union([Type.String(), Type.Null()], {
+  description:
+    "Use {{repository_access}} and optional {{#if repository_access}} blocks. An empty string disables the addition. Null restores the built-in template. The limit is 8192 UTF-8 bytes.",
+});
+
+export const InstallationAgentSystemPromptUpdateBody = Type.Object(
+  { template: AgentSystemPromptTemplate },
+  { additionalProperties: false },
+);
+
+export const InstallationAgentSystemPromptResponse = Type.Object(
+  {
+    data: Type.Object({ template: Type.String() }, { additionalProperties: false }),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 export const InstallationDeploymentInventorySchema = Type.Object(
   {
     installationId: InstallationId,

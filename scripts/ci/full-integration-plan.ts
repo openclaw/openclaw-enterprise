@@ -5,7 +5,8 @@ import { appendFileSync } from "node:fs";
 import { fullIntegrationLanes } from "./full-integration-preflight.ts";
 import { fullIntegrationOpenShellLanes } from "./openshell-full-integration.ts";
 import { record } from "./records.ts";
-import { scheduledFullLanes, taggedGroups } from "./suite-selection.ts";
+import { defaultManifestPath, loadRunnerManifest, scheduledFullLane } from "./runner-inputs.ts";
+import { scheduledFullLanes, taggedGroups, upgradeLane } from "./suite-selection.ts";
 
 export const fullEnd2EndLane = "skipper-prepared-git-installed";
 
@@ -110,6 +111,13 @@ export function fullIntegrationJobs(
 export function scheduledFullJobs(manifest: unknown, matrix: unknown) {
   const jobs = fullIntegrationJobs(manifest, matrix, "all");
   const { ci } = taggedGroups(manifest);
+  // Both preflight and job validation use the scheduled checkout. Reject a
+  // missing or ambiguous upgrade before any shared setup starts.
+  const baseline = loadRunnerManifest(defaultManifestPath, "default");
+  assert.deepEqual(baseline.issues, []);
+  const lane = baseline.lanes.get(upgradeLane);
+  assert.ok(lane && jobs["pr-safe-same-sha"]?.includes(upgradeLane));
+  scheduledFullLane(lane);
   for (const [job, lanes] of Object.entries(jobs)) {
     const selected = scheduledFullLanes(lanes, ci);
     if (selected.length === 0) {

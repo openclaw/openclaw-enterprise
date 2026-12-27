@@ -201,16 +201,36 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     { CI_SELECTED_LANE: "k3d-observability" },
     { CI_SELECTED_TEST_FILE: "tests/integration/observability-demo-chart.test.ts" },
   ]);
+
+  // Use the event that supplied these inputs even when the test runs on a schedule.
+  const manualDispatch = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main" };
   // Logging shares the full matrix but owns a separate focused job. Neither
   // request may start the other job or take the End2End installation.
   const all = join(root, "all.json");
   await writeFile(all, JSON.stringify({ inputs: { lane: "all" } }));
   const dispatch = join(root, "dispatch.json");
   await writeFile(dispatch, JSON.stringify({ inputs: { lane: "logging-collector" } }));
+  // The schedule owns its upgrade selection. A focused file, even the
+  // predecessor itself, must never change setup or produce a partial result.
   await checkJob(
     "full-integ",
     "pr-safe-same-sha",
-    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: all },
+    {
+      GITHUB_EVENT_NAME: "schedule",
+      CI_SELECTED_LANE: "checks-baseline-2",
+      GITHUB_EVENT_PATH: all,
+    },
+    [
+      { CI_SELECTED_TEST_FILE: "tests/integration/openshell-predecessor-upgrade.test.ts" },
+      { CI_SELECTED_LANE: "checks-baseline-1" },
+      { GITHUB_EVENT_PATH: dispatch },
+      { GITHUB_JOB: "pr-safe" },
+    ],
+  );
+  await checkJob(
+    "full-integ",
+    "pr-safe-same-sha",
+    { ...manualDispatch, CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: all },
     [
       { GITHUB_EVENT_PATH: dispatch },
       {
@@ -222,7 +242,7 @@ test("focused CI selection fails before tool setup or lane preparation", async (
   await checkJob(
     "full-integ",
     "logging-collector",
-    { CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: dispatch },
+    { ...manualDispatch, CI_SELECTED_LANE: "logging-collector", GITHUB_EVENT_PATH: dispatch },
     [{ GITHUB_EVENT_PATH: all }, { CI_SELECTED_LANE: "postgres" }],
   );
 
@@ -235,7 +255,7 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     await checkJob(
       "full-integ",
       "full-" + job,
-      { CI_SELECTED_LANE: lane, GITHUB_EVENT_PATH: all },
+      { ...manualDispatch, CI_SELECTED_LANE: lane, GITHUB_EVENT_PATH: all },
       [{ GITHUB_JOB: job }],
     );
   }
@@ -246,8 +266,7 @@ test("focused CI selection fails before tool setup or lane preparation", async (
     "advisory",
     "qa",
     {
-      GITHUB_EVENT_NAME: "workflow_dispatch",
-      GITHUB_REF: "refs/heads/main",
+      ...manualDispatch,
       GITHUB_EVENT_PATH: event,
       CI_ADVISORY_PATHS: paths,
       CI_SELECTED_LANE: "qa-matrix",

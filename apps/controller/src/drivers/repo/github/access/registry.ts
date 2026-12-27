@@ -632,13 +632,52 @@ export function githubRepositoryGitRequests(
   );
 }
 
-/** Public metadata is independent of the Git credential and survives its withdrawal. */
-export function githubRepositoryMetadataRequest(repository: string) {
+/** The public network rule and optional GitHub App binding share this exact GET. */
+// GitHub App Metadata: read. Only repository-scoped endpoints belong here.
+// Named segments are internal selectors, interpreted only on repository bindings.
+const metadataSuffixes = new Set([
+  "",
+  "/collaborators",
+  "/collaborators/:username",
+  "/collaborators/:username/permission",
+  "/comments",
+  "/comments/:comment_id",
+  "/comments/:comment_id/reactions",
+  "/commits/:commit_sha/comments",
+  "/contributors",
+  "/events",
+  "/forks",
+  "/hash-algorithm",
+  "/issue-types",
+  "/languages",
+  "/license",
+  "/private-vulnerability-reporting",
+  "/properties/values",
+  "/rules/branches/:branch",
+  "/stargazers/count",
+  "/stargazers/history",
+  "/stats/code_frequency",
+  "/stats/commit_activity",
+  "/stats/contributors",
+  "/stats/participation",
+  "/stats/punch_card",
+  "/tags",
+  "/topics",
+]);
+
+export function githubRepositoryMetadataRequests(repositories: readonly string[]) {
+  // Keep the pre-existing public GETs first when combining network and credential rules.
+  return [...metadataSuffixes].flatMap((suffix) =>
+    repositories.map((repository) => githubRepositoryMetadataRequest(repository, suffix)),
+  );
+}
+
+export function githubRepositoryMetadataRequest(repository: string, suffix = "") {
   return {
     binary: ANY_EXECUTABLE,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}` },
+    requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}${suffix}` },
   } satisfies DeploymentRequestMatch;
 }
 
@@ -775,9 +814,48 @@ export function isGitHubCheckStatusReadRequest(request: DeploymentRequestMatch):
   }).some((expected) => isDeepStrictEqual(request, expected));
 }
 
-/** Credentialed GitHub API reads: issues and pull requests, checks and statuses, Actions. */
+export function githubMetadataSelector(path: string) {
+  const [, repository, suffix = ""] = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/u.exec(path) ?? [];
+  if (
+    !repository ||
+    !canonicalRepositoryPattern.test(repository) ||
+    repository.endsWith(".git") ||
+    !metadataSuffixes.has(suffix)
+  ) {
+    return undefined;
+  }
+  return { repository, suffix };
+}
+
+export function githubMetadataParameter(path: string) {
+  if (!githubMetadataSelector(path)) {
+    return undefined;
+  }
+  const match = /^(.*\/):[a-z_]+(\/.*)?$/u.exec(path);
+  return match ? { prefix: match[1]!, suffix: match[2] ?? "" } : undefined;
+}
+
+export function isGitHubRepositoryMetadataRequest(
+  request: DeploymentRequestMatch,
+  repository?: string,
+): boolean {
+  const selector = githubMetadataSelector(
+    request.requestPolicy?.type === "http" ? request.requestPolicy.path : "",
+  );
+  return (
+    !!selector &&
+    (repository === undefined || repository === selector.repository) &&
+    isDeepStrictEqual(
+      request,
+      githubRepositoryMetadataRequest(selector.repository, selector.suffix),
+    )
+  );
+}
+
+/** Credentialed GitHub API reads: metadata, issues and pull requests, checks and statuses, Actions. */
 export function isGitHubApiReadRequest(request: DeploymentRequestMatch): boolean {
   return (
+    isGitHubRepositoryMetadataRequest(request) ||
     isGitHubRepositoryReadRequest(request) ||
     isGitHubCheckStatusReadRequest(request) ||
     isGitHubActionsReadRequest(request)

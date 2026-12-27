@@ -2,7 +2,7 @@
 
 For Credential Design 1.0, choose repository **Read** or **Read/write**.
 TokenService supplies credentials for admitted Git operations. Both levels
-permit [public repository metadata](#public-repository-metadata). Read/write can
+permit [repository metadata reads](#public-repository-metadata). Read/write can
 also authorize [pull request creation](#pull-request-creation) within Source
 coverage. Branch protection and the prepared broker are outside Credential
 Design 1.0.
@@ -241,17 +241,40 @@ downgrading Read/write to Read-only, or changing the GitHub App Client
 replacing its model credential. [Git token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
 can continue for other Agents sharing the Source.
 
-### Public repository metadata
+<a id="public-repository-metadata"></a>
 
-Each **Read** or **Read/write** grant on OpenShell or managed stock Box lets
+### Repository metadata
+
+Each **Read** or **Read/write** grant on OpenShell or managed stock Strands Box lets
 every Sandbox process (`binary: "/**"`) send `GET /repos/{owner}/{repo}` to
-`api.github.com:443`. The rule covers only the selected repository's exact
-path. It excludes `HEAD`, subpaths and other methods. OCC injects no credential.
-GitHub decides what anonymous callers can read and returns its full response.
+`api.github.com:443`. A static Git token or an API limit of `default: none`
+leaves only this anonymous metadata GET.
+
+If the GitHub App Source, Namespace and Agent permit metadata reads for the
+verified repository, the managed credential can authenticate 27 GETs. These
+include the root GET and the following paths relative to `/repos/{owner}/{repo}`.
+
+| Data            | Paths                                                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Collaborators   | `/collaborators`, `/collaborators/{username}`, `/collaborators/{username}/permission`                                   |
+| Commit comments | `/comments`, `/comments/{comment_id}`, `/comments/{comment_id}/reactions`, `/commits/{commit_sha}/comments`             |
+| Activity        | `/contributors`, `/events`, `/forks`, `/stargazers/count`, `/stargazers/history`                                        |
+| Statistics      | `/stats/code_frequency`, `/stats/commit_activity`, `/stats/contributors`, `/stats/participation`, `/stats/punch_card`   |
+| Settings        | `/hash-algorithm`, `/issue-types`, `/private-vulnerability-reporting`, `/properties/values`, `/rules/branches/{branch}` |
+| Project         | `/languages`, `/license`, `/tags`, `/topics`                                                                            |
+
+Each variable covers one path segment. Metadata access excludes `HEAD`,
+writes, GraphQL, search and repository listings. GitHub can require additional
+permissions. It returns the full response, including collaborator details or
+comment text where available. The `permissions` field describes the GitHub
+credential. OCE checks the Agent's grants separately.
+
+Redeploy the Agent to apply the new rules. For example, use
+`gh api repos/OWNER/REPO --jq .default_branch` with the managed credential.
 
 The grant needs no `sandboxNetworkPolicyCeiling` entry, even with public Git
 disabled. It authorizes no Agent addition. Remove conflicting rules before
-deployment. The revision keeps this rule after Git withdrawal if the Sandbox
+deployment. The revision keeps only the anonymous rule after Git withdrawal if the Sandbox
 continues to run. To remove it, deploy a revision without the grant.
 
 ### GitHub Actions download egress

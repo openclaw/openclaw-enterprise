@@ -61,11 +61,12 @@ shared cookie domain from it and the HTTPS `OCC_AUTH_BASE_URL`. The removed
 
 Native browser access uses these settings:
 
-| Variable                              | Required value or format                                                                      | Behavior                                                                                                                                  |
-| ------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `OCC_AGENT_NATIVE_ADMIN_ENABLED`      | `true`.                                                                                       | Enables Agent chat and administration through native browser access.                                                                      |
-| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`       | Agent host suffix, such as `agents.oce.example.com`, without scheme, wildcard, port, or path. | Required for shared cookie scope; also derives stable per-Agent browser hosts.                                                            |
-| `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` | `shared-cookie` (default) or `host-only-exchange`.                                            | Host-only exchange requires guarded OIDC and same-site HTTPS; see [native sessions](../agent-native-admin.md#host-only-session-exchange). |
+| Variable                                      | Required value or format                                                                      | Behavior                                                                        |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `OCC_AGENT_NATIVE_ADMIN_ENABLED`              | `true`.                                                                                       | Enables native Agent browser access.                                            |
+| `OCC_AGENT_NATIVE_ADMIN_DOMAIN`               | Agent host suffix, such as `agents.oce.example.com`, without scheme, wildcard, port, or path. | Required for shared cookies; derives per-Agent browser hosts.                   |
+| `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE`         | `shared-cookie` (default) or `host-only-exchange`.                                            | Selects [native sessions](../agent-native-admin.md#host-only-session-exchange). |
+| `OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED` | `true` or `false`; Helm `agentNativeAdmin.gitCoauthor`, default `false`.                      | Adds verified OCE details to new browser Agents.                                |
 
 For changes to startup `logging.level`, follow the
 [log-level procedure](../../guides/observability.md#1-choose-the-log-level).

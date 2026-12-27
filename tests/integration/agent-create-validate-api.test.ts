@@ -614,7 +614,11 @@ test("ordinary creators enable browser access atomically on an unshared Configur
   const f = consoleFixtureClient(
     await createConsoleAppFixture(t, {
       publicOrigin: true,
-      nativeAdmin: { enabled: true, domain: `  ${canonicalDomain.toUpperCase()}.  ` },
+      nativeAdmin: {
+        enabled: true,
+        domain: `  ${canonicalDomain.toUpperCase()}.  `,
+        gitCoauthor: true,
+      },
       nativeAdminGatewayApiKey: "synthetic-browser-create-service-key",
       filesystemConfiguration: true,
     }),
@@ -695,9 +699,91 @@ test("ordinary creators enable browser access atomically on an unshared Configur
   assert.equal(nativeOrigin.port, new URL(f.origin).port);
   const trustedProxy = asRecord(asRecord(gateway.auth)?.trustedProxy);
   assert.ok(trustedProxy, "expected trusted proxy authentication");
+  assert.deepEqual(trustedProxy.gitCoauthor, {
+    nameHeader: "x-occ-git-coauthor-name",
+    emailHeader: "x-occ-git-coauthor-email",
+    emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+  });
   const requiredHeaders = trustedProxy.requiredHeaders;
   assert.ok(Array.isArray(requiredHeaders), "expected a list of trusted proxy headers");
   assert.ok(requiredHeaders.some((header: unknown) => header === "x-openclaw-scopes"));
+  const equivalentConfiguration = f.fixtureResponse(
+    await f.request("POST", configurations, {
+      session,
+      body: {
+        kind: "agent",
+        values: {
+          gateway: {
+            auth: {
+              trustedProxy: {
+                gitCoauthor: {
+                  nameHeader: "X-OCC-Git-Coauthor-Name",
+                  emailHeader: "X-OCC-Git-Coauthor-Email",
+                  emailVerifiedHeader: "X-OCC-Git-Coauthor-Email-Verified",
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+    201,
+    ConfigurationResponse,
+    "save equivalent browser Configuration",
+  ).data;
+  const equivalent = f.fixtureResponse(
+    await f.request("POST", agents, {
+      session,
+      body: {
+        ...body,
+        name: "equivalent-browser",
+        configurationId: equivalentConfiguration.id,
+      },
+    }),
+    201,
+    AgentResponse,
+    "create Agent with equivalent verified-account headers",
+  ).data;
+  const equivalentSaved = await readConfiguration(equivalentConfiguration.id);
+  const equivalentMapping = asRecord(
+    asRecord(asRecord(asRecord(equivalentSaved.values)?.gateway)?.auth)?.trustedProxy,
+  )?.gitCoauthor;
+  assert.deepEqual(equivalentMapping, {
+    nameHeader: "x-occ-git-coauthor-name",
+    emailHeader: "x-occ-git-coauthor-email",
+    emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+  });
+  assert.equal(equivalent.name, "equivalent-browser");
+  const conflictingConfiguration = f.fixtureResponse(
+    await f.request("POST", configurations, {
+      session,
+      body: {
+        kind: "agent",
+        values: {
+          gateway: {
+            auth: { trustedProxy: { gitCoauthor: { nameHeader: "x-other-name" } } },
+          },
+        },
+      },
+    }),
+    201,
+    ConfigurationResponse,
+    "save conflicting browser Configuration",
+  ).data;
+  const conflicting = f.fixtureResponse(
+    await f.request("POST", agents, {
+      session,
+      body: {
+        ...body,
+        name: "conflicting-browser",
+        configurationId: conflictingConfiguration.id,
+      },
+    }),
+    400,
+    ErrorResponse,
+    "refuse a conflicting verified-account mapping",
+  );
+  assert.equal(conflicting.error.code, "INVALID_REQUEST");
   const event = f.auditSink.events.find(
     (event) => event.action === "openclaw.agents.create" && event.resource.id === created.id,
   );
@@ -746,6 +832,6 @@ test("ordinary creators enable browser access atomically on an unshared Configur
   const listed = await f.request("GET", agents, { session });
   assert.equal(
     f.fixtureResponse(listed, 200, AgentListResponse, "list creator's Agents").data.length,
-    1,
+    2,
   );
 });

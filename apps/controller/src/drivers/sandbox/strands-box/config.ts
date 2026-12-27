@@ -14,6 +14,7 @@ import {
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
 import {
   githubGitOperations,
+  githubMetadataParameter,
   isGitHubApiReadRequest,
   isGitHubRepositoryWriteRequest,
 } from "../../repo/github/access/registry.ts";
@@ -116,6 +117,14 @@ when { ${endpoint}${requestScope} };`;
 }
 
 function cedarPathPredicate(path: string, guardRepositoryFamily = false): string {
+  const parameter = guardRepositoryFamily && githubMetadataParameter(path);
+  if (parameter) {
+    const { prefix, suffix } = parameter;
+    // Cedar's * crosses slashes. Accept exactly one nonempty, unescaped segment.
+    const like = (value: string) =>
+      `context.input.path like ${JSON.stringify(prefix + value + suffix)}`;
+    return `(${like("*")} && !(${like("*/*")}) && !(${like("")}) && !(${like(".")}) && !(${like("*..*")}) && !(${like("*%*")}) && !(${like("*;*")}))`;
+  }
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }

@@ -22,6 +22,7 @@ import {
   registerFirstAgentDeploymentCases,
   registerFirstAgentLockAndRecordCases,
 } from "./first-agent-startup-lifecycle-cases.ts";
+import { registerFirstAgentSupportCases } from "./local-first-agent-support-cases.mjs";
 import { listen } from "../helpers/listen.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { servedAs } from "../helpers/agent-identity.ts";
@@ -1278,3 +1279,7 @@ test("first-Agent diagnostics bind runtime streams and bound the authenticated H
   assert.match(await collect(), /Runtime evidence unavailable/);
   assert.ok(Date.now() - start < 15_000, "a stalled response body must not hold the CLI open");
 });
+
+if (process.env.OCC_TEST_FIRST_AGENT_SUPPORT === "mandatory") {
+  registerFirstAgentSupportCases();
+}

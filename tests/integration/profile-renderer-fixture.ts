@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { effectiveComputeSelection } from "../../apps/controller/src/composition/gateway-routing.ts";
@@ -16,6 +17,32 @@ import { fileTemporaryDirectory } from "../helpers/temporary-directory.ts";
 
 export const repository = fileURLToPath(new URL("../../", import.meta.url));
 const helm = process.env.OCC_HELM_BIN ?? "helm";
+
+// A plain checkout must emit preflight diagnostics when validation dependencies
+// are missing. Copy the renderer sources without node_modules outside
+// the repository.
+export function checkoutWithoutDependencies() {
+  const root = mkdtempSync(join(tmpdir(), "oce-profile-checkout-"));
+  const sources = [
+    "package.json",
+    "scripts/render-installation-profile.ts",
+    "scripts/lib/prepared-repository-installation.ts",
+    "deploy/profiles",
+    "apps/controller/package.json",
+    "apps/controller/src",
+    ...readdirSync(join(repository, "packages"))
+      // Skip leftovers of a branch switch, such as a directory holding only node_modules.
+      .filter((name) => existsSync(join(repository, "packages", name, "package.json")))
+      .flatMap((name) => [`packages/${name}/package.json`, `packages/${name}/src`]),
+  ];
+  for (const source of sources) {
+    cpSync(join(repository, source), join(root, source), {
+      recursive: true,
+      filter: (path) => !path.split(sep).includes("node_modules"),
+    });
+  }
+  return root;
+}
 
 function helmSkipReason(): false | string {
   try {

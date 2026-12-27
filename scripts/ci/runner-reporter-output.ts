@@ -11,7 +11,7 @@ import {
   optionalReporterField,
   reporterField,
 } from "./runner-failure-diagnostics.ts";
-import { absoluteInputPath, issue, repoRelativePath } from "./runner-inputs.ts";
+import { absoluteInputPath, issue, repoRelativePath, type RunnerFile } from "./runner-inputs.ts";
 import { isRecord } from "./records.ts";
 import { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
 import { baselineLanes } from "./test-suites.ts";
@@ -681,10 +681,30 @@ function nativeProofFailure(
 
 export function validateExpectedTests(
   path: string,
-  expectedTests: readonly string[],
+  { expectedTests, firstAgentSupport }: RunnerFile,
   tests: readonly unknown[],
   issues: Issue[],
 ): void {
+  if (firstAgentSupport) {
+    // Include the nested diagnostics. A parent can pass without running a child.
+    for (const [name, scenario] of Object.entries(firstAgentSupport.checks)) {
+      const matches = tests.filter((entry) => isRecord(entry) && entry.name === name);
+      if (
+        matches.length !== firstAgentSupport.count ||
+        matches.some(
+          (entry) => !isRecord(entry) || entry.status !== "passed" || entry.scenario !== scenario,
+        )
+      ) {
+        issues.push(
+          issue(
+            "invalid-first-agent-support",
+            `expected ${firstAgentSupport.count} passing results for ${name} under ${scenario}`,
+            { file: path, name },
+          ),
+        );
+      }
+    }
+  }
   if (expectedTests.length === 0) {
     return;
   }

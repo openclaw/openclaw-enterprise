@@ -17,7 +17,15 @@ import {
   configurationErrors,
   configurationAction,
 } from "../configuration-fields.mjs";
-import { button, dismissOnBackdrop, element, field, mayReturnFocus, statusBlock } from "../dom.mjs";
+import {
+  button,
+  dismissOnBackdrop,
+  element,
+  field,
+  mayReturnFocus,
+  setHidden,
+  statusBlock,
+} from "../dom.mjs";
 import type { NamespacePageContext } from "../namespaces.mjs";
 import {
   askForGrant,
@@ -31,6 +39,7 @@ import { recordRow, visibleText } from "./logs-view.mjs";
 
 // Browser modules cannot load the Node.js contracts package at runtime.
 const ANY_EXECUTABLE: typeof anyExecutable = "/**";
+const DENIAL_LOG_LIMIT = 1_000;
 
 type Policy = SandboxPolicyViewWire["policy"];
 
@@ -640,6 +649,13 @@ export function renderAgentSandboxPolicy(
     limitsDialog.showModal();
   }
   const suggestions = element("section", { className: "agent-card" });
+  const historyWarning = statusBlock(
+    "warning",
+    "Limited denial history",
+    `Only the latest ${DENIAL_LOG_LIMIT.toLocaleString("en-US")} sandbox log entries are checked for policy denials. Older denials may no longer appear. Check suggested rules for previously blocked connections.`,
+    [],
+    { role: null, hidden: true },
+  );
   const logStatus = element("p", { role: "status" }, "Loading policy denials…");
   const logWarnings = element("p", { className: "notice", role: "status", hidden: true });
   let withheldRecords = 0;
@@ -779,6 +795,7 @@ export function renderAgentSandboxPolicy(
     // The empty rows block keeps its margins and a grid gap: hide it too (finding 2522).
     for (const node of [
       count,
+      historyWarning,
       logToolbar,
       logRows,
       logPager,
@@ -1067,6 +1084,7 @@ export function renderAgentSandboxPolicy(
       }
       return;
     }
+    setHidden(historyWarning, false);
     clearTimeout(logTimer);
     reading = true;
     if (restart) {
@@ -1077,7 +1095,7 @@ export function renderAgentSandboxPolicy(
     try {
       const query = new URLSearchParams({
         source: "sandbox",
-        tailLines: "1000",
+        tailLines: String(DENIAL_LOG_LIMIT),
         ...(!restart && cursor ? { cursor } : {}),
       });
       const page = (await context.request(
@@ -1088,7 +1106,7 @@ export function renderAgentSandboxPolicy(
       }
       const firstRead = !logsLoaded;
       logsLoaded = true;
-      records = [...(restart ? [] : records), ...page.records].slice(-1000);
+      records = [...(restart ? [] : records), ...page.records].slice(-DENIAL_LOG_LIMIT);
       if (restart || firstRead) {
         displayedRecords = [...records];
         selected.clear();
@@ -2457,6 +2475,7 @@ export function renderAgentSandboxPolicy(
   section.append(
     policyCard,
     element("div", { className: "sandbox-denials-heading" }, element("h2", {}, "Denials"), count),
+    historyWarning,
     logToolbar,
     logStatus,
     logWarnings,

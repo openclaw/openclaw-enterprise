@@ -1468,6 +1468,40 @@ export class PostgresPlatformState implements PlatformStateStore {
         const row = decodeQueryRows(result)[0];
         return row === undefined ? undefined : text(row, "actor_id");
       },
+      getAgentSystemPrompt: async () => {
+        const installation = await this.currentInstallation(context);
+        if (installation === undefined) {
+          return undefined;
+        }
+        const result = await client.query(
+          `SELECT installation_id, template, updated_at, updated_by
+           FROM occ.installation_agent_system_prompt WHERE installation_id = $1`,
+          [installation.id],
+        );
+        const row = decodeQueryRows(result)[0];
+        if (row === undefined) {
+          return undefined;
+        }
+        return immutableCopy({
+          installationId: text(row, "installation_id"),
+          // Empty text disables the addition. NULL selects the built-in template.
+          template: row.template as string | null,
+          updatedAt: timestamp(row, "updated_at"),
+          updatedBy: text(row, "updated_by"),
+        });
+      },
+      saveAgentSystemPrompt: async (prompt) => {
+        await this.requireInstallation(context, prompt.installationId);
+        await client.query(
+          `INSERT INTO occ.installation_agent_system_prompt
+             (installation_id, template, updated_at, updated_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (installation_id) DO UPDATE
+           SET template = EXCLUDED.template, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+          [prompt.installationId, prompt.template, prompt.updatedAt, prompt.updatedBy],
+        );
+        return immutableCopy(prompt);
+      },
       holdSandboxNetworkPolicyCeiling: async (mode) => {
         await client.query(
           mode === "shared"

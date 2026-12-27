@@ -115,9 +115,11 @@ route and test the recovery password before restricting password access.
 Deploy the Agent with [Gateway managed mode](../../reference/agents/gateway-managed-mode.md)
 and an OpenClaw runtime that verifies account claims from
 [Enterprise browser delegation](https://docs.openclaw.ai/gateway/trusted-proxy-auth#enterprise-browser-delegation).
-Merge this object into the Agent Configuration at `gateway.auth.trustedProxy`,
-then deploy the Agent. This mapping opts the Agent into verified OCE account
-details.
+For a production Helm deployment, set `agentNativeAdmin.gitCoauthor` to `true`
+before creating the Agent. OCE then adds the mapping below to every new Agent
+created with browser access. To update an existing Agent, merge this object into
+the Agent Configuration at `gateway.auth.trustedProxy`, then deploy the Agent.
+This mapping opts the Agent into verified OCE account details.
 
 ```json
 {

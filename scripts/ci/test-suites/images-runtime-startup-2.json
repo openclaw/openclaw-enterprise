@@ -202,7 +202,7 @@
     {
       "path": "tests/integration/sandbox-driver-installation-configuration.test.ts",
       "expectedTests": [
-        "guarded stock tenant admission refuses managed Source grants",
+        "guarded stock tenant admission composes managed Strands Box with full capabilities and preserves tenant safety invariants",
         "startup rejects OpenShell network values outside the v0.1 protocol enums",
         "startup refuses OpenShell filesystem modes that can weaken containment",
         "startup refuses OpenShell process identities the gateway refuses",
@@ -218,7 +218,7 @@
       ],
       "ownership": {
         "cases": {
-          "guarded stock tenant admission refuses managed Source grants": "drivers/sandbox/strands-box/enforce-policy",
+          "guarded stock tenant admission composes managed Strands Box with full capabilities and preserves tenant safety invariants": "drivers/sandbox/strands-box/enforce-policy",
           "startup rejects OpenShell network values outside the v0.1 protocol enums": "drivers/sandbox/openshell/enforce-policy",
           "startup refuses OpenShell filesystem modes that can weaken containment": "drivers/sandbox/openshell/enforce-policy",
           "startup refuses OpenShell process identities the gateway refuses": "drivers/sandbox/openshell/enforce-policy",

@@ -173,6 +173,7 @@ function revisionFromRow(
     configuration_kind: AgentRevision["configurationKind"];
     configuration_generation: AgentRevision["configurationGeneration"];
     draft_spec: AgentRevision["configuration"];
+    system_prompt?: AgentRevision["systemPrompt"];
     harness: AgentRevision["harness"];
     compute: AgentRevision["compute"];
     sandbox_driver_id?: AgentRevision["sandboxDriverId"];
@@ -258,6 +259,7 @@ function revisionFromRow(
     configurationKind: admitted.configuration_kind,
     configurationGeneration: admitted.configuration_generation,
     configuration: admitted.draft_spec,
+    ...(admitted.system_prompt === undefined ? {} : { systemPrompt: admitted.system_prompt }),
     ...(Array.isArray(row.platform) && row.platform.length
       ? { platform: row.platform as NonNullable<AgentRevision["platform"]> }
       : {}),
@@ -649,6 +651,9 @@ export function postgresRevisions(
             configuration_kind: revision.configurationKind,
             configuration_generation: revision.configurationGeneration,
             draft_spec: revision.configuration,
+            ...(revision.systemPrompt === undefined
+              ? {}
+              : { system_prompt: revision.systemPrompt }),
             harness: revision.harness,
             compute: compute === undefined ? revision.compute : storedCompute,
             ...(revision.sandboxPolicy === undefined

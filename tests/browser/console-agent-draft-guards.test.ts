@@ -689,6 +689,7 @@ test("Policy denials on the draft says where denials and suggestions come from",
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "policy"));
   const tab = page.locator(".sandbox-policy");
   const assertNoWindowControls = async () => {
+    assert.equal(await tab.getByText("Limited denial history").isVisible(), false);
     assert.equal(await tab.getByText(/Denials in the loaded window/).isVisible(), false);
     for (const name of ["Refresh denials", "Refresh suggestions"]) {
       assert.equal(await tab.getByRole("button", { name }).count(), 0, name);
@@ -1121,6 +1122,7 @@ async function repositoryPolicyConsole(
           policy: repositoryAdmission.policy,
         },
     ...installationControllerOptions(installation, repositoryRegistry),
+    credentialDeliveryRegistration: owner,
     ...(modelCredentialSourcePresets && { modelCredentialSourcePresets }),
     ...(!live && { repositoryNetworkPolicyCeiling: [...grants, limited] }),
     sandboxNetworkPolicyCeiling: [

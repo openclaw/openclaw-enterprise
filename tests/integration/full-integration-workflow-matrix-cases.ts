@@ -52,16 +52,33 @@ function checkScheduledFixtures(jobsByLane: Record<string, unknown>, mandatory: 
   // A push can span multiple commits. Its previous tip need not be the
   // candidate's first parent. Keep the scheduled upgrade with its fixture.
   const upgrade = "checks-baseline-2";
+  const predecessor = "tests/integration/openshell-predecessor-upgrade.test.ts";
   const scheduledUpgrade = present(live.full.find((row) => row.lane === upgrade));
+  const push = present(live.mandatory.find((row) => row.lane === upgrade));
+  const qualification = present(explicit.qualification.find((row) => row.lane === upgrade));
   assert.equal(scheduledUpgrade.upgradeFrom, "HEAD^1");
-  assert.equal(
-    present(live.mandatory.find((row) => row.lane === upgrade)).upgradeFrom,
-    "push.before",
+  assert.equal(push.upgradeFrom, "push.before");
+  assert.deepEqual(push.files, qualification.files);
+  assert.deepEqual(push.parallelStartOrder, qualification.parallelStartOrder);
+  assert.ok(push.files.includes(predecessor) && push.files.length > 1);
+  // The schedule cannot omit a sibling that lost its Mandatory owner.
+  const missing = live.mandatory.map((row) =>
+    row === push ? { ...row, files: [predecessor] } : row,
+  );
+  assert.throws(
+    () => automaticTestTiers({ ...candidates, mandatory: missing }),
+    /complete baseline/,
   );
   const covered = new Set([...mandatory.filter((name) => name !== upgrade), "dev-up-k3d"]);
   assert.deepEqual(
     live.full,
-    candidates.full.filter((row) => !covered.has(row.lane)),
+    candidates.full
+      .filter((row) => !covered.has(row.lane))
+      .map((row) =>
+        row === qualification
+          ? { ...row, files: [predecessor], parallelStartOrder: [predecessor] }
+          : row,
+      ),
   );
   assert.deepEqual(
     live.quality.filter((row) => row.lane === "dev-up-k3d").flatMap((row) => row.files),

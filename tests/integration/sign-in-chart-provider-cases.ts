@@ -460,6 +460,7 @@ export function registerProviderCases() {
             },
             OCC_AUTH_RECOVERY_USER_ID: recoveryUserId,
             OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+            OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED: "false",
             OCC_AGENT_NATIVE_ADMIN_DOMAIN: defaultInstallSettings.OCC_AGENT_NATIVE_ADMIN_DOMAIN,
             OCC_GATEWAY_API_KEY_PATH: defaultInstallSettings.OCC_GATEWAY_API_KEY_PATH,
           });

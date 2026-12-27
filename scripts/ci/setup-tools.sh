@@ -324,7 +324,7 @@ install_yq() {
 }
 
 install_actionlint() {
-  local version="1.7.7"
+  local version="1.7.12"
   if actionlint_version_matches "${version}"; then
     actionlint -version
     return
@@ -334,7 +334,7 @@ install_actionlint() {
   download_file \
     "https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz" \
     "${archive}" \
-    "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+    "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
   tar -xzf "${archive}" -C "${bin_dir}" actionlint
   chmod 0755 "${bin_dir}/actionlint"
   actionlint -version

@@ -65,6 +65,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT` — Require a committed record for each authorized Agent audit page or content read. API only. Defaults to `false`. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` — `shared-cookie` (default) or guarded OIDC `host-only-exchange`; see [native access](../agent-native-admin.md#host-only-session-exchange).
 - `OCC_AGENT_NATIVE_ADMIN_DOMAIN` — Agent hostname suffix; required for shared browser sessions even when native access is disabled.
+- `OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED` — Adds verified OCE account details to each new Agent created with browser access; default: `false`. Set by the chart's `agentNativeAdmin.gitCoauthor`.
 - `OCC_GATEWAY_API_KEY_PATH` — API/worker absolute path to the private gateway service-key file for operator RPCs and dedicated node enrollment.
 - `OCC_CHART_SECRET_STORE` — Helm sets this to `false` when it skips the [private Kubernetes store](../drivers/kubernetes-secret.md#tokenservice-private-custody). OCC rejects the Kubernetes Secret Driver in that case.
 - `OCC_INSTALLATION_SECRET_NAMESPACE` — Private namespace for the Kubernetes Secret Driver. Helm sets the name for the API and Worker when it provisions the store. Outside Helm, provision a dedicated namespace (default `oce-installation-secrets`) and grant the controller access to its Secrets.

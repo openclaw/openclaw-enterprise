@@ -70,12 +70,9 @@ export function stagedCredentialPolicies(
   if (!deployment) {
     credentialPolicyFailure();
   }
-  const { credentialRoutes: routes, publicRoutes } = compileOpenShellCredentialPolicy(
-    deployment,
-    snapshot.defaults,
-    nativeSourceOwner,
-    revision,
-  );
+  const { credentialRoutes: routes, publicRoutes: anonymousRoutes } =
+    compileOpenShellCredentialPolicy(deployment, snapshot.defaults, nativeSourceOwner, revision);
+  const publicRoutes = [...anonymousRoutes];
   const httpDestinations = [...routes, ...publicRoutes];
   const networks = asRecord(policy.network_policies);
   const defaults = asRecord(snapshot.defaults);
@@ -153,7 +150,21 @@ export function stagedCredentialPolicies(
     ({ repository }) => githubRepositoryMetadataRequest(repository),
   );
   const metadataRoutes = new Set<OpenShellPublicRoute>();
+  const metadataRuleNames = new Map<string, string>();
   for (const metadata of repositoryMetadata) {
+    // Keep a credential-free baseline for staging and withdrawal. The active policy
+    // replaces this exact rule with the Repository provider on newly admitted revisions.
+    const injected = routes.find(
+      (candidate) =>
+        candidate.binding.consumer.kind === "repository" &&
+        candidate.host === metadata.host &&
+        candidate.port === metadata.ports[0]!.from &&
+        candidate.path === metadata.requestPolicy.path,
+    );
+    if (injected?.protocol === "rest") {
+      const { binary, host, port, path, rules } = injected;
+      publicRoutes.push({ binary, host, port, path, rules });
+    }
     const route = publicRoutes.find(
       (candidate) =>
         candidate.host.toLowerCase() === metadata.host &&
@@ -336,6 +347,7 @@ export function stagedCredentialPolicies(
     if (metadata) {
       // A Source withdrawal can reach the Sandbox before credential deployment finishes.
       idleNetworks[name] = rule;
+      metadataRuleNames.set(route.path, name);
     }
   }
   for (const group of groupedPublicRoutes.values()) {
@@ -380,6 +392,7 @@ export function stagedCredentialPolicies(
     }
   }
   return {
+    metadataRuleNames,
     ordinary: additions,
     credentialRoutes: routes,
     idle: { ...policy, network_policies: idleNetworks },
@@ -417,6 +430,7 @@ export function reduceStagedCredentialPolicy(
   routes: readonly OpenShellCredentialRoute[],
   bindingRef: string,
   deploymentRuleBindings: ReadonlyMap<string, string> = new Map(),
+  metadataFallbacks: ReadonlyMap<string, unknown> = new Map(),
 ) {
   const networks = asRecord(admitted.network_policies);
   const loaded = asRecord(current.network_policies);
@@ -452,6 +466,13 @@ export function reduceStagedCredentialPolicy(
       throw new SandboxNetworkPolicyConflictError("A staged credential route is duplicated.");
     }
     matched.add(route);
+    // A prior withdrawal may already have restored the exact, unbound metadata GET.
+    const fallback = metadataFallbacks.get(name);
+    if (fallback && sameOpenShellPolicy(loaded[name], fallback)) {
+      expected[name] = fallback;
+      remaining[name] = fallback;
+      continue;
+    }
     if (!Object.hasOwn(loaded, name)) {
       delete expected[name];
       delete remaining[name];
@@ -471,7 +492,11 @@ export function reduceStagedCredentialPolicy(
       }
     }
     if (route.binding.bindingRef === bindingRef) {
-      delete remaining[name];
+      if (fallback) {
+        remaining[name] = fallback;
+      } else {
+        delete remaining[name];
+      }
     } else {
       retained.push(route);
     }
@@ -495,16 +520,25 @@ export function reduceStagedCredentialPolicy(
       "The current Sandbox policy differs from the admitted credential routes.",
     );
   }
-  const overlapsSelected = (policies: Record<string, unknown>) =>
-    selected.some((route) =>
-      openShellNetworkRouteMayOverlap(
-        openShellNetworksOverlappingCredentialPath(policies, route),
-        route,
-      ),
-    ) ||
-    [...deploymentRuleBindings].some(
-      ([name, owner]) => owner === bindingRef && Object.hasOwn(policies, name),
+  const overlapsSelected = (policies: Record<string, unknown>) => {
+    const checked = { ...policies };
+    for (const [name, fallback] of metadataFallbacks) {
+      if (sameOpenShellPolicy(checked[name], fallback)) {
+        delete checked[name];
+      }
+    }
+    return (
+      selected.some((route) =>
+        openShellNetworkRouteMayOverlap(
+          openShellNetworksOverlappingCredentialPath(checked, route),
+          route,
+        ),
+      ) ||
+      [...deploymentRuleBindings].some(
+        ([name, owner]) => owner === bindingRef && Object.hasOwn(policies, name),
+      )
     );
+  };
   if (overlapsSelected(remaining)) {
     throw new SandboxNetworkPolicyConflictError(
       "The reduced Sandbox policy still permits the selected credential path.",

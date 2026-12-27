@@ -3789,11 +3789,10 @@ test("a status refresh keeps Download disabled while a download is pending", asy
   await waitForIdleFetches(page);
 });
 
-test("the Sandbox source shows redacted policy decisions without a Pod picker", async (t) => {
+async function sandboxLogsFixture(t: TestContext) {
   const computeDriver = createRuntimeLogComputeDriver({
     sandboxNamespaceName: () => "tenant-console",
   });
-  const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
   const gateway = workspaceGatewayClient();
   const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = {
     lines: [],
@@ -3834,6 +3833,18 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     source: "sandbox",
     fields,
   });
+  async function openTab(tab: "logs" | "policy") {
+    const { page } = await newPage(t, fixture);
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id, tab));
+    return page;
+  }
+  return { openTab, namespace, computeDriver, logRequests, sandboxState, sandboxLine };
+}
+
+test("the Sandbox source shows redacted policy decisions without a Pod picker", async (t) => {
+  const { openTab, namespace, computeDriver, logRequests, sandboxState, sandboxLine } =
+    await sandboxLogsFixture(t);
+  const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
   sandboxState.lines = [
     sandboxLine(
       1,
@@ -3854,9 +3865,7 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     ),
   ];
 
-  const { page } = await newPage(t, fixture);
-  const url = detailUrl(fixture, namespace.id, agent.id, revision.id, "logs");
-  await login(page, fixture, url);
+  const page = await openTab("logs");
   const pane = page.getByRole("log", { name: "Runtime log output" });
   await page.locator("#runtime-log-source").selectOption("sandbox");
   await pane
@@ -3911,6 +3920,54 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     .waitFor();
 });
 
+test("the Policy denials tab keeps the history warning visible for empty and incomplete logs", async (t) => {
+  const { openTab, logRequests, sandboxState, sandboxLine } = await sandboxLogsFixture(t);
+  const page = await openTab("policy");
+  const tab = page.locator(".sandbox-policy");
+  await tab.getByText("0 in loaded window", { exact: true }).waitFor();
+  assert.equal(logRequests.at(-1)?.lines, 1_000);
+  const history = tab.getByText("Limited denial history", { exact: true });
+  assert.ok(await history.isVisible());
+  assert.ok(
+    await tab
+      .getByText(
+        "Only the latest 1,000 sandbox log entries are checked for policy denials. Older denials may no longer appear. Check suggested rules for previously blocked connections.",
+        { exact: true },
+      )
+      .isVisible(),
+  );
+
+  // OCC withholds the structured line and cuts the large response at its byte limit.
+  sandboxState.lines = [
+    sandboxLine(1, '{"event":"diagnostic"}'),
+    sandboxLine(
+      2,
+      "NET:OPEN [MED] DENIED python3(7) -> blocked.example.com:443 [policy:default engine:opa]",
+    ),
+    ...Array.from({ length: 80 }, () => sandboxLine(3, "diagnostic ".repeat(700))),
+  ];
+  const follow = tab.getByRole("checkbox", { name: "Follow policy denials" });
+  await follow.check();
+  const withheld = tab.getByText("1 record withheld since the last refresh.");
+  const truncated = tab.getByText("Some log output was truncated.");
+  await withheld.waitFor();
+  await follow.uncheck();
+  await tab.getByRole("button", { name: /Show newest/ }).click();
+  await tab.getByRole("searchbox", { name: "Filter loaded denials" }).fill("unmatched");
+  await tab.getByText("No denials match this filter.").waitFor();
+  assert.ok(await withheld.isVisible());
+  assert.ok(await truncated.isVisible());
+  assert.ok(await history.isVisible());
+
+  // A complete refresh clears only the notices for the previous read.
+  sandboxState.lines = [];
+  await tab.getByRole("button", { name: "Refresh denials" }).click();
+  await tab.getByText("No denials in this window.").waitFor();
+  assert.equal(await withheld.isVisible(), false);
+  assert.equal(await truncated.isVisible(), false);
+  assert.ok(await history.isVisible());
+});
+
 // Policy denials learns from the viewed version's snapshot whether it ran in a Sandbox. When the
 // snapshot read fails, the tab reads the Sandbox log once and lets the answer decide: this version
 // runs without a Sandbox, so RUNTIME_LOGS_SOURCE_UNAVAILABLE shows the reason the snapshot would
@@ -3951,6 +4008,7 @@ test("Policy denials says a version runs without a Sandbox when only the log ans
     { exact: true },
   );
   await noSandbox.waitFor();
+  assert.equal(await page.getByText("Limited denial history").isVisible(), false);
   await settlePageRequests(page);
   await waitForIdleFetches(page);
   assert.equal(await page.getByText(/no such runtime log source|window: unavailable/).count(), 0);

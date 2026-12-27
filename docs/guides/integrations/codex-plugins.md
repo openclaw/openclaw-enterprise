@@ -16,7 +16,7 @@ authorize Linear for that ChatGPT account. Check [hosted discovery connectivity]
 The Agent uses the [same ChatGPT account](../../reference/drivers/codex-plugin.md#hosted-plugin-requests)
 to install Linear and call its tools.
 
-Complete [Deploy your first Agent](../deploy/deploy-first-agent.md), including browser onboarding and reopening the same conversation. Continue in its Bash shell or source the private `session.sh` printed at the end of the guide. Use the same Agent and ready TokenService account Source. Selecting a plugin does not authorize a new connection.
+Complete [Deploy your first Agent](../deploy/deploy-first-agent.md), including browser onboarding and reopening the same conversation. For an older Kubernetes or EKS walkthrough, [refresh the saved session](../deploy/quickstart-session.md#resume-a-kubernetes-or-eks-installation) before redeploying. Continue in its Bash shell or source the private `session.sh` printed at the end of the guide. Use the same Agent and ready TokenService account Source. Selecting a plugin does not authorize a new connection.
 
 ## 1. Enable Linear and redeploy
 

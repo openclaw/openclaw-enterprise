@@ -25,6 +25,7 @@
     "tests/integration/native-admin-access.test.mjs",
     "tests/integration/repository-credentials-transport-bounds.test.ts",
     "tests/integration/release-oce.test.ts",
+    "tests/integration/release-changelog.test.ts",
     "tests/integration/cli-release.test.ts",
     "tests/integration/container-resume.test.ts",
     "tests/integration/metrics-monitoring-readiness.test.ts",
@@ -490,6 +491,10 @@
       ],
       "ownership": {
         "cases": {
+          "the first-Agent command advertises its default and preserves explicit or recorded model selections": "agent/first-start",
+          "the first-Agent model check discovers the gateway in the tenant namespace": "agent/first-start",
+          "native terminal failures report only fixed failure codes": "agent/diagnose",
+          "the missed native handoff deadline reports only Pod readiness and fixed runtime output for its exact revision": "agent/diagnose",
           "first-Agent starts without installed workspace dependencies": "agent/first-start",
           "first-Agent applies the Name rule before local setup": "agent/first-start",
           "first-Agent accepts current Compose-backed Kubernetes development state": "agent/first-start",
@@ -1125,6 +1130,12 @@
     },
     {
       "path": "tests/integration/release-oce.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
+    },
+    {
+      "path": "tests/integration/release-changelog.test.ts",
       "ownership": {
         "scenario": "delivery/verify-artifact"
       }

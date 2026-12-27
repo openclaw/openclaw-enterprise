@@ -1,0 +1,59 @@
+name: Merge QA
+
+on:
+  workflow_dispatch:
+    inputs:
+      merge_sha:
+        description: Full SHA of the merged pull request at the tip of protected main
+        required: true
+        type: string
+      paths:
+        description: Comma-separated topic or scenario and configuration pairs, such as agent/chat@compose/Codex
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify the merge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Match the dispatch to a merged pull request on protected main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ inputs.merge_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_WORKFLOW_REF" == 'openclaw/openclaw-enterprise/.github/workflows/qa-merge.yml@refs/heads/main' &&
+             "$GITHUB_REF_PROTECTED" == true && "$GITHUB_RUN_ATTEMPT" == 1 &&
+             "$MERGE_SHA" == "$GITHUB_SHA" && "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" ]] || {
+            echo '::error::Dispatch once on protected main with the current merge SHA.'
+            exit 1
+          }
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" | node -e '
+            const pulls = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const merged = pulls.some(pr =>
+              pr.state === "closed" && pr.merged_at && pr.merge_commit_sha === process.env.GITHUB_SHA &&
+              pr.base.repo.full_name === process.env.GITHUB_REPOSITORY && pr.base.ref === "main");
+            if (!merged) throw new Error("Could not confirm a merged pull request for this commit on main.");
+          '
+
+  extra:
+    name: Extra QA
+    needs: verify
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      request: advisory
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}

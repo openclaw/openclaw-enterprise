@@ -74,6 +74,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { canonicalProvisioningJson, validExecutionMode } from "./agent-provisioning.ts";
+import { resolveAgentSystemPrompt } from "./agent-system-prompt.ts";
 import {
   admitNetworkProxy,
   type createNetworkProxySourceAuthorization,
@@ -2444,8 +2445,19 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           );
         }
       }
+      const systemPrompt = resolveAgentSystemPrompt(
+        await state.installations.getAgentSystemPrompt(),
+        repositorySelection?.grants,
+        admittedRepository?.stagedAdmission?.repositoryAccess,
+      );
+      if (systemPrompt.addition && compute.supportsSystemPrompt !== true) {
+        throw new ConfigurationHarnessError(
+          "The selected Compute Driver cannot deliver the Installation's Agent system prompt. Select a supported Driver or ask the Installation administrator to disable the addition.",
+        );
+      }
       const candidate = prepareComputeRevision(compute, {
         ...revisionDraft,
+        systemPrompt,
         ...(platform && { platform }),
       });
       if (delivery !== undefined) {

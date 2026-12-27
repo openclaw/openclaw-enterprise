@@ -7,7 +7,7 @@
   src: url("./fonts/instrument-sans-latin.woff2") format("woff2");
 }
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: 1.5;
@@ -15,42 +15,128 @@
   color: var(--text);
   background: var(--color-canvas);
   /* Colour roles shared by the Console, its controls and its navigation. */
-  --color-bg: #f7f5f0;
+  --color-light-bg: #f7f5f0;
+  --color-dark-bg: #151e2b;
+  --color-bg: light-dark(var(--color-light-bg), var(--color-dark-bg));
   /* Themes with a translucent background resolve it over Canvas once, for both root and body. */
-  --color-canvas: var(--color-bg);
-  --color-surface: #ffffff;
-  --color-surface-2: #f1f4f6;
-  --color-surface-hover: #eaf1f6;
-  --color-border: #d4d9dc;
-  --color-border-strong: #7e8c99;
-  --color-text: #293847;
-  --color-text-strong: #202e40;
-  --color-text-muted: #566573;
-  --color-accent: #b53d2a;
-  --color-accent-hover: #963322;
-  --color-accent-subtle: rgba(181, 61, 42, 0.09);
-  --color-on-accent: #ffffff;
-  --color-link: #245784;
-  --color-success: #166534;
-  --color-success-subtle: rgba(22, 101, 52, 0.08);
-  --color-warning: #92400e;
-  --color-warning-subtle: #fff4df;
-  --color-danger: #b91c1c;
-  --color-danger-subtle: rgba(185, 28, 28, 0.08);
-  --color-info: #193e61;
-  --color-info-subtle: #e8f1f9;
+  --color-light-canvas: var(--color-light-bg);
+  --color-dark-canvas: var(--color-dark-bg);
+  --color-canvas: light-dark(var(--color-light-canvas), var(--color-dark-canvas));
+  --color-light-surface: #ffffff;
+  --color-dark-surface: #1d2938;
+  --color-surface: light-dark(var(--color-light-surface), var(--color-dark-surface));
+  --color-light-surface-2: #f1f4f6;
+  --color-dark-surface-2: #253345;
+  --color-surface-2: light-dark(var(--color-light-surface-2), var(--color-dark-surface-2));
+  --color-light-surface-hover: #eaf1f6;
+  --color-dark-surface-hover: #2c3e53;
+  --color-surface-hover: light-dark(
+    var(--color-light-surface-hover),
+    var(--color-dark-surface-hover)
+  );
+  --color-light-border: #d4d9dc;
+  --color-dark-border: #394b61;
+  --color-border: light-dark(var(--color-light-border), var(--color-dark-border));
+  --color-light-border-strong: #7e8c99;
+  --color-dark-border-strong: #71879e;
+  --color-border-strong: light-dark(
+    var(--color-light-border-strong),
+    var(--color-dark-border-strong)
+  );
+  --color-light-text: #293847;
+  --color-dark-text: #dee8f4;
+  --color-text: light-dark(var(--color-light-text), var(--color-dark-text));
+  --color-light-text-strong: #202e40;
+  --color-dark-text-strong: #f3f7fc;
+  --color-text-strong: light-dark(var(--color-light-text-strong), var(--color-dark-text-strong));
+  --color-light-text-muted: #566573;
+  --color-dark-text-muted: #aabbd0;
+  --color-text-muted: light-dark(var(--color-light-text-muted), var(--color-dark-text-muted));
+  --color-light-accent: #b53d2a;
+  --color-dark-accent: #f78f7e;
+  --color-accent: light-dark(var(--color-light-accent), var(--color-dark-accent));
+  --color-light-accent-hover: #963322;
+  --color-dark-accent-hover: #ffab9d;
+  --color-accent-hover: light-dark(var(--color-light-accent-hover), var(--color-dark-accent-hover));
+  --color-light-accent-subtle: rgba(181, 61, 42, 0.09);
+  --color-dark-accent-subtle: #382a31;
+  --color-accent-subtle: light-dark(
+    var(--color-light-accent-subtle),
+    var(--color-dark-accent-subtle)
+  );
+  --color-light-on-accent: #ffffff;
+  --color-dark-on-accent: #281414;
+  --color-on-accent: light-dark(var(--color-light-on-accent), var(--color-dark-on-accent));
+  --color-light-link: #245784;
+  --color-dark-link: #9bc9ff;
+  --color-link: light-dark(var(--color-light-link), var(--color-dark-link));
+  --color-light-success: #166534;
+  --color-dark-success: #8be0a9;
+  --color-success: light-dark(var(--color-light-success), var(--color-dark-success));
+  --color-light-success-subtle: rgba(22, 101, 52, 0.08);
+  --color-dark-success-subtle: #203b35;
+  --color-success-subtle: light-dark(
+    var(--color-light-success-subtle),
+    var(--color-dark-success-subtle)
+  );
+  --color-light-warning: #92400e;
+  --color-dark-warning: #f5c779;
+  --color-warning: light-dark(var(--color-light-warning), var(--color-dark-warning));
+  --color-light-warning-subtle: #fff4df;
+  --color-dark-warning-subtle: #3a3025;
+  --color-warning-subtle: light-dark(
+    var(--color-light-warning-subtle),
+    var(--color-dark-warning-subtle)
+  );
+  --color-light-danger: #b91c1c;
+  --color-dark-danger: #ffaba6;
+  --color-danger: light-dark(var(--color-light-danger), var(--color-dark-danger));
+  --color-light-danger-subtle: rgba(185, 28, 28, 0.08);
+  --color-dark-danger-subtle: #422b35;
+  --color-danger-subtle: light-dark(
+    var(--color-light-danger-subtle),
+    var(--color-dark-danger-subtle)
+  );
+  --color-light-info: #193e61;
+  --color-dark-info: #adcefa;
+  --color-info: light-dark(var(--color-light-info), var(--color-dark-info));
+  --color-light-info-subtle: #e8f1f9;
+  --color-dark-info-subtle: #243b54;
+  --color-info-subtle: light-dark(var(--color-light-info-subtle), var(--color-dark-info-subtle));
   /* One tint and opacity for the translucent backdrop and its colour over the page canvas. */
-  --color-overlay-mix: #0f172a 40%;
-  --color-overlay: color-mix(in srgb, var(--color-overlay-mix), transparent);
-  --color-focus: var(--color-link);
-  /* Inverse surfaces use the same palette with light text, selection and focus. */
-  --color-surface-inverse: var(--color-text-strong);
-  --color-on-inverse: var(--color-surface);
-  --color-on-inverse-muted: color-mix(in srgb, var(--color-surface) 82%, var(--color-info));
-  --color-inverse-hover: color-mix(in srgb, var(--color-surface-inverse) 86%, var(--color-surface));
-  --color-inverse-selected: color-mix(in srgb, var(--color-link) 65%, var(--color-surface-inverse));
-  --color-inverse-marker: color-mix(in srgb, var(--color-accent) 48%, var(--color-surface));
-  --color-focus-inverse: color-mix(in srgb, var(--color-focus) 25%, var(--color-surface));
+  --color-light-overlay-mix: #0f172a 40%;
+  --color-dark-overlay-mix: #070b12 64%;
+  --color-overlay: light-dark(
+    color-mix(in srgb, var(--color-light-overlay-mix), transparent),
+    color-mix(in srgb, var(--color-dark-overlay-mix), transparent)
+  );
+  --color-light-focus: var(--color-light-link);
+  --color-dark-focus: var(--color-dark-link);
+  --color-focus: light-dark(var(--color-light-focus), var(--color-dark-focus));
+  /* Navigation uses a dark surface in both appearances. */
+  --color-surface-inverse: light-dark(var(--color-light-text-strong), #101823);
+  --color-on-inverse: light-dark(var(--color-light-surface), var(--color-dark-text-strong));
+  --color-on-inverse-muted: light-dark(
+    color-mix(in srgb, var(--color-light-surface) 82%, var(--color-light-info)),
+    var(--color-dark-text-muted)
+  );
+  --color-inverse-hover: color-mix(
+    in srgb,
+    var(--color-surface-inverse) 86%,
+    var(--color-on-inverse)
+  );
+  --color-inverse-selected: light-dark(
+    color-mix(in srgb, var(--color-light-link) 65%, var(--color-light-text-strong)),
+    color-mix(in srgb, var(--color-dark-link) 23%, var(--color-surface-inverse))
+  );
+  --color-inverse-marker: light-dark(
+    color-mix(in srgb, var(--color-light-accent) 48%, var(--color-light-surface)),
+    var(--color-dark-accent)
+  );
+  --color-focus-inverse: light-dark(
+    color-mix(in srgb, var(--color-light-focus) 25%, var(--color-light-surface)),
+    var(--color-dark-focus)
+  );
   --color-collection-header: color-mix(in srgb, var(--color-link) 12%, var(--color-surface));
   --color-collection-label: color-mix(in srgb, var(--color-link) 55%, var(--color-text-strong));
   /* Type: size and its line height. */
@@ -137,6 +223,12 @@
   --radius: var(--radius-md);
   /* Keep desktop pages aligned when a classic scrollbar comes and goes (finding 1520). */
   scrollbar-gutter: stable;
+}
+:root[data-appearance="light"] {
+  color-scheme: light;
+}
+:root[data-appearance="dark"] {
+  color-scheme: dark;
 }
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -1816,6 +1908,17 @@ form[aria-busy="true"] button.progress-label[type="submit"]::before {
   margin: 0 0 var(--space-5);
   font-size: var(--text-xl);
   line-height: var(--text-xl--line-height);
+}
+.settings-appearance {
+  margin-bottom: var(--space-5);
+}
+.settings-appearance select {
+  max-inline-size: 18rem;
+}
+@media (max-width: 520px) {
+  .settings-appearance select {
+    max-inline-size: none;
+  }
 }
 .settings-debug-control {
   display: flex;
@@ -3581,8 +3684,48 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: 0;
   background: transparent;
 }
-/* An edge with more tabs past it fades (detail.mts sets the attributes as the strip scrolls).
-   A mask reads only alpha, so the opaque stop may be any opaque colour. */
+/* The frame owns the cue so it stays outside the strip's content mask. */
+.agent-tabs-frame {
+  position: relative;
+  max-width: 100%;
+  margin-bottom: var(--space-5);
+  overflow-anchor: none;
+}
+.agent-tabs-frame > .agent-tabs {
+  margin-bottom: 0;
+}
+.agent-tabs-frame::before,
+.agent-tabs-frame::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--space-8);
+  pointer-events: none;
+  opacity: 0;
+}
+.agent-tabs-frame::before {
+  left: 0;
+}
+.agent-tabs-frame::after {
+  right: 0;
+}
+.agent-tabs-frame[data-more-before]::before {
+  opacity: 1;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--color-text) 14%, transparent),
+    transparent
+  );
+}
+.agent-tabs-frame[data-more-after]::after {
+  opacity: 1;
+  background: linear-gradient(
+    to left,
+    color-mix(in srgb, var(--color-text) 14%, transparent),
+    transparent
+  );
+}
 .agent-tabs[data-more-before] {
   --agent-tabs-fade-before: var(--space-8);
 }
@@ -4678,7 +4821,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
    root canvas there; body keeps its own background so the page is dimmed only once. */
 @media (forced-colors: none) {
   :root:has(.dialog:modal) {
-    background-color: color-mix(in srgb, var(--color-overlay-mix), var(--color-canvas));
+    background-color: light-dark(
+      color-mix(in srgb, var(--color-light-overlay-mix), var(--color-light-canvas)),
+      color-mix(in srgb, var(--color-dark-overlay-mix), var(--color-dark-canvas))
+    );
     transition: background-color var(--duration-base) var(--ease);
     scrollbar-color: var(--color-text-muted) transparent;
   }

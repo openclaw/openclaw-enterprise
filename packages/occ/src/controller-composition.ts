@@ -54,6 +54,7 @@ import {
 } from "./controller-resource-values.ts";
 import { AgentRuntimeObservations } from "./agent-runtime-observations.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
+import { createAgentSystemPromptOperations } from "./agent-system-prompt-operations.ts";
 import { createModelProviderOperations } from "./model-provider-operations.ts";
 import { createPluginReleases } from "./plugin-releases.ts";
 import { deviceAuthorizationCipher } from "./device-authorization.ts";
@@ -1124,6 +1125,12 @@ export function createControllerComposition(
     getInstallationDeploymentInventory,
     iamPolicy,
     installationCapabilityQueries,
+    agentSystemPrompts: createAgentSystemPromptOperations({
+      installationId: admittedInstallation.id,
+      authority,
+      transactions,
+      timestamp: resourceValues.timestamp,
+    }),
     modelProviders: createModelProviderOperations({
       installationId: admittedInstallation.id,
       authority,

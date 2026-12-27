@@ -1,6 +1,6 @@
 ---
 created: "2026-09-19"
-updated: 2026-12-18
+updated: 2026-12-22
 last_updated_session: authoring-run/449e8675-0b21-4781-b5eb-4b8449a4f4c0
 ---
 
@@ -94,6 +94,9 @@ graph TD
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
 **Enable browser chat** sends `nativeAdmin: true`. The adapter derives Installation origin, rejects policy conflicts, and caps normalized Agent suffixes at 214 characters.
+
+With `OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED=true`, new browser Agents
+receive the verified-account mapping under `gateway.auth.trustedProxy.gitCoauthor`.
 
 `createAgent` requires Agent create, Configuration update, `expectedConfigurationGeneration` and an unreferenced Configuration. It saves policy and Agent atomically. Deploy it.
 

@@ -34,6 +34,9 @@ accepts service keys. Expiry clears private content and drafts. Sign in again to
 return to the validated page after access checks.
 See [sign-in destinations](authentication/external-sign-in.md#console-sign-in-destinations).
 
+Open **Account → Settings → Browser preferences** to
+[choose System, Light, or Dark](console/theming.md#choose-the-console-appearance).
+
 ## Customize deployment branding
 
 Operators can replace the displayed product name, logo, browser icons, and semantic
@@ -44,10 +47,8 @@ Installation administrators can [manage service API keys in Settings](authentica
 
 ## Identify the control-plane build
 
-With **Debug mode** enabled in Settings, the sidebar wordmark shows the first eight characters of the
-running OCC image's source commit, or **dev** for builds without metadata; hover
-for the full commit. Published images bake their source commit into the console
-HTML.
+With **Debug mode** on, the sidebar shows eight characters of the OCC image's
+source commit, or **dev** without build metadata. Hover for the full commit.
 
 ## Browse and select a Namespace
 
@@ -64,7 +65,7 @@ HTML.
 [Delete a Namespace](../guides/console/delete-namespace.md) explains the trash
 control, cleanup blockers, and deletion recovery.
 
-The Console uses light appearance and OCC-served fonts. Navigation focuses
+The Console uses OCC-served fonts. Navigation focuses
 destination headings. **Open navigation** opens a mobile drawer that scrolls
 independently and holds the page until closed.
 

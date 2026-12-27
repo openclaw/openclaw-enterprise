@@ -268,6 +268,7 @@ export async function listenerCertificate(
   driverId: string,
   context: ExecutionContext,
   readOnly = false,
+  verifyBeforeWrite?: () => Promise<void>,
 ): Promise<X509Certificate> {
   const ref = harnessResourceRef(driverId, context);
   const metadata = { name: ref.resourceName, namespace: ref.namespaceName };
@@ -320,6 +321,7 @@ export async function listenerCertificate(
   const cert = listenerLeaf(terminated.message, pod.metadata.uid, ref);
   // Concurrent workers may observe different Pods. A single create wins.
   // Every retry uses the winner, including after the Deployment replaces a Pod.
+  await verifyBeforeWrite?.();
   try {
     await api(context).create({
       ...receipt,

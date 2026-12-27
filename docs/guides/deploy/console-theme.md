@@ -75,9 +75,11 @@ does not change listener, authentication, or database requirements.
 ## Verify and recover
 
 Open `/console/login`, then sign in and inspect the sidebar, an Agent detail page,
-and mobile navigation. Check the title, logo, primary controls, keyboard focus,
-status messages, and contrast. Sign out and confirm the public page keeps the
-theme. Replace the bundle, restart the API, and reload to verify the new snapshot.
+and mobile navigation. In **Settings → Browser preferences**, try **Light** and
+**Dark**. In each mode, check the title, logo, primary controls, keyboard focus,
+and status messages. Sign out and confirm the public page keeps the selected
+appearance and branding. Replace the bundle, restart the API, and reload to
+verify the new snapshot.
 
 `CONSOLE_THEME_INVALID` means startup or the upgrade check refused the bundle.
 Check the manifest, referenced filenames, file signatures, size limits, and

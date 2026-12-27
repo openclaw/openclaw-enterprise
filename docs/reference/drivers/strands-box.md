@@ -266,10 +266,10 @@ substitutes the key only on `POST api.openai.com/v1/responses`. Set spending
 limits because every container process can call it. Dedicated keys exclude
 managed Git, standalone search and managed plugins.
 
-When changing launchers, stop old revisions with the original Worker. Keep
-it for cleanup. Rotate or revoke retired keys. Use a fresh Agent and key.
-Omit `stockLauncher` for the receiver. Its processes can read the key.
-Select development mode on each deployment and redeploy to use a replacement.
+When changing launchers, stop old revisions with the original Worker, keep
+it for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
+Omit `stockLauncher` for the receiver (its processes can read the key);
+enable development mode per deployment and redeploy for a replacement.
 
 ### Use a managed OpenAI Source
 
@@ -284,14 +284,18 @@ the Sandbox ID. Use an OCE-managed Namespace and pin the same companion
 image in the Installation and admission policy. Managed requests need no
 ordinary rule or network ceiling entry.
 
+Managed delivery also supports a
+[guarded EKS tenant](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+through `stockTenantAdmission`, without a RuntimeClass exemption. Installed
+qualification remains pending for inference, Git, direct APIs and renewal.
+
 OCC rejects `stockLauncher.agentGrants` at startup. Review Agent and Source
 permissions before removing the list. Every process in an Agent’s Box can use
 the approved requests.
 
-For each dedicated Codex Agent, [register or select a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
-Grant the deployer and Agent principal `credential_source:operate` on each
-attached Source. Save the model Source in `harnessAuth` and
-`credentialSources`, then deploy. Adding an Agent requires no OCC restart.
+For each dedicated Codex Agent, [register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source),
+grant the deployer and Agent `credential_source:operate`, save it in
+`harnessAuth` and `credentialSources`, and deploy without restarting OCC.
 
 The managed launcher excludes Plugins.
 

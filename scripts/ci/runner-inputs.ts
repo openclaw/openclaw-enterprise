@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { constants, readFileSync } from "node:fs";
 import { access, readdir } from "node:fs/promises";
@@ -5,7 +6,10 @@ import { availableParallelism } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isQaMatrixRequest } from "./full-integration-preflight.ts";
 import { openShellHarnessError } from "./openshell-model-inputs.ts";
+import { firstAgentSupport } from "./qa-advisory.mjs";
+import { predecessorUpgrade, upgradeLane } from "./suite-selection.ts";
 import { baselineLanes, installedLanes, loadTestSuites } from "./test-suites.ts";
 import { isRecord } from "./records.ts";
 
@@ -17,6 +21,7 @@ type IssueDetails = {
 export type RunnerIssue = IssueDetails & { code: string; message: string };
 
 export type RunnerFile = {
+  firstAgentSupport?: { checks: Record<string, string>; count: number };
   ownership?: Record<string, unknown>;
   path: string;
   expectedTests: string[];
@@ -627,6 +632,64 @@ export function fileConcurrency(lane: RunnerLane, issues: RunnerIssue[]) {
     return 1;
   }
   return value;
+}
+
+// Keep the original job, environment and cleanup. This is the complete
+// scheduled selection, so it must not inherit focused-file permissions.
+export function scheduledFullLane(lane: RunnerLane): RunnerLane {
+  if (lane.name !== upgradeLane) {
+    return lane;
+  }
+  const files = lane.files.filter((file) => file.path === predecessorUpgrade);
+  const override = "OCC_TEST_OPENSHELL_PREDECESSOR_SHA";
+  assert.equal(files.length, 1, "Expected one predecessor upgrade");
+  assert.deepEqual(
+    lane.files.filter(
+      (file) => file.optionalEnv.includes(override) || file.requiredEnv.includes(override),
+    ),
+    files,
+    "Only the predecessor upgrade can use a different starting commit",
+  );
+  return {
+    ...lane,
+    files,
+    parallelFiles: lane.parallelFiles.filter((path) => path === predecessorUpgrade),
+  };
+}
+
+// Scheduled Quality focuses one installer file per job. Only an ordinary
+// automatic CI lane can add support checks to the existing startup file.
+// Explicit Full runs both kinds of file and keeps the original registrations.
+export function selectFirstAgentSupport(lane: RunnerLane | undefined, focused = false) {
+  if (!lane) {
+    return;
+  }
+  const event = process.env.GITHUB_EVENT_NAME;
+  const mandatory =
+    !focused &&
+    lane.name === upgradeLane &&
+    process.env.GITHUB_WORKFLOW === "CI" &&
+    (event === "push" || event === "pull_request" || event === "merge_group");
+  const scheduled =
+    event === "schedule" &&
+    isQaMatrixRequest(process.env) &&
+    ["openshell", "openshell-installers", "k3d-model"].includes(lane.name);
+  if (!mandatory && !scheduled) {
+    return lane;
+  }
+  const { checks, callers } = firstAgentSupport();
+  const paths = mandatory ? ["tests/integration/first-agent-startup.test.ts"] : callers;
+  const files = lane.files.map((file) => {
+    if (!paths.includes(file.path)) {
+      return file;
+    }
+    return {
+      ...file,
+      env: { ...file.env, OCC_TEST_FIRST_AGENT_SUPPORT: "mandatory" },
+      firstAgentSupport: { checks, count: mandatory ? 1 : 0 },
+    };
+  });
+  return { ...lane, files };
 }
 
 export function selectLane(

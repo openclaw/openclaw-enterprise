@@ -35,9 +35,17 @@ For the experimental two-cluster profile, first
 
 ## Prepare the release
 
-For managed stock Box, [confirm retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-with the original API and Worker before replacing or rolling back the controller.
-Check the image pair first. Some releases need the matching companion before the controller.
+Before switching controllers, [retire managed stock Box workloads](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+with the original API and Worker. Some releases need the companion first.
+
+Stop preserves Agents and workspaces. Confirm Stop succeeded, `activeRevisionId`
+cleared, and Pods and managed credential copies disappeared, even after failed
+starts. Resolve pending deletions separately.
+
+New deployments include [managed repository names and permissions](../../reference/settings.md#agent-system-prompt)
+by default. Model providers and chat users may see them. Check custom Gateway
+plugin paths and verify compatible API, worker and runtime images before
+reopening deployments.
 
 For retained conversations, send a unique nonsecret marker through the approved
 interface. Privately record its Agent and location.
@@ -84,12 +92,15 @@ release namespace ReplicaSets and runs a read-only worker exec check. Local pref
 admission, image trust, database durability and session disposal separately.
 
 Check [operator access before the freeze](upgrade-checklist.md#check-operator-access).
-Use an Installation-scoped OCC service key with Installation `read` and
-`administer` and `read` on every Namespace and Agent. Active, desired-running
-Agents with a selected revision and no pending deployment also require Agent
-`deploy` and selected AgentRevision `read`.
+The service key needs Installation `read` and `administer` and all Namespace and Agent reads.
+For running Agents with a selected revision and no pending deployment, allow Agent `deploy` and revision `read`.
+Controller digest changes require reading every selection, including during Stop and deletion.
 
-Before stopping writers, controller-only upgrades require each retained running Agent's saved Harness settings (`occ agent revision`) and an accepted [repository restart assessment](../../reference/repository-credentials/worker-replacement.md). Missing assessments block retention. The running API assesses; candidate changes apply next upgrade. Prepare again after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state) and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
+Controller-only upgrades require retained running Agents’ saved Harness settings
+(`occ agent revision`) and accepted [repository restart assessments](../../reference/repository-credentials/worker-replacement.md)
+from the API. Repeat preparation after inventory changes. Check
+[Git continuity](upgrade-checklist.md#record-the-starting-state)
+and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
 For runtime upgrades, review drafts. The OCC key needs Configuration and
 replacement AgentRevision `read`. Doctor needs Kubernetes reads of replacement
@@ -101,8 +112,7 @@ redeployment from reviewed drafts, even with an unchanged runtime image.
 
 In controller-only releases, changed Pod specs restart affected Agent Pods once on the same image. Broker restarts recreate dedicated Codex Pods and can leave sessions the Worker cannot replace. Review the interruption, drafts, deploy grants and authorized replacements. Stop if recovery is unsafe and follow [broker recovery](../repository-credentials/installation.md#install-and-verify).
 
-In the reviewed checkout, use a dedicated Bash shell. Set `OCC_CA_BUNDLE` only
-for a private certificate authority.
+Use a dedicated Bash shell in the reviewed checkout. Set `OCC_CA_BUNDLE` only for a private CA.
 
 ```bash
 umask 077
@@ -209,32 +219,35 @@ Never overwrite a different ID; reconcile cluster and bootstrap records.
 ## Rehearse before the maintenance window
 
 Add `--preflight-only --evidence-dir "${UPGRADE_EVIDENCE}-preflight"` to either
-upgrade command. Preflight checks inputs, image pairs, Helm server dry run,
-Certificate admission, startup and migration compatibility while writers run.
-The migration Job uses the candidate image and the initializer's credential
-and CA. Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md)
-checks Installation identity with `--check-for-installation`. Both allow
-recognized pending history. The separate Helm hook requires completed history.
-Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
-Pods disappear before Secrets and NetworkPolicies.
+command. While writers run, preflight checks inputs, image pairs, Helm server dry run,
+Certificate admission, startup and migrations.
 
-Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
-Missing or unknown restart assessments prevent startup and migration checks.
-With only `original-worker-required` blockers, successful checks and cleanup still
-leave the upgrade blocked (exit 1).
+The migration Job uses the candidate image, initializer credential and CA.
+Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md) checks
+Installation identity with `--check-for-installation`. Both allow recognized
+pending history. The separate hook requires completed history. Pods retain
+chart security and NetworkPolicy labels.
+Cleanup confirms Jobs and Pods disappear before Secrets and NetworkPolicies.
 
-Stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
+Controller-only rehearsal lists up to ten repository blockers. Missing or unknown
+assessments prevent startup and migration checks. For `original-worker-required`,
+plan downtime for Stop and cleanup or [replacement](#upgrade-agent-runtimes).
+
+For controller digest changes, check `inventory/` for [`managedBox`](#prepare-the-release).
+If Worker preflight blocks without a match, check unselected revisions, failed
+deployments and Stop outcomes on the original release.
+Either blocker returns 1 after cleanup.
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
 
-After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin maintenance.
-Freeze other Helm changes and automated OCC Deployment restarts and scaling.
-The helper stops only this release's API and worker. Stop other Installation
-database writers, including independent APIs, workers and maintenance processes.
-Check node connectivity. Never force-delete OCC Pods. Verify partitioned processes
-stopped despite Pod removal. Freeze Agent deployments. Settle queued and running
-work. Freeze drafts for runtime upgrades. Maintain restrictions through recovery.
+After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources),
+freeze other Helm changes, automated OCC restarts and scaling, and Agent deployments.
+Freeze drafts for runtime upgrades. Settle queued and running work.
+The helper stops this release's API and worker. Stop all other writers,
+including independent APIs, workers and maintenance processes. Check node connectivity. Never force-delete
+OCC Pods. Verify partitioned processes stopped despite Pod removal.
+Maintain restrictions through recovery.
 
 Omit `--preflight-only` and use unused `"$UPGRADE_EVIDENCE"`. Checks repeat.
 
@@ -379,19 +392,18 @@ for the target release and expected Agent revision. Check manually if synthetic
 evidence is missing, stale or inconclusive. Investigate failures and reconcile
 uncertain writes before retrying.
 
-If you recorded a marker, reopen the conversation, find the marker and get a fresh reply.
+Reopen marked conversations, find the marker and get fresh replies.
 
 After traffic selection, [verify the served Console](production-upgrade-console.md).
 
 ## Recover from a partial failure
 
-Keep the original evidence directory, the runtime upgrade's sibling
-`.dispatch-state` journal, and maintenance restrictions. If the
-terminal disconnected, inspect the `completed` marker and the recorded Helm,
-rollout and Agent results. A missing marker leaves the outcome uncertain.
+Maintain the freeze. Use a recovery controller that reads saved revisions.
+Keep the evidence directory and sibling runtime `.dispatch-state` journal.
+After disconnect, check Helm, rollout and Agent results. Without `completed`,
+the outcome remains uncertain.
 
-If initialization is unclear, inspect the current Helm initialization Job with
-the matching CLI and a trusted kubeconfig that can read it:
+Check initialization with the matching CLI and a trusted kubeconfig:
 
 ```bash
 job_target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
@@ -399,10 +411,10 @@ job_target=(--kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
 /secure/occ/bin/occ installation plan "${job_target[@]}"
 ```
 
-Use `doctor` instead of `plan` for the Job status alone. Both are read-only.
-Without a recorded Job UID, the result describes the current Job. See [how to interpret the result](production-handoff.md#resume-an-installation-in-progress).
-The Job alone cannot establish the database state or whether the upgrade finished. Follow the [upgrade recovery procedure](production-upgrade-recovery.md)
-to reconcile migrations and Agent deployments before deciding whether to resume.
+Both `plan` and `doctor` (Job status only) are read-only. Without a recorded
+UID, [results](production-handoff.md#resume-an-installation-in-progress) describe the current Job.
+To confirm database state and completion, [reconcile migrations and Agent deployments](production-upgrade-recovery.md)
+before resuming.
 
 ### Roll back across human sign-in
 

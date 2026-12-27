@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-12-21 17:29"
-last_updated_session: "authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c"
+updated: "2026-12-22 10:53"
+last_updated_session: "authoring-run/0f94b0cb-db19-4249-85a4-40b650fa349a"
 ---
 
 # OpenClaw Enterprise release flow
@@ -13,7 +13,8 @@ rehearsal qualifies the images, Helm chart, and CLI from one commit. A full
 publication verifies all four outputs before moving the selected image alias.
 Image-only publication runs the native image checks and skips Full Integration.
 With `bump_patch=true`, the same run publishes from a pinned release branch
-commit and then opens a version PR. Unrelated merges stay out of the release.
+commit and then opens one PR for the version and changelog. Unrelated merges
+stay out of the release and its notes.
 
 ## Entry Points
 
@@ -48,7 +49,8 @@ graph TD
   Approval -->|image-only recovery| ImageLock
   ImageLock --> Sha["Verify both immutable source tags"]
   Sha --> Alias
-  Alias -->|patch release| PR["Open the version PR against main"]
+  Alias -->|patch release| Notes["Add the changelog on a separate branch"]
+  Notes --> PR["Open one PR against main"]
 ```
 
 ## Execution Trace
@@ -132,18 +134,43 @@ the previous alias digests, verifies both source tags, then moves both aliases.
 The `container-publication-<run-id>-1` receipt identifies the two published images. The full release
 version tags, chart, CLI binaries, and GitHub Release belong to the qualified path.
 
-### 5. Open the version PR
+### 5. Prepare the changelog and open the PR
 
-After successful patch publication, `.github/workflows/release-oce.yml:jobs.closeout`
-requests a short-lived [OpenClaw Barnacle installation token](../release/configuration.md#overview).
-It uses that token to open a ready-for-review PR from the release branch to
-`main`. The PR checks start automatically. Normal review and merge rules
-apply. Keep the branch unchanged until merge.
+For full and image-only patches, `.github/workflows/release-oce.yml:jobs.closeout`
+uses the previous successful **Release OCE** publication as the starting point.
+It reads the [source selection job or image receipt](../release/receipts.md#patch-release-source)
+and follows first-parent Git history after that release through the pinned SHA.
 
-If the token request or PR creation fails, the job reports a warning.
-It cannot use its read-only `GITHUB_TOKEN` to open the PR. Check for an
-existing PR. If none exists, open it from the summary's compare link.
-Do not publish again.
+`scripts/ci/release-changelog.ts:renderChangelog` selects changes that affect
+operators. Image-only notes exclude chart-only and CLI-only changes. A PR
+must match the repository and merge SHA. If GitHub is unavailable, the
+workflow uses Git titles and authors.
+
+`scripts/ci/release-changelog-llm.ts:draftNarrative` makes at most one
+OpenAI Responses API request with high reasoning effort, `store: false` and no
+tools. It reads the [editorial rules](../../.agents/skills/oce-changelog/references/editorial.md)
+from the trusted workflow checkout and uses the
+[configured model](../release/configuration.md#overview).
+It sends public commit or PR titles, verified PR summaries and short excerpts
+from guide additions still present at the release SHA. The model drafts **Highlights**,
+**Changes** and **Fixes**. It includes **Before upgrading** only when the
+cited guide excerpts mention upgrades, migration or breaking changes.
+
+The workflow rejects unsafe text, unknown source IDs and incomplete coverage.
+If the model, key or editorial rules are missing, the workflow groups changes
+by commit type under **Changes** and **Fixes**. It does the same for oversized input, incomplete
+output, API errors, timeouts and validation failures. The PR and
+job summary flag this fallback. The workflow generates all links, counts
+and contributor credits in either case.
+
+`scripts/ci/release-patch-git.ts:createCloseout` adds the index (`CHANGELOG.md`),
+operator notes (`CHANGELOG/<version>.md`) and complete record
+(`CHANGELOG/records/<version>.md`) in one commit on `release-closeout-<version>`.
+The record retains internal changes. The release SHA stays pinned.
+
+[OpenClaw Barnacle](../release/configuration.md#overview) opens one PR to `main`.
+Maintainers verify claims and upgrade steps before merging. If the PR is missing,
+[recover it](../release/README.md#recover-a-missing-changelog-pr) without publishing again.
 
 ### 6. Retry or recover a release
 
@@ -173,7 +200,7 @@ qualification record.
 
 - For a patch failure, compare the release branch head and its only parent
   with the release SHA and base in the source selection job name. Check the
-  publication receipts before deciding whether to recover or just open the PR.
+  publication receipts to determine whether to recover the release or the changelog PR.
 - For an ordinary admission failure, check whether the selected source belongs to the
   protected workflow commit's history. For a qualification failure, inspect
   that run's environment review and full-suite aggregate for the source SHA.
@@ -197,6 +224,14 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-22 11:07: Share editorial rules with the changelog skill and configure the model for high reasoning effort. (authoring-run/29494c1a-1fc0-450e-9238-43d60e7e91e2 - 7211efd41ced65ac9eab15a03b8614689f80158c)
+
+- 2026-12-22 10:53: Describe the model request, source checks and fallback for release notes. (authoring-run/0f94b0cb-db19-4249-85a4-40b650fa349a - 16796d92e39931ffa392c073eeeb55aa75b94ccb)
+
+- 2026-12-22 10:31: Describe operator highlights and the complete change record in the version PR. (authoring-run/e60678e1-90ef-4253-aa37-ea54c63d7fa4 - fa1c14ff8935e546bbe9e6d102fcfb1551fadb75)
+
+- 2026-12-21 17:38: Trace the changelog range and the PR branch after patch publication. (authoring-run/b1a39efc-e2d3-4c49-862a-22351aa51c52 - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 
 - 2026-12-21 17:29: Use a flat patch branch name so the existing `release` branch can stay in place. (authoring-run/710b1909-394a-43fc-b312-3d82de7dab0c - 183b4c3b4c2e315fec8dd026a79c3b6f7a82b914)
 

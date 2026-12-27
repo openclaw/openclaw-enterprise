@@ -3,6 +3,12 @@
 Use **Pages/Agent detail → Policy Denials Many** for 200 simulated denials and
 **Policy Rules Populated** for ten applied network rules.
 
+In **Policy Denials History**, check that **Limited denial history** appears
+directly below **Denials** with zero denials. Choose **View suggestions**.
+The suggested rule shows **Observed 3 times**. Choose **Refresh denials** and
+confirm the warning stays visible. In **Policy Denials Withheld One**, filter
+out all rows. Both the history warning and the withheld record notice stay visible.
+
 For the keyboard focus check, reset **Policy Rules Populated** and open **Manage
 rules**. Repeat at 1440px and 390px:
 

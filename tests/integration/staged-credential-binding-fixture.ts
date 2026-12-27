@@ -257,7 +257,8 @@ export function stagedCredentialWork({
     },
     secretDriver,
   });
-  const withWorker = async <T>(
+  const runWorker = async <T>(
+    mode: "development" | "production",
     drivers: InstallationRuntimeDrivers,
     run: () => Promise<T>,
     maxAttempts = 1,
@@ -267,7 +268,9 @@ export function stagedCredentialWork({
   ): Promise<T> => {
     const worker = createControllerWorker({
       pool: workerPool,
-      drivers: withCustody(drivers),
+      drivers,
+      mode,
+      controlPlaneAuditEnabled: true,
       pollIntervalMs: 15,
       maxAttempts,
       ...(convergenceTimeoutMs !== undefined && { convergenceTimeoutMs }),
@@ -280,6 +283,28 @@ export function stagedCredentialWork({
       await worker.stop();
     }
   };
+  const withSelectedWorker = <T>(
+    drivers: InstallationRuntimeDrivers,
+    run: () => Promise<T>,
+    maxAttempts = 1,
+  ) => runWorker("production", drivers, run, maxAttempts);
+  const withWorker = <T>(
+    drivers: InstallationRuntimeDrivers,
+    run: () => Promise<T>,
+    maxAttempts = 1,
+    emit?: (event: Readonly<Record<string, unknown>>) => void,
+    workerPool?: pg.Pool,
+    convergenceTimeoutMs?: number,
+  ) =>
+    runWorker(
+      "development",
+      withCustody(drivers),
+      run,
+      maxAttempts,
+      emit,
+      workerPool,
+      convergenceTimeoutMs,
+    );
   type StopWork = { id: string; state: string; reason_code: string | null };
   const waitForStopWork = (agentId: string, label = "the Agent Stop work to complete") =>
     waitFor(label, async () => {
@@ -303,6 +328,7 @@ export function stagedCredentialWork({
     activateRevisionDirectly,
     withCustody,
     withWorker,
+    withSelectedWorker,
     waitForStopWork,
     waitForReconcileWork,
   };

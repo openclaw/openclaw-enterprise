@@ -46,15 +46,21 @@ export function taggedGroups(value: unknown) {
 
 // Request tags include release eligibility. Automatic schedules run only the
 // configurations that the faster tiers do not already cover. Quality owns the
-// four independent k3d installs. Keep the entire upgrade fixture because a
-// push starts at the previous tip and a schedule starts at HEAD^1.
+// four independent k3d installs. Keep the baseline job for its first-parent
+// upgrade. A multi-commit push can start from a different predecessor.
+export const upgradeLane = "checks-baseline-2";
+export const predecessorUpgrade = "tests/integration/openshell-predecessor-upgrade.test.ts";
+
 export function lanesCoveredByCiAndQuality(ci: readonly string[]) {
   const covered = new Set([...ci, "dev-up-k3d"]);
-  covered.delete("checks-baseline-2");
+  covered.delete(upgradeLane);
   return covered;
 }
 
 export function scheduledFullLanes(full: readonly string[], ci: readonly string[]): string[] {
+  if (full.includes(upgradeLane)) {
+    assert.ok(ci.includes(upgradeLane), "Mandatory CI must cover the other baseline files");
+  }
   const covered = lanesCoveredByCiAndQuality(ci);
   return full.filter((lane) => !covered.has(lane));
 }

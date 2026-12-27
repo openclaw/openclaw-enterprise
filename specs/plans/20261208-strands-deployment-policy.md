@@ -55,12 +55,18 @@ Keep credential values out of the evidence.
 
 ## 2. Keep launch approval and credential selection separate
 
-The guarded tenant [proposal](https://github.com/openclaw/openclaw-enterprise/pull/8402)
-and [implementation](https://github.com/openclaw/openclaw-enterprise/pull/8410)
-can reuse the first change. Keep Namespace identity, startup digest, Pod
-admission and launch checks. Verify independent approval and retirement for
-two Agents in the same tenant, including replay and local-only routes (AC-4).
-Until then, OCC rejects managed delivery with that tenant binding.
+[Guarded launch](https://github.com/openclaw/openclaw-enterprise/pull/8410)
+uses the same per-revision permissions as
+[managed Box](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source).
+The [startup amendment](https://github.com/openclaw/openclaw-enterprise/pull/8572)
+relies on restricted writes to the startup Secret in place of an independent
+digest. Keep Namespace identity, Pod admission and launch checks.
+
+Installed verification remains open. Deploy two Agents in the same guarded
+Namespace. Check independent approval, stale receipt and cross-Box approval
+refusal, post-Stop Proxy removal refusal and recovery, and local-only routes
+(AC-4 / [#8572](https://github.com/openclaw/openclaw-enterprise/pull/8572)).
+Stop one Agent and confirm the other still serves a new request.
 
 Check [additional model endpoints and Codex renewal](https://github.com/openclaw/openclaw-enterprise/pull/8191)
 with two Agents. Keep executable-only grants unavailable on Box. Verify

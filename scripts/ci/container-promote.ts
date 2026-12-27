@@ -9,7 +9,8 @@ import {
   readStandalonePublicationWorkflow,
   releaseWorkflow,
 } from "./container-release/admission.ts";
-import { patchSelection, verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
+import { verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
+import { patchSelection } from "./release-selection.ts";
 import { verifyPatchSource } from "./release-patch.ts";
 import {
   github,

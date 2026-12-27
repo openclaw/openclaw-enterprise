@@ -11,6 +11,10 @@ The prepared repository sender is a separate no-Sandbox path outside Credential
 Design 1.0. Its exact-ref and draft-PR features do not belong to Source-backed Git
 and do not require the legacy egress proxy.
 
+## Strands Box on EKS
+
+Use [the managed stock profile](repository-credentials/strands-box.md).
+
 <a id="select-a-github-source-for-an-openshell-agent"></a>
 
 ## Set GitHub App access for an OpenShell Agent

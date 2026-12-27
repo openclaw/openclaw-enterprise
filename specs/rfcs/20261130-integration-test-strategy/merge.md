@@ -4,7 +4,7 @@ rfc: index.md
 
 # Select mandatory QA Advisory tests on merge
 
-[Decision](index.md) · [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Test sources](routing.md)
+[Decision](index.md) · [Migration plan](../../plans/20261130-integration-test-strategy/index.md) · [Test sources](routing.md)
 
 Use the QA Advisory catalog for feature ownership. Run the high-value,
 low-cost checks required for a merge in parallel. Keep the rest available
@@ -39,16 +39,19 @@ failure impact, elapsed time and runner cost.
 
 ## Ad hoc requests
 
-In a later change, a separate GitHub Action can request specific QA Advisory
-scenarios and configurations for a protected merge SHA. Validate the caller,
-SHA and existing access rules. Without a request, start no extra work.
-Reject unknown or empty selections. Keep extra results separate from
-`CI Required`. They cannot cancel, replace or expand the required run.
-Do not enable this action during migration.
+A user with workflow access can dispatch [Merge QA](../../../docs/testing/ci.md#run-merge-qa)
+for a merged PR at the tip of protected `main`. Verify the caller, merge SHA
+and checkout. A retry needs a new request. A push starts no extra work.
+
+Require a configuration for each topic or scenario. Expand each pair against
+the existing Advisory permissions. Reject the entire request if any pair is
+empty, unknown or unavailable. Never default to `all`. Combine cases that
+share an installation and teardown. Keep runs independent. An extra request
+cannot cancel, replace or expand `CI Required` or qualify a release.
 
 ## Stage 2 exit criteria
 
-Use these four comparisons for each move. The [delivery record](../../plans/20261130-integration-test-strategy.md#remaining-work)
+Use these four comparisons for each move. The [delivery record](../../plans/20261130-integration-test-strategy/index.md#remaining-work)
 identifies the limits of earlier evidence. Compare the old and
 new selection on the same source SHA and inputs. Check fixtures and cleanup
 for every test that uses a changed helper, including tests outside Advisory.

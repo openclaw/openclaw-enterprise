@@ -1350,6 +1350,10 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  /** Private deployment-time instructions. Absent on revisions admitted before prompt support. */
+  readonly systemPrompt?: {
+    readonly addition: string;
+  };
   readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
@@ -1439,6 +1443,7 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
+    ...(revision.systemPrompt && { systemPrompt: immutableCopy(revision.systemPrompt) }),
     ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     ...(revision.credentialDeployment === undefined
       ? {}

@@ -27,9 +27,12 @@ instead, and policy changes, including turning editing on, are refused. Policy r
    Suggestions are untrusted candidates. The card shows three at a time; **Show all**
    expands the list. Expand **Full executable path** before reviewing a suggestion.
    With editing off, **View suggestions** still lets you inspect candidates.
-2. Read the denial count and any gap notices. The log starts with five rows per
-   page. Search the loaded window or use **Next** to inspect more records. Expand
-   a row for decision metadata and its sanitized log. Missing fields stay unknown.
+2. Read the denial count and any gap notices. The count covers only the
+   [loaded window](../../reference/sandbox-policies.md#denials-and-recommendations).
+   If the count is zero, check suggested rules for earlier blocked connections.
+   The log starts with five rows per page. Search the loaded window or use
+   **Next** to inspect more records. Expand a row for decision metadata and its
+   sanitized log. Missing fields stay unknown.
    **Follow** collects updates without moving the rows you are inspecting; select
    **Show newest** to display them.
 3. Choose **Allow this** for one denial, or select several and choose

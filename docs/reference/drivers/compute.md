@@ -19,6 +19,7 @@ kind: reference/driver
   - [`requiresAgentRuntimeCredentials`](#property-requires-agent-runtime-credentials)
   - [`runtimeLogging`](#property-runtime-logging)
   - [`supportsGatewayManagedMode`](#property-supports-gateway-managed-mode)
+  - [`supportsSystemPrompt`](#property-supports-system-prompt)
   - [`supportsWorkspaceSetup`](#property-supports-workspace-setup)
 - [Methods](#methods)
   - [`ensureNamespace`](#method-ensure-namespace)
@@ -95,6 +96,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="property-requires-agent-runtime-credentials"></a>`requiresAgentRuntimeCredentials` | Optional    | When `true`, OCC checks transport credentials before deployment and can create them before the first revision. Missing status/provisioning methods mean dependency unavailable. |
 | <a id="property-runtime-logging"></a>`runtimeLogging`                                     | Optional    | Defaults to `"platform"`; `"driver"` gives Compute ownership of native logging configuration and delivery.                                                                      |
 | <a id="property-supports-gateway-managed-mode"></a>`supportsGatewayManagedMode`           | Optional    | Set `true` to enforce Gateway administration restrictions. Otherwise managed mode defaults off; OCC refuses explicit enablement.                                                |
+| <a id="property-supports-system-prompt"></a>`supportsSystemPrompt`                        | Optional    | Set `true` to deliver a nonempty [systemPrompt.addition](../settings.md#agent-system-prompt) and verify Gateway plugin activation before readiness.                             |
 | <a id="property-supports-workspace-setup"></a>`supportsWorkspaceSetup`                    | Optional    | Set `true` to deliver initial workspace files. Without it, the worker refuses revisions with workspace setup.                                                                   |
 
 <a id="core-lifecycle-operations"></a>

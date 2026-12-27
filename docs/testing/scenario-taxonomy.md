@@ -23,6 +23,12 @@ Keep retries and failure cases with the flow they support. Split independent
 outcomes into separate scenarios. Scenarios can share helpers and
 [fixture setup and teardown](fixtures-and-scenarios.md#own-resources-and-time).
 
+For [Merge QA](ci.md#run-merge-qa), pair each path with one Advisory
+configuration. For example, `agent/chat@compose/Codex` selects HTTP chat
+on that installation. `agent@compose/Codex` selects matching Agent scenarios
+there. The part after `@` selects where to run the checks. It does not change
+the scenario name, its owner or its automatic tier.
+
 ## Read the selection tags
 
 Each test inherits its lane's [`runTags`](../../scripts/ci/test-suites.json)

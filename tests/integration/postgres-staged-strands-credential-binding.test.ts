@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { LookupOptions } from "node:dns";
 import dns from "node:dns/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -52,7 +55,10 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
+import { FakeConfigurationCoreV1Api } from "../helpers/kubernetes-configuration-core.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { composeProduction } from "../helpers/password-hasher.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { managedBoxSelection, selection as boxSelection } from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -61,6 +67,10 @@ import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { WITHDRAWAL_NO_ACTIVE_VERSION } from "../helpers/refusal-credential-admission.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { preflightDeployment } from "../helpers/production-upgrade-recovery-render.ts";
+import { spawnResult } from "../helpers/production-upgrade-recovery-tools.ts";
+import { field, list } from "../helpers/production-upgrade-recovery-state.ts";
 import { callbackGate, waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
@@ -77,6 +87,70 @@ import {
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { assertProvisionedSourceAccess, handedOff } from "./postgres-agent-provisioning-setup.ts";
 
+// Run the resume Job's generated read-only check against the same application
+// database as the Worker. The shell suite covers chart rendering and dispatch.
+async function retirementCheck(t: TestContext, installationId: string, url: string) {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const dir = await temporaryDirectory(t, "box-retirement-");
+  const stored = join(dir, "installation.json");
+  const rendered = join(dir, "worker.json");
+  await writeFile(stored, JSON.stringify({ id: installationId, name: "Test" }));
+  const image = "example.invalid/controller";
+  await writeFile(
+    rendered,
+    JSON.stringify(
+      preflightDeployment("worker", "containers", image, "original", "installation.yaml"),
+    ),
+  );
+  const generated = await spawnResult(
+    process.execPath,
+    [
+      "scripts/upgrade-startup-preflight.ts",
+      "identity-job",
+      rendered,
+      "worker",
+      "check",
+      "system",
+      "oce",
+      "original",
+      "candidate",
+      image,
+      "30",
+      stored,
+      "none",
+      "--check-box-retirement",
+    ],
+    { cwd: root },
+  );
+  assert.equal(generated.status, 0, generated.stderr);
+  const job: unknown = JSON.parse(generated.stdout);
+  const spec = field(field(field(job, "spec"), "template"), "spec");
+  const [container] = list(field(spec, "containers"), "Worker preflight containers");
+  // Map the image's source mount to the checkout. Never print the database URL.
+  const args = list(field(container, "args"), "Worker arguments").map((arg) => {
+    assert.ok(typeof arg === "string");
+    return arg.replaceAll("/app/packages/", join(root, "packages/"));
+  });
+  const env: NodeJS.ProcessEnv = {};
+  for (const variable of list(field(container, "env"), "Worker environment")) {
+    const name = field(variable, "name");
+    const value = field(variable, "value");
+    assert.ok(typeof name === "string" && typeof value === "string");
+    env[name] = value;
+  }
+  return async (blocked: boolean) => {
+    const result = await spawnResult(process.execPath, args, {
+      cwd: root,
+      env: { ...env, OCC_DATABASE_URL: url },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      result.stdout.trim(),
+      blocked ? "installation-startup-box-retirement-required" : "installation-startup-ready",
+    );
+  };
+}
+
 test(
   "Strands Box admitted credentials preserve exact Agent and Source authority",
   {
@@ -84,11 +158,18 @@ test(
   },
   async (t) => {
     const logs: unknown[] = [];
+    const configurations = new FakeConfigurationCoreV1Api();
+    const configurationDriver = new KubernetesConfigurationDriver({
+      authentication: { mode: "inCluster" },
+    });
+    Object.assign(configurationDriver, { client: Promise.resolve(configurations) });
+    const authSecret = "staged-strands-agent-credential-binding-session-secret";
     const { controller, createApp, inject, pool, principal, state } = await createPostgresAgentApp(
       t,
       {
         label: "staged-strands-agent-credential-binding",
-        authSecret: "staged-strands-agent-credential-binding-session-secret",
+        authSecret,
+        configurationDriver,
         requestAudit: true,
         appOptions: {
           logger: createOccLogger({
@@ -105,8 +186,9 @@ test(
     );
     await controller.applyIAMConfiguration();
     const { core, driver } = useInstallationSecretDriver(controller);
+    configurations.namespaces = core.namespaces;
     const storeIdentity = randomUUID();
-    const tokenServiceId = "selected-owner";
+    const tokenServiceId = "occ";
     const instanceId = await controller.activateTokenServiceInstance(tokenServiceId, storeIdentity);
     const owner = new OCCTokenServiceDriver(
       tokenServiceId,
@@ -146,6 +228,7 @@ test(
     const namespaceObject = core.namespaces.get(kubernetesNamespace);
     assert.ok(namespaceObject);
     Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
+    const version = { getCode: async () => ({ gitVersion: "v1.36.0" }) };
     const admissionClients = Promise.resolve({
       core,
       apps: {
@@ -153,14 +236,12 @@ test(
           return { items: [] };
         },
       },
-      version: {
-        async getCode() {
-          return { gitVersion: "v1.35.0" };
-        },
-      },
+      version,
     });
     const baseline = buildSandboxInstallation();
+    baseline.drivers.secret.id = driver.id;
     baseline.drivers.compute.id = controller.selectedDriver("compute").id;
+    baseline.drivers.configuration.id = controller.selectedDriver("configuration").id;
     Reflect.deleteProperty(baseline.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(baseline.drivers.compute.configuration.network, {
       excludedCidrs: managedBoxSelection.excludedCidrs,
@@ -246,6 +327,7 @@ test(
       activateRevisionDirectly,
       withCustody,
       withWorker,
+      withSelectedWorker,
       waitForStopWork,
       waitForReconcileWork,
     } = stagedCredentialWork({
@@ -322,19 +404,68 @@ test(
         },
       };
     };
+    const loadStockBox = async (
+      context: TestContext,
+      config: ReturnType<typeof stockBoxInstallation>,
+      clients: unknown = admissionClients,
+    ) => {
+      const drivers = await loadInstallationFile(context, config);
+      assert.ok(drivers?.sandboxDriver);
+      assert.ok(drivers.secretDriver);
+      assert.ok(Reflect.set(drivers.computeDriver, "apiClients", clients));
+      assert.ok(
+        Reflect.set(drivers.configurationDriver, "client", Promise.resolve(configurations)),
+      );
+      assert.ok(Reflect.set(drivers.secretDriver, "client", Promise.resolve(core)));
+      return drivers;
+    };
     const mountStockBox = async (
       context: TestContext,
       config: ReturnType<typeof stockBoxInstallation>,
       clients: unknown = admissionClients,
       oauthIssuer?: ReturnType<typeof fixtureOAuthIssuer>,
     ) => {
-      const drivers = await loadInstallationFile(context, config);
-      assert.ok(drivers?.sandboxDriver);
-      assert.ok(Reflect.set(drivers.computeDriver, "apiClients", clients));
+      const drivers = await loadStockBox(context, config, clients);
       const boxed = selectedController(drivers, oauthIssuer);
       const boxOwner = await installTokenServiceDriver(boxed, withCustody(drivers), state);
       assert.ok(boxOwner);
       return { drivers, controller: boxed, owner: boxOwner, app: createApp(boxed) };
+    };
+    const bindTenant = (context: TestContext) => {
+      const psa = "pod-security.kubernetes.io";
+      const uid = randomUUID();
+      const tenant = {
+        ...namespaceObject,
+        metadata: {
+          ...namespaceObject.metadata,
+          uid,
+          labels: {
+            ...namespaceObject.metadata.labels,
+            "kubernetes.io/metadata.name": kubernetesNamespace,
+            "openclaw-enterprise.io/gateway": sha256Hex("occ-system/gateways", 12),
+            [`${psa}/enforce`]: "baseline",
+            [`${psa}/audit`]: "restricted",
+            [`${psa}/warn`]: "restricted",
+            [`${psa}/enforce-version`]: "v1.36",
+            [`${psa}/audit-version`]: "v1.36",
+            [`${psa}/warn-version`]: "v1.36",
+          },
+        },
+      };
+      core.namespaces.set(kubernetesNamespace, tenant);
+      context.after(() => {
+        core.secretUid = undefined;
+        core.namespaces.set(kubernetesNamespace, namespaceObject);
+      });
+      return {
+        tenant,
+        stockTenantAdmission: {
+          namespaceId,
+          namespaceName: kubernetesNamespace,
+          namespaceUid: uid,
+          policyVersion: "v1.36" as const,
+        },
+      };
     };
     const assertRefusedBoxDeploy = async (
       targetAgent: { id: string; servicePrincipalId: string },
@@ -603,6 +734,17 @@ test(
             expectedConfigurationId: codexConfiguration.id,
             expectedGeneration: 1,
           };
+          const promptPath = "/installation/agent-system-prompt";
+          const guidance = "Check the commissioned tenant before making changes.";
+          const savePrompt = (template: string) =>
+            request("PUT", promptPath, { template }, 200, box.app);
+          if (change === "none") {
+            // The parent app outlives the placement fixture, even if admission fails.
+            subtest.after(async () => {
+              await request("PUT", promptPath, { template: null }, 200);
+            });
+            await savePrompt(guidance);
+          }
           const first = await request("POST", `${path}/deploy-first`, intent, 202, box.app);
           const revision = await state.read((view) =>
             view.revisions.findRevision(namespaceId, agent.id, first.revisionId),
@@ -614,6 +756,20 @@ test(
             "the isolated stock interceptor needs no opt-in",
           );
           if (change === "none") {
+            const frozen = { addition: guidance };
+            assert.deepEqual(revision.systemPrompt, frozen);
+
+            // The caller lost the first response. Recover using only the original intent
+            // after the administrator has replaced the template for future deployments.
+            await savePrompt("New guidance for the next deployment.");
+            const recovered = await request(
+              "GET",
+              `${path}/deploy-first/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}?development=false`,
+              undefined,
+              200,
+              box.app,
+            );
+            assert.deepEqual(recovered, first);
             // Only the effective choice identifies a retry. An explicit false is the default.
             const replay = await request(
               "POST",
@@ -622,7 +778,19 @@ test(
               202,
               box.app,
             );
-            assert.equal(replay.revisionId, first.revisionId);
+            assert.deepEqual(replay, first);
+            const saved = await pool.query(
+              `SELECT id, admitted_spec->'system_prompt' AS prompt
+                 FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2`,
+              [namespaceId, agent.id],
+            );
+            assert.deepEqual(saved.rows, [{ id: first.revisionId, prompt: frozen }]);
+            const work = await pool.query(
+              `SELECT revision_id FROM occ.controller_work
+                WHERE namespace_id=$1 AND agent_id=$2 AND revision_id IS NOT NULL`,
+              [namespaceId, agent.id],
+            );
+            assert.deepEqual(work.rows, [{ revision_id: first.revisionId }]);
             await request(
               "POST",
               `${path}/deploy-first`,
@@ -638,6 +806,8 @@ test(
             200,
             box.app,
           );
+          assert.ok(!("systemPrompt" in published));
+          assert.ok(!JSON.stringify([first, published]).includes(guidance));
           assert.equal(
             published.sandboxDriverId,
             "strands-box-sandbox-stock-model-credential-preview-v1",
@@ -1536,8 +1706,13 @@ test(
           material.push(replacement);
         }
 
+        assert.ok(databaseUrl);
+        const check =
+          mode === "pod-spec"
+            ? await retirementCheck(subtest, controller.installation.id, databaseUrl)
+            : undefined;
         type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
-        const deployAndStop = async (previous?: Harness) => {
+        const deploy = async (previous?: Harness, holdReadiness = false) => {
           const deployed = await request(
             "POST",
             `${base}/agents/${approved.id}/deploy`,
@@ -1560,8 +1735,13 @@ test(
             agentId: approved.id,
             revision,
             core,
+            holdReadiness,
             ...(previous && { retainedObjects: previous.retainedObjects }),
           });
+          return { revision, harness };
+        };
+        const deployAndStop = async (previous?: Harness) => {
+          const { revision, harness } = await deploy(previous);
 
           await withWorker(
             box.drivers,
@@ -1639,6 +1819,10 @@ test(
               assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
 
               const path = `${base}/agents/${approved.id}`;
+              // Resume can see this selection in a restored database while the API is down.
+              if (!previous) {
+                await check?.(true);
+              }
               const held = mode === "pod-spec" && !previous ? harness.holdPodOnDelete() : undefined;
               const material = `${harness.harnessName}-material`;
               const staged = harness.getObject<V1Secret>("Secret", material);
@@ -1748,8 +1932,692 @@ test(
         assert.notEqual(next.revision.id, first.revision.id);
         assert.notEqual(next.harness.podUid, first.harness.podUid);
         assert.equal(next.harness.hasObject("Deployment", first.harness.harnessName), false);
+
+        if (!check) {
+          return;
+        }
+        await check(false);
+
+        // The previous successful Stop cannot cover this later admission. Hold
+        // attestation until real material exists, then expire the next Worker pass.
+        const { revision, harness } = await deploy(next.harness, true);
+        const copy = harness.harnessName + "-material";
+        await withWorker(
+          box.drivers,
+          () => waitUntil("managed material", () => harness.hasObject("Secret", copy)),
+          5,
+        );
+        const queue = new PostgresWorkQueue(pool);
+        await withWorker(
+          box.drivers,
+          async () => {
+            const failed = await waitFor(
+              "deployment deadline",
+              async () => {
+                const work = await queue.findWork(`agent_revision:${revision.id}:reconcile`);
+                return work?.state === "failed_permanent" ? work : undefined;
+              },
+              { timeoutMs: 30000 },
+            );
+            assert.equal(failed.reasonCode, "CONVERGENCE_DEADLINE_EXCEEDED");
+          },
+          5,
+          undefined,
+          undefined,
+          1,
+        );
+        await check(true);
+
+        // The Agent has no selected revision. Accept Stop while the Worker is
+        // offline so its cleanup cannot finish before the second check.
+        const stopped = await request(
+          "POST",
+          `${base}/agents/${approved.id}/stop`,
+          undefined,
+          202,
+          box.app,
+        );
+        assert.equal(stopped.activeRevisionId, undefined);
+        assert.ok(harness.hasObject("Secret", copy));
+        await check(true);
+        await withWorker(
+          box.drivers,
+          async () => {
+            assert.equal((await waitForStopWork(approved.id)).state, "succeeded");
+          },
+          5,
+        );
+        assert.equal(harness.hasObject("Secret", copy), false);
+        await check(false);
       });
     }
+
+    await t.test(
+      "guarded model-only Agents keep independent launches and survive peer Stop",
+      async (subtest) => {
+        const { tenant, stockTenantAdmission } = bindTenant(subtest);
+        const model = await createStaticSource("Guarded model-only Source", {
+          config: { provider_preset: "openai" },
+        });
+        const target = {
+          ...stockBoxInstallation({ arch: "amd64", managed: true, providerHarness: "pod-spec" }),
+          iam: defaultUsersIAM(),
+          sandboxNetworkPolicyDefaults: [],
+        };
+        Object.assign(target.drivers.compute.configuration, { stockTenantAdmission });
+        const box = await mountStockBox(subtest, target);
+        const gateway = await observeGateway(subtest, box.drivers.computeDriver);
+        const workerDrivers = await loadStockBox(subtest, target);
+        const placement = { version, readNamespace: core.readNamespace.bind(core) };
+
+        // Exercise the API and Worker with only a model Source: Git and renewable
+        // API credentials must not be prerequisites for guarded managed delivery.
+        const launch = async (
+          name: string,
+          previous?: Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>,
+        ) => {
+          const agent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              name,
+              configurationId: codexConfiguration.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: model.id },
+              credentialSources: [{ sourceId: model.id }],
+            },
+            201,
+            box.app,
+          );
+          const deployed = await request(
+            "POST",
+            `${base}/agents/${agent.id}/deploy`,
+            {},
+            202,
+            box.app,
+          );
+          const revision = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, agent.id, deployed.id),
+          );
+          assert.ok(revision?.credentialDeployment);
+          assert.deepEqual(
+            revision.credentialDeployment.bindings.map((binding) => binding.sourceRef.id),
+            [model.id],
+          );
+          assert.deepEqual(
+            revision.credentialDeployment.networkAccessPolicy.allowed.map((route) => route.host),
+            ["api.openai.com"],
+          );
+          const harness = await attachStagedBoxKubernetesHarness(subtest, {
+            box: workerDrivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject: tenant,
+            placedNamespace,
+            agentId: agent.id,
+            revision,
+            core,
+            placement,
+            ...(previous && {
+              retainedObjects: previous.retainedObjects,
+              retainedPods: previous.pods,
+            }),
+          });
+          await withSelectedWorker(
+            workerDrivers,
+            async () => {
+              await waitForReconcileWork(agent.id, revision.id, "guarded model-only activation");
+            },
+            5,
+          );
+          const release = harness.getObject<V1ConfigMap>(
+            "ConfigMap",
+            `${harness.harnessName}-release`,
+          );
+          assert.ok(release?.immutable && release.data?.release);
+          assert.equal(JSON.parse(release.data.release).podUid, harness.podUid);
+          return { agent, revision, harness, release: release.data.release };
+        };
+        const a = await launch(`Guarded model-only A ${randomUUID()}`);
+        const b = await launch(`Guarded model-only B ${randomUUID()}`, a.harness);
+        assert.notEqual(a.release, b.release);
+        for (const { agent } of [a, b]) {
+          await request(
+            "POST",
+            `/agents/${agent.id}/chat`,
+            { messages: [{ role: "user", content: "Model-only request" }] },
+            200,
+            box.app,
+          );
+        }
+
+        // Stopping A must remove its material without retiring B or selecting a
+        // new B revision. The fresh chat must reach B's original revision route.
+        await request("POST", `${base}/agents/${a.agent.id}/stop`, undefined, 202, box.app);
+        await withSelectedWorker(
+          workerDrivers,
+          async () => {
+            assert.equal((await waitForStopWork(a.agent.id)).state, "succeeded");
+          },
+          5,
+        );
+        assert.equal(b.harness.hasObject("Deployment", a.harness.harnessName), false);
+        assert.equal(b.harness.hasObject("Secret", `${a.harness.harnessName}-material`), false);
+        assert.equal(b.harness.hasPod(), true);
+        assert.equal(
+          (await request("GET", `${base}/agents/${b.agent.id}`, undefined, 200, box.app))
+            .activeRevisionId,
+          b.revision.id,
+        );
+        const arrivals = gateway.arrivals.length;
+        await request(
+          "POST",
+          `/agents/${b.agent.id}/chat`,
+          { messages: [{ role: "user", content: "Fresh request after peer Stop" }] },
+          200,
+          box.app,
+        );
+        assert.equal(gateway.arrivals.length, arrivals + 1);
+        assert.equal(
+          gateway.arrivals.at(-1),
+          `POST /http-chat/namespaces/${namespaceId}/agents/${b.agent.id}/revisions/${b.revision.id}/v1/chat/completions`,
+        );
+        await request("POST", `${base}/agents/${b.agent.id}/stop`, undefined, 202, box.app);
+        await withSelectedWorker(
+          workerDrivers,
+          async () => {
+            assert.equal((await waitForStopWork(b.agent.id)).state, "succeeded");
+          },
+          5,
+        );
+        assert.equal(b.harness.hasObject("Secret", `${b.harness.harnessName}-material`), false);
+      },
+    );
+
+    await t.test(
+      "two authorized Agents share a guarded stock Box Namespace with OpenAI, rotating credentials, independent Stop, and drift refusal",
+      async (subtest) => {
+        const { tenant, stockTenantAdmission } = bindTenant(subtest);
+        const model = await createStaticSource("Guarded shared model", {
+          config: { provider_preset: "openai" },
+        });
+        const rotatingIssuer = "https://oauth.guarded-linear.example";
+        const rotatingTokenUrl = `${rotatingIssuer}/oauth/token`;
+        const rotatingTemplateId = `ctp_${randomUUID()}`;
+        const rotatingClient = await request(
+          "POST",
+          "/credential-clients",
+          {
+            namespaceId,
+            kind: "oauth2",
+            displayName: "Guarded Rotating OAuth Client",
+            issuer: rotatingIssuer,
+            allowedTokenUrls: [rotatingTokenUrl],
+            clientId: `guarded-client-${randomUUID()}`,
+            tokenEndpointAuthMethod: "client_secret_post",
+            clientSecret: randomUUID(),
+          },
+          201,
+        );
+        await state.transact(async (unit) => {
+          await unit.connectionTemplates.createConnectionTemplate({
+            id: rotatingTemplateId,
+            namespaceId,
+            displayName: "Guarded Rotating OAuth Template",
+            createdAt: new Date().toISOString(),
+            current: {
+              templateId: rotatingTemplateId,
+              version: 1,
+              mode: "oauth",
+              oauthMetadata: {
+                grantType: "authorization_code",
+                setup: "manual",
+                issuer: rotatingIssuer,
+                authorizationUrl: `${rotatingIssuer}/authorize`,
+                tokenUrl: rotatingTokenUrl,
+                scopes: ["read"],
+                authorizationParameters: {},
+                configured: true,
+                useSharedCallback: false,
+              },
+              destinations: [
+                { host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] },
+              ],
+              createdAt: new Date().toISOString(),
+            },
+          });
+        });
+        const rotatingSource = await owner.createSource(
+          {
+            type: "oauth2-refresh-token",
+            namespaceId,
+            name: "Guarded Shared Rotating OAuth",
+            connectionTemplateId: rotatingTemplateId,
+            credentialClientId: rotatingClient.id,
+            consent: {
+              kind: "connection_template",
+              version: 1,
+              ownerPrincipalId: principal.id,
+            },
+            grant: {
+              accessToken: `guarded-initial-${randomUUID()}`,
+              refreshToken: randomUUID(),
+              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              requestedScopes: ["read"],
+              grantedScopes: ["read"],
+            },
+          },
+          subtest.signal,
+        );
+        let issuedTokens = 0;
+        const issuer = fixtureOAuthIssuer(
+          {
+            issuer: rotatingIssuer,
+            authorizationUrl: `${rotatingIssuer}/authorize`,
+            tokenUrl: rotatingTokenUrl,
+          },
+          ["client_secret_post"],
+          async () => {
+            issuedTokens += 1;
+            const accessToken = `guarded-rotated-${issuedTokens}-${randomUUID()}`;
+            material.push(accessToken);
+            return Response.json({
+              access_token: accessToken,
+              refresh_token: randomUUID(),
+              token_type: "Bearer",
+              expires_in: 7200,
+              scope: "read",
+            });
+          },
+        );
+
+        const createGuardedAgent = (name: string) =>
+          request(
+            "POST",
+            `${base}/agents`,
+            {
+              name,
+              configurationId: codexConfiguration.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: model.id },
+              credentialSources: [
+                { sourceId: model.id },
+                { sourceId: rotatingSource.id, environment: "LINEAR_TOKEN" },
+              ],
+            },
+            201,
+          );
+        const agentA = await createGuardedAgent(`Guarded Agent A ${randomUUID()}`);
+        const agentB = await createGuardedAgent(`Guarded Agent B ${randomUUID()}`);
+
+        // Composes with stockTenantAdmission + credential_proxy: strands-box + token_service: occ
+        // with routes derived from admitted credentials and no extra startup flag.
+        const target = {
+          ...stockBoxInstallation({
+            arch: "amd64",
+            providerHarness: "pod-spec",
+            managed: true,
+          }),
+          iam: defaultUsersIAM(),
+        };
+        const computeConfig = target.drivers.compute.configuration;
+        Object.assign(computeConfig, {
+          stockTenantAdmission,
+          runtime: {
+            ...computeConfig.runtime,
+            modelProvider: {
+              protocol: "openai-responses",
+              baseUrl: "https://api.openai.com/v1",
+              supportsStandaloneWebSearch: false,
+            },
+          },
+        });
+
+        const box = await mountStockBox(subtest, target, admissionClients, issuer);
+        const gateway = await observeGateway(subtest, box.drivers.computeDriver);
+        const workerDrivers = await loadStockBox(subtest, target);
+        const placement = { version, readNamespace: core.readNamespace.bind(core) };
+
+        // 1. Activate Agent B in the guarded Namespace.
+        const deployedB = await request(
+          "POST",
+          `${base}/agents/${agentB.id}/deploy`,
+          {},
+          202,
+          box.app,
+        );
+        const revisionB = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, agentB.id, deployedB.id),
+        );
+        assert.ok(revisionB);
+        const harnessB = await attachStagedBoxKubernetesHarness(subtest, {
+          box: workerDrivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject: tenant,
+          placedNamespace,
+          agentId: agentB.id,
+          revision: revisionB,
+          core,
+          placement,
+        });
+        await withSelectedWorker(
+          workerDrivers,
+          async () => {
+            await waitForReconcileWork(agentB.id, revisionB.id, "guarded Agent B to activate");
+          },
+          5,
+        );
+        assert.equal(
+          (await request("GET", `${base}/agents/${agentB.id}`, undefined, 200, box.app))
+            .activeRevisionId,
+          revisionB.id,
+        );
+        await request(
+          "POST",
+          `/agents/${agentB.id}/chat`,
+          { messages: [{ role: "user", content: "Hello B" }] },
+          200,
+          box.app,
+        );
+        assert.deepEqual(gateway.arrivals, [
+          `POST /http-chat/namespaces/${namespaceId}/agents/${agentB.id}/revisions/${revisionB.id}/v1/chat/completions`,
+        ]);
+        const releaseB = harnessB.getObject<V1ConfigMap>(
+          "ConfigMap",
+          `${harnessB.harnessName}-release`,
+        );
+        assert.ok(releaseB?.immutable && releaseB.data?.release);
+
+        // 2. Activate Agent A in the same guarded Namespace and prove independent release approval.
+        const deployedA = await request(
+          "POST",
+          `${base}/agents/${agentA.id}/deploy`,
+          {},
+          202,
+          box.app,
+        );
+        const revisionA = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, agentA.id, deployedA.id),
+        );
+        assert.ok(revisionA);
+        const harnessA = await attachStagedBoxKubernetesHarness(subtest, {
+          box: workerDrivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject: tenant,
+          placedNamespace,
+          agentId: agentA.id,
+          revision: revisionA,
+          core,
+          placement,
+          retainedObjects: harnessB.retainedObjects,
+          retainedPods: harnessB.pods,
+        });
+        assert.ok(box.drivers.sandboxDriver && workerDrivers.sandboxDriver);
+        Object.assign(box.drivers.sandboxDriver, {
+          observer: Reflect.get(workerDrivers.sandboxDriver, "observer"),
+        });
+
+        const computeDriver = workerDrivers.computeDriver as KubernetesComputeDriver;
+        const realActivate = computeDriver.activateRevision.bind(computeDriver);
+        let checkedReplay = false;
+        const verifyOwnRelease = subtest.mock.method(
+          computeDriver,
+          "activateRevision",
+          async (...args: Parameters<typeof realActivate>) => {
+            if (!checkedReplay && args[0].id === revisionA.id) {
+              checkedReplay = true;
+              const configA = harnessA.getObject<V1ConfigMap>("ConfigMap", harnessA.harnessName);
+              assert.ok(configA?.metadata?.labels);
+              const forgedKey = `${kubernetesNamespace}/ConfigMap/${harnessA.harnessName}-release`;
+              harnessA.retainedObjects.set(forgedKey, {
+                apiVersion: "v1",
+                kind: "ConfigMap",
+                immutable: true,
+                metadata: {
+                  name: `${harnessA.harnessName}-release`,
+                  namespace: kubernetesNamespace,
+                  labels: structuredClone(configA.metadata.labels),
+                  ownerReferences: [
+                    {
+                      apiVersion: "v1",
+                      kind: "Pod",
+                      name: `${harnessA.harnessName}-pod`,
+                      uid: harnessA.podUid,
+                    },
+                  ],
+                },
+                data: structuredClone(releaseB.data),
+              });
+              try {
+                await assert.rejects(
+                  () => realActivate(...args),
+                  /Strands Box release differs from the retained execution/,
+                );
+              } finally {
+                harnessA.retainedObjects.delete(forgedKey);
+              }
+            }
+            return realActivate(...args);
+          },
+        );
+        try {
+          await withSelectedWorker(
+            workerDrivers,
+            async () => {
+              await waitForReconcileWork(
+                agentA.id,
+                revisionA.id,
+                "guarded Agent A to activate with its own release",
+              );
+            },
+            5,
+          );
+        } finally {
+          verifyOwnRelease.mock.restore();
+        }
+        assert.equal(checkedReplay, true);
+        const releaseA = harnessA.getObject<V1ConfigMap>(
+          "ConfigMap",
+          `${harnessA.harnessName}-release`,
+        );
+        assert.ok(releaseA?.immutable && releaseA.data?.release);
+        assert.notEqual(releaseA.data.release, releaseB.data.release);
+        await request(
+          "POST",
+          `/agents/${agentA.id}/chat`,
+          { messages: [{ role: "user", content: "Hello A" }] },
+          200,
+          box.app,
+        );
+
+        // 3. In-place -refresh renewal across both Agents, plus Namespace UID/PSA drift refusal.
+        await request(
+          "POST",
+          `${base}/credential-sources/${rotatingSource.id}/rotate`,
+          undefined,
+          200,
+          box.app,
+        );
+        const refreshA1 = harnessA.getObject<V1Secret>("Secret", `${harnessA.harnessName}-refresh`);
+        const refreshB1 = harnessA.getObject<V1Secret>("Secret", `${harnessB.harnessName}-refresh`);
+        assert.ok(refreshA1?.data?.["tokens.json"]);
+        assert.ok(refreshB1?.data?.["tokens.json"]);
+
+        const driftedUid = structuredClone(tenant);
+        driftedUid.metadata.uid = randomUUID();
+        core.namespaces.set(kubernetesNamespace, driftedUid);
+        const driftedPushUid = await request(
+          "POST",
+          `${base}/agents/${agentB.id}/credentials/push`,
+          { sources: [rotatingSource.id] },
+          200,
+          box.app,
+        );
+        assert.deepEqual(driftedPushUid.results, [
+          { sourceId: rotatingSource.id, outcome: "delivery_failed" },
+        ]);
+        assert.deepEqual(
+          harnessA.getObject<V1Secret>("Secret", `${harnessB.harnessName}-refresh`)?.data,
+          refreshB1.data,
+        );
+
+        const driftedPsa = structuredClone(tenant);
+        driftedPsa.metadata.labels["pod-security.kubernetes.io/enforce"] = "privileged";
+        core.namespaces.set(kubernetesNamespace, driftedPsa);
+        const driftedPushPsa = await request(
+          "POST",
+          `${base}/agents/${agentB.id}/credentials/push`,
+          { sources: [rotatingSource.id] },
+          200,
+          box.app,
+        );
+        assert.deepEqual(driftedPushPsa.results, [
+          { sourceId: rotatingSource.id, outcome: "delivery_failed" },
+        ]);
+        core.namespaces.set(kubernetesNamespace, tenant);
+
+        await request(
+          "POST",
+          `${base}/credential-sources/${rotatingSource.id}/rotate`,
+          undefined,
+          200,
+          box.app,
+        );
+        const refreshB2 = harnessA.getObject<V1Secret>("Secret", `${harnessB.harnessName}-refresh`);
+        assert.ok(refreshB2?.data?.["tokens.json"]);
+        assert.notEqual(refreshB2.data["tokens.json"], refreshB1.data["tokens.json"]);
+
+        // 4. Independent withdrawal and Stop of Agent A leaves Agent B serving.
+        const withdrawnA = await request(
+          "POST",
+          `${withdrawalPath(agentA.id, model.id)}/withdraw`,
+          undefined,
+          202,
+          box.app,
+        );
+        assert.equal(withdrawnA.state, "pending");
+        const deniedChatA = remember(
+          await inject(
+            "POST",
+            `/agents/${agentA.id}/chat`,
+            { messages: [{ role: "user", content: "Blocked A" }] },
+            box.app,
+          ),
+        );
+        assert.equal(deniedChatA.statusCode, 503, deniedChatA.body);
+        await request(
+          "POST",
+          `/agents/${agentB.id}/chat`,
+          { messages: [{ role: "user", content: "Still serving B during A withdraw" }] },
+          200,
+          box.app,
+        );
+
+        await request("POST", `${base}/agents/${agentA.id}/stop`, undefined, 202, box.app);
+        await withSelectedWorker(
+          workerDrivers,
+          async () => {
+            const stoppedA = await waitForStopWork(agentA.id, "guarded Agent A to stop");
+            assert.equal(stoppedA.state, "succeeded", stoppedA.reason_code ?? "");
+            await waitUntil(
+              "guarded Agent A withdrawal settled",
+              async () =>
+                (
+                  await state.read((view) =>
+                    view.credentialSources.findCredentialWithdrawal(
+                      namespaceId,
+                      revisionA.id,
+                      model.id,
+                    ),
+                  )
+                )?.state === "revoked",
+            );
+          },
+          5,
+        );
+        assert.equal(harnessA.hasObject("Deployment", harnessA.harnessName), false);
+        assert.equal(harnessA.hasObject("ConfigMap", `${harnessA.harnessName}-release`), false);
+        assert.equal(harnessA.hasObject("Secret", `${harnessA.harnessName}-material`), false);
+        assert.equal(harnessA.hasObject("Secret", `${harnessA.harnessName}-refresh`), false);
+
+        assert.equal(harnessA.hasObject("Deployment", harnessB.harnessName), true);
+        assert.equal(harnessA.hasObject("ConfigMap", `${harnessB.harnessName}-release`), true);
+        assert.equal(harnessA.hasObject("Secret", `${harnessB.harnessName}-material`), true);
+        assert.equal(harnessA.hasObject("Secret", `${harnessB.harnessName}-refresh`), true);
+        assert.equal(harnessB.hasPod(), true);
+        await request(
+          "POST",
+          `/agents/${agentB.id}/chat`,
+          { messages: [{ role: "user", content: "Still serving B after A stop" }] },
+          200,
+          box.app,
+        );
+
+        // 5. Stop Agent B cleanly, confirm static Source rotation succeeds, and verify
+        // retained managed revisions block switching back to dedicated-key startup.
+        await request("POST", `${base}/agents/${agentB.id}/stop`, undefined, 202, box.app);
+        await withSelectedWorker(
+          workerDrivers,
+          async () => {
+            const stoppedB = await waitForStopWork(agentB.id, "guarded Agent B to stop");
+            assert.equal(stoppedB.state, "succeeded", stoppedB.reason_code ?? "");
+          },
+          5,
+        );
+        assert.equal(harnessA.hasObject("Deployment", harnessB.harnessName), false);
+        assert.equal(harnessA.hasObject("Secret", `${harnessB.harnessName}-material`), false);
+        await request(
+          "PATCH",
+          `${base}/credential-sources/${model.id}`,
+          { secret: `sk-${randomUUID()}` },
+          200,
+          box.app,
+        );
+
+        const startApi = async (drivers: InstallationRuntimeDrivers) => {
+          assert.ok(databaseUrl);
+          return composeProduction({
+            mode: "production",
+            host: "127.0.0.1",
+            databaseUrl,
+            authSecret,
+            controlPlaneAuditEnabled: true,
+            authBaseURL: "https://console.oce.localhost",
+            nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
+            drivers,
+          });
+        };
+        const restartedApi = await startApi(await loadStockBox(subtest, target));
+        await restartedApi.close();
+
+        const dedicatedReplay = structuredClone(target);
+        Reflect.deleteProperty(dedicatedReplay.drivers, "credential_proxy");
+        await assert.rejects(
+          async () => (await startApi(await loadStockBox(subtest, dedicatedReplay))).close(),
+          /Restore the recorded Credential Proxy selection/,
+        );
+        const recoveredApi = await startApi(await loadStockBox(subtest, target));
+        try {
+          assert.equal(
+            (await recoveredApi.inject({ method: "GET", url: "/readyz" })).statusCode,
+            200,
+          );
+          for (const [agent, revision] of [
+            [agentA, revisionA],
+            [agentB, revisionB],
+          ] as const) {
+            const retained = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, agent.id, revision.id),
+            );
+            assert.equal(retained?.id, revision.id);
+          }
+        } finally {
+          await recoveredApi.close();
+        }
+      },
+    );
 
     const settlementPool = (workerName: string) =>
       new pg.Pool({

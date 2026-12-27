@@ -90,7 +90,7 @@ merge or qualifies a release.
 | Quality   | [QA Matrix Advisory](ci/qa-advisory.md#trigger) every 6 hours on `main`                      | 21 jobs, including local k3d installations and native Podman.                                                               |
 | Full      | [Full Integration](ci/full-integration.md#trigger) every 12 hours on eligible `main` commits | 16 lanes in the aggregate and a separate [populated OpenShell upgrade](ci/full-integration.md#populated-openshell-upgrade). |
 
-For a manual request on `main`, choose one selection.
+For a manual **QA Matrix Requests** run on `main`, choose one selection.
 
 - **Advisory** uses the default `lane=advisory`. Leave the filters blank for
   all Advisory jobs. Use [`paths`](#select-qa-advisory-by-feature) or one
@@ -108,6 +108,8 @@ calls `ci.yml` directly for its own full suite, including
 
 Other workflows keep their own triggers.
 
+- [Merge QA](#run-merge-qa) runs extra Advisory checks only on request for a
+  merged PR at the tip of protected `main`. Merging a PR never starts it.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - Direct End2End requests run [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
@@ -362,23 +364,43 @@ in the run. The audit cannot discover every command embedded in a script.
 Run `node scripts/ci/preview-test-tiers.ts --summary` from the checkout to compare
 test jobs, file runs and selectors without starting a workflow.
 
-- `live.mandatory` shows all required lanes before CI Impact filters them.
+- `live.mandatory` lists 621 file runs in 21 lanes before CI Impact filters them.
   `live.fullCi` also counts Smoke. It shares the runtime image and keeps its own installation.
-- `live.quality` and `live.full` show each schedule. Full selects 204 file runs
-  across 17 jobs, including the separate OpenShell upgrade.
-- `explicitFull` shows the complete request at this checkout, with 37 test jobs
-  and 654 file runs. A release uses the selected commit's suite.
+- `live.quality` lists 25 file runs in 21 jobs.
+- `live.full` lists 33 file runs in 17 scheduled jobs, including the separate
+  [populated OpenShell upgrade](ci/full-integration.md#populated-openshell-upgrade).
+- `explicitFull` lists 656 file runs in 37 jobs for an explicit `all` request
+  at this checkout. A release uses the selected commit's suite.
 
 Omit `--summary` to inspect the file order, installations, direct callers,
 aliases and selectors. `explicit` separates `all`, 13 focused Full Integration
 requests, labels, manual Advisory and releases. A direct caller or selector can
 already belong to a listed job. Do not add those counts to job totals.
 
-Compare the configuration as well as the filename. For example,
-`checks-baseline-2` keeps its whole fixture in both Mandatory and Full.
-A push tests the OpenShell upgrade from the previous branch tip (`push.before`).
-The schedule uses the first parent (`HEAD^1`). These commits can differ after
-a multi-commit push. The preview rejects partial coverage of a shared job.
+Compare the configuration as well as the filename. When Mandatory selects
+`checks-baseline-2`, it runs all 173 files, as does an explicit `lane=all`
+request at this checkout. [Scheduled Full](ci/full-integration.md#scenarios)
+selects only the OpenShell predecessor upgrade in that lane. A push starts
+the upgrade from the previous branch tip (`push.before`). The schedule uses
+the first parent (`HEAD^1`). These commits can differ after a multi-commit push.
+
+### First Agent support checks
+
+When automatic CI selects `checks-baseline-2`, [First Agent startup](../../tests/integration/first-agent-startup.test.ts)
+runs [13 shared checks](../../tests/integration/local-first-agent-support-cases.mjs).
+Two check model selection and discovery under `agent/first-start`.
+Eleven check failure reports under `agent/diagnose`. Each parent and child
+must pass once. If CI Impact skips the lane, neither schedule makes up the run.
+
+Scheduled Quality and Full keep the live OpenShell tests on Compose and
+Kubernetes. Full also keeps the k3d model test. They omit only the shared
+checks. The runner sets `OCC_TEST_FIRST_AGENT_SUPPORT=mandatory` for these
+files and automatic startup. Do not set it yourself.
+
+To repeat the diagnostics, [select `agent/diagnose`](#select-qa-advisory-by-feature).
+Local and explicit runs keep the checks with each selected live test file.
+An explicit Full run at this checkout runs them in all three files and
+skips them in startup. A support check alone cannot prove a live Agent works.
 
 ### When baseline tests run
 
@@ -493,6 +515,53 @@ users and a live Agent. Select `automation/manage-schedule` to credit the
 automation alone. All five children must still finish. For diagnosis, use
 `--file tests/integration/oidc-agent-chat-k3d-real.test.ts`.
 
+### Run Merge QA
+
+Use [Merge QA](../../.github/workflows/qa-merge.yml) to check specific features
+on selected configurations after a merge. You need permission to dispatch the
+workflow in `openclaw/openclaw-enterprise`. Set `MERGE_SHA` to the merged PR's
+40-character lowercase commit SHA. It must be the tip of protected `main` when
+you dispatch the workflow.
+
+```sh
+gh workflow run qa-merge.yml -R openclaw/openclaw-enterprise --ref main \
+  -f merge_sha="$MERGE_SHA" \
+  -f paths='agent/chat@compose/Codex,credentials/start-gateway@kubernetes/Codex/Vault'
+```
+
+This runs HTTP chat on Compose with Codex and Gateway startup with Vault on
+Kubernetes with Codex. Check `Extra QA /` for [results and cleanup](ci/qa-advisory.md#results-and-limits).
+Advisory's credential and approval rules apply. These jobs cannot cancel or
+replace `CI Required`, block publication or qualify a release.
+
+For `paths`, separate pairs with commas. Each pair has the form
+`topic@configuration` or `topic/scenario@configuration`. Use complete
+[topic or scenario paths](scenario-taxonomy.md#choose-a-scenario) and match
+the configuration exactly, including case. A topic selects its descendants
+only on that configuration.
+
+| Advisory job                                                                                                                            | Configuration after `@`                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Matrix](../../scripts/ci/test-suites/qa-matrix.json)                                                                                   | Use a selector's `advisory` entry. The standard choices are `compose/Codex`, `compose/OpenClaw`, `kubernetes/Codex` and `kubernetes/OpenClaw`. |
+| Vault or native Podman matrix                                                                                                           | Use `kubernetes/Codex/Vault` for Vault or `compose/OpenClaw/Podman/OpenShell` for the Podman browser.                                          |
+| [OpenShell](../../scripts/ci/test-suites/openshell.json) or [local k3d](../../scripts/ci/test-suites/dev-up-k3d.json)                   | Use the file's full repository path, as in `agent/first-start@tests/integration/local-first-agent-openshell-real.test.mjs`.                    |
+| [Gateway routing](../../scripts/ci/test-suites/gateway-routing.json) or [local Podman](../../scripts/ci/test-suites/dev-up-podman.json) | Use the lane name, as in `agent/chat@gateway-routing` or `installation/initialize@dev-up-podman`.                                              |
+
+Every pair must match. Merge QA rejects blank entries, `all`, partial names
+and unavailable pairs before setup. For example, `agent/switch-model@kubernetes/OpenClaw`
+is unavailable because it requires the `qa-openclaw-model-ui` PR label.
+Merge QA accepts only `merge_sha` and `paths`. Use
+[QA Matrix Requests](#when-do-separate-integration-workflows-run) for `test_file` or `lane`.
+
+Overlapping pairs share setup and cleanup. Each selected matrix case runs
+once per configuration. File jobs run whole files. If several routing files
+match, the whole lane runs on one cluster. Only requested outcomes count.
+
+GitHub must confirm that a PR merged into this repository's `main` at the
+supplied SHA. The workflow, event and checkout must match that SHA.
+Merge QA accepts only the first attempt by the original human dispatcher.
+To retry, check the current merge and send a new request.
+
 ### Platform Driver
 
 Run both [Platform Driver](../reference/drivers/platform.md) cases on disposable
@@ -574,8 +643,7 @@ The producer and 15 independent jobs can start together.
 The browser and five OpenShell jobs import the verified runtime. Fewer than two
 eligible jobs use their own builds. Installers, Podman and source-build checks
 keep their existing setup. Each test job has its own VM and cleanup journal.
-The six QA Matrix jobs still use six installations for ten selector and
-configuration pairs.
+The six QA Matrix jobs use six installations for 11 selector and configuration pairs.
 
 The producer receives no model credentials. The browser and shared OpenShell
 jobs use `actions: read` to download the archive by ID. Check the run, tested

@@ -3,11 +3,24 @@
 The profile names retain the version for which they were first reviewed.
 Repeat these checks for the Box release you plan to deploy.
 
-Experimental scope covers two reviewed node baselines using runc and AppArmor
-ABI 4: Ubuntu ARM64 (Linux 6.8.0-147-generic, K3s 1.35.10, containerd
-2.2.10-k3s1) and Linux x86-64 (`amd64`, K3s 1.35.9, containerd 2.2.7-k3s1). Use
-an isolated node for qualification. Do not change RuntimeDefault or disable Pod
-Security. These profiles provide no admission policy.
+These profiles require runc and AppArmor ABI 4. The generator checks the exact
+RuntimeDefault policy and kernel path sets from a Restricted control on the
+target node. These configurations produced the reviewed policies.
+
+- Ubuntu ARM64, Linux 6.8.0-147-generic, K3s 1.35.10, containerd 2.2.10-k3s1.
+- Linux amd64, K3s 1.35.9, containerd 2.2.7-k3s1.
+- Linux amd64, containerd 2.3.8 with runc 1.5.3. The generated profile retains
+  the tighter direct socket rules in this baseline.
+- Ubuntu amd64, containerd 2.2.1 with runc 1.3.4. For this exact input only,
+  the generator replaces the broad direct `socket` rule with the seven 2.3.8
+  rules. It checks the entire result against the reviewed 2.3.8 policy before
+  adding the Box rules. Only the generated Localhost profile changes. Containers
+  that use the vendor RuntimeDefault can retain its broader direct `socket`
+  rule. The compatibility `socketcall` rule is unchanged.
+
+A version match alone is insufficient.
+Use an isolated node for qualification. Do not change RuntimeDefault or disable
+Pod Security. These profiles provide no admission policy.
 
 The two diagnostic fixtures run as UID/GID 1000. OCE Pods run as UID/GID 1000
 and need a separate installed check. Run the Restricted control with private user and PID namespaces,

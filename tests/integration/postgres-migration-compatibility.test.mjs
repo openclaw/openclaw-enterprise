@@ -261,6 +261,7 @@ test(
         ["repository_standing_approvals", "standing_approvals_binding_check"],
         ["prepared_github_attempts", "prepared_github_attempts_expired_check"],
         ["oauth_connection_template_versions", "oauth_template_callback_shape"],
+        ["installation_agent_system_prompt", "installation_prompt_size"],
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_credential_deployment"],
         ["agent_revisions", "agent_revisions_deployment_network_grants_valid"],
@@ -1940,6 +1941,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4004,6 +4007,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -7067,6 +7072,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7322,6 +7329,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -8180,6 +8189,8 @@ test(
       [158, "preJwtBearerTemplates"],
       [159, "preRepositoryTokenSources"],
       [160, "preAgentInteract"],
+      [161, "preAgentSystemPrompt"],
+      [162, "preRepositoryMetadataReads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8260,6 +8271,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [162, "CREATE FUNCTION"],
+                [161, "ALTER TABLE"],
                 [160, "GRANT"],
                 [159, "CREATE FUNCTION"],
                 [157, "ALTER TABLE"],
@@ -8433,6 +8446,12 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preRepositoryMetadataReads") {
+          rollbackEvent = "ddl_command_end";
+          failAt = "";
+        } else if (history === "preAgentSystemPrompt") {
+          // Abort the revision constraint replacement after the template table and its grants.
+          failAt = "";
         } else if (history === "preAgentInteract") {
           // Abort at the new column grant. The deny constraint must roll back too.
           failAt = "";

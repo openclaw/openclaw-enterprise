@@ -35,6 +35,7 @@ import {
   githubIssueCreationRequest,
   githubRepositoryWriteRequests,
   githubRepositoryMetadataRequest,
+  githubRepositoryMetadataRequests,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
@@ -360,6 +361,7 @@ function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
+      readonly metadataRepositories: readonly string[];
       readonly checksRepositories: readonly string[];
       readonly statusesRepositories: readonly string[];
       readonly actionsRepositories: readonly string[];
@@ -385,7 +387,7 @@ function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  const eligibleApiRepositories = (permission: "actions" | "checks" | "statuses") => {
+  const eligibleApiRepositories = (permission: "metadata" | "actions" | "checks" | "statuses") => {
     const sourceLevel = source.scope.permissions[permission];
     const scopeLevel = scope.permissions[permission];
     if (
@@ -467,6 +469,7 @@ function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
+    metadataRepositories: eligibleApiRepositories("metadata"),
     checksRepositories,
     statusesRepositories,
     actionsRepositories,
@@ -516,6 +519,11 @@ export function admitGitHubRepositoryCredentials(
         return undefined;
       }
       return {
+        repositoryAccess: input.grants.map(({ repository, access }) => ({
+          repository,
+          access,
+          operations: [],
+        })),
         credentialRequests: githubRepositoryGitRequests(input.grants).map(githubCredentialRule),
         publicRepositoryMetadataRequests: [],
       };
@@ -525,9 +533,10 @@ export function admitGitHubRepositoryCredentials(
       return undefined;
     }
     // The opt-out affects admission. Rechecking a frozen revision must never add grants.
-    const downloads =
-      eligibility.actionsRepositories.length > 0 &&
-      (input.enforceAdmissionOptOut === false || sandbox.deploymentNetworkGrantsEnabled);
+    const actionsRepositories =
+      input.enforceAdmissionOptOut === false || sandbox.deploymentNetworkGrantsEnabled
+        ? eligibility.actionsRepositories
+        : [];
     const actionsBinary = sandbox instanceof OpenShellSandboxDriver ? GITHUB_CLI : ANY_EXECUTABLE;
     const checkStatusScope = (repository: string) => ({
       checks: eligibility.checksRepositories.includes(repository.toLowerCase()),
@@ -538,7 +547,31 @@ export function admitGitHubRepositoryCredentials(
     const subtrees =
       eligibility.reads.length > 0 &&
       eligibility.pullRequestRepositories.length === input.grants.length;
+    // Checks and commit statuses share routes. Keep the distinct grant decisions.
+    const repositoryAccess = input.grants.map(({ repository, access }) => {
+      const { checks, statuses } = checkStatusScope(repository);
+      const operations = [
+        ...(eligibility.reads.length > 0 ? ["read issues", "read pull requests"] : []),
+        ...(actionsRepositories.includes(repository) ? ["read Actions logs"] : []),
+        ...(checks ? ["read checks"] : []),
+        ...(statuses ? ["read commit statuses"] : []),
+      ];
+      if (eligibility.issueRepositories.includes(repository)) {
+        operations.push("create issues");
+        if (subtrees) {
+          operations.push("update issues");
+        }
+      }
+      if (eligibility.pullRequestRepositories.includes(repository)) {
+        operations.push("create pull requests");
+        if (subtrees) {
+          operations.push("update pull requests", "request pull request merges");
+        }
+      }
+      return { repository, access, operations };
+    });
     const credentialRequests = [
+      ...githubRepositoryMetadataRequests(eligibility.metadataRepositories),
       ...githubRepositoryGitRequests(input.grants),
       ...eligibility.pullRequestRepositories.flatMap((repository) => [
         githubPullRequestCreationRequest(repository),
@@ -563,16 +596,17 @@ export function admitGitHubRepositoryCredentials(
         .flatMap(({ repository, repositoryId }) =>
           githubCheckStatusReadRequests("repositories", repositoryId, checkStatusScope(repository)),
         ),
-      ...(downloads
-        ? eligibility.actionsRepositories.flatMap((repository) =>
-            githubActionsReadRequests(repository, actionsBinary),
-          )
-        : []),
+      ...actionsRepositories.flatMap((repository) =>
+        githubActionsReadRequests(repository, actionsBinary),
+      ),
     ].map(githubCredentialRule);
     return {
+      repositoryAccess,
       credentialRequests,
       publicRepositoryMetadataRequests: publicRepositoryMetadataRequests(input.grants),
-      ...(downloads && { deploymentNetworkGrants: githubActionsDownloadGrants(actionsBinary) }),
+      ...(actionsRepositories.length > 0 && {
+        deploymentNetworkGrants: githubActionsDownloadGrants(actionsBinary),
+      }),
     };
   } catch {
     return undefined;

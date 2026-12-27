@@ -6,7 +6,7 @@ author: kevinlin-openai
 
 # Use managed stock Box for every Strands deployment
 
-- **RFC-20261222-managed-stock-box** · Created 2026-12-22 · Updated 2026-12-22
+- **RFC-20261222-managed-stock-box** · Created 2026-12-22 · Updated 2026-12-27
 - [Implementation plan](../plans/20261222-managed-stock-box.md) · [EKS dependencies](../plans/20261222-managed-stock-box.md#eks-dependencies)
 
 ## Summary
@@ -17,7 +17,7 @@ OCC decides who can use each Source and which requests can carry its credential.
 
 ## Motivation
 
-Today the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) selects the receiver when `stockLauncher` is absent. With the launcher configured, omitting the Proxy selects the interceptor. The [guarded EKS installer](../../docs/guides/deploy/strands-box-installation.md) uses the interceptor. [Startup](../../apps/controller/src/composition/installation-config.ts) rejects managed delivery with `stockTenantAdmission`. The managed-only release must qualify the guarded replacement on Amazon EKS.
+The [guarded EKS installer](../../docs/guides/deploy/strands-box-installation.md) now requires managed delivery. Other configurations can still select two older paths in the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts). Without `stockLauncher`, the Driver selects the receiver. With a launcher and no Proxy, it selects the dedicated-key interceptor. Operators need one set of credential and retirement rules across installations.
 
 This proposal supersedes the earlier [launcher choices](20261125-stock-box-launch.md) and [direct receiver qualification](20261208-strands-deployment-policy.md#delivery-and-verification). Guarded delivery and recovery still require proof.
 
@@ -83,6 +83,8 @@ flowchart TB
 
 Require `stockBox.credentialDelivery: "managed"` in the site file. Reject omission and the dedicated-key setting. Start with [shared policy](20261215-shared-sandbox-network-policy.md) `policy.networkPolicies: []`. OCC derives routes from approved bindings. Omit the retired `policy.network` endpoint list.
 
+Follow the [startup trust decision](20261125-stock-box-launch.md#managed-strands-box-in-a-guarded-namespace). Restrict startup Secret writes with Kubernetes RBAC. OCC can accept an older, valid Secret. Before each rollout or restore, compare the Secret UID, contents, tenant binding and Driver selections with the reviewed configuration and live release. Keep Helm rollout checksums, image digests and per-launch approval hashes. OCC requires no separate startup configuration digest.
+
 The cluster operator maintains an [independent writer fence](../../docs/guides/deploy/strands-box-installation.md#4-fence-drain-and-bind-the-tenant) through restarts. Namespace and Pod checks cannot detect a missing guard binding. Verify both admission guard sets on every serving API server before lowering Pod Security to Baseline or enabling delivery. On loss or uncertainty, block writers and queued work. Keep the surviving guards active and reconcile outstanding writes. Verify both sets again before resuming.
 
 ### Enroll GitHub separately
@@ -135,7 +137,7 @@ Use one staged delivery path. OCC owns repository authorization. Console uses th
 
 ## Delivery and verification
 
-[Verification](../plans/20261222-managed-stock-box.md#verification) remains pending. Submit this RFC before changing Driver behavior. Resolve [startup integrity](https://github.com/openclaw/openclaw-enterprise/pull/8572) and [held launch](20261118-strands-box/strands-box-held-launch.md#authorization-at-send) before releasing managed Box on guarded EKS.
+The [EKS prerequisites](../plans/20261222-managed-stock-box.md#eks-dependencies) have merged. Complete [installed verification](../plans/20261222-managed-stock-box.md#verification) and resolve [authorization at send](20261118-strands-box/strands-box-held-launch.md#authorization-at-send) before the managed-only cutover.
 
 ## Manual Notes
 
@@ -144,3 +146,4 @@ Use one staged delivery path. OCC owns repository authorization. Console uses th
 - 2026-12-22 02:00 UTC — Proposed managed stock Box and Driver ownership at `51ec2e1b6e`. Session `01a29b5a-0dfa-73b1-a286-b61f25c63d4c`.
 - 2026-12-22 02:17 UTC — Defined GitHub enrollment, public Git defaults, guard recovery and Console login choices at `5479b6e6ea`. Session `01a29b5a-0dfa-73b1-a286-b61f25c63d4c`.
 - 2026-12-22 02:30 UTC — Required manual deletion of unsupported Box versions at `5596af05c9`. Session `01a29b5a-0dfa-73b1-a286-b61f25c63d4c`.
+- 2026-12-27 18:10 UTC — Recorded the merged EKS prerequisites and remaining qualification at `dd119d393f`. Session `01a29b5a-0dfa-73b1-a286-b61f25c63d4c`.

@@ -30,10 +30,11 @@ approved `main` base SHA, release SHA, publication mode, image alias and
 producer run ID.
 
 Use the release SHA for `source_sha` on retry or promotion. It identifies the
-commit that adds the version change to the approved base. Match that SHA to
-the image tags and any Git release tag. Match the producer run ID to each
-image's `runId` in `publication.json` and, for a full release, to `producer`
-in `release.json`.
+commit that adds the version change to the approved base. The changelog
+commit on `release-closeout-<version>` comes after publication. Match the
+release SHA to the image tags and any Git release tag. Match the producer
+run ID to each image's `runId` in `publication.json` and, for a full release,
+to `producer` in `release.json`.
 
 ## JSON examples
 

@@ -287,8 +287,8 @@ the outcome of any draft request. See [withdrawal](repository-credentials/prepar
 ## GitHub response data
 
 The retired [protected metadata exchange](credential-sources/protected-repository-metadata.md)
-returned only `{ id, full_name }`. For public metadata, an admitted Sandbox
-network rule lets the Agent receive GitHub's full response.
+returned only `{ id, full_name }`. The [repository metadata GET](repository-credentials/access-levels.md#repository-metadata)
+returns GitHub's full response. An approved GitHub App can authenticate it.
 
 The prepared broker admits Git and, with an explicit grant,
 [one draft pull request](repository-credentials/prepared-native-git.md#let-the-agent-open-a-draft-pull-request).

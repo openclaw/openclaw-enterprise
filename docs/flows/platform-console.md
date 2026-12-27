@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-15"
-last_updated_session: "authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c"
+updated: "2026-12-22"
+last_updated_session: "authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0"
 ---
 
 # Platform console request flow
@@ -27,7 +27,8 @@ last_updated_session: "authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c"
 graph TD
   THEME["API startup loads optional theme bundle"] -->|valid snapshot| ASSET["Serve branded HTML, CSS and images"]
   THEME -->|invalid| FAIL["Refuse API startup"]
-  ASSET --> A
+  ASSET --> APPEARANCE["Apply browser appearance"]
+  APPEARANCE --> A
   subgraph Browser["Browser"]
     A["Open console or change page"] --> B["Restore scoped preview or show first-load state"]
     B --> B1["Recheck session and Namespace access"]
@@ -105,32 +106,33 @@ graph TD
 
 ### 1. Compose discovery metadata and serve public assets
 
-`registerConsoleAndCallbackRoutes` returns a 302 redirect to `/console` for
-`GET /` and `HEAD /`. The native Agent host hook in `createFastifyApp` runs
-before the console route handler.
+`registerConsoleAndCallbackRoutes` redirects `GET /` and `HEAD /` to `/console`
+after the native Agent host hook.
 
-`apps/controller/src/api-startup.ts:startApi` loads the [theme bundle](../reference/console/theming.md) once. Invalid bundles stop startup;
-ConfigMap links stay inside the bundle. `renderConsoleThemeShell` escapes branding;
-`console/shell.mts:brandContents` renders names as text. `/console/theme/` serves
-images and generated CSS with `no-store`; missing assets return 404.
+`api-startup.ts:startApi` snapshots the [theme bundle](../reference/console/theming.md)
+or stops startup on invalid input. ConfigMap links stay in the bundle.
+`renderConsoleThemeShell` escapes branding. `shell.mts:brandContents` renders
+text. `/console/theme/` serves assets with `no-store` or returns 404.
 
-Startup passes Backend `{id,type}` to `createFastifyApp`.
-[Backend-managed delivery](service-account-driver-credential-delivery.md) owns activation.
+`createFastifyApp` receives Backend `{id,type}` for
+[Backend-managed delivery](service-account-driver-credential-delivery.md).
 
-`apps/controller/src/console-assets.ts:readConsoleAsset` serves allowlisted HTML and assets with MIME types and same-origin CSP. Unknown paths return HTML 404s; API errors stay JSON. `encodedAsset` caches brotli/gzip output
-according to `Accept-Encoding` and `Vary`; higher-weight `identity` wins.
-HTML, including sign-in, stays uncompressed.
+`console-assets.ts:readConsoleAsset` serves allowlisted HTML and assets with
+same-origin CSP and specific MIME types. Unknown paths return HTML 404s. API
+errors use JSON. `encodedAsset` caches brotli and gzip by `Accept-Encoding`;
+higher-weight `identity` wins. HTML stays uncompressed.
 
-`scripts/build-console-metadata.mjs` stamps `OCC_BUILD_REVISION` into HTML.
-`internal/occdev/openshell_k3d.go:importDevelopmentController` resolves Git `HEAD`
-and runs the engine directly for cancellation and timing. Missing metadata
-stops builds; the SHA excludes uncommitted edits.
-`shell.mts:renderShell` displays it in Debug mode.
+The loading and recovery screens paint in System while
+`console/appearance.mts:loadAppearance` loads and applies a stored override.
+`settingsView` applies changes, clears storage for System, and reports save failures.
 
-`console.mts:readDebugPreference` enables diagnostics only for local-storage
-`oce.console.debug=true`. Storage failures default to off. `settingsView` saves,
-clears retained views, and rebuilds the shell; failures show an error.
-`navigation.mts` removes the old query flag.
+`scripts/build-console-metadata.mjs` stamps the required `OCC_BUILD_REVISION`
+into HTML. `importDevelopmentController` resolves Git `HEAD` and runs the engine
+directly for cancellation and timing. `renderShell` shows the commit in Debug mode.
+
+`console.mts:readDebugPreference` reads `oce.console.debug=true` from local storage,
+defaulting to off. `settingsView` saves it, clears retained views, and rebuilds
+the shell. Save failures show an error. `navigation.mts` removes the old query flag.
 
 `runtime-images.mts:renderRuntimeImages` allows three concurrent reads in the
 selected Namespace. `packages/occ/src/agent-runtime-observations.ts:AgentRuntimeObservations.getAgentRuntimeImages`
@@ -259,15 +261,12 @@ focus. Late outcomes show generic feedback. A 401 expires the session.
 
 ### 4–6. Edit the Agent and access runtime files
 
-[Agent editing](platform-console/agent-editing.md) traces version rendering,
-channels and credentials; [workspace files](platform-console/agent-workspace-files.md) and
-[stop and deletion](platform-console/agent-stop-and-deletion.md) trace those operations;
-[Agent sharing](platform-console/agent-sharing.md) traces policy writes.
-
-The [editing flow](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-covers Slack settings. `supportSlack` rejects shapes the editor cannot preserve.
-Admission saves native values, and Kubernetes `prepareRevision` carries them
-into `openclaw.json`.
+[Agent editing](platform-console/agent-editing.md) covers revisions and credentials.
+`supportSlack` rejects shapes the editor cannot preserve. Admission saves native
+Slack settings. Kubernetes `prepareRevision` writes them to `openclaw.json`.
+See [workspace files](platform-console/agent-workspace-files.md),
+[stop and deletion](platform-console/agent-stop-and-deletion.md), and
+[sharing policy](platform-console/agent-sharing.md).
 
 `agents/detail.mts:renderAgentDetail` keeps the shell and version controls
 mounted between tab visits. Tabs share Configuration and revision reads.
@@ -389,6 +388,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-22 10:06: Trace browser appearance during startup. (authoring-run/c6a305fc-d374-43ac-8f3f-172cf43854b0 - 195994586771382fe45f552c7574e384efa431cc)
 - 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 - 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
 - 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)

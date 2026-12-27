@@ -330,6 +330,11 @@ async function run(argv: string[]) {
     await mkdir(temp, { mode: 0o700 });
     const bootstrapInstallation = await render(temp, "bootstrap", site);
     const boundInstallation = await render(temp, "bound", bound);
+    // The Installation checksum covers the runtime pair but not the controller in Helm values.
+    stage = "controller image comparison";
+    requireCondition(
+      record(record(values).images).controller === record(site.controlPlane).controllerImage,
+    );
     stage = "predecessor and transition";
     const result = prepareStockBoxTransition({
       direction,
@@ -368,8 +373,13 @@ async function run(argv: string[]) {
     createdOutDir = undefined;
   } catch {
     // Diagnostics from the renderer, JSON decoder and OS can contain input
-    // material. Only report a fixed stage, even on a filesystem failure.
+    // material. Report only fixed stages and instructions, even on a filesystem failure.
     process.stderr.write(`prepare-stock-box-transition: refused at ${stage}.\n`);
+    if (stage === "controller image comparison") {
+      process.stderr.write(
+        "Verify the running release, then recapture Helm images.controller or correct controlPlane.controllerImage in a private copy of the bootstrap site.\n",
+      );
+    }
     if (stage === "arguments") {
       process.stderr.write(`${usage}\n`);
     }

@@ -415,6 +415,7 @@ export function registerNativeAdminAndRuntimeLogCases(
         apiEnvironment.filter(({ name }) => name.startsWith("OCC_AGENT_NATIVE_ADMIN_")),
         [
           { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "true" },
+          { name: "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED", value: "false" },
           { name: "OCC_AGENT_NATIVE_ADMIN_DOMAIN", value: "agents.example.invalid" },
         ],
       );
@@ -472,6 +473,7 @@ export function registerNativeAdminAndRuntimeLogCases(
         disabledApiEnvironment.filter(({ name }) => name.startsWith("OCC_AGENT_NATIVE_ADMIN_")),
         [
           { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "false" },
+          { name: "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED", value: "false" },
           { name: "OCC_AGENT_NATIVE_ADMIN_DOMAIN", value: "agents.example.invalid" },
         ],
       );

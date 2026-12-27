@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID** RFC-20261130-integration-test-strategy
 - **Created** 2026-11-30. **Updated** 2026-12-21.
-- [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Capability map](capabilities.md) · [QA Advisory by topic](advisory.md) · [Other test sources](routing.md) · [Merge budget](merge.md) · [End2End use cases](end2end.md)
+- [Migration plan](../../plans/20261130-integration-test-strategy/index.md) · [Capability map](capabilities.md) · [QA Advisory by topic](advisory.md) · [Other test sources](routing.md) · [Merge budget](merge.md) · [End2End use cases](end2end.md)
 
 ## Problem and Decision
 
@@ -27,8 +27,8 @@ to each test configuration to preserve what runs for each request.
 
 **Implementation status.** [Scenario ownership](../../../docs/testing/scenario-taxonomy.md)
 and [automatic tiers](../../../docs/testing/ci.md) are in use.
-The [plan](../../plans/20261130-integration-test-strategy.md#implementation)
-tracks the remaining rollout checks, shared workflows and requests for extra tests.
+The [plan](../../plans/20261130-integration-test-strategy/index.md#implementation)
+tracks rollout checks and [extra tests for a merge](merge.md#ad-hoc-requests).
 
 ## Scope
 
@@ -63,8 +63,7 @@ This proposal changes no product capabilities, credentials or supported runtime 
 - **Triggers.** Mark mandatory QA Advisory cases `require-on-every-merge`.
   Mark existing Full Integration cases `full-integ` in either workflow.
   Allow both tags. Record an explicit empty list and caller for other cases.
-  A merge must never start broad Advisory by default. Keep
-  [extra requests for one merge](merge.md#ad-hoc-requests) as future work.
+  Run extra Advisory tests for one merge only on [explicit request](merge.md#ad-hoc-requests).
 - **Selection.** Choose a path or a whole topic. Expand descendants and combine
   selections once per case and configuration. Reject unknown, empty or ambiguous
   selections. Keep the environment separate from the path. A focused result
@@ -82,7 +81,7 @@ This proposal changes no product capabilities, credentials or supported runtime 
 ## Implementation
 
 [CI](../../../docs/testing/ci.md) separates automatic tiers from explicit requests.
-The [ordered PR plan](../../plans/20261130-integration-test-strategy.md) tracks
+The [ordered PR plan](../../plans/20261130-integration-test-strategy/index.md) tracks
 release verification, the two executors and extra requests.
 Keep each existing caller until its replacement proves the same obligations.
 For a worked example, two [`console-secrets` outcomes](advisory.md#credentials-identity-and-installation)

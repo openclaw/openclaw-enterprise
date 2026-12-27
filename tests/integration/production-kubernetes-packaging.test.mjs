@@ -1012,6 +1012,7 @@ test(
 test("production settings coexist in fresh and upgrade chart renders", tooling, async () => {
   const settings = {
     ...agentNativeAdminValues,
+    "agentNativeAdmin.gitCoauthor": "true",
     "installation.attemptId": "eac2f079-cff2-4488-8e2e-3322df9b0bd6",
     "installation.upgradeAttemptId": "df44c039-3515-4d0e-b2eb-759e177f1ff5",
     ...repositoryCredentialValues,
@@ -1073,6 +1074,10 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
     assert.deepEqual(
       api.env.find(({ name }) => name === "OCC_AGENT_NATIVE_ADMIN_ENABLED"),
       { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "true" },
+    );
+    assert.deepEqual(
+      api.env.find(({ name }) => name === "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED"),
+      { name: "OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED", value: "true" },
     );
     const workerPod = deploymentPodSpec(objects, "worker");
     assert.equal(workerPod.enableServiceLinks, false);

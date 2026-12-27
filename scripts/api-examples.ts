@@ -5,6 +5,12 @@ import { AGENT_AUDIT_PROJECTION_VERSION } from "../packages/contracts/src/api/ag
 const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
+const installationPrompt = {
+  template:
+    "{{#if repository_access}}\nYou have access to these repositories.\n{{repository_access}}\n{{/if}}",
+};
+const customPrompt =
+  "Summarize your findings.\n{{#if repository_access}}\nYou have access to these repositories. Ask before pushing.\n{{repository_access}}\n{{/if}}";
 const networkAddition = {
   id: "approved-service",
   host: "service.example.com",
@@ -663,6 +669,7 @@ export const requestExamples = {
   pollAgentDeviceAuthorization: {},
   pollSavedAgentDeviceAuthorization: {},
   provisionAgentRuntimeCredentials: {},
+  updateInstallationAgentSystemPrompt: { template: customPrompt },
   updateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
   updateAgentSandboxPolicy: { expectedVersion: 1, additions: [networkAddition] },
   validateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
@@ -791,6 +798,8 @@ export const responseExamples = {
   },
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
+  getInstallationAgentSystemPrompt: installationPrompt,
+  updateInstallationAgentSystemPrompt: { template: customPrompt },
   getInstallationSandboxNetworkPolicyCeiling: installationCeiling,
   updateInstallationSandboxNetworkPolicyCeiling: {
     ...installationCeiling,

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
 import { field, integerPattern, repository, shaPattern } from "./container-release/metadata.ts";
+import type { renderChangelog } from "./release-changelog.ts";
 
 const chartPath = "deploy/helm/openclaw-enterprise/Chart.yaml";
 
@@ -25,23 +26,23 @@ export function readReleaseVersion(manifest: string, chart: string): string {
 }
 
 // Work from Git objects and a private index. Never change the trusted tooling checkout.
-function patchTree(base: string, manifest: string, chart: string) {
+function treeWithFiles(base: string, files: [string, string][]) {
   const temp = mkdtempSync(join(tmpdir(), "oce-patch-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: join(temp, "index") };
     const index = (...args: string[]) =>
       execFileSync("git", args, { env, encoding: "utf8" }).trim();
     index("read-tree", base);
-    for (const [path, input] of [
-      ["package.json", manifest],
-      [chartPath, chart],
-    ] as const) {
-      assert.match(index("ls-files", "--stage", "--", path), /^100644 /u);
+    for (const [path, input] of files) {
+      const entry = index("ls-files", "--stage", "--", path);
+      if (entry) {
+        assert.match(entry, /^100644 /u);
+      }
       const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
         input,
         encoding: "utf8",
       });
-      index("update-index", "--cacheinfo", `100644,${blob.trim()},${path}`);
+      index("update-index", "--add", "--cacheinfo", `100644,${blob.trim()},${path}`);
     }
     return index("write-tree");
   } finally {
@@ -82,7 +83,10 @@ export function planPatch(base: string) {
     version,
     next,
     branch: patchBranch(next),
-    tree: patchTree(base, nextManifest, nextChart),
+    tree: treeWithFiles(base, [
+      ["package.json", nextManifest],
+      [chartPath, nextChart],
+    ]),
   };
 }
 
@@ -90,6 +94,48 @@ export function createPatch(base: string, runId: string) {
   assert.match(runId, integerPattern);
   const { branch, version, next, tree } = planPatch(base);
   verifyPatchBase(base, version);
+  const source = pushBranch(base, branch, tree, `Bump OCE to ${next} for release run ${runId}`);
+  return { source, branch, next };
+}
+
+export function readChangelogIndex(source: string) {
+  assert.match(source, shaPattern);
+  const entry = git("ls-tree", source, "--", "CHANGELOG.md");
+  assert.match(entry, /^(?:100644 blob |$)/u);
+  return entry
+    ? execFileSync("git", ["cat-file", "blob", `${source}:CHANGELOG.md`], { encoding: "utf8" })
+    : "";
+}
+
+// Keep the published branch immutable. Only the PR branch contains the notes.
+export function createCloseout(
+  source: string,
+  version: string,
+  notes: Awaited<ReturnType<typeof renderChangelog>>,
+) {
+  assert.match(source, shaPattern);
+  assert.match(version, /^\d+\.\d+\.\d+$/u);
+  const branch = `release-closeout-${version}`;
+  const page = `CHANGELOG/${version}.md`;
+  const record = `CHANGELOG/records/${version}.md`;
+  for (const dir of ["CHANGELOG", "CHANGELOG/records"]) {
+    assert.match(git("ls-tree", source, "--", dir), /^(?:040000 tree |$)/u);
+  }
+  assert.equal(
+    git("ls-tree", source, "--", page, record),
+    "",
+    "Release notes or record already exist.",
+  );
+  const tree = treeWithFiles(source, [
+    [page, notes.page],
+    [record, notes.record],
+    ["CHANGELOG.md", notes.index],
+  ]);
+  const head = pushBranch(source, branch, tree, `chore(release): add OCE ${version} changelog`);
+  return { branch, head };
+}
+
+function pushBranch(base: string, branch: string, tree: string, message: string) {
   const ref = `refs/heads/${branch}`;
   const url = git("remote", "get-url", "--push", "--all", "origin");
   assert.ok(
@@ -126,12 +172,12 @@ export function createPatch(base: string, runId: string) {
     "-p",
     base,
     "-m",
-    `Bump OCE to ${next} for release run ${runId}`,
+    message,
   );
   // Concurrent runs produce sibling commits. A normal push rejects a competing bump.
   const result = remote("push", "--porcelain", "origin", `${source}:${ref}`);
   assert.ok(result.includes(`*\t${source}:${ref}\t`), "Expected to create a new release branch.");
-  return { source, branch, next };
+  return source;
 }
 
 // The branch reserves this version even after publication, until main catches up.

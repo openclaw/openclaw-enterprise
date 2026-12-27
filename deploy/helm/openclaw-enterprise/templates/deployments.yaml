@@ -581,6 +581,8 @@ spec:
             {{- end }}
             - name: OCC_AGENT_NATIVE_ADMIN_ENABLED
               value: {{ ternary "true" "false" $.Values.agentNativeAdmin.enabled | quote }}
+            - name: OCC_AGENT_NATIVE_ADMIN_GIT_COAUTHOR_ENABLED
+              value: {{ ternary "true" "false" $.Values.agentNativeAdmin.gitCoauthor | quote }}
             - name: OCC_AGENT_RUNTIME_LOGS_ENABLED
               value: {{ ternary "true" "false" $.Values.agentRuntimeLogs.enabled | quote }}
             {{- include "openclaw.browserOriginEnv" $ | trim | nindent 12 }}

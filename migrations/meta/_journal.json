@@ -1128,6 +1128,20 @@
       "when": 1787000000163,
       "tag": "0163_agent_interact",
       "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1787000000164,
+      "tag": "0164_agent_system_prompt",
+      "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1787000000165,
+      "tag": "0165_repository_metadata_reads",
+      "breakpoints": true
     }
   ]
 }

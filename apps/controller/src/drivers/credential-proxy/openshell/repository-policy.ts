@@ -6,6 +6,7 @@ import {
   injectionRequestMatch,
   bindingUsesHeader,
   pathCovered,
+  hostPatternsMayOverlap,
   type AgentRevision,
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
@@ -23,6 +24,9 @@ import {
 import {
   GITHUB_CLI,
   githubRepositoryGitRequests,
+  githubRepositoryMetadataRequests,
+  githubMetadataSelector,
+  githubMetadataParameter,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
@@ -36,6 +40,7 @@ import {
 } from "../../repo/github/access/registry.ts";
 import {
   openShellCredentialMethodLimits,
+  openShellCredentialPathsOverlap,
   requestPaths,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
@@ -177,8 +182,15 @@ export function narrowOpenShellRepositoryRoutes(
           ),
         ),
   );
-  const api = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
-  const expected = canonicalizeRepositoryRequests([...git, ...api]);
+  // A retained revision can have the public GET without the credential binding.
+  const metadata = githubRepositoryMetadataRequests(
+    grants
+      .filter(({ apiLimits }) => apiLimits?.default !== "none")
+      .map(({ repository }) => repository),
+  ).filter((request) => admitted.some((allowed) => isDeepStrictEqual(request, allowed)));
+  const otherApi = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
+  const api = [...metadata, ...otherApi];
+  const expected = canonicalizeRepositoryRequests([...metadata, ...git, ...otherApi]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
@@ -191,7 +203,7 @@ export function narrowOpenShellRepositoryRoutes(
       rulesByPath.set(rule.allow.path, [rule]);
     }
   }
-  return routes.map((route) => {
+  const narrowed = routes.map((route) => {
     if (route.binding.bindingRef !== binding.bindingRef) {
       return route;
     }
@@ -245,6 +257,51 @@ export function narrowOpenShellRepositoryRoutes(
     }
     return { ...route, rules };
   });
+
+  // Each OpenShell endpoint repeats the cluster address filters. Share one endpoint
+  // per repository for the additional metadata GETs. Keep the anonymous root separate.
+  const grouped = new Map<string, { allow: { method: "GET"; path: string } }[]>();
+  const result: OpenShellCredentialRoute[] = [];
+  for (const route of narrowed) {
+    const selector = githubMetadataSelector(route.path);
+    if (
+      route.binding.bindingRef !== binding.bindingRef ||
+      route.host !== "api.github.com" ||
+      route.protocol !== "rest" ||
+      !selector?.suffix
+    ) {
+      result.push(route);
+      continue;
+    }
+    const path = `/repos/${selector.repository}/**`;
+    let rules = grouped.get(path);
+    if (!rules) {
+      // The Provider resolver sees endpoint paths before it sees individual REST rules.
+      if (
+        routes.some(
+          (other) =>
+            other.binding.bindingRef !== binding.bindingRef &&
+            hostPatternsMayOverlap(other.host.toLowerCase(), route.host) &&
+            other.port === route.port &&
+            openShellCredentialPathsOverlap(other.path, path),
+        )
+      ) {
+        throw new Error("Another credential overlaps the repository metadata endpoint.");
+      }
+      rules = [];
+      grouped.set(path, rules);
+      result.push({ ...route, path, endpointPath: path, rules });
+    }
+    const parameter = githubMetadataParameter(route.path);
+    // OpenShell REST globs use "/" as a delimiter. Never inherit the commits subtree here.
+    rules.push({
+      allow: {
+        method: "GET",
+        path: parameter ? parameter.prefix + "*" + parameter.suffix : route.path,
+      },
+    });
+  }
+  return result;
 }
 
 /** Compose the Proxy's exact Repository rules with the Sandbox-owned baseline and other bindings. */
@@ -257,6 +314,7 @@ export function openShellRepositoryDeploymentPolicy(
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
+  readonly metadataFallbacks: ReadonlyMap<string, unknown>;
   readonly repositoryPublicRuleNames: ReadonlySet<string>;
   readonly deploymentRuleBindings: ReadonlyMap<string, string>;
 } {
@@ -272,6 +330,7 @@ export function openShellRepositoryDeploymentPolicy(
     ordinary,
     credentialRoutes,
     admitted: generic,
+    metadataRuleNames,
     repositoryPublicRuleNames,
     deploymentRuleBindings,
   } = stagedCredentialPolicies(baseline, revision, snapshot, activeBindingRefs, nativeSourceOwner);
@@ -305,9 +364,17 @@ export function openShellRepositoryDeploymentPolicy(
     throw new Error("The admitted Sandbox network policy is unavailable.");
   }
   const networks = { ...genericNetworks };
+  const metadataFallbacks = new Map<string, unknown>();
   for (const route of repositoryRoutes) {
-    const name = `${OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host, route.port, route.path, route.provider]), 16)}`;
-    if (Object.hasOwn(networks, name)) {
+    // Replace the staged anonymous GET in place. Two matching rules can bypass injection.
+    const metadataName =
+      route.host === "api.github.com" ? metadataRuleNames.get(route.path) : undefined;
+    const name =
+      metadataName ??
+      `${OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host, route.port, route.path, route.provider]), 16)}`;
+    if (metadataName) {
+      metadataFallbacks.set(name, networks[name]);
+    } else if (Object.hasOwn(networks, name)) {
       throw new Error("The Repository credential rule collides with another policy rule.");
     }
     networks[name] = {
@@ -331,6 +398,7 @@ export function openShellRepositoryDeploymentPolicy(
     idle,
     generic,
     combined: { ...generic, network_policies: networks },
+    metadataFallbacks,
     repositoryPublicRuleNames,
     deploymentRuleBindings,
   };
