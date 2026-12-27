@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import Type from "typebox";
 
+import { WorkClaimLostError, type ClaimedWork } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { openShellDelivery } from "./postgres-agent-provisioning-dependency-cases.ts";
 import { withProvisioningLifecycle } from "./postgres-agent-provisioning-transport-fixture.ts";
@@ -383,6 +384,29 @@ test(
   },
 );
 
+function versionMemberIAM(name: string) {
+  const kinds = ["agent", "configuration"] as const;
+  const groups = kinds.map((kind) => name + "-" + kind);
+  const defaults = defaultUsersIAM();
+  const iam = controllerIAMConfiguration({
+    ...defaults,
+    defaultUserGroups: groups,
+    roles: [
+      ...defaults.roles,
+      ...kinds.map((kind) => ({
+        id: "version_" + kind,
+        permissions: [`${kind}:create` as const],
+      })),
+    ],
+    roleBindings: kinds.map((kind, i) => ({
+      group: groups[i]!,
+      role: "version_" + kind,
+      scope: { namespace: name },
+    })),
+  });
+  return { kinds, groups, iam };
+}
+
 test(
   "a queued Gateway version check audits the exact Namespace create denial",
   { ...requiresPostgres, timeout: 60_000 },
@@ -403,25 +427,7 @@ test(
       cleanupGatewayVersion: unexpectedEffect,
     });
     const name = "version-grants-" + randomUUID().slice(0, 8);
-    const kinds = ["agent", "configuration"] as const;
-    const groups = kinds.map((kind) => name + "-" + kind);
-    const defaults = defaultUsersIAM();
-    const iam = controllerIAMConfiguration({
-      ...defaults,
-      defaultUserGroups: groups,
-      roles: [
-        ...defaults.roles,
-        ...kinds.map((kind) => ({
-          id: "version_" + kind,
-          permissions: [`${kind}:create` as const],
-        })),
-      ],
-      roleBindings: kinds.map((kind, i) => ({
-        group: groups[i]!,
-        role: "version_" + kind,
-        scope: { namespace: name },
-      })),
-    });
+    const { kinds, groups, iam } = versionMemberIAM(name);
     const fixture = await createFixture(context, { openShell, computeDriver, iam });
     const namespace = await fixture.bootstrapNamespace(name);
     const caller = await member(fixture, "version");
@@ -602,5 +608,252 @@ test(
       [namespace.id],
     );
     assert.equal(denials.rowCount, 0);
+  },
+);
+
+test(
+  "released Gateway handoffs are private and single-use across PostgreSQL claim recovery",
+  { ...requiresPostgres, timeout: 60000 },
+  async (context) => {
+    const openShell = await openShellDelivery(context, true);
+    const fixture = await createFixture(context, {
+      openShell,
+      computeDriver: withProvisioningLifecycle(openShell.computeDriver),
+    });
+    const namespace = await fixture.bootstrapNamespace(
+      "version-resume-" + randomUUID().slice(0, 8),
+    );
+    const route = `/namespaces/${namespace.id}/agents/import-version-checks`;
+    const tx = fixture.state.transactWithQueue.bind(fixture.state);
+    // Real admission, transaction rollback, queue claims and lease expiry.
+    // These opaque IDs exercise PostgreSQL, not Kubernetes evidence.
+    for (const crashAfterTake of [false, true]) {
+      const body = { requestId: "req_" + randomUUID(), backupVersion: "2026.12.14" };
+      const admitted = await fixture.request("POST", route, { body });
+      assert.equal(admitted.status, 202);
+      const pending = asRecord(asRecord(admitted.body)?.data);
+      assert.ok(pending && typeof pending.checkId === "string" && pending.status === "pending");
+      const key = pending.checkId;
+      async function claimExact(duration = 30000) {
+        await waitFor("exact handoff available", async () =>
+          tx(async (_u, q) => {
+            const work = await q.findWork(key);
+            return work?.state === "queued" && work.availableAt.getTime() <= Date.now()
+              ? true
+              : undefined;
+          }),
+        );
+        return tx(
+          async (_unit, q) => {
+            const work = await q.claim();
+            // An unrelated claim rolls back with the assertion.
+            assert.ok(work && work.kind === "gateway_version" && work.idempotencyKey === key);
+            return work;
+          },
+          { leaseDurationMs: duration },
+        );
+      }
+      const first = await claimExact();
+      assert.ok(first.gatewayImageDigest);
+      const released = {
+        jobUid: randomUUID(),
+        podUid: randomUUID(),
+        podName: "fixture-pod",
+        imageDigest: first.gatewayImageDigest,
+        configDigest: "sha256:" + "a".repeat(64),
+        deadlineMs: Date.now() + 120000,
+      };
+      await tx(async (_u, q) => {
+        await q.startGatewayVersion(first, "fixture:" + randomUUID());
+        await q.recordGatewayVersionCreation(first, released.jobUid);
+        await q.recordGatewayRelease(first, released);
+      });
+      const rollback = new Error("rollback handoff");
+      await assert.rejects(
+        tx(async (_u, q) => {
+          await q.saveGatewayContinuation(first);
+          await q.defer(first, { code: "GATEWAY_VERSION_OBSERVATION_DEFERRED" }, { delayMs: 1 });
+          throw rollback;
+        }),
+        (error) => error === rollback,
+      );
+      assert.equal(await tx((_u, q) => q.takeGatewayContinuation(first)), undefined);
+      const defer = async (work: ClaimedWork, version?: string) =>
+        tx(async (_u, q) => {
+          await q.saveGatewayContinuation(work, version);
+          await q.defer(
+            work,
+            {
+              code: version
+                ? "GATEWAY_VERSION_RESULT_CLEANUP_DEFERRED"
+                : "GATEWAY_VERSION_OBSERVATION_DEFERRED",
+            },
+            { delayMs: 1 },
+          );
+        });
+      await defer(first);
+      const observer = await claimExact();
+      assert.deepEqual(await tx((_u, q) => q.takeGatewayContinuation(observer)), { released });
+      assert.equal(await tx((_u, q) => q.takeGatewayContinuation(observer)), undefined);
+      await defer(observer, "2026.12.14");
+      for (const reply of [
+        await fixture.request("GET", route + "/" + key),
+        await fixture.request("POST", route, { body }),
+      ]) {
+        assert.deepEqual(asRecord(reply.body)?.data, pending);
+      }
+      const lost = await claimExact(1000);
+      if (crashAfterTake) {
+        assert.deepEqual(await tx((_u, q) => q.takeGatewayContinuation(lost)), {
+          released,
+          version: "2026.12.14",
+        });
+      }
+      await waitFor(
+        "the exact checkpoint claimant lease to expire",
+        async () =>
+          await tx(async (_u, q) =>
+            (await q.findWork(key))?.leaseActive === false ? true : undefined,
+          ),
+      );
+      await assert.rejects(defer(lost, "2026.12.14"), WorkClaimLostError);
+      await tx(async (_u, q) => {
+        await q.recoverStale({ limit: 1 });
+        const work = await q.findWork(key);
+        assert.equal(work?.state, "queued"); // Roll back if recovery chose other work.
+      });
+      await waitFor(
+        "the recovered check's backoff",
+        async () =>
+          await tx(async (_u, q) => {
+            const work = await q.findWork(key);
+            return work && work.availableAt.getTime() <= Date.now() ? true : undefined;
+          }),
+      );
+      const recovery = await claimExact();
+      assert.equal(await tx((_u, q) => q.takeGatewayContinuation(recovery)), undefined);
+      assert.deepEqual(await tx((_u, q) => q.gatewayReleasedIdentity(recovery)), released);
+      await assert.rejects(defer(recovery, "2026.12.14"), WorkClaimLostError);
+      // Terminal disposal of this SQL-only fixture, not proof of workload cleanup.
+      await tx((_u, q) => q.fail(recovery, { code: "GATEWAY_VERSION_CLEANUP_RECOVERY" }));
+      const end = await fixture.request("GET", route + "/" + key);
+      assert.deepEqual(asRecord(end.body)?.data, {
+        ...pending,
+        status: "failed",
+        failure: "interrupted",
+      });
+      const rows = await fixture.pool.query(
+        "SELECT 1 FROM occ.gateway_version_continuations WHERE work_id=$1",
+        [key],
+      );
+      assert.equal(rows.rowCount, 0);
+    }
+  },
+);
+
+test(
+  "revocation at released-version observation retains a genuine denial privately until cleanup",
+  { ...requiresPostgres, timeout: 60000 },
+  async (context) => {
+    const name = "version-release-" + randomUUID().slice(0, 8);
+    const { groups, iam } = versionMemberIAM(name);
+    const openShell = await openShellDelivery(context, true);
+    let target = "";
+    const fixture = await createFixture(context, {
+      openShell,
+      iam,
+      computeDriver: withProvisioningLifecycle(openShell.computeDriver),
+      stopWorkerAfter: (event) =>
+        Boolean(
+          target &&
+          event.workId === target &&
+          event.code === "GATEWAY_VERSION_REFUSAL_CLEANUP_DEFERRED",
+        ),
+    });
+    const ns = await fixture.bootstrapNamespace(name);
+    const { session, principalId } = await member(fixture, "released");
+    const route = `/namespaces/${ns.id}/agents/import-version-checks`;
+    const body = { requestId: "req_" + randomUUID(), backupVersion: "2026.12.14" };
+    const admission = await fixture.request("POST", route, { session, body });
+    assert.equal(admission.status, 202);
+    const pending = asRecord(asRecord(admission.body)?.data);
+    assert.ok(pending && typeof pending.checkId === "string");
+    target = pending.checkId;
+    // Synthetic UIDs model a released checkpoint at the SQL boundary only.
+    // Admission, reauthorization, decision evidence and deferral are real.
+    await fixture.state.transactWithQueue(async (_u, q) => {
+      const claim = await q.claim();
+      assert.ok(claim && claim.idempotencyKey === target && claim.gatewayImageDigest);
+      const released = {
+        jobUid: randomUUID(),
+        podUid: randomUUID(),
+        podName: "fixture",
+        imageDigest: claim.gatewayImageDigest,
+        configDigest: "sha256:" + "a".repeat(64),
+        deadlineMs: Date.now() + 120000,
+      };
+      await q.startGatewayVersion(claim, "fixture:" + randomUUID());
+      await q.recordGatewayVersionCreation(claim, released.jobUid);
+      await q.recordGatewayRelease(claim, released);
+      await q.saveGatewayContinuation(claim, "2026.12.14");
+      await q.defer(claim, { code: "GATEWAY_VERSION_RESULT_CLEANUP_DEFERRED" }, { delayMs: 1 });
+    });
+    const removed = await fixture.pool.query(
+      `DELETE FROM occ.iam_group_memberships m USING occ.iam_groups g, occ.iam_access_bindings b
+       WHERE m.principal_id=$1 AND m.group_id=g.id AND g.name=$2 AND b.group_subject_id=g.id
+         AND b.namespace_id=$3 AND b.role_id='role_config_version_configuration'
+       RETURNING m.namespace_id,m.group_id,m.principal_id`,
+      [principalId, groups[1], ns.id],
+    );
+    assert.equal(removed.rowCount, 1);
+    try {
+      await fixture.startWorker();
+      await waitFor("durable released-check refusal", async () => {
+        const { rows } = await fixture.pool.query(
+          `SELECT w.state,w.gateway_package_version,c.private_version,c.refusal_code,
+          c.denied_kind,c.grant_evidence FROM occ.controller_work w JOIN occ.gateway_version_continuations c
+          ON c.work_id=w.idempotency_key WHERE c.work_id=$1 AND w.namespace_id=$2 AND c.refusal_code IS NOT NULL`,
+          [target, ns.id],
+        );
+        if (!rows[0]) {
+          return undefined;
+        }
+        assert.deepEqual(rows, [
+          {
+            state: "queued",
+            gateway_package_version: null,
+            private_version: null,
+            refusal_code: "GATEWAY_VERSION_DISPATCH_AUTHORIZATION",
+            denied_kind: "configuration",
+            grant_evidence: {
+              identityId: principalId,
+              groupIds: [],
+              bindingIds: [],
+              roleIds: [],
+              restrictionIds: [],
+            },
+          },
+        ]);
+        return true;
+      });
+    } finally {
+      await fixture.stopWorker();
+      const m = removed.rows[0]!;
+      await fixture.pool.query(
+        "INSERT INTO occ.iam_group_memberships(namespace_id,group_id,principal_id) VALUES($1,$2,$3)",
+        [m.namespace_id, m.group_id, m.principal_id],
+      );
+      // No real Job exists in this database-only setup. Dispose solely of its
+      // synthetic row; never substitute this for a successful Compute cleanup.
+      await fixture.pool.query(
+        "DELETE FROM occ.controller_work WHERE idempotency_key=$1 AND namespace_id=$2 AND work_kind='gateway_version'",
+        [target, ns.id],
+      );
+    }
+    const receipts = await fixture.pool.query(
+      "SELECT 1 FROM occ.audit_events WHERE kind='authorization_denial' AND details->>'workId'=$1",
+      [target],
+    );
+    assert.equal(receipts.rowCount, 0, "no terminal denial receipt before confirmed cleanup");
   },
 );

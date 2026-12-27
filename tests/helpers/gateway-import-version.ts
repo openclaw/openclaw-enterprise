@@ -28,8 +28,80 @@ interface VersionRefusalProof extends VersionProof {
   readonly platformNamespace: string;
 }
 
+// Creates only an ordinary draft in the test Namespace. Do not deploy it, call
+// a model, change a grant, or select an Agent from an inventory listing.
+export async function verifyGatewayVersionStopProgress(
+  options: VersionRefusalProof,
+): Promise<void> {
+  assert.equal(new URL(options.url).hostname, "127.0.0.1");
+  const key = JSON.parse(await readFile(options.keyPath, "utf8")).data.key;
+  const base = options.url + "/namespaces/" + options.namespaceId;
+  const api = (method: string, path: string, body?: object) =>
+    fetch(base + path, {
+      method,
+      redirect: "error",
+      headers: { "content-type": "application/json", "x-api-key": key },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(15000),
+    });
+  const create = async (path: string, body: object, prefix: RegExp) => {
+    const response = await api("POST", path, body);
+    assert.equal(response.status, 201, "create owned lifecycle fixture");
+    const id = (await response.json()).data?.id;
+    assert.ok(typeof id === "string" && prefix.test(id), "owned fixture id");
+    return id;
+  };
+  const configurationId = await create(
+    "/configurations",
+    { kind: "agent", values: {} },
+    /^cfg_[a-zA-Z0-9_-]+$/u,
+  );
+  try {
+    const name = "version-stop-" + randomUUID();
+    const id = await create(
+      "/agents",
+      { name, executionMode: "dedicated", configurationId },
+      /^agt_[a-zA-Z0-9_-]+$/u,
+    );
+    try {
+      await verifyVersionQueue(options, {
+        id,
+        stop: async () => {
+          const reply = await api("POST", "/agents/" + id + "/stop");
+          assert.equal(reply.status, 202);
+          const data = (await reply.json()).data;
+          assert.ok(
+            data?.id === id && data.desiredRuntimeState === "stopped",
+            "ordinary Stop admission",
+          );
+        },
+      });
+    } finally {
+      assert.equal((await api("DELETE", "/agents/" + id)).status, 202);
+      const until = Date.now() + 90000;
+      for (;;) {
+        const reply = await api("GET", "/agents/" + id);
+        if (reply.status === 404) {
+          break;
+        }
+        assert.ok(reply.status === 200 && Date.now() < until, "owned Agent cleanup");
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+  } finally {
+    assert.equal((await api("DELETE", "/configurations/" + configurationId)).status, 204);
+  }
+}
+
 /** Mutate only the caller's owned disposable installation, restoring it after each refusal. */
 export async function verifyGatewayVersionRefusals(options: VersionRefusalProof): Promise<void> {
+  return verifyVersionQueue(options);
+}
+
+async function verifyVersionQueue(
+  options: VersionRefusalProof,
+  lifecycle?: { id: string; stop(): Promise<void> },
+): Promise<void> {
   assert.equal(options.sourceVersion, options.targetVersion);
   assert.equal(new URL(options.url).hostname, "127.0.0.1");
   const kube = (...args: string[]) =>
@@ -170,6 +242,7 @@ export async function verifyGatewayVersionRefusals(options: VersionRefusalProof)
     );
     assert.equal(JSON.stringify(competing.body).includes(first.body.data!.checkId!), false);
     assert.equal(JSON.stringify(competing.body).includes(firstId), false);
+    await lifecycle?.stop();
   } finally {
     const current = await object("get", ...workerArgs);
     assert.equal(current.metadata.uid, worker.metadata.uid);
@@ -189,6 +262,38 @@ export async function verifyGatewayVersionRefusals(options: VersionRefusalProof)
     "version proof original request completion",
   );
   await options.assertCleanup();
+
+  if (lifecycle) {
+    // Both operations were admitted before restoring the same one-replica worker.
+    // Require durable completion, not a Stop response or an assumed slow image.
+    const program = `const {createRequire}=await import("node:module");
+const {resolve}=await import("node:path");
+const pg=createRequire(resolve("apps/controller/package.json"))("pg");
+const client=new pg.Client({connectionString:process.env.OCC_DATABASE_URL});
+try { await client.connect();
+ const result=await client.query("SELECT EXISTS (SELECT FROM occ.controller_work v JOIN occ.controller_work s ON s.namespace_id=v.namespace_id JOIN occ.audit_events a ON a.namespace_id=v.namespace_id WHERE v.namespace_id=$1 AND v.idempotency_key=$2 AND v.state='succeeded' AND s.agent_id=$3 AND s.agent_target='stopped' AND s.state='succeeded' AND a.details->>'workId'=v.idempotency_key AND a.details->>'reasonCode'='GATEWAY_VERSION_OBSERVATION_DEFERRED' AND a.occurred_at<=s.completed_at AND s.completed_at<v.completed_at) AS proved", process.argv.slice(1));
+ if(result.rows[0]?.proved===true) process.stdout.write("progress"); else process.exitCode=2;
+} catch {process.exitCode=1;} finally {await client.end();}`;
+    const observed = await kube(
+      "exec",
+      ...workerArgs,
+      "-c",
+      "worker",
+      "--",
+      "node",
+      "--input-type=module",
+      "-e",
+      program,
+      options.namespaceId,
+      firstCheckId!,
+      lifecycle.id,
+    );
+    assert.ok(
+      observed.stdout === "progress",
+      "unrelated Stop must complete after deferral and before version settlement",
+    );
+    return;
+  }
 
   // A nonempty policy must be refused even when its only selected peer is absent.
   const policyName = "version-proof-" + randomUUID();

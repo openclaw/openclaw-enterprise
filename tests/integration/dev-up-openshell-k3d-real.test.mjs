@@ -39,6 +39,7 @@ import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway
 import {
   verifyGatewayTargetVersion,
   verifyGatewayVersionRefusals,
+  verifyGatewayVersionStopProgress,
 } from "../helpers/gateway-import-version.ts";
 import { verifyGatewayImportSource } from "../helpers/gateway-import-source.mjs";
 import { availablePort } from "../helpers/available-port.ts";
@@ -833,6 +834,70 @@ async function prepareGatewayBackup() {
   return { verifierPath, source, archive, privateMarker, verified, namespaceId };
 }
 
+async function versionProbeContext() {
+  const { verifierPath, archive, namespaceId, verified } = await gatewayBackup();
+  const { root, state, apiPort, inventory } = await kubernetesProfile();
+  const direct = "http://127.0.0.1:" + apiPort;
+  const versionProfile = await kubernetesProfile();
+  // Read the installed package copied from the selected immutable runtime, not the manifest.
+  const targetPackage = JSON.parse(
+    await readFile(join(verifierPath.split(":")[0], "package/package.json"), "utf8"),
+  );
+  assert.equal(targetPackage.name, "openclaw");
+  const versionOptions = {
+    occ,
+    root,
+    archive,
+    namespaceId,
+    url: direct,
+    keyPath: state.keyPath,
+    verifierPath,
+    sourceVersion: JSON.parse(verified.stdout).runtimeVersion,
+    targetVersion: targetPackage.version,
+    inventory,
+    assertCleanup: async () => {
+      const jobs = JSON.parse(
+        (
+          await execute(
+            "kubectl",
+            [
+              ...versionProfile.kubectl,
+              "get",
+              "jobs,pods",
+              "--all-namespaces",
+              "--selector",
+              "openclaw.dev/version-check",
+              "-o",
+              "json",
+            ],
+            { env: versionProfile.environment },
+          )
+        ).stdout,
+      );
+      assert.deepEqual(jobs.items, []);
+    },
+  };
+  return { versionOptions, versionProfile };
+}
+
+test(
+  "a released Gateway inspection yields the single worker to an unrelated Agent stop",
+  { skip: selected ? false : "Requires the disposable OpenShell k3d workflow.", timeout: 1200000 },
+  async () => {
+    const { versionOptions, versionProfile } = await versionProbeContext();
+    await withImportScratch(versionOptions.root, (relativeTmpdir) =>
+      verifyGatewayVersionStopProgress({
+        ...versionOptions,
+        relativeTmpdir,
+        kubectl: versionProfile.kubectl,
+        environment: versionProfile.environment,
+        tenantNamespace: versionProfile.namespace,
+        platformNamespace: versionProfile.state.platformNamespace,
+      }),
+    );
+  },
+);
+
 test(
   "Gateway import checks full and config-only backups without creating resources",
   {
@@ -871,45 +936,7 @@ test(
       imported: false,
     });
     assert.equal(report.stderr, "");
-    const versionProfile = await kubernetesProfile();
-    // Read the installed package copied from the selected immutable runtime, not the manifest.
-    const targetPackage = JSON.parse(
-      await readFile(join(verifierPath.split(":")[0], "package/package.json"), "utf8"),
-    );
-    assert.equal(targetPackage.name, "openclaw");
-    const versionOptions = {
-      occ,
-      root,
-      archive,
-      namespaceId,
-      url: direct,
-      keyPath: state.keyPath,
-      verifierPath,
-      sourceVersion: JSON.parse(verified.stdout).runtimeVersion,
-      targetVersion: targetPackage.version,
-      inventory,
-      assertCleanup: async () => {
-        const jobs = JSON.parse(
-          (
-            await execute(
-              "kubectl",
-              [
-                ...versionProfile.kubectl,
-                "get",
-                "jobs,pods",
-                "--all-namespaces",
-                "--selector",
-                "openclaw.dev/version-check",
-                "-o",
-                "json",
-              ],
-              { env: versionProfile.environment },
-            )
-          ).stdout,
-        );
-        assert.deepEqual(jobs.items, []);
-      },
-    };
+    const { versionOptions, versionProfile } = await versionProbeContext();
     await withImportScratch(root, (relativeTmpdir) =>
       verifyGatewayTargetVersion({ ...versionOptions, relativeTmpdir }),
     );
