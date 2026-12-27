@@ -14,10 +14,9 @@ author: roboclaw-bot
 
 ## Summary
 
-Recommend **Migrate** first. An operator previews a verified OpenClaw backup,
-then creates a new Agent in OpenClaw Enterprise (OCE). The first Gateway start
-uses the imported conversations and the settings that OCE admits. The source
-remains under the operator's control.
+Recommend **Migrate** first. A verified OpenClaw backup supplies conversations
+and reviewed settings to a new OpenClaw Enterprise (OCE) Agent. The operator
+retains the source.
 
 **Attach** is a separate design for managing a Gateway on its current host,
 including macOS. Neither path is available today. The recommendations below
@@ -124,18 +123,17 @@ models and [SecretRefs and bindings](../../docs/reference/configuration/secrets.
 for Gateway settings. No credential values enter Configuration, revisions,
 work records, reports, logs or audit events.
 
-In a new process, `occ agent import --apply PREVIEW_ID --receipt FILE` fetches
-the private inventory from OpenClaw Control Plane (OCC). Prompt for each file
-and destination. Default to omission. For instructions, require the operator's
-local archive, verify its digest and show the matching file locally before
-approval. Show final paths, digests, omissions and instruction activations.
-Require explicit confirmation. Before sending, save the actor, OCC origin,
-Installation, Namespace and exact request in a new private receipt: request ID,
-preview ID, inventory digest and opaque choice IDs. No file paths, contents or
-credentials.
-After a lost reply, `occ agent import --resume FILE` resends that request to
-the same destination without fetching the inventory. Never retry with a new ID.
-Preserve deployment checks, including explicit development mode where required.
+`occ agent import --apply PREVIEW_ID --receipt FILE` fetches the preview
+from OpenClaw Control Plane (OCC). Prompt for each file and destination.
+Default to omission. Before showing instructions locally, require `--archive FILE`
+and match the archive and file digests against OCC's response. Confirm final
+paths, digests, omissions, activations and deployment mode. Only explicit
+`--development` sets `development: true`. Preserve normal deployment checks.
+
+Before sending, save the actor, OCC origin, Installation, Namespace and complete
+request body in a new private receipt. No file paths, contents or credentials.
+After a lost reply, `occ agent import --resume FILE` resends that body to the
+same destination without fetching the inventory or generating another ID.
 
 Dashed arrows show proposed steps. The solid arrow shows existing provisioning.
 
@@ -222,25 +220,25 @@ service and data intact. A URL or SSH login alone proves no ownership.
 
 ### APIs
 
-Propose `POST /namespaces/:namespaceId/agents/import-preview` for the archive,
-name and Source IDs. Return the preview ID, expiry, redacted report and private
-inventory. Its digest covers each file, option ID, destination and action.
-`GET /namespaces/:namespaceId/agents/import-preview/:previewId` returns the
-same unexpired inventory only to the original actor on the same Installation
-and Namespace after rechecking grants. Never return file contents.
+`POST /namespaces/:namespaceId/agents/import-preview` accepts the archive,
+name, model and Source IDs. Return the preview ID, expiry, redacted report,
+Compute's SHA-256 of the staged archive, private inventory and inventory digest
+covering files, option IDs, destinations and actions. `GET` on that route plus
+`/:previewId` returns the same unexpired response only to the original actor
+on the same Installation and Namespace after reauthorization. Never return file contents.
 
-Submit choices to `POST /namespaces/:namespaceId/agents/provision`.
-In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
-authorize and look up the Namespace, actor and request ID first.
-Reauthorize existing work. Compare the canonical request with its stored
-fingerprint. Return the same handle on a match, even after expiry or cleanup.
-Changed input conflicts. Neither case reads staging or queues work.
+Add a distinct body to `POST /namespaces/:namespaceId/agents/provision`:
+`{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
+Fingerprint this entire body. Reject extra fields. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
+authorize and look up Namespace, actor and request ID first. Reauthorize saved
+work. Matching fingerprints return the same handle even after cleanup. Changed
+input conflicts. Neither case reads staging or queues work.
 
-Only new requests lock an unused, unexpired preview. Recheck ownership, grants,
-archive digest, name, image, Sources and policy. Require a fresh preview on
-change. Reject incomplete, duplicate or unknown choices. Bind the verified
-selection and consume the preview atomically with queuing work. Transfer custody
-to the job with a separate cleanup deadline. Preview expiry cannot erase its inputs.
+Only new requests lock an unused, unexpired preview. Resolve its frozen name,
+Configuration, Dedicated mode and `harnessAuth` server-side. Recheck owner,
+grants, archive digest, image, Sources and policy. Reject changed inputs and
+incomplete, duplicate or unknown choices. Bind the selection and consume the
+preview atomically with queuing. Job cleanup has a separate deadline.
 
 ### IAM
 
@@ -285,10 +283,8 @@ without destruction. Keep SSH ownership checks unchanged.
 
 ## Simplifications
 
-Reuse provisioning, Credential Sources and deployment status instead of a
-second Agent lifecycle. Configuration-only import is simpler but loses history.
-In-place adoption also requires remote control and revocation before it can
-protect existing data. No infrastructure simplifications.
+Reuse provisioning, Credential Sources and deployment status. Settings alone
+lose history. In-place adoption needs remote control and revocation.
 
 ## Acceptance Criteria
 

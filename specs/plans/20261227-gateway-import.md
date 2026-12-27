@@ -40,7 +40,10 @@ Attach is not part of this plan.
   Count the archive, expanded snapshots, journals and outputs together. Test
   quota exhaustion, cleanup after a killed Job and expired unclaimed previews.
   The worker must reconcile abandoned volumes and keys (AC-6).
-- Verify and inspect the same immutable bytes with the target runtime. Return
+- Compute hashes the immutable upload with SHA-256. Return that digest, distinct
+  from the inventory digest, on both authorized preview creation and retrieval.
+  Freeze the name, reviewed Configuration, execution mode, model, Source bindings,
+  image and policy with the preview. Verify with the target runtime. Return
   a report for incompatible versions, incomplete inventories and unsupported
   layouts. Expire private staging even if the caller disconnects. Prove AC-2
   through the CLI and real API. Keep apply unavailable.
@@ -74,13 +77,20 @@ Attach is not part of this plan.
   Resume only with the authenticated actor and selected OCC origin, Installation
   and Namespace matching the receipt. Never take a connection or credential from it.
 - Extend [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts)
-  to fingerprint the preview ID, inventory digest and canonical option IDs with
-  the other request inputs. Under the Namespace lock in the [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
+  with a separate `gatewayImport` variant of [ProvisionAgentBody](../../packages/contracts/src/api/common.ts).
+  Accept exactly the six [RFC fields](../rfcs/20261227-gateway-import.md#apis).
+  Require a Boolean `development`, false unless explicitly selected. Store the
+  complete body in the local receipt. Fingerprint its canonical JSON, including
+  the discriminator and deployment choice, without resolving the preview.
+  Under the Namespace lock in the [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
   call `findByRequest` before checking preview expiry. Reauthorize a saved record.
   Return its handle on an exact match or a conflict on changed input without
   touching staging. Otherwise lock the unused preview, recheck owner, grants,
   expiry and destination, and validate each choice against the displayed inventory.
-  Reject stale, duplicate, unknown or missing decisions. Consume the preview
+  For new admission only, resolve the frozen inputs from protected staging, add the
+  explicit development choice and repeat normal provisioning and binding checks.
+  Refuse inline Configuration or authentication overrides. Reject stale, duplicate,
+  unknown or missing decisions. Consume the preview
   and bind the selection before queuing in that transaction. Save only the
   protected reference and digests for file delivery. Transfer cleanup to the
   job with a fixed retention limit. Its expiry must stop restore and clean up,
@@ -119,7 +129,9 @@ Attach is not part of this plan.
 - After a lost admission reply, resend the receipt to recover the work handle.
   Check fresh-process Apply, denied inventory reads by another actor or Namespace,
   revoked grants, an expired unused preview, and replay after cleanup with
-  matching and changed choices. Assert one queue entry. On worker
+  matching and changed choices. Replace the local archive and require refusal
+  before showing instructions. Replay with a changed development flag and expect
+  conflict. Assert one queue entry. On worker
   restart, compare the durable receipt with the exact Agent, volume and digest.
   Never repeat a completed restore or overwrite an ambiguous volume. Prove
   AC-1 and AC-3, then enable apply. Verify ordinary provisioning still works.
@@ -168,6 +180,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 05:58 UTC: Specify the archive digest and complete import request after review of `ec958d9d9490`.
 
 - 2026-12-27 05:45 UTC: Define authorized preview retrieval and recovery after expiry following review of `14c313ea2124`.
 - 2026-12-27 05:23 UTC: Bind confirmed file choices at admission and keep imported instructions out of ordinary setup storage after review of `979436a49773`.
