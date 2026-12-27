@@ -31,8 +31,16 @@ Attach is not part of this plan.
   actor. Recheck both create grants and Namespace readiness. Keep GET read-only.
 - Extend [durable work](../../packages/occ/src/controller-work.ts) with a pre-Agent
   check. Under the Namespace lock, return the same handle on an exact replay,
-  conflict on changed input and bound concurrent checks. Expire results after
-  15 minutes. Refuse expired handles. Never turn a retry into provisioning.
+  conflict on changed input and enforce one execution and at most two unsettled
+  checks per Namespace in persistence. Under the current lease and Namespace
+  lock, make recovered started work cleanup-only and invalidate the old claim.
+  Forbid redispatch, gate release and a successful comparison. Free its execution
+  slot early only if no UID was recorded before takeover. A known UID retains
+  the slot until verified cleanup because a gate update can be in flight.
+  Late UID discovery never restores execution rights. Retain reconciliation
+  after result expiry at 15 minutes. Refuse admission at the bound without
+  exposing another request. Replay returns cleanup pending or expiry, never
+  another execution or provisioning.
 - Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
   measurement and cleanup. The [worker](../../apps/controller/src/worker.ts)
   owns the lease. Kubernetes Compute uses the configured Dedicated Gateway digest,
@@ -51,6 +59,13 @@ Attach is not part of this plan.
   anonymous HTTPS registry metadata. Refuse invalid inline evidence without
   a registry fallback. Verify the offline path and rejection of stale evidence.
 - Reconcile cleanup by identity on failure, success, expiry and worker restart.
+  Record the UID under the valid lease before releasing a scheduling gate.
+  A lease check cannot cancel an in-flight Kubernetes update. Keep absent
+  readback unresolved. Retire cleanup only after confirmed rejection or verified
+  UID-based deletion and Pod removal. Never retry CREATE during cleanup. Test
+  interruption before send, late CREATE after takeover, second-check progress,
+  old replay, the two-unsettled bound, and known-UID retention during a delayed
+  gate update. Use queue retry delays and fair claim order.
   Do not publish a match before verified cleanup. Test the CLI on a disposable
   stack before creating an Agent. Use real equal and older releases. Check refusal
   with both versions and a remedy, a revoked grant, wrong actor, changed image,
@@ -233,6 +248,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27: Propose cleanup-only recovery after inspecting `169d6af58a90`.
 
 - 2026-12-27 10:25 UTC: Separate package measurement from archive preview before changing Compute.
 
