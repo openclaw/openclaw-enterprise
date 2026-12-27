@@ -287,6 +287,7 @@ test("Settings and Save keep the original JSON when a number would change", asyn
   for (const [token, message] of [
     ["9007199254740993", /would be rounded/],
     ["1e-400", /saved as zero/],
+    ["1e400", /Use a number closer to zero/],
   ] as const) {
     const text = draft(token);
     await editor.fill(text);
@@ -312,7 +313,8 @@ test("Settings and Save keep the original JSON when a number would change", asyn
     .waitFor();
   assert.equal(await editor.inputValue(), deep);
 
-  await editor.fill(draft("9.50e-2"));
+  // Only the last amount survives parsing. Settings and Save must agree.
+  await editor.fill(draft('1e400,"amount":9.50e-2'));
   await viewButton(page, "Settings").click();
   const search = page.getByRole("combobox", { name: "Search settings", exact: true });
   await search.fill("ack reaction emoji");
@@ -325,6 +327,18 @@ test("Settings and Save keep the original JSON when a number would change", asyn
     futureSection: { amount: 0.095 },
     messages: { ackReaction: "eyes" },
   });
+});
+
+test("Save ignores numbers in a superseded Configuration object", async (t) => {
+  const { fixture, page, values, configurationPath, saved } = await openDraft(t, "Last value");
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const draft = JSON.stringify(values).replace(
+    /^\{/,
+    '{"extra":{"n":[1e-400,9007199254740993]},"extra":{"n":2},',
+  );
+  await jsonEditor(page).fill(draft);
+  await saveConfiguration(page, fixture.origin, configurationPath);
+  assert.deepEqual(await saved(), { ...values, extra: { n: 2 } });
 });
 
 test("a refused schema read leaves the JSON editor, which still saves", async (t) => {
@@ -797,9 +811,7 @@ test("Create Agent Settings counts as an edit, follows Reset template, and gives
   await viewButton(page, "JSON").click();
   await jsonEditor(page).fill(template.replace(/^\s*\{/, '{"metadata":{"thresholds":[1,1e400]},'));
   await viewButton(page, "Settings").click();
-  await page
-    .getByText("Correct the Configuration JSON before you switch to Settings.", { exact: true })
-    .waitFor();
+  await page.getByText(/Use a number closer to zero/).waitFor();
   assert.equal(await viewButton(page, "JSON").getAttribute("aria-pressed"), "true");
 
   const tiny = template.replace(/^\s*\{/, '{"futureSection":{"ratio":-1e-400},');

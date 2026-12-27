@@ -346,12 +346,42 @@ export function jsonObjectDiagnostic(text: string): JsonObjectDiagnostic {
 
 // Call after parsing a JSON object. The parsed numbers alone cannot tell us whether
 // a large integer was rounded or a nonzero input was read as zero.
-export function jsonNumberProblem(text: string): string | undefined {
-  let problem: string | undefined;
-  scanJson(text, (token) => {
-    problem ??= numberProblem(token);
+function jsonNumberProblem(text: string): string | undefined {
+  const problems = new Map<number, string>();
+  scanJson(text, (start, end) => {
+    const message = numberProblem(text.slice(start, end));
+    if (message) {
+      problems.set(start, message);
+    }
   });
-  return problem;
+  if (!problems.size) {
+    return undefined;
+  }
+
+  // JSON.parse keeps only the last value of a repeated key, even when spelled with
+  // escapes. Parse with number offsets in place of numbers so it drops exactly the
+  // same values (including whole subtrees). Only suspect drafts need this pass.
+  const parts: string[] = [];
+  let last = 0;
+  scanJson(text, (start, end) => {
+    parts.push(text.slice(last, start), String(start));
+    last = end;
+  });
+  parts.push(text.slice(last));
+  // A reviver would exhaust the call stack on deeply nested drafts.
+  const pending: unknown[] = [JSON.parse(parts.join(""))];
+  let first = Infinity;
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === "number" && problems.has(value)) {
+      first = Math.min(first, value);
+    } else if (value !== null && typeof value === "object") {
+      for (const child of Object.values(value)) {
+        pending.push(child);
+      }
+    }
+  }
+  return problems.get(first);
 }
 
 function numberProblem(token: string): string | undefined {
@@ -394,7 +424,10 @@ export function jsonErrorOffset(text: string): number | undefined {
   return scanJson(text);
 }
 
-function scanJson(text: string, onNumber?: (token: string) => void): number | undefined {
+function scanJson(
+  text: string,
+  onNumber?: (start: number, end: number) => void,
+): number | undefined {
   const end = text.length;
   const containers: string[] = [];
   let i = 0;
@@ -468,7 +501,7 @@ function scanJson(text: string, onNumber?: (token: string) => void): number | un
         return false;
       }
     }
-    onNumber?.(text.slice(start, i));
+    onNumber?.(start, i);
     return true;
   };
   // Matched character by character, so "tr}" fails at the "}".

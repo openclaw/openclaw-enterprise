@@ -1,4 +1,4 @@
-import { button, element, field, jsonNumberProblem, setFieldError } from "../dom.mjs";
+import { button, element, field, jsonObjectDiagnostic, setFieldError } from "../dom.mjs";
 
 // The Settings view of an Agent Configuration, generated from the OpenClaw runtime's JSON Schema
 // and UI hints over the same document as the Configuration JSON editor. One row across the top
@@ -2098,18 +2098,14 @@ export function editableConfigurationViews({
   let form: ConfigurationSettings | undefined;
   // The editor text the form shows.
   let shown: string | undefined;
-  // Keep the reviver traversal so Settings still leaves deeply nested drafts in JSON.
-  function parse(): Document | undefined {
+  // Keep the original traversal limit. A valid draft may be too deep for the form
+  // to rewrite, in which case it must stay in the JSON editor.
+  function withinSettingsDepth(): boolean {
     try {
-      const parsed: unknown = JSON.parse(editor.value, (_key, value: unknown) => {
-        if (typeof value === "number" && !Number.isFinite(value)) {
-          throw new RangeError("number out of range");
-        }
-        return value;
-      });
-      return isRecord(parsed) ? parsed : undefined;
+      JSON.parse(editor.value, (_key, value: unknown) => value);
+      return true;
     } catch {
-      return undefined;
+      return false;
     }
   }
   // Shows a view's content. Settings needs the schema and JSON it can read.
@@ -2120,14 +2116,18 @@ export function editableConfigurationViews({
         return false;
       }
       // Even an unrelated setting rewrites the whole draft, including unknown keys.
-      const parsed = parse();
-      const problem = parsed && jsonNumberProblem(editor.value);
-      if (!parsed || problem) {
+      const diagnostic = jsonObjectDiagnostic(editor.value);
+      if (diagnostic.kind !== "valid" || !withinSettingsDepth()) {
         if (report) {
-          onUnreadable(problem ?? "Correct the Configuration JSON before you switch to Settings.");
+          onUnreadable(
+            diagnostic.kind === "number-range"
+              ? diagnostic.message
+              : "Correct the Configuration JSON before you switch to Settings.",
+          );
         }
         return false;
       }
+      const parsed = diagnostic.value;
       if (form) {
         form.update(parsed);
       } else {

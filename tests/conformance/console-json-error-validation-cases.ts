@@ -56,6 +56,24 @@ export function registerConsoleJsonErrorValidationCases(): void {
     );
   });
 
+  test("only the last value of a repeated object key can change on save", () => {
+    for (const token of ["1e400", "1e-400", "9007199254740993"]) {
+      assert.equal(jsonObjectProblem(`{"amount":${token},"amount":2}`), undefined);
+      assert.equal(
+        jsonObjectProblem(String.raw`{"draft":[{"a":${token}}],"dr\u0061ft":null}`),
+        undefined,
+      );
+      assert.equal(
+        jsonObjectProblem(`{"items":[{"amount":2,"amount":${token}},{"amount":2}]}`),
+        jsonObjectProblem(`{"amount":${token}}`),
+      );
+    }
+    assert.match(
+      jsonObjectProblem(String.raw`{"v":1e400,"\u0076":0,"ok":1,"bad":1e-400}`) ?? "",
+      /saved as zero/,
+    );
+  });
+
   test("Configuration keeps finite exponents, null and numeric-looking strings valid at depth", () => {
     const depth = 20_000;
     const wrap = (value: string) => `{"nested":${"[".repeat(depth)}${value}${"]".repeat(depth)}}`;
@@ -68,6 +86,7 @@ export function registerConsoleJsonErrorValidationCases(): void {
       "A number is too large or too small to save. Use a number closer to zero.",
     );
     assert.match(jsonObjectProblem(wrap("1e-400")) ?? "", /saved as zero/);
+    assert.equal(jsonObjectProblem(wrap('{"a":1e400,"a":2}')), undefined);
   });
 
   test("the scan agrees with the engine wherever the engine names a position", () => {
