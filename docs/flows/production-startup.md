@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-12-27"
-last_updated_session: "authoring-run/01c64f49-35bb-4e07-8e16-7083a65cc975"
+last_updated_session: "authoring-run/e7c29217-ef5c-49c8-b82a-fd33aaa15513"
 ---
 
 # Production Startup Flow
@@ -257,8 +257,6 @@ Helm failure cannot prove database-hook rollback.
 
 `apps/controller/src/api-startup.ts:configuration`, `apps/controller/src/worker.ts:312`
 
-`apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.preflight`
-
 With [OIDC CA settings](../reference/settings/oidc.md), generated
 [`assemble-api-ca.mjs`](../layout.md#deployment-tooling-and-checks) combines
 validated IdP and Gateway roots for `NODE_EXTRA_CA_CERTS`.
@@ -266,40 +264,39 @@ The `check-api-database-ca.mjs` preload requires the selected CA and DNS hostnam
 verification for PostgreSQL.
 
 `apps/controller/src/auth/configuration.ts:validateAuthSecret` rejects short
-secrets before Driver construction or PostgreSQL access. `composeProduction` and
-the auth factory repeat it. Endpoints include `/healthz` and `/readyz`.
+secrets before Driver construction or PostgreSQL access. `composeProduction`
+and the auth factory repeat this check.
+
+Startup failure thresholds: API `/healthz`, 120 one-second probes;
+[Worker startup](../../scripts/production-healthcheck.ts), 24 five-second probes.
+Overlapping `/readyz` probes (`GET` or implicit `HEAD`, 1s timeout) share one
+application-pool `SELECT 1` per instance.
 `apps/controller/src/composition/postgres-readiness.ts:createPostgresReadinessCheck`
-shares one application-pool `SELECT 1` per instance across overlapping `GET` and
-implicit `HEAD` probes, even after disconnects; later probes query again once it
-returns. API startup allows 120 one-second failures; readiness times out after one
-second. [Worker startup](../../scripts/production-healthcheck.ts) allows 24
-five-second failures.
+allows another query only after completion, even after disconnects.
 
 With metrics enabled, `apps/controller/src/metrics/index.ts:createOccMetrics`
-initializes six API status counters at zero before
+zeroes six API status counters before
 `apps/controller/src/metrics/listener.ts:startMetricsListener`
 [accepts scrapes](../reference/metrics.md#configuration-and-access).
-The response hook in `apps/controller/src/index.ts:createFastifyApp` records
-completed requests in both the [status and route counters](../reference/metrics.md#application-families).
+The `apps/controller/src/index.ts:createFastifyApp` response hook updates
+[status and route counters](../reference/metrics.md#application-families) on completion.
 
-On `SIGTERM`, the API stops accepting connections and drains requests with
-`Connection: close`, avoiding the 72-second keep-alive wait. Its single `Recreate`
-replica has no peer or `preStop`; the 30-second grace cuts off unfinished requests.
-Logs show `shutdown.started` (`signal`), then `shutdown.completed` (`durationMs`),
-or `shutdown.failed` (exit 1). Only `shutdown.started` means an interrupted drain.
+`SIGTERM` stops new API connections. The sole `Recreate` replica (no `preStop`)
+drains requests until the 30-second cutoff. `Connection: close` avoids the
+72-second keep-alive wait. `shutdown.started` (`signal`) without
+`shutdown.completed` (`durationMs`) or `shutdown.failed` (exit 1) indicates interruption.
 
-The [production](../../apps/controller/src/composition/production.ts) and
-[development](../../apps/controller/src/composition/development-postgres.ts) APIs
-stop TokenService maintenance, then close the exchange binding,
-[Drivers](../../apps/controller/src/composition/close-resources.ts)
-and database. Cleanup continues after errors and preserves the first failure.
+Cleanup continues after errors, preserving the first failure:
 
-`apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the Worker
-loop and removes its readiness marker before closing the Git transport, prepared
-Git owner, receipt listener, metrics, and database. It continues after errors and logs
-`worker.error` with `SHUTDOWN_FAILED` (exit 1). An open listener holds the Pod
-until grace expires. Failed startup closes the installed Driver package, even
-if refused, and preserves the original error.
+- The [production](../../apps/controller/src/composition/production.ts) and
+  [development](../../apps/controller/src/composition/development-postgres.ts) APIs
+  stop TokenService maintenance, then close the exchange binding,
+  [Drivers](../../apps/controller/src/composition/close-resources.ts) and database.
+- `apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the worker
+  loop, removes the readiness marker, then closes Git transport, prepared Git
+  owner, receipt listener, metrics and database. Failures log `worker.error`
+  (`SHUTDOWN_FAILED`, exit 1). Open listeners hold the Pod until grace expires.
+  Startup failures close even rejected Driver packages, preserving the cause.
 
 Optional `controlPlane.nodeSelector` places API, worker, migration,
 bootstrap and private proxy on reviewed nodes.
@@ -311,45 +308,50 @@ With `database.caSecretName`, `_helpers.tpl` rejects paths masking active client
 mounts. It normalizes relative paths, dot segments and trailing slashes for
 comparison only.
 
-[NetworkPolicies](../../deploy/helm/openclaw-enterprise/templates/networkpolicies.yaml)
-restrict release ingress. Kubernetes combines grants. Despite release-wide
-default deny, only `api` and `worker` components receive the unrestricted
-control-plane egress grant. Initialization allows DNS, database and Kubernetes
-API access. Pre-install hooks retain DNS and database grants.
+Release [NetworkPolicies](../../deploy/helm/openclaw-enterprise/templates/networkpolicies.yaml)
+restrict ingress. Kubernetes combines grants over default deny:
 
-[Channel egress](channel-egress.md) configures the reserved OCC provider
-listener and per-Agent listener allocation together. Listeners admit only
-authorized callers. If unavailable, startup warns, channel operations fail
-closed and OCC stays available.
+- Unrestricted control-plane egress: `api` and `worker` only.
+- Initialization: DNS, database and Kubernetes API.
+- Pre-install hooks: DNS and database.
 
-The Kubernetes Compute Driver checks API server version and authenticated Namespace access.
-Below 1.35, the API logs both versions (`compute.preflight-warning`) and continues.
-Preflight fails on invalid versions, unreachable API or failed Namespace access.
+[Channel egress](channel-egress.md) configures the reserved OCC provider and
+per-Agent listeners together for authorized callers only. Outages trigger
+startup warnings and block channel operations, not OCC.
 
-Settings lists the [Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
-API and Worker check it against retained revisions. The Worker emits `worker.started`
-before polling. Readiness requires fresh queue health.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.preflight`
+fails on invalid server versions, unreachable APIs or failed authenticated
+Namespace access. Below 1.35, the API logs both versions
+(`compute.preflight-warning`) and continues.
+
+API and worker check the [Proxy](../reference/drivers/selection.md#select-a-credential-proxy)
+shown in Settings against retained revisions. `worker.started` precedes polling;
+readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
-With `repository`, API and worker load the same registry and construct
-`GitHubRepositoryPolicy`. The GitHub Backend's `drivers.repo` must match
-`repository.id`. Startup rejects Installation-level `drivers.repo`. Only native
+With `repository`, both processes build `GitHubRepositoryPolicy` from the
+same registry. GitHub Backend `drivers.repo` must match
+`repository.id`; Installation-level `drivers.repo` blocks startup. Only native
 delivery loads `GitHubNativeRepositorySender`'s Unix client and CA reader.
-API startup loads no App key and sends no control request. Readiness checks
-PostgreSQL. The worker owns sessions. With prepared Git it checks the App key
-at startup, exiting before readiness on signing failure (`PREPARED_GITHUB_APP_KEY_INVALID`).
+
+- API startup: no App keys or control requests. Readiness checks PostgreSQL.
+- The worker owns sessions. Prepared Git startup checks the App key. Signing
+  failure stops the worker before readiness (`PREPARED_GITHUB_APP_KEY_INVALID`).
 
 `apps/controller/src/composition/repository-credentials/projected-inputs.ts:prepareProjectedInputs`
 
 The optional sidecar pins one projection generation, copies config/key/TLS/registry
-into owned private regular files, validates Backend and exact Service origin, then
-starts both listeners through the protected loader. App/TLS private material
-stays in the sidecar. Only the worker receives a projected Kubernetes API
-token. They share only the private control volume. The single `Recreate` Pod
-has 75 seconds to terminate. Readiness requires the Unix-listener and worker
-queue-health probes. The worker retries unavailable session operations through its Driver.
-Neither has independent high availability. See the
+to owned private regular files, validates Backend and exact Service origin, then
+starts both listeners through the protected loader.
+
+- Sidecar only: App/TLS private material.
+- Worker only: projected Kubernetes API token.
+- Shared: private control volume only.
+
+Single `Recreate` Pod: 75-second termination grace, no independent high availability.
+Readiness requires Unix-listener and worker queue-health probes. The worker
+retries unavailable session operations through its Driver. See the
 [Agent repository credential flow](agent-repository-credentials.md).
 
 ### 5. Use the retained key and prove authenticated access
@@ -417,6 +419,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 17:16: Condense API and worker startup. (authoring-run/e7c29217-ef5c-49c8-b82a-fd33aaa15513 - 860c11f8b80e816c77a166eaf56fbbdb7695c512)
 
 - 2026-12-27 16:27: Trace API status counters from startup to response completion. (authoring-run/01c64f49-35bb-4e07-8e16-7083a65cc975 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
