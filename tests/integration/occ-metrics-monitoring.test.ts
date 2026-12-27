@@ -90,6 +90,66 @@ function dashboardQueries(panels: readonly unknown[]) {
   });
 }
 
+function httpPanelTests(panels: readonly unknown[]) {
+  const query = (id: number) => {
+    const [expr] = dashboardQueries([panels.find((panel) => asRecord(panel)?.id === id)]);
+    assert(expr, `Expected a query for panel ${id}`);
+    return expr;
+  };
+  const percentage = query(14);
+  const check = (eval_time: string, value?: number) => ({
+    expr: percentage,
+    eval_time,
+    exp_samples: value === undefined ? [] : [{ labels: "{}", value }],
+  });
+  const responses = (instance: string, status: string, values: string) => ({
+    series: `occ_http_responses_total{job="occ-api",instance="${instance}",service="api",status_class="${status}"}`,
+    values,
+  });
+
+  // Each replica serves one 5xx. At 55s there are ten responses. At 60s A restarts
+  // while B serves six more successes, hiding A's reset if rates follow aggregation.
+  return {
+    interval: "5s",
+    input_series: [
+      { series: 'up{job="occ-api",instance="a"}', values: "1 1 1 stale 0 1 _ _ _ 1 1 1 1" },
+      { series: 'up{job="occ-api",instance="b"}', values: "1+0x12" },
+      responses("a", "2xx", "0 0 1 stale _ 2 _ _ _ 2 3 4 0"),
+      responses("a", "5xx", "0 0 0 stale _ 0 _ _ _ 0 1 1 0"),
+      responses("b", "2xx", "0 0 1 2 2 2 2 2 2 2 2 3 9"),
+      responses("b", "4xx", "0 0 0 0 0 0 0 0 0 0 1 1 1"),
+      responses("b", "5xx", "0 0 0 0 0 0 0 0 0 0 1 1 1"),
+    ],
+    promql_expr_test: [
+      // A single scrape and idle traffic have no percentage. Successes alone give 0%.
+      check("0s"),
+      check("5s"),
+      check("10s", 0),
+      // B keeps reporting while A disappears from discovery, then fails a scrape.
+      check("15s"),
+      check("20s"),
+      // A recovers, then stops reporting. Its last up=1 must not mask the gap.
+      check("25s", 0),
+      check("40s"),
+      check("45s", 0),
+      check("50s", 25),
+      check("55s", 20),
+      check("60s", 12.5),
+      check("6m"),
+      { expr: query(3), eval_time: "5s", exp_samples: [] },
+      {
+        expr: query(3),
+        eval_time: "55s",
+        exp_samples: [
+          { labels: '{status_class="2xx"}', value: 7 / 60 },
+          { labels: '{status_class="4xx"}', value: 1 / 60 },
+          { labels: '{status_class="5xx"}', value: 2 / 60 },
+        ],
+      },
+    ],
+  };
+}
+
 async function readGrafanaDashboard(origin: string, uid: string) {
   const response = await fetch(`${origin}/api/dashboards/uid/${uid}`, {
     signal: AbortSignal.timeout(3_000),
@@ -324,6 +384,17 @@ test(
       }
     }
     const { promURL, containers } = await startPrometheus();
+    // Use the server image's promtool for repeatable scrape timing and replica resets.
+    const rules = { fuzzy_compare: true, tests: [httpPanelTests(packagedPanels)] };
+    await writeFile(join(directory, "http.test.yml"), JSON.stringify(rules));
+    await run(engine, [
+      "exec",
+      containers[0][1],
+      "/bin/promtool",
+      "test",
+      "rules",
+      "/etc/occ-test/http.test.yml",
+    ]);
     const status: unknown = (await fixture.request("GET", "/installation")).status;
     assert(status === 200, "Expected the authenticated Installation request to succeed");
     await waitForMonitoring(

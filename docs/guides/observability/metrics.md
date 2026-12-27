@@ -72,7 +72,7 @@ Verify every expected replica appears in Prometheus Targets. Each must have
 `up == 1`. For a selected deployment, useful queries are:
 
 ```promql
-sum by (cluster, installation) (rate(occ_http_requests_total[5m]))
+sum by (cluster, installation) (rate(occ_http_responses_total[5m]))
 
 histogram_quantile(0.95,
   sum by (cluster, installation, le)
@@ -91,6 +91,18 @@ histogram_quantile(0.95,
   sum by (cluster, installation, operation, le)
     (rate(occ_agent_operation_duration_seconds_bucket[5m])))
 ```
+
+On the [demo dashboard](demo.md), **Requests per second** shows status classes
+with a positive one-minute rate. **API 5xx percentage** compares the five-minute
+5xx rate with the rate for all completed responses. A value of 0% means that
+Prometheus measured traffic but no increase in the 5xx counters.
+
+The percentage requires a positive total rate and a fresh, successful scrape
+for each `occ-api` target seen in the five-minute window. The demo scrapes every
+five seconds. Each target’s latest `up` sample must equal 1 and be less than
+15 seconds old. If a target disappears, the percentage can stay blank until
+its last scrape leaves the window. Check **Scrape health** and the
+[HTTP scrape requirements](../../reference/metrics.md#application-families).
 
 Never sum Agent inventory, queue depth, or oldest work age across workers: each reports shared
 database state. Monitor `up` alongside inventory so no data is not mistaken for

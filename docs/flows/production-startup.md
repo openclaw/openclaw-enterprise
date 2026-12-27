@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-12-22"
-last_updated_session: "authoring-run/57291ded-adc9-4bce-b709-67ab0f281e5d"
+updated: "2026-12-27"
+last_updated_session: "authoring-run/01c64f49-35bb-4e07-8e16-7083a65cc975"
 ---
 
 # Production Startup Flow
@@ -275,10 +275,12 @@ returns. API startup allows 120 one-second failures; readiness times out after o
 second. [Worker startup](../../scripts/production-healthcheck.ts) allows 24
 five-second failures.
 
+With metrics enabled, `apps/controller/src/metrics/index.ts:createOccMetrics`
+initializes six API status counters at zero before
 `apps/controller/src/metrics/listener.ts:startMetricsListener`
-[bounds scrapes](../reference/metrics.md#configuration-and-access).
-
-`apps/controller/src/index.ts:createFastifyApp`
+[accepts scrapes](../reference/metrics.md#configuration-and-access).
+The response hook in `apps/controller/src/index.ts:createFastifyApp` records
+completed requests in both the [status and route counters](../reference/metrics.md#application-families).
 
 On `SIGTERM`, the API stops accepting connections and drains requests with
 `Connection: close`, avoiding the 72-second keep-alive wait. Its single `Recreate`
@@ -415,6 +417,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 16:27: Trace API status counters from startup to response completion. (authoring-run/01c64f49-35bb-4e07-8e16-7083a65cc975 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
 - 2026-12-22 21:34: Merge inventory safety and tenant checkpoints. (authoring-run/57291ded-adc9-4bce-b709-67ab0f281e5d - 25458f0f35bd7084e0ccc5ad19b31a5a561f3256)
 
