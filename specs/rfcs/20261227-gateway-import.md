@@ -14,11 +14,9 @@ author: roboclaw-bot
 
 ## Summary
 
-Recommend **Migrate** first. A verified OpenClaw backup supplies conversations
-and reviewed settings to a new OpenClaw Enterprise (OCE) Agent.
-
-**Attach** proposes management on the existing host, including macOS. Both paths
-are unavailable. These are recommendations for review, not maintainer decisions.
+Recommend **Migrate** first: bring conversations and reviewed settings from a
+verified backup into a new OpenClaw Enterprise (OCE) Agent. **Attach** would
+manage the existing host, including macOS. Neither path is available or approved.
 
 ## Motivation
 
@@ -28,8 +26,8 @@ refuses foreign units.
 
 ## Goals and limits
 
-Start with one native `main` Agent, SQLite and the default workspace. Use
-Dedicated OpenClaw on single-cluster Kubernetes with a [worker-capable Sandbox](../../docs/reference/harness-execution.md#native-worker-support).
+Support one native `main` Agent, SQLite, default workspace and Dedicated
+OpenClaw on single-cluster Kubernetes with a [worker-capable Sandbox](../../docs/reference/harness-execution.md#native-worker-support).
 Keep [one Gateway per Agent](../../docs/design.md#details) and separate Harness storage.
 Refuse other layouts before provisioning. Never merge histories, replace an
 Agent or run both copies.
@@ -38,9 +36,9 @@ Agent or run both copies.
 
 ### Check versions without uploading
 
-Before preview, `occ agent import --check-target-version --archive FILE`
-verifies a full backup locally and sends only its version and request ID.
-A match cannot authorize restore. `--check` remains read-only.
+`occ agent import --check-target-version --archive FILE` verifies the full
+backup locally before preview. Send only its version and request ID. A match
+never authorizes restore; `--check` remains read-only.
 
 ### Migrate: preview before creating an Agent
 
@@ -126,7 +124,7 @@ new private receipt before sending. Exclude file paths, contents and credentials
 After a lost reply, `occ agent import --resume FILE` resends it to the same
 destination without rereading inventory or changing IDs.
 
-Dashed arrows show proposed steps. The solid arrow shows existing provisioning.
+Dashed: proposed. Solid: existing provisioning.
 
 ```mermaid
 ---
@@ -209,10 +207,9 @@ revokes access without deletion. URLs and SSH are not ownership.
 ### APIs
 
 `POST /namespaces/:namespaceId/agents/import-version-checks` accepts only
-`{requestId, backupVersion}`. Return a work handle. `GET` on that route plus
-`/:checkId` returns
-status, expiry and, on completion, both versions and the comparison. Refuse
-changed input on replay. Never issue a preview ID or archive digests.
+`{requestId, backupVersion}`; return a work handle. Reject changed replay input.
+`GET /:checkId` on that route returns status, expiry and, after completion,
+both versions and their comparison. No preview ID or archive digests.
 
 `POST /namespaces/:namespaceId/agents/import-preview` accepts the archive,
 name, model and Source IDs. Return the preview ID, expiry, redacted report,
@@ -223,10 +220,10 @@ and Namespace. Never return file contents.
 
 Add a distinct body to `POST /namespaces/:namespaceId/agents/provision`:
 `{kind: "gatewayImport", requestId, previewId, inventoryDigest, optionIds, development}`.
-Fingerprint this entire body. Reject extra fields. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
-authorize and look up Namespace, actor and request ID first. Reauthorize saved
-work. Matching fingerprints return the same handle even after cleanup. Changed
-input conflicts. Neither case reads staging or queues work.
+Fingerprint the whole body; reject extra fields. In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
+authorize and first look up Namespace, actor and request ID. Reauthorize saved
+work: matching fingerprints return its handle even after cleanup; changes conflict.
+Neither reads staging or queues work.
 
 Only new requests lock an unused, unexpired preview. Resolve its frozen name,
 Configuration, Dedicated mode and `harnessAuth` server-side. Recheck owner,
@@ -245,23 +242,18 @@ before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
 
-Queue checks by Installation, Namespace, actor and request ID. Bind results to
-the image digest; expire them after 15 minutes, not cleanup. Recommend one
-execution and at most two unsettled checks per Namespace. On first takeover
-of started work, atomically save cleanup-only state and slot disposition and
-invalidate the old claim under the current lease and Namespace lock. Later
-UID discovery or takeover cannot reclaim a freed slot. Recovery cannot dispatch
-or release gates. Replay returns cleanup pending, interrupted after cleanup,
-or expiry.
+Key checks by Installation, Namespace, actor and request ID. Digest-bound results
+expire after 15 minutes; cleanup does not. Limit each Namespace to one execution
+and two unsettled checks. At first takeover of started work, atomically invalidate the old claim
+and persist cleanup-only state and permanent slot disposition under lease and
+Namespace lock.
 
-Free the execution slot early only if no Job UID was recorded before takeover.
-Gate release requires UID recording under a valid lease. Otherwise retain the
-slot until verified cleanup: a gate update can already be in flight. Retain
-late-CREATE cleanup after freeing the slot.
-
-An unsent CREATE can remain unresolved indefinitely; two block admission.
-Advise operator investigation privately, never expiry as a remedy. Use queue
-retry delays and fair scheduling; never discard cleanup to admit work.
+Release the slot early only without a recorded UID; otherwise retain it until verified
+cleanup because gate updates may be in flight. Reconcile late CREATEs. Neither
+late UIDs nor subsequent takeovers reclaim freed slots. Recovery never dispatches
+or releases gates. Replay returns cleanup pending, interrupted after cleanup, or expiry.
+Two unsent CREATEs can block admission indefinitely. Advise private investigation,
+not expiry. Retry fairly with queue delays; never discard cleanup.
 
 Persist preview owner, expiry and opaque staging references in PostgreSQL; bind
 the confirmed selection digest to one request. Keep manifests and imported
@@ -273,25 +265,32 @@ cleanup. Retain restore status and volume identities.
 
 ### Driver contracts
 
-Add optional Compute version inspection and cleanup. Only the worker measures
-the installed package in an isolated, time-limited Job. Verify platform manifest
-bytes against the configured digest. Kubernetes Compute can take optional
-`images.gatewayManifestBase64` from the Installation for offline k3d.
-Reject indexes, unverified results and changed images. Persist CREATE intent
-before sending. Compute must bind cleanup to the original physical placement
-and require admission that preserves scheduling gates. Refuse unsupported
-placements; OCC stores opaque evidence. Changed placement cannot prove cleanup.
-Confirmed rejection proves non-creation; expiry and absent readback do not.
-For late creation, verify ownership, record the UID under the current lease,
-and delete that UID and its Pods without releasing gates. Never retry CREATE
-as a cleanup fence. Publish no terminal comparison or refusal before verified
-cleanup or confirmed non-creation. No archive storage is needed.
+For optional Compute version inspection, only the worker measures the installed
+package in an isolated, time-limited Job.
+Compute verifies platform manifest bytes against the configured digest; offline
+k3d may supply `images.gatewayManifestBase64`. Reject indexes, changed images
+and unverified results. Before CREATE, persist intent and opaque evidence pinning
+cluster and Namespace UIDs. Drift cannot prove cleanup.
 
-Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
-initial state: validate placement and capacity; accept an Agent-bound restore
-reference in `prepareRevision`; report completion or refusal; clean staging.
-Kubernetes Compute completes restore before creating the Gateway Deployment.
-Drivers without equivalent support refuse import.
+Recommend commissioning one managed Restricted tenant. Reserve Jobs for the
+authenticated worker's version checks. Enforce the fixed, gated template. Require
+a scheduling gate on every Pod CREATE by the verified, distinct Job controller there. Match request Namespace
+and authenticated creator, not labels or object names. Leave ordinary Deployment
+Pods and other Namespaces unaffected. No new worker/API grants. Without independent
+commissioning evidence, refuse before CREATE. Exclude preview and restore Jobs.
+
+Protect updates, deletes and both binding endpoints. Only the worker releases a gate after
+lease-bound UID recording. Guard late submissions; name reuse never transfers
+eligibility. Fence writers and verify cleanup before decommissioning. For late
+Jobs, verify ownership, record UID under lease and delete by UID with their Pods
+without releasing gates. Never retry CREATE as a fence. Confirmed rejection proves
+non-creation; expiry and absence do not. Withhold terminal comparisons and
+refusals until non-creation or verified cleanup. No archive staging.
+
+Optional [Compute](../../packages/contracts/src/drivers/compute/index.ts) initial state validates placement and capacity,
+accepts an Agent-bound restore reference in `prepareRevision`, reports completion
+or refusal and cleans staging. Restore before creating the Gateway Deployment.
+Unsupported Drivers refuse import.
 
 Extend [Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts) with
 optional workspace validation, pre-enrollment staging and reserved-instance
@@ -308,8 +307,7 @@ without destruction. Keep SSH ownership checks unchanged.
 
 ## Simplifications
 
-Reuse provisioning, Credential Sources and deployment status. Image tags cannot
-prove package versions.
+Reuse provisioning, Credential Sources and deployment status. Tags cannot prove package versions.
 
 ## Acceptance Criteria
 
@@ -324,16 +322,15 @@ Compute and a matching runtime. No acceptance criterion is complete.
   restore completion before first start. Verify histories and workspace across Pod
   replacement. With a test credential, continue an imported conversation and
   verify the model reply. Record missing model proof separately.
-- **AC-2:** Before upload, verify a matching version and refuse an older backup
-  with both versions and a remedy. Verify Job cleanup. Repeat at preview.
-  Interrupt before CREATE; separately delay CREATE beyond takeover. A second
-  check must finish without redispatching the old request. Remove late Pods by
-  UID without releasing gates. Crash again after recording the late UID; do not
-  reclaim the freed slot. Verify the two-unsettled limit and changed-placement
-  refusal. With a recorded UID, retain the slot through in-flight gate updates
-  until cleanup.
-  Try corruption, unsupported layouts, a wrong Namespace and grant revocation. Check
-  errors, audited denials, no unauthorized writes and no Gateway start.
+- **AC-2:** Before upload, verify a match and refuse an older backup with both
+  versions and a remedy. Verify Job cleanup; repeat comparison at preview.
+  Interrupt before CREATE and delay CREATE past takeover. A second check must
+  finish without redispatch. Delete late Pods by UID without gate release;
+  crash after recording the late UID without reclaiming the slot. Verify the
+  two-unsettled limit, placement-drift refusal and known-UID retention through
+  in-flight gate updates and cleanup. Test corruption, unsupported layouts,
+  wrong Namespace and revoked grants: errors, audited denials, no unauthorized
+  writes or Gateway start.
 - **AC-3:** Apply from a fresh CLI. Lose the reply; replay after cleanup.
   Expect one handle and Agent. Refuse changed choices and expired unused
   previews. Interrupt restore; verify no start on partial state.
@@ -361,9 +358,10 @@ Compute and a matching runtime. No acceptance criterion is complete.
 | Security: archived identities? | Fresh identities and explicit Sources. Old grants cannot authorize OCE access. |
 | Sandbox: workspace trees? | Separate handoff. The bootstrap Secret cannot preserve a tree. |
 | Security: instructions active by default? | No. Startup reads require file-specific consent. |
+| Architecture/security: reserve tenant Jobs for inspection? | Recommend independent commissioning; unrelated Jobs need another Namespace. Otherwise refuse inspection. |
 | Compute: SSH for macOS? | Enrolled-host Driver. Linux units cannot express launchd or non-destructive detach. |
 
 ## Delivery and verification
 
-Prove conversion before enabling apply. Record commands, redacted output and
-proof gaps per change. Qualify Attach separately.
+Before enabling apply, prove conversion. Record commands, redacted results and
+gaps per change. Qualify Attach separately.

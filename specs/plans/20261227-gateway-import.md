@@ -26,22 +26,21 @@ Attach is not part of this plan.
   operator retain the request ID for retry. Reject extra fields and invalid
   versions. Never send the archive, its path, a client-selected image or a command.
 - Register the Namespace POST and GET in [the API](../../packages/contracts/src/api/routes.ts).
-  Use the existing IAM Driver and audit admission, dispatch, denials and outcomes
-  without request contents. Scope reads to the same Installation, Namespace and
-  actor. Recheck both create grants and Namespace readiness. Keep GET read-only.
-- Extend [durable work](../../packages/occ/src/controller-work.ts) with a pre-Agent
-  check. Under the Namespace lock, return the same handle on an exact replay,
-  conflict on changed input and enforce one execution and at most two unsettled
-  checks per Namespace in persistence. Under the current lease and Namespace
-  lock, atomically make recovered started work cleanup-only, invalidate the old
-  claim and save its permanent slot disposition. Forbid redispatch and gate
-  release. Free the slot early only if no UID was recorded before first takeover.
-  A known UID retains the slot until verified cleanup because a gate update can
-  be in flight. Late UID discovery and another crash cannot reclaim a freed slot.
-  Retain reconciliation after result expiry at 15 minutes. Two unsent CREATEs
-  can block admission indefinitely: advise operator investigation without exposing
-  another request or suggesting expiry clears it. Replay returns cleanup pending,
-  a terminal interrupted refusal after cleanup, or expiry. Never execute again.
+  Use existing IAM. Audit admission, dispatch, denials and outcomes without
+  contents. Restrict GET to the same Installation, Namespace and actor; recheck
+  both create grants and Namespace readiness without writes.
+- Extend [durable work](../../packages/occ/src/controller-work.ts) for pre-Agent checks.
+  Under the Namespace lock, return the original handle on exact replay, conflict
+  on changed input and enforce one execution and two unsettled checks in storage.
+  On first takeover of started work, atomically persist cleanup-only state and
+  permanent slot disposition and invalidate the old claim under lease and
+  Namespace lock. Release the slot only without a recorded UID; otherwise a
+  gate update may be in flight. Retain known-UID slots until verified cleanup.
+  A late UID or second crash cannot reclaim a freed slot. Never redispatch
+  or release gates during recovery. Results expire at 15 minutes; cleanup does
+  not. Two unsent CREATEs can block admission indefinitely. Advise private
+  investigation without disclosing other requests or recommending expiry.
+  Replay returns cleanup pending, interrupted after cleanup, or expiry.
 - Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
   measurement and cleanup. The [worker](../../apps/controller/src/worker.ts)
   owns the lease. Kubernetes Compute uses the configured Dedicated Gateway digest,
@@ -49,37 +48,53 @@ Attach is not part of this plan.
   OpenClaw package version, not archived files. Use a read-only root, no network,
   no service account token and no credential mounts. Bound time, retries and
   output. Accept only a successful result from the owned Job and exact Pod.
-  Before CREATE, require admission that preserves scheduling gates and persist
-  opaque cleanup evidence bound to the original physical placement. Compute
-  must verify that placement on every cleanup attempt; absence on a different
-  target cannot settle work. Refuse placements without these guarantees.
-  Verify the observed image identity. Reject missing, mutable or changed images
-  at dispatch and before reporting. Never expose helper logs.
-- For a local k3d import, read the exact platform manifest from containerd by
-  digest before writing the Installation. The local image alias may have no
-  registry. Pass at most 64 KiB of raw bytes as canonical Base64 in the optional
-  Kubernetes Compute setting `images.gatewayManifestBase64`. Do not take this
-  field from the archive or API. Check its SHA-256 against the configured image
-  digest in Compute. Apply the same format and observed image checks as for
-  anonymous HTTPS registry metadata. Refuse invalid inline evidence without
-  a registry fallback. Verify the offline path and rejection of stale evidence.
-- Reconcile cleanup by identity on failure, success, expiry and worker restart.
-  Record the UID under the valid lease before releasing a scheduling gate.
-  A lease check cannot cancel an in-flight Kubernetes update. Keep absent
-  readback unresolved. Retire cleanup only after confirmed rejection or verified
-  UID-based deletion and Pod removal. Never retry CREATE during cleanup. Test
-  interruption before send, late CREATE after takeover, second-check progress,
-  old replay, the two-unsettled bound, and known-UID retention during a delayed
-  gate update. Crash again after recording a late UID while another request owns
-  the execution slot; recovery must not reclaim that slot. Verify placement
-  drift cannot produce false cleanup. Use queue retry delays and fair claim order.
-  Publish no terminal comparison or refusal before verified cleanup or confirmed
-  non-creation. Test the CLI on a disposable
-  stack before creating an Agent. Use real equal and older releases. Check refusal
-  with both versions and a remedy, a revoked grant, wrong actor, changed image,
-  lost reply, expired handle and cleanup after interruption. Verify unchanged
-  Agent and Source inventories. This does not complete AC-2: preview must repeat
-  the comparison against the verified staged bytes.
+  Before CREATE, persist intent and opaque Compute evidence for the original
+  cluster and Namespace UID. Recheck physical placement on every cleanup attempt;
+  absence elsewhere proves nothing. Verify image identity at dispatch and before
+  reporting; refuse missing, mutable or changed images. Never expose helper logs.
+- For commissioning, follow the [stock tenant precedent](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant),
+  not its Box setting or Baseline exception. An independent security administrator
+  pins the Installation, cluster, managed Namespace name and UID under Restricted.
+  Fence writers and drain preexisting Jobs, their Pods and controllers that can
+  recreate Jobs. Reserve all Jobs there for version inspection. Verify authenticated worker, scheduler and Job-controller identities.
+  Reject a Job-controller credential shared with another controller.
+- Match the request Namespace before checking its UID: reject drift rather than
+  skipping a replacement. Admit only the authenticated worker's fixed, gated inspection Job template;
+  require every Pod created there by the genuine Job controller to retain the
+  scheduling gate with no preassigned node. Do not select by labels or generated
+  names. Protect Job and Pod updates, subresources and deletion; allow gate
+  removal only by the lease owner after UID recording. Restrict `bindings` and `pods/binding`
+  to the verified scheduler. Protect the Namespace and the last
+  effective Deny policy and binding from OCE and release writers.
+- Before dispatch, Compute requires trusted commissioning evidence for every
+  serving API server. On each server, require an audit record naming the policy and binding
+  that denied an ungated Pod CREATE from the real Job controller. Worker dry-run, impersonation or generic RBAC denial cannot substitute. Prove a
+  valid inspection stays gated until release, ordinary Deployment Pods run and
+  Jobs outside the tenant are unaffected. Refuse missing or stale evidence.
+  Keep protection through replacement and unresolved CREATEs. Fence new and
+  in-flight writes; keep UID-based cleanup available until verified settlement.
+  Only then decommission. Preview and restore
+  Jobs need a separate design.
+- For registry-less k3d aliases, read the platform manifest from containerd
+  by digest before writing the Installation. Optionally supply at
+  most 64 KiB of raw bytes as canonical Base64 in `images.gatewayManifestBase64`,
+  never from the archive or API. Compute verifies SHA-256, format and observed
+  image as for anonymous HTTPS metadata. Test offline success and stale inline
+  evidence; refuse invalid evidence without registry fallback.
+- Reconcile by identity on success, failure, expiry or restart. Record UID under
+  lease before gate release. Absence proves nothing.
+  Retire cleanup and publish a terminal comparison or refusal only after
+  confirmed non-creation or verified UID-based deletion and Pod removal. Never
+  retry CREATE during cleanup. Use queue retry delays and fair claim order.
+- Interrupt before send; separately delay CREATE beyond takeover. Exercise
+  second-check progress, stale replay, the two-unsettled bound and a known UID
+  with a gate update in flight. Crash again after late UID recording while
+  another request holds the slot. Verify no slot reclamation or cleanup on
+  changed placement. Before creating an Agent, exercise the shipping CLI with
+  matching and older releases, both versions and remedy on mismatch, revoked
+  grant, wrong actor, changed image, lost reply, expiry and interrupted cleanup.
+  Check unchanged Agent and Source inventories. AC-2 still requires comparing
+  the verified staged backup at preview.
 
 ### 2. Preview a backup without creating an Agent
 
@@ -256,6 +271,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27: Propose commissioning one managed tenant for version inspection; architecture and security review remain open.
 
 - 2026-12-27: Propose cleanup-only recovery after inspecting `169d6af58a90`.
 
