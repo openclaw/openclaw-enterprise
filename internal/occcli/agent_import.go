@@ -41,7 +41,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			target, err := client.GetNamespace(namespace)
 			if err != nil {
-				return err
+				return app.withRefusalHint(cmd, "namespace get", err)
 			}
 			ns, _ := target.(map[string]any)
 			if ns["id"] != namespace || ns["status"] != "ready" {

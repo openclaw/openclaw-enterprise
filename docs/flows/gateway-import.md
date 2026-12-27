@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/0be7c84b-5596-412a-b014-0441144a4def
+last_updated_session: authoring-run/0ecddc0f-37f4-4096-b5d1-9ffa98f724ff
 ---
 
 # Gateway backup check flow
@@ -56,8 +56,9 @@ operator to restore the selected Sandbox before retrying. When Dedicated
 OpenClaw is missing, the CLI shows the printable, single-line reason from
 `openclaw.settingRefusals.dedicated`, if present. Otherwise it asks the
 operator to check both Drivers. A denied read stops the command.
-`internal/occcli/refusals.go:withRefusalHint` preserves the Installation read
-remedy. Changing the selected Namespace cannot fix that refusal.
+`internal/occcli/refusals.go:withRefusalHint` names the denied read. A missing
+Namespace read grant stops the check before it reads the Installation. Changing
+the selected Namespace cannot fix an Installation scope refusal.
 The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
@@ -86,6 +87,9 @@ In preview mode, the same check reads the configuration declared in the verified
 the effective verbosity and thinking preferences into a new document. It accepts
 one entry that normalizes to `main`, including `Main`. Each setting overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
 the native OpenClaw Harness. No archived endpoint or credential is a draft input.
+Preview refuses an ACP main Agent before it sends a native draft. It compares
+literal OpenAI model IDs. It marks aliases and other indirect model references
+as unresolved without loading source plugins or looking up a provider.
 The report marks each configured workspace and the main Agent directory as
 replaced. Neither the report nor the draft contains the source paths.
 
@@ -116,6 +120,10 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 08:38: Report unresolved model references and reject ACP before validation (authoring-run/0ecddc0f-37f4-4096-b5d1-9ffa98f724ff - 871134fb4eb44f16c918aebca3216d2772531f63)
+
+- 2026-12-27 08:37: Name the denied Namespace read before checking Installation access (authoring-run/56897526-c5f9-4979-ab05-c4efb285c108 - 4534ced35d11ce175506b1cd1b1600e19f0741e5)
 
 - 2026-12-27 08:33: Identify replaced main Agent paths without their values (authoring-run/0be7c84b-5596-412a-b014-0441144a4def - 0708a311d1ea7ac0593c0e62038c72867faea7e7)
 

@@ -765,6 +765,42 @@ test(
     assert.equal(effective.get("agents.defaults.workspace"), "replaced");
     assert.equal(effective.get("agents.entries.main.workspace"), "replaced");
     assert.equal(effective.get("agents.entries.main.agentDir"), "replaced");
+
+    // The source can resolve an alias to the chosen model. The preview
+    // cannot make that comparison without the source catalog and plugins.
+    const settingsConfig = JSON.parse(await readFile(config, "utf8"));
+    const captureSettings = async (name) => {
+      await writeFile(config, JSON.stringify(settingsConfig), { mode: 0o600 });
+      await authored("config", "validate");
+      const file = join(root, name + ".tar.gz");
+      await authored("backup", "create", "--verify", "--output", file);
+      return file;
+    };
+    settingsConfig.agents.defaults.model = "fast";
+    settingsConfig.agents.defaults.models = { [defaultModel]: { alias: "fast" } };
+    const aliasBackup = await captureSettings("alias");
+    const alias = await observeGatewayDraft(apiPort, namespaceId, privateMarker, "off", (url) =>
+      preview(url, aliasBackup),
+    );
+    assert.equal(
+      JSON.parse(alias.stdout).settings.find((s) => s.path === "agents.defaults.model")
+        ?.disposition,
+      "unresolved",
+    );
+    assert.ok(!alias.stdout.includes(privateMarker) && alias.stderr === "");
+
+    // A native draft must not claim to preserve the ACP primary.
+    settingsConfig.agents.defaults.model = defaultModel;
+    delete settingsConfig.agents.defaults.models;
+    settingsConfig.agents.entries.main.runtime = { type: "acp" };
+    settingsConfig.agents.entries.main.model = "openai/gpt-5.2";
+    const acp = await captureSettings("acp");
+    await assert.rejects(preview(direct, acp), (error) => {
+      assert.equal(error.stdout, "");
+      assert.match(error.stderr, /ACP main Agent.*native OpenClaw/u);
+      assert.ok(!error.stderr.includes(privateMarker));
+      return true;
+    });
     // A verified config-only archive has an empty SQLite inventory. It cannot
     // supply the Gateway state needed for migration.
     const settings = join(root, "private-config-only.tar.gz");
