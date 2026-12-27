@@ -127,6 +127,20 @@ export async function verifyGatewayImportSource({
     );
   const before = await inventory();
 
+  // Reject invalid names before reaching even the terminal prerequisite.
+  // ECMAScript also treats a boundary byte order mark as whitespace.
+  for (const invalid of ["one\u2028two", "one\u2029two", "\uFEFFname", "name\uFEFF"]) {
+    await assert.rejects(
+      run(...prepare, "--enroll-openai", invalid, "--enrollment-receipt", receipt),
+      (error) => {
+        assert.equal(error.stdout, "");
+        assert.match(error.stderr, /--enroll-openai needs a Source name/u);
+        assert.ok(!error.stderr.includes(invalid));
+        return true;
+      },
+    );
+  }
+  assert.equal((await readdir(root)).includes(receiptName), false);
   // No credential input is accepted for a check, or from a background pipe.
   await assert.rejects(run(...enroll, "--check"), (error) => {
     assert.equal(error.stdout, "");

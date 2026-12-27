@@ -117,6 +117,27 @@ func gatewayMainEntry(agents map[string]any) (map[string]any, bool) {
 	return nil, true
 }
 
+// Alias resolution depends on the source catalog, plugins and profile.
+// Compare literal OpenAI IDs only, including the possibility that the part
+// after the provider prefix is itself a configured alias.
+func literalImportModel(selected string, defaults, main map[string]any) bool {
+	if !importModel.MatchString(selected) {
+		return false
+	}
+	for _, scope := range []map[string]any{defaults, main} {
+		models, _ := scope["models"].(map[string]any)
+		for _, raw := range models {
+			entry, _ := raw.(map[string]any)
+			alias, _ := entry["alias"].(string)
+			alias = strings.TrimSpace(alias)
+			if strings.EqualFold(alias, selected) || strings.EqualFold(alias, strings.TrimPrefix(selected, "openai/")) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Copy only finite, nonsecret preferences into a new document. Unknown keys can
 // themselves contain private data, so never interpolate them into diagnostics.
 func projectGatewaySettings(config map[string]any, model string) (map[string]any, []any, error) {
@@ -125,6 +146,9 @@ func projectGatewaySettings(config map[string]any, model string) (map[string]any
 	main, ok := gatewayMainEntry(agents)
 	if !ok {
 		return nil, nil, errors.New("settings preview supports only the default Agent, main")
+	}
+	if runtime, _ := main["runtime"].(map[string]any); runtime["type"] == "acp" {
+		return nil, nil, errors.New("settings preview does not support an ACP main Agent; select a backup with a native OpenClaw main Agent")
 	}
 	var decisions []any
 	report := func(path, disposition, reason string) {
@@ -150,9 +174,12 @@ func projectGatewaySettings(config map[string]any, model string) (map[string]any
 		selected = override
 		modelPath = "agents.entries.main.model"
 	}
-	if selected == model {
+	switch {
+	case selected != "" && !literalImportModel(selected, defaults, main):
+		report(modelPath, "unresolved", "Check the source model reference locally. Preview uses the operator selection without resolving aliases or profiles.")
+	case selected == model:
 		report(modelPath, "kept", "The primary model matches the operator selection.")
-	} else {
+	default:
 		report(modelPath, "replaced", "Use the operator selection instead of an archived or missing primary model.")
 	}
 	target := map[string]any{

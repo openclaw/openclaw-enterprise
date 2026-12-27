@@ -50,8 +50,13 @@ func (app *application) agentImportCommand() *cobra.Command {
 					return errors.New("--openai-source must name a Credential Source ID")
 				}
 				if sourceName != "" && !validImportSourceName(sourceName) {
-					return errors.New("--enroll-openai needs a Source name of at most 200 characters without controls or surrounding whitespace")
+					return errors.New("--enroll-openai needs a Source name of at most 200 characters without controls, line breaks or surrounding whitespace")
 				}
+			}
+			if reviewWorkspace {
+				ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
+				defer cancel()
+				return app.reviewGatewayWorkspace(ctx, archive)
 			}
 			namespace, client, err := app.namespaceClient()
 			if err != nil {
@@ -64,7 +69,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			target, err := client.GetNamespace(namespace)
 			if err != nil {
-				return err
+				return app.withRefusalHint(cmd, "namespace get", err)
 			}
 			ns, _ := target.(map[string]any)
 			if ns["id"] != namespace || ns["status"] != "ready" {
@@ -114,9 +119,6 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
 			defer cancel()
-			if reviewWorkspace {
-				return app.reviewGatewayWorkspace(ctx, archive)
-			}
 			if !check {
 				return app.importOpenAISource(ctx, cmd, client, capabilities, archive, namespace, sourceName, sourceID, receipt)
 			}

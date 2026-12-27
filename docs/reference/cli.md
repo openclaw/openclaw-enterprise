@@ -13,7 +13,7 @@ its environment variable; `--namespace=` does so for Installation-scoped
 | -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--url`              | `OCC_URL`              | Required for resource commands. An HTTP or HTTPS origin, without embedded credentials, a base path, query, or fragment.                          |
 | `--service-key-file` | `OCC_SERVICE_KEY_FILE` | Required for resource commands. Path to JSON containing `data.key`: a locally prepared bootstrap file or a complete issued service-key response. |
-| `--namespace`        | `OCC_NAMESPACE`        | Required for `configuration`, `preset`, `credential-source`, `iam`, and `agent` commands. Supply the Namespace ID, not its name.                 |
+| `--namespace`        | `OCC_NAMESPACE`        | Namespace ID for `configuration`, `preset`, `credential-source`, `iam` and `agent`, except offline `agent import --review-workspace`.            |
 | `--ca-bundle`        | `OCC_CA_BUNDLE`        | Adds a PEM certificate-authority bundle to the system trust roots for HTTPS. TLS verification cannot be disabled.                                |
 | `--timeout-seconds`  | `OCC_TIMEOUT_SECONDS`  | Positive whole seconds for an OCC request or installation handoff check. Default: `30`.                                                          |
 | `--output`, `-o`     | —                      | Command-specific formats and defaults appear in `--help`. Unsupported explicit values fail before requests.                                      |

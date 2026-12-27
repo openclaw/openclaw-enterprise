@@ -57,21 +57,26 @@ func TestGatewayImportCheckPreflight(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, tc := range []struct{ name, namespace, want string }{
 		{"namespace", other, "hint: pass --namespace " + testNamespaceID},
+		{"grant", other, `hint: "occ namespace get" needs Namespace read;`},
 		{"installation", testNamespaceID, "needs an Installation-scoped key; no --namespace value helps"},
 		{"archive", testNamespaceID, "local archive check failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
+			denial := mismatch
+			if tc.name == "grant" {
+				denial = "The exact platform operation was not authorized."
+			}
 			refuse := func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprintf(w, `{"error":{"code":"FORBIDDEN","message":%q},"meta":{"requestId":"req_11111111-1111-4111-8111-111111111111"}}`, mismatch)
+				fmt.Fprintf(w, `{"error":{"code":"FORBIDDEN","message":%q},"meta":{"requestId":"req_11111111-1111-4111-8111-111111111111"}}`, denial)
 			}
 			mux.HandleFunc("GET /namespaces/"+other, refuse)
 			mux.HandleFunc("GET /namespaces/"+testNamespaceID, func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"data":{"id":%q,"status":"ready"},"meta":{"requestId":"req_22222222-2222-4222-8222-222222222222"}}`, testNamespaceID)
 			})
 			selectedKey := key
-			if tc.name == "archive" {
+			if tc.name == "archive" || tc.name == "grant" {
 				selectedKey = writeKeyFile(t, fmt.Sprintf(`{"data":{"key":%q}}`, rand.Text()))
 				mux.HandleFunc("GET /installation", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `{"data":{"capabilities":{"openclaw":{"executionModes":["dedicated"]},"agentProvisioning":{"executionModes":["dedicated"]}}},"meta":{"requestId":"req_33333333-3333-4333-8333-333333333333"}}`)
@@ -88,6 +93,35 @@ func TestGatewayImportCheckPreflight(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Count(err.Error(), "hint:") > 1 || strings.Contains(err.Error(), archive) || out.Len() != 0 {
 				t.Fatalf("expected %q without another remedy or archive details, got %v", tc.want, err)
 			}
+		})
+	}
+}
+
+// A provider prefix alone does not disambiguate aliases or profile suffixes.
+func TestGatewaySettingsModelReferences(t *testing.T) {
+	for _, tc := range []struct{ name, primary, want string }{
+		{"qualified alias", "openai/FAST", "unresolved"},
+		{"profile", "openai/gpt-5.1@work", "unresolved"},
+		{"literal", "openai/gpt-5.1", "kept"},
+		{"different", "openai/gpt-5.2", "replaced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := map[string]any{"model": tc.primary, "models": map[string]any{"openai/gpt-5.1": map[string]any{"alias": "fast"}}}
+			config := map[string]any{"agents": map[string]any{"entries": map[string]any{"main": main}}}
+			_, rows, err := projectGatewaySettings(config, "openai/gpt-5.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				decision := row.(map[string]any)
+				if decision["path"] == "agents.entries.main.model" {
+					if decision["disposition"] != tc.want {
+						t.Fatalf("expected %s, got %v", tc.want, decision["disposition"])
+					}
+					return
+				}
+			}
+			t.Fatal("no primary model decision")
 		})
 	}
 }

@@ -219,14 +219,7 @@ function developmentEngineEnvironment(environment, state) {
 
 // Review actual stock backups in a separate home so a collision or custom
 // workspace never changes the settings and Source fixtures.
-async function verifyGatewayWorkspace({
-  root,
-  verifierPath,
-  namespaceId,
-  url,
-  keyPath,
-  inventory,
-}) {
+async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
   const before = await inventory();
   const home = await mkdtemp(join(root, "review-home-"));
   const workspace = join(home, ".openclaw", "workspace");
@@ -255,13 +248,9 @@ async function verifyGatewayWorkspace({
   };
   const review = (file, output = "json") =>
     execute(occ, ["agent", "import", "--review-workspace", "--archive", file, "-o", output], {
-      cwd: repository,
-      env: {
-        PATH: verifierPath,
-        OCC_NAMESPACE: namespaceId,
-        OCC_URL: url,
-        OCC_SERVICE_KEY_FILE: keyPath,
-      },
+      cwd: home,
+      // The operator has not selected a destination or obtained an OCC key.
+      env: { PATH: verifierPath, HOME: home },
     });
   const digest = (text) => createHash("sha256").update(text).digest("hex");
   const checkPrivateOutput = (text) => {
@@ -814,14 +803,7 @@ test(
       imported: false,
     });
     assert.equal(report.stderr, "");
-    await verifyGatewayWorkspace({
-      root,
-      verifierPath,
-      namespaceId,
-      url: direct,
-      keyPath: state.keyPath,
-      inventory,
-    });
+    await verifyGatewayWorkspace({ root, verifierPath, inventory });
     const preview = (url, file, ...extra) =>
       importBackup(
         url,
@@ -911,6 +893,42 @@ test(
     assert.equal(effective.get("agents.defaults.workspace"), "replaced");
     assert.equal(effective.get("agents.entries.main.workspace"), "replaced");
     assert.equal(effective.get("agents.entries.main.agentDir"), "replaced");
+
+    // The source can resolve an alias to the chosen model. The preview
+    // cannot make that comparison without the source catalog and plugins.
+    const settingsConfig = JSON.parse(await readFile(config, "utf8"));
+    const captureSettings = async (name) => {
+      await writeFile(config, JSON.stringify(settingsConfig), { mode: 0o600 });
+      await authored("config", "validate");
+      const file = join(root, name + ".tar.gz");
+      await authored("backup", "create", "--verify", "--output", file);
+      return file;
+    };
+    settingsConfig.agents.defaults.model = "fast";
+    settingsConfig.agents.defaults.models = { [defaultModel]: { alias: "fast" } };
+    const aliasBackup = await captureSettings("alias");
+    const alias = await observeGatewayDraft(apiPort, namespaceId, privateMarker, "off", (url) =>
+      preview(url, aliasBackup),
+    );
+    assert.equal(
+      JSON.parse(alias.stdout).settings.find((s) => s.path === "agents.defaults.model")
+        ?.disposition,
+      "unresolved",
+    );
+    assert.ok(!alias.stdout.includes(privateMarker) && alias.stderr === "");
+
+    // A native draft must not claim to preserve the ACP primary.
+    settingsConfig.agents.defaults.model = defaultModel;
+    delete settingsConfig.agents.defaults.models;
+    settingsConfig.agents.entries.main.runtime = { type: "acp" };
+    settingsConfig.agents.entries.main.model = "openai/gpt-5.2";
+    const acp = await captureSettings("acp");
+    await assert.rejects(preview(direct, acp), (error) => {
+      assert.equal(error.stdout, "");
+      assert.match(error.stderr, /ACP main Agent.*native OpenClaw/u);
+      assert.ok(!error.stderr.includes(privateMarker));
+      return true;
+    });
     // A verified config-only archive has an empty SQLite inventory. It cannot
     // supply the Gateway state needed for migration.
     const settings = join(root, "private-config-only.tar.gz");

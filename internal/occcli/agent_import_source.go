@@ -22,8 +22,10 @@ import (
 )
 
 func validImportSourceName(name string) bool {
-	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 200 &&
-		strings.TrimSpace(name) == name && !strings.ContainsFunc(name, unicode.IsControl)
+	// Match the OCC Name schema, including JavaScript's boundary whitespace.
+	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 200 &&
+		strings.TrimFunc(name, serviceKeyWhitespace) == name && !strings.ContainsFunc(name, unicode.IsControl) &&
+		!strings.ContainsAny(name, "\u2028\u2029")
 }
 
 func checkImportOrigin(raw string) error {

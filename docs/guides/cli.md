@@ -39,7 +39,8 @@ contain credentials. See the [check flow](../flows/gateway-import.md).
 
 ### Review workspace files locally
 
-Keep the report private. Use a Linux or macOS backup with one main Agent,
+Use the local OpenClaw verifier. You do not need an OCC connection, key or
+Namespace for this review. Keep the report private. Use a Linux or macOS backup with one main Agent,
 the default `.openclaw/workspace` and one JSON configuration without includes.
 
 ```sh
@@ -61,29 +62,24 @@ occ agent import --preview-settings --archive "$ARCHIVE" \
   --name "$NAME" --model openai/gpt-5.1 --output json
 ```
 
-Use a full gzip backup from Linux or macOS with one default Agent and a single
-JSON configuration without includes. Preview limits the archive to 1 GiB, the
-expanded stream to 4 GiB, and the manifest and configuration to 1 MiB each.
-Use a protected local temporary directory with space for a private copy and
-uncompressed database snapshots. Check it after an interruption.
+Use a full Linux or macOS gzip backup: one native Agent that normalizes to `main`
+(such as `Main`) and one JSON configuration without includes. Limits: 1 GiB
+compressed, 4 GiB expanded, 1 MiB each for the manifest and configuration.
+Protect temporary space for the copy and uncompressed database snapshots.
+Check for leftover files after an interruption.
 
-Preview needs Namespace read and Agent create access, not Installation read.
-It accepts a single Agent ID that normalizes to `main`, such as `Main`.
-The report identifies replaced default and main workspaces and the main Agent
-directory by setting name. It does not print or send the source paths.
-Add `--source-id "$SOURCE_ID"` to check a
-Source in the selected Namespace. A report with `sourceAccessChecked: true`
-means OCC confirmed that the Source is ready and that you can operate it.
-It does not mean the Source works with the selected model or that the Agent
-can use it after deployment. OCC does not save the draft or reserve the name.
+Preview requires Namespace read and Agent create, not Installation read.
+With `--source-id "$SOURCE_ID"`, `sourceAccessChecked: true` confirms Source
+readiness and your operate permission in this Namespace, not model compatibility
+or deployed Agent access. OCC neither saves the draft nor reserves the name.
 
-Review the report before you proceed. The preview uses the selected model and
-the standard OpenAI Responses endpoint. For thinking and verbosity, it uses
-each `main` override or the corresponding default. A fallback list alone does
-not replace the default primary model. It replaces Gateway listener settings and
-omits archived credentials, endpoints, plugins and other settings. The report
-lists decisions without copying values. Review unlisted settings locally.
-A valid draft does not prove deployment, version compatibility or state transfer.
+Preview uses your model and the standard OpenAI Responses endpoint. For an
+`unresolved` model, check the alias or profile on the source. Main thinking and
+verbosity override their defaults. Fallbacks alone do not override the primary.
+The report names replaced Gateway listener settings, workspaces and Agent
+directory without printing or sending source paths. It omits archived credentials,
+endpoints and plugins. Review unlisted settings locally. Validation does not
+prove deployment, version compatibility or state transfer.
 
 ### Prepare one OpenAI Credential Source
 
@@ -94,7 +90,8 @@ provider or owner of a value in an archived config file. Do not paste an old
 sign-in or a value copied from the archive.
 
 Use a regular file, not a link. The same archive and scratch limits apply as
-for settings preview. Choose the OCC origin, Namespace and Source name. Use a key with
+for settings preview. Choose the OCC origin, Namespace and Source name. Use 1 to 200 characters
+without controls, line breaks or surrounding whitespace. Use a key with
 Installation and Namespace read access and Credential Source create permission:
 
 ```sh
