@@ -49,7 +49,10 @@ Attach is not part of this plan.
   cluster and Namespace UID. Recheck physical placement on every cleanup attempt;
   absence elsewhere proves nothing. Verify image identity at dispatch and before
   reporting; refuse missing, mutable or changed images. Never expose helper logs.
-- An independent security administrator pins the Installation, cluster and
+- Pre-upload inspection requires one serving API server, as in [OpenShell k3d](../../internal/occdev/openshell_k3d.go).
+  The Job controller might never contact other servers. An independent security
+  administrator verifies server inventory, not load-balancer addresses. Pin the
+  server, Installation, cluster and
   [managed tenant](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
   name and UID under Restricted, without the Box exception. Fence ordinary
   writers, including workers. Drain Jobs, their Pods and recreating controllers.
@@ -61,19 +64,18 @@ Attach is not part of this plan.
   disabling the last effective Deny policy or binding.
 - During commissioning only, independently block node assignment and both
   binding endpoints. Admit only the administrator's fixed, credential-free,
-  ungated probe Job. The real Job controller requests its Pod. Require each
-  serving API server's audit record linking the probe Job UID to denial by the
-  named Pod gate policy and binding. Dry runs, impersonation and unrelated
-  denials do not count. If any probe Pod is admitted or any server lacks
-  evidence, keep writers and scheduling blocked. Never infer coverage from a
-  load balancer response.
+  ungated probe Job. Require the pinned server's audit record linking its UID
+  and the real Job controller's Pod request to the named gate policy and binding
+  that denied it. Exclude dry runs, impersonation and unrelated denials. Keep
+  writers and scheduling blocked on admission or missing evidence.
 - Close probe admission, drain in-flight writes, delete probes by UID and verify
   absence before enabling only the worker's fixed gated inspection Jobs. Keep
   the Pod guard unchanged. Restrict `bindings` and `pods/binding` to the scheduler.
   Only the worker removes gates after recording UID under lease. Verify gated
   inspection, Deployment startup and unaffected Jobs elsewhere. Compute refuses
-  dispatch without current administrator evidence covering every server.
-  Protect replacements and late submissions. Before decommissioning, fence
+  before CREATE on multiple servers or missing, stale or changed evidence. Test
+  those refusals. Fence dispatch before topology changes. Recommission after
+  server replacement. Protect late submissions. Before decommissioning, fence
   writers, drain in-flight requests and maintain cleanup until verified.
   Design preview and restore Jobs separately.
 - For offline k3d, fetch the platform manifest from containerd by digest.
@@ -270,6 +272,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27: Scope inspection to one server after `2154e006d46c`.
 
 - 2026-12-27: Separate commissioning from worker admission after review of `68dc4b2078ce`.
 
