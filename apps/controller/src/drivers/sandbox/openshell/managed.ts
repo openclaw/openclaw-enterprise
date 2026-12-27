@@ -19,6 +19,7 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 import {
   OpenShellSandboxDriver,
+  agentResourceMaps,
   namespaceRefusal,
   canonicalSandboxSpec,
   sandboxCommand,
@@ -195,12 +196,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       links,
       native: context.revision.harness.id === "openclaw",
     })});\n${command[index]}`;
-    const configuredResources = this.options.kubernetes.agentResources ?? {};
-    const resources = {
-      ...configuredResources,
-      requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
-      limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
-    };
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -215,7 +210,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         },
         environment,
         command,
-        resources,
+        resources: agentResourceMaps(this.options),
         filesystem: this.workspaceFilesystemPolicy(),
       },
       mcpPolicies,

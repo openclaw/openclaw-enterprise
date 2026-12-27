@@ -160,7 +160,8 @@ export function registerManagedStartupRenderingCases(): void {
         ...base.kubernetes,
         agentResources: {
           requests: { cpu: "1", memory: "1Gi" },
-          limits: { cpu: "2", memory: "2Gi" },
+          // Only the limit is set, so the request keeps its default.
+          limits: { cpu: "2", memory: "2Gi", "ephemeral-storage": "4Gi" },
         },
       },
     };
@@ -241,7 +242,7 @@ export function registerManagedStartupRenderingCases(): void {
             fields: {
               cpu: { stringValue: "2" },
               memory: { stringValue: "2Gi" },
-              "ephemeral-storage": { stringValue: "1Gi" },
+              "ephemeral-storage": { stringValue: "4Gi" },
             },
           },
         },

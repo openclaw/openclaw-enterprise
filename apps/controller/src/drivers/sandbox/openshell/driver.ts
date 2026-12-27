@@ -1146,16 +1146,16 @@ function isSandboxIdentity(value: unknown): boolean {
   return id >= 1 && id <= MAX_SANDBOX_IDENTITY;
 }
 
-function agentResourceMaps(options: OpenShellSandboxDriverOptions) {
+export function agentResourceMaps(options: OpenShellSandboxDriverOptions) {
   const configured = options.kubernetes.agentResources;
   return {
-    requests: asRecord(configured?.requests) ?? {},
-    limits: asRecord(configured?.limits) ?? {},
+    requests: { "ephemeral-storage": "256Mi", ...asRecord(configured?.requests) },
+    limits: { "ephemeral-storage": "1Gi", ...asRecord(configured?.limits) },
   };
 }
 
 function validateAgentResources(
-  agentResources: ReturnType<typeof agentResourceMaps>,
+  agentResources: Record<"requests" | "limits", Readonly<Record<string, unknown>>>,
   path: string,
   details: ErrorDetail[],
 ): void {
