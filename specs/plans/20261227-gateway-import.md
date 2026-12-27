@@ -161,6 +161,13 @@ pending. See the [source-backed flow](../../docs/flows/gateway-import.md#6-measu
   selects by name. Do not use it for import without [instance binding](https://github.com/ai-openshell/openshell/issues/5872). Recheck paths, sizes and digests under the workspace
   lock. Write to a fresh workspace, verify contents, then persist a receipt.
   A replacement Sandbox or missing marker must not trigger a blind replay.
+- Add a pre-enrollment workspace phase before Compute calls `prepareHarnessNode`.
+  Today `prepareWorkspaceNode` needs a ready Gateway to issue node setup.
+  Calling normal Harness provisioning first would wait for that Gateway.
+  Reserve a specific Sandbox and its workspace without node setup, model
+  credentials or a running Harness. Permit only the private initializer. Keep
+  the reservation and workspace receipt through retries. On refusal or expiry,
+  reconcile owned reservations without touching a replacement instance.
 - Restore the converted state to the fresh Gateway claim. Hold both execution
   and Gateway Deployment creation until Compute verifies both storage receipts.
   Never send the backup or the Gateway claim to the Sandbox. For AC-5 check
@@ -169,6 +176,13 @@ pending. See the [source-backed flow](../../docs/flows/gateway-import.md#6-measu
   instruction marker in the destination only. Check its absence from the work
   plan, setup rows, database backup, Secrets, audit and logs before and after
   cleanup. Verify that expiry or a failed transfer leaves no readable copy.
+- After both receipts, start the Gateway and wait for enrollment readiness.
+  Supply fresh node setup to the reserved instance. Recheck instance, storage
+  identity and completion marker before Harness activation. Keep user access
+  closed until enrollment and activation succeed. If the reservation changes,
+  stop the target and hold for recovery. Refuse incapable providers before upload.
+  Test a first deployment with no existing node, restart between these phases,
+  and replace the Sandbox before activation. Require no early start or replay.
 - After a lost admission reply, resend the receipt to recover the work handle.
   Check fresh-process Apply, denied inventory reads by another actor or Namespace,
   revoked grants, an expired unused preview, and replay after cleanup with
