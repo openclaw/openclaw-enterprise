@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,6 +39,94 @@ func TestGatewayImportExplainsDedicatedRefusals(t *testing.T) {
 			err := cmd.Execute()
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error()+diagnostic.String(), "hidden-control") || out.Len() != 0 {
 				t.Fatalf("expected %q without archive access or stdout, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// The same scoped key needs different advice at the two read boundaries.
+// Use a missing verifier to distinguish local rejection from a verifier failure.
+func TestGatewayImportCheckPreflight(t *testing.T) {
+	const mismatch = "This service key works only in Namespace " + testNamespaceID + "; this request is outside it. Ask an Installation administrator to run it."
+	key := writeKeyFile(t, fmt.Sprintf(`{"data":{"key":%q,"namespaceId":%q}}`, rand.Text(), testNamespaceID))
+	other := "ns_22222222-2222-4222-8222-222222222222"
+	archive := filepath.Join(t.TempDir(), "private-backup.tar.gz")
+	if err := os.WriteFile(archive, []byte{0x1f, 0x8b}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	for _, tc := range []struct{ name, namespace, want string }{
+		{"namespace", other, "hint: pass --namespace " + testNamespaceID},
+		{"installation", testNamespaceID, "needs an Installation-scoped key; no --namespace value helps"},
+		{"archive", testNamespaceID, "local archive check failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			refuse := func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprintf(w, `{"error":{"code":"FORBIDDEN","message":%q},"meta":{"requestId":"req_11111111-1111-4111-8111-111111111111"}}`, mismatch)
+			}
+			mux.HandleFunc("GET /namespaces/"+other, refuse)
+			mux.HandleFunc("GET /namespaces/"+testNamespaceID, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"data":{"id":%q,"status":"ready"},"meta":{"requestId":"req_22222222-2222-4222-8222-222222222222"}}`, testNamespaceID)
+			})
+			selectedKey := key
+			if tc.name == "archive" {
+				selectedKey = writeKeyFile(t, fmt.Sprintf(`{"data":{"key":%q}}`, rand.Text()))
+				mux.HandleFunc("GET /installation", func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"data":{"capabilities":{"openclaw":{"executionModes":["dedicated"]},"agentProvisioning":{"executionModes":["dedicated"]}}},"meta":{"requestId":"req_33333333-3333-4333-8333-333333333333"}}`)
+				})
+			} else {
+				mux.HandleFunc("GET /installation", refuse)
+			}
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			var out, diagnostic strings.Builder
+			cmd := New(&out, &diagnostic)
+			cmd.SetArgs([]string{"--url", server.URL, "--service-key-file", selectedKey, "--namespace", tc.namespace, "agent", "import", "--check", "--archive", archive})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Count(err.Error(), "hint:") > 1 || strings.Contains(err.Error(), archive) || out.Len() != 0 {
+				t.Fatalf("expected %q without another remedy or archive details, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// A verified standalone roster can spell the main ID with different casing.
+// Do not merge multiple entries or turn another valid ID into main.
+func TestGatewaySettingsMainIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ids      []string
+		accepted bool
+	}{
+		{"canonical", []string{"main"}, true},
+		{"mixed case", []string{"Main"}, true},
+		{"padded", []string{" MAIN "}, true},
+		{"valid trailing hyphen", []string{"main-"}, false},
+		{"different agent", []string{"team"}, false},
+		{"ambiguous", []string{"main", "Main"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := map[string]any{}
+			for _, id := range tc.ids {
+				entries[id] = map[string]any{"verboseDefault": "off"}
+			}
+			config := map[string]any{"agents": map[string]any{"defaults": map[string]any{"verboseDefault": "full"}, "entries": entries}}
+			values, _, err := projectGatewaySettings(config, "openai/gpt-5.1")
+			if !tc.accepted {
+				if err == nil || values != nil {
+					t.Fatal("unsupported roster produced a draft")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			agents, _ := values["agents"].(map[string]any)
+			defaults, _ := agents["defaults"].(map[string]any)
+			if defaults["verboseDefault"] != "off" {
+				t.Fatal("main override missing from draft")
 			}
 		})
 	}

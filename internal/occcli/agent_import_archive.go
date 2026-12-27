@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -30,16 +31,8 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
 		return "", nil, err
 	}
-	// Check mode keeps the stock verifier's refusal for a damaged archive.
-	// Preview first bounds extraction because it will also read the payload.
-	if !readConfig {
-		version, err = verifyGatewayBackupIn(ctx, staged, dir)
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	// OpenClaw stores the manifest separately from its payload. Do not rely on
-	// their order, or select an unrelated workspace file also named openclaw.json.
+	// Scan the expanded stream before the verifier can spool SQLite files.
+	// Interpret only the manifest from the copy that passes verification.
 	var manifest struct {
 		Root  string `json:"archiveRoot"`
 		Paths struct {
@@ -54,13 +47,11 @@ func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) 
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	})
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("OpenClaw could not verify the backup: local archive check failed: %w", err)
 	}
-	if readConfig {
-		version, err = verifyGatewayBackupIn(ctx, staged, dir)
-		if err != nil {
-			return "", nil, err
-		}
+	version, err = verifyGatewayBackupIn(ctx, staged, dir)
+	if err != nil {
+		return "", nil, err
 	}
 	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig == nil || *manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
 		return "", nil, errors.New("create a full OpenClaw backup with openclaw backup create --verify, without --only-config")

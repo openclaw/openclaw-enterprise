@@ -135,16 +135,19 @@ async function waitForNamespaceReady(environment, apiPort, keyPath, namespaceId)
 async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run) {
   const namespace = "/namespaces/" + namespaceId;
   const allowed = new Set([
-    "GET /installation",
     "GET " + namespace,
+    "GET " + namespace + "/agent-capabilities",
     "POST " + namespace + "/agents/validate",
   ]);
+  const requests = [];
   const observations = [];
   const server = createServer((req, res) => {
-    if (!allowed.has(req.method + " " + req.url)) {
+    const operation = req.method + " " + req.url;
+    if (!allowed.has(operation)) {
       res.destroy();
       return;
     }
+    requests.push(operation);
     const target = httpRequest(
       {
         hostname: "127.0.0.1",
@@ -184,6 +187,8 @@ async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run)
   await once(server, "listening");
   try {
     const result = await run("http://127.0.0.1:" + server.address().port);
+    // An Installation read would reject ordinary Namespace creators before validation.
+    assert.deepEqual(requests, [...allowed]);
     assert.deepEqual(
       observations,
       [true],

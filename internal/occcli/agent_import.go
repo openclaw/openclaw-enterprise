@@ -47,14 +47,27 @@ func (app *application) agentImportCommand() *cobra.Command {
 			if ns["id"] != namespace || ns["status"] != "ready" {
 				return errors.New("the selected Namespace must be ready; inspect it with occ namespace get")
 			}
-			installation, err := client.GetInstallation()
-			if err != nil {
-				return err
+			var targetInfo any
+			if preview.enabled {
+				// The validator and capability read share the Namespace's Agent
+				// create permission. Preview never needs Installation read access.
+				targetInfo, err = client.GetNamespaceAgentCapabilities(namespace)
+				if err != nil {
+					return err
+				}
+			} else {
+				targetInfo, err = client.GetInstallation()
+				if err != nil {
+					return app.withRefusalHint(cmd, "installation get", err)
+				}
 			}
-			data, _ := installation.(map[string]any)
+			data, _ := targetInfo.(map[string]any)
 			capabilities, _ := data["capabilities"].(map[string]any)
 			openclaw, _ := capabilities["openclaw"].(map[string]any)
 			if openclaw["sandboxDriverUnavailable"] == true {
+				if preview.enabled {
+					return errors.New("the selected Sandbox Driver is temporarily unavailable; ask the operator to restore the Sandbox and retry")
+				}
 				return errors.New("the selected Sandbox Driver is temporarily unavailable; restore the Sandbox, check occ installation get and retry")
 			}
 			for _, name := range []string{"openclaw", "agentProvisioning"} {
