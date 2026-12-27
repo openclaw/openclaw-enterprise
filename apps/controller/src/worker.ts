@@ -4507,10 +4507,14 @@ export class ControllerWorker {
           ...(creationReceipt === undefined ? {} : { creationReceipt }),
         }),
       );
+    const dependencyCode = "GATEWAY_VERSION_DEPENDENCY_UNAVAILABLE";
+    let unavailable: DependencyUnavailableError | undefined;
     const authorize = async (
       unit: PlatformUnitOfWork,
       queue: Pick<PostgresWorkQueue, keyof PostgresWorkQueue>,
+      deniedCode: string,
     ) => {
+      failureCode = "GATEWAY_VERSION_MEASUREMENT_FAILED";
       requireClaimRenewal(await queue.heartbeat(claim));
       const namespace = await unit.namespaces.lockNamespace(claim.namespaceId, {
         includeDeleted: true,
@@ -4524,13 +4528,14 @@ export class ControllerWorker {
       } catch (error) {
         // Capture only the actual grant decision. Dependency outages, placement
         // changes and Driver failures must not be recorded as an IAM denial.
-        if (
-          error instanceof AuthorizationDeniedError &&
-          !(error instanceof DependencyUnavailableError) &&
-          error.checkedPrincipalId === claim.actorId &&
-          error.authorization
-        ) {
-          denial = error;
+        if (error instanceof DependencyUnavailableError) {
+          unavailable = error;
+          failureCode = dependencyCode;
+        } else if (error instanceof AuthorizationDeniedError) {
+          failureCode = deniedCode;
+          if (error.checkedPrincipalId === claim.actorId && error.authorization) {
+            denial = error;
+          }
         }
         throw error;
       }
@@ -4548,9 +4553,8 @@ export class ControllerWorker {
         this.workAgeMs(claim) < 900_000 &&
         claim.attemptCount <= this.maxAttempts
       ) {
-        failureCode = "GATEWAY_VERSION_DISPATCH_AUTHORIZATION";
         await this.state.transactWithQueue(async (unit, queue) => {
-          await authorize(unit, queue);
+          await authorize(unit, queue, "GATEWAY_VERSION_DISPATCH_AUTHORIZATION");
         }, this.queueOptions);
         failureCode = "GATEWAY_VERSION_COMPUTE_PREFLIGHT";
         version = await this.withClaimHeartbeat(claim, (signal) => {
@@ -4564,9 +4568,8 @@ export class ControllerWorker {
             signal,
             recordCreation,
             beginCreation: async () => {
-              failureCode = "GATEWAY_VERSION_CREATE_AUTHORIZATION";
               await this.state.transactWithQueue(async (unit, queue) => {
-                await authorize(unit, queue);
+                await authorize(unit, queue, "GATEWAY_VERSION_CREATE_AUTHORIZATION");
                 await queue.startGatewayVersion(claim);
               }, this.queueOptions);
               started = true;
@@ -4608,17 +4611,24 @@ export class ControllerWorker {
         return;
       }
     }
-    await this.state.transactWithQueue(async (unit, queue) => {
+    const settle = async (
+      unit: PlatformUnitOfWork,
+      queue: Pick<PostgresWorkQueue, keyof PostgresWorkQueue>,
+    ) => {
       requireClaimRenewal(await queue.heartbeat(claim));
       if (version !== undefined) {
         try {
-          await authorize(unit, queue);
+          await authorize(unit, queue, "GATEWAY_VERSION_SETTLEMENT_AUTHORIZATION");
         } catch (error) {
           if (error instanceof WorkClaimLostError || this.stopping) {
             throw error;
           }
-          failureCode = "GATEWAY_VERSION_SETTLEMENT_AUTHORIZATION";
           version = undefined;
+          // Native IAM reads through this transaction. If its dependency failed,
+          // roll back instead of attempting another statement on a broken client.
+          if (error === unavailable) {
+            throw error;
+          }
         }
       }
       if (version === undefined) {
@@ -4657,7 +4667,22 @@ export class ControllerWorker {
         });
         this.passOutcome = "success";
       }
-    }, this.queueOptions);
+    };
+    try {
+      await this.state.transactWithQueue(settle, this.queueOptions);
+    } catch (error) {
+      if (
+        !(error instanceof DependencyUnavailableError) ||
+        error !== unavailable ||
+        this.stopping
+      ) {
+        throw error;
+      }
+      // Only the observed authorization outage, never a commit error or a lost
+      // claim, may settle as unavailable. fail checks the live lease again.
+      await this.queue.fail(claim, { code: dependencyCode });
+      this.passOutcome = "permanent";
+    }
     if (version === undefined) {
       report(failureCode, "failure");
     } else {

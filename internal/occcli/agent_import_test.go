@@ -215,3 +215,17 @@ func TestGatewaySettingsMainIdentity(t *testing.T) {
 		})
 	}
 }
+
+// Rendering a terminal result does not retry admission or echo a Driver's text.
+func TestGatewayVersionTerminalRemedies(t *testing.T) {
+	for _, tc := range []struct{ category, remedy string }{
+		{"dependency", "Restore the unavailable authorization or admission dependency, then start a new check with a new request ID."},
+		{"authorization", "Check Namespace readiness and both Agent and Configuration create permissions."},
+		{"unrecognized-detail", "Inspect the worker's version-check outcome and Job readiness before trying again."},
+	} {
+		want := "the worker could not verify the target Gateway package. " + tc.remedy + " No archive was uploaded or imported"
+		if got := gatewayVersionFailure(tc.category).Error(); got != want {
+			t.Errorf("unexpected terminal remedy for %q: %q", tc.category, got)
+		}
+	}
+}

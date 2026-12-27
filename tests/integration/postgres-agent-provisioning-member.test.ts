@@ -516,3 +516,91 @@ test(
     }
   },
 );
+
+test(
+  "a queued Gateway version check reports an unavailable IAM read without auditing a denial",
+  { ...requiresPostgres, timeout: 60_000 },
+  async (context) => {
+    const openShell = await openShellDelivery(context, true);
+    const computeDriver = withProvisioningLifecycle(openShell.computeDriver);
+    const outage = { target: "", disconnected: false };
+    const transactionsReadingCheck = new Set<number>();
+    const fixture = await createFixture(context, {
+      computeDriver,
+      openShell,
+      // Observe the exact leased work on its worker connection. Close that
+      // connection at Native IAM's policy read. The real pg client then fails;
+      // neither the decision nor the public/queue failure is supplied by the test.
+      async beforeWorkerStatement(statement, values, pid, closeOwnConnection) {
+        if (/^(?:BEGIN|COMMIT|ROLLBACK)\b/u.test(statement)) {
+          transactionsReadingCheck.delete(pid);
+        }
+        if (!outage.target || outage.disconnected) {
+          return;
+        }
+        if (
+          values?.[0] === outage.target &&
+          /FROM occ\.controller_work WHERE idempotency_key = \$1/u.test(statement)
+        ) {
+          transactionsReadingCheck.add(pid);
+        } else if (
+          transactionsReadingCheck.has(pid) &&
+          statement.includes("FROM occ.iam_identities) v)")
+        ) {
+          outage.disconnected = true;
+          await closeOwnConnection();
+        }
+      },
+    });
+    const namespace = await fixture.bootstrapNamespace(
+      "version-outage-" + randomUUID().slice(0, 8),
+    );
+    const route = `/namespaces/${namespace.id}/agents/import-version-checks`;
+    const body = { requestId: "req_" + randomUUID(), backupVersion: "2026.12.14" };
+    const admitted = await fixture.request("POST", route, { body });
+    assert.equal(admitted.status, 202);
+    const pending = asRecord(asRecord(admitted.body)?.data);
+    assert.ok(pending && typeof pending.checkId === "string" && pending.status === "pending");
+    const checkId = pending.checkId;
+    outage.target = checkId;
+    try {
+      await fixture.startWorker();
+      const terminal = await waitFor("the queued Gateway version IAM read to fail", async () => {
+        const { rows } = await fixture.pool.query(
+          `SELECT state, reason_code, attempt_count, gateway_version_started,
+             gateway_creation_resolved, gateway_creation_receipt, gateway_package_version FROM occ.controller_work
+             WHERE namespace_id=$1 AND idempotency_key=$2`,
+          [namespace.id, checkId],
+        );
+        return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
+      });
+      assert.equal(outage.disconnected, true);
+      assert.deepEqual(terminal, {
+        state: "failed_permanent",
+        reason_code: "GATEWAY_VERSION_DEPENDENCY_UNAVAILABLE",
+        attempt_count: 1,
+        gateway_version_started: false,
+        gateway_creation_resolved: false,
+        gateway_creation_receipt: null,
+        gateway_package_version: null,
+      });
+    } finally {
+      await fixture.stopWorker();
+    }
+    // Restored reads must reauthorize, reuse the same result and expose no
+    // SQL/Driver diagnostics, inferred grant decision, package or comparison.
+    const expected = { ...pending, status: "failed", failure: "dependency" };
+    const get = await fixture.request("GET", route + "/" + checkId);
+    assert.equal(get.status, 200);
+    assert.deepEqual(asRecord(get.body)?.data, expected);
+    const replay = await fixture.request("POST", route, { body });
+    assert.equal(replay.status, 202);
+    assert.deepEqual(asRecord(replay.body)?.data, expected);
+    const denials = await fixture.pool.query(
+      `SELECT 1 FROM occ.audit_events WHERE namespace_id=$1 AND kind='authorization_denial'
+         AND action='openclaw.agents.import_version.create'`,
+      [namespace.id],
+    );
+    assert.equal(denials.rowCount, 0);
+  },
+);

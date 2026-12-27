@@ -47,7 +47,8 @@ occ agent import --check-target-version --archive "$ARCHIVE" \
 ```
 
 No upload. Recover within 15 minutes using `--version-request-id`, the printed
-ID, destination and archive. If busy, wait and retry. Follow the reported remedy.
+ID, destination and archive. If busy, wait and retry. For a dependency failure, restore
+the dependency and use a new request ID; do not change grants.
 A match does not authorize import. See [limits and cleanup](../flows/gateway-import.md#6-measure-the-target-without-uploading).
 
 ### Review workspace files locally

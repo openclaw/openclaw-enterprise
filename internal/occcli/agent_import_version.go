@@ -22,6 +22,8 @@ func gatewayVersionFailure(category string) error {
 		remedy = "Check the platform-manifest image pin, matching manifest bytes and observed image identity. Do not use a multi-platform index."
 	case "package":
 		remedy = "Check that the runtime image contains a readable OpenClaw package with a supported release version."
+	case "dependency":
+		remedy = "Restore the unavailable authorization or admission dependency, then start a new check with a new request ID."
 	case "authorization":
 		remedy = "Check Namespace readiness and both Agent and Configuration create permissions."
 	case "interrupted":

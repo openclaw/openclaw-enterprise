@@ -201,6 +201,8 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         return "image";
       case "GATEWAY_VERSION_PACKAGE":
         return "package";
+      case "GATEWAY_VERSION_DEPENDENCY_UNAVAILABLE":
+        return "dependency";
       case "GATEWAY_VERSION_DISPATCH_AUTHORIZATION":
       case "GATEWAY_VERSION_CREATE_AUTHORIZATION":
       case "GATEWAY_VERSION_SETTLEMENT_AUTHORIZATION":

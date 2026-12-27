@@ -229,7 +229,9 @@ to remedies without echoing Driver errors.
 rechecks both Namespace create grants at dispatch, immediately before CREATE,
 and before settlement. When IAM denies a grant, the worker records the original
 actor, denied action, resource and decision evidence in the transaction that
-fails the claimed work. Public status reports only `authorization` for that denial. Only managed single-cluster Kubernetes
+fails the work. GET and replay distinguish `authorization` from `dependency`.
+Restore an unavailable dependency and start a new check; no denial is audited.
+Unknown failures remain `measurement`. Only managed single-cluster Kubernetes
 Compute implements measurement and cleanup.
 `apps/controller/src/drivers/compute/kubernetes/gateway-version.ts:measureGatewayVersion`
 checks the admitted Pod, labels and deny-all policy before releasing its gate
@@ -267,7 +269,7 @@ can produce a CLI match. No Agent, Configuration or Source is created.
 
 For a refused target check, inspect `worker.completed` for `agent.import_version`.
 The `GATEWAY_VERSION_` code distinguishes Pod phase, exit, image identity,
-termination message, Job completion, cleanup and authorization. The event
+termination message, Job completion, cleanup, authorization and dependency outages. The event
 contains neither the raw error nor the termination message. A cleanup retry
 retains the initial refusal in `reasonCode` if measurement failed.
 
@@ -290,6 +292,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 20:49: Separate version-check outages from denials (authoring-run/5a93c89f-cb89-4915-9c62-629802a13060 - 2b3149127eb1c704e292f8397b12097525bd0610)
 
 - 2026-12-27 18:59: Bound all snapshot modes before inspection and report configured Harness scopes (authoring-run/9342c263-b8a0-4104-a1ea-b84b237f2789 - 700054b3775da2305509e9dd0aa0dbe5c5a418be)
 
