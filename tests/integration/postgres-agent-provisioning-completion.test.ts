@@ -80,20 +80,20 @@ test(
   "Agent provisioning loses its claim when the deployment success checkpoint waits past expiry",
   { ...requiresPostgres, timeout: 90_000 },
   async (context) => {
-    // Let the API and serial worker produce a real handoff and successful reconcile. Stop
-    // before the next provisioning pass so the test can observe its exact rejection.
-    let namespaceId: string | undefined;
-    let deployed: string | undefined;
+    // The worker also runs during Namespace bootstrap. Watch only after admission, then
+    // stop on deployment success before the next provisioning pass.
+    const watch: { namespaceId?: string; deployedRevisionId?: string } = {};
     const fixture = await createFixture(context, {
       stopWorkerAfter(event) {
         if (
           event.event === "worker.completed" &&
-          event.namespaceId === namespaceId &&
+          watch.namespaceId !== undefined &&
+          event.namespaceId === watch.namespaceId &&
           typeof event.revisionId === "string" &&
           event.workId === `agent_revision:${event.revisionId}:reconcile` &&
           event.outcome === "success"
         ) {
-          deployed = event.revisionId;
+          watch.deployedRevisionId = event.revisionId;
           return true;
         }
         return false;
@@ -101,7 +101,7 @@ test(
     });
     const { pool, state } = fixture;
     const { namespace, provisioning } = await admitProvisioning(fixture);
-    namespaceId = namespace.id;
+    watch.namespaceId = namespace.id;
     const { workId, url } = provisioning;
     // Namespace bootstrap runs the worker first. Only the admitted job should still be pending.
     const pending = await pool.query<{ idempotency_key: string }>(
@@ -109,7 +109,11 @@ test(
     );
     assert.deepEqual(pending.rows, [{ idempotency_key: workId }]);
     await fixture.startWorker();
-    const revisionId = await waitFor("first deployment to succeed", () => deployed, 30_000);
+    const revisionId = await waitFor(
+      "first deployment to succeed",
+      () => watch.deployedRevisionId,
+      30_000,
+    );
     await fixture.stopWorker();
     const readJob = async () =>
       required(await state.read((view) => view.provisioning.findWithWork(workId)));
