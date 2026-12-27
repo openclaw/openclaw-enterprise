@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/38b218b2-1e1d-411b-91b3-6dc3f2837507
+last_updated_session: authoring-run/2cb3aa00-8345-4609-b7f7-d9a5d52cc050
 ---
 
 # Gateway backup check and credential preparation flow
@@ -218,7 +218,10 @@ sends only that ID and the version to the Namespace version-check route.
 `packages/occ/src/agent-provisioning-requests.ts:checkGatewayImportVersion`
 requires both create grants, Namespace readiness and Compute support. Under
 the Namespace lock it rejects changed inputs and reuses an exact request.
-The PostgreSQL queue admits one active check per Namespace and freezes the
+Before startup, `scripts/migration-history.mjs:catalogAtMigrationCount` identifies
+the 163-entry predecessor. The migrator checks its catalog before applying
+[0166](../../migrations/0166_gateway_version_checks.sql). The PostgreSQL queue
+admits one active check per Namespace and freezes the
 version and selected image digest. GET checks the actor, grants and 15-minute
 expiry without starting work.
 
@@ -285,6 +288,8 @@ can produce a CLI match. No Agent, Configuration or Source is created.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 12:32: Trace the verified Gateway version queue migration (authoring-run/2cb3aa00-8345-4609-b7f7-d9a5d52cc050 - ddd32df8452c3747059ebc31fbe03d06de24ced7)
 
 - 2026-12-27 11:28: Verify the local k3d manifest before dispatch (authoring-run/38b218b2-1e1d-411b-91b3-6dc3f2837507 - 2bcdce527aad57ef8714c278c0e675f4d3e629d0)
 
