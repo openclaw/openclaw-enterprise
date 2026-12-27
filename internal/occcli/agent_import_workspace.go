@@ -166,15 +166,11 @@ func (index *reviewArchiveIndex) checkTree(m importManifest, workspace string) e
 		if strings.HasPrefix(lower, "workspace-") || (strings.HasPrefix(lower, "agents/") && relative != "agents/main" && !strings.HasPrefix(relative, "agents/main/")) {
 			return errWorkspaceLayout
 		}
-		name, owned := strings.CutPrefix(e.name, workspace+"/")
-		if !owned {
+		if !strings.HasPrefix(e.name, workspace+"/") {
 			continue
 		}
-		if e.dir {
-			if _, candidate := classifyWorkspaceFile(name); candidate {
-				return errWorkspacePath
-			}
-		}
+		// Directories count toward the tree limit regardless of their suffix.
+		// Only the regular file pass determines document eligibility.
 		count++
 		if count > maxWorkspaceEntries || e.size > maxWorkspaceFileBytes || e.size > maxWorkspaceBytes-size {
 			return errors.New("workspace exceeds 1024 entries, 1 MiB per file or 16 MiB in total")
@@ -297,14 +293,12 @@ func plainReviewDocument(data []byte) bool {
 	if bytes.ContainsAny(data, "<>") || bytes.Contains(data, []byte("-----BEGIN")) || bytes.Contains(data, []byte("```")) || bytes.Contains(data, []byte("~~~")) {
 		return false
 	}
-	hasLetter := false
 	for _, c := range string(data) {
 		if (unicode.IsControl(c) && c != '\r' && c != '\n' && c != '\t') || unicode.Is(unicode.Cf, c) {
 			return false
 		}
-		hasLetter = hasLetter || unicode.IsLetter(c)
 	}
-	return hasLetter
+	return true
 }
 
 // The archive and proposed destinations must agree on the exact spelling

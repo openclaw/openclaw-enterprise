@@ -230,11 +230,13 @@ async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
   const marker = randomUUID();
   const nested = "docs/Release notes/Phase 2.md";
   const document = `# Progress: café\n\n- **Phase 2**: ${marker}\n`;
+  const measurements = "12\n19\n27\n";
   const instruction = `Private startup note: ${randomUUID()}\n`;
   const markup = `<p>Meeting minutes: ${randomUUID()}</p>\n`;
   const hidden = `.private-${randomUUID()}`;
   await mkdir(join(workspace, "docs", "Release notes"), { recursive: true });
   await writeFile(join(workspace, nested), document);
+  await writeFile(join(workspace, "docs", "measurements.txt"), measurements);
   await writeFile(join(workspace, "AGENTS.md"), instruction);
   await writeFile(join(workspace, "HEARTBEAT.md"), marker);
   await writeFile(join(workspace, hidden), marker);
@@ -270,6 +272,7 @@ async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
       "docs/overview.md",
       "Release notes/USER.md",
       "runnable.txt",
+      measurements.trim(),
       markup.trim(),
       digest(markup),
       document.trim(),
@@ -285,6 +288,16 @@ async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
   const report = JSON.parse(reviewed.stdout);
   assert.equal(report.imported, false);
   assert.ok(report.omittedFiles >= 6);
+  assert.deepEqual(
+    report.files.find((f) => f.path === "docs/measurements.txt"),
+    {
+      path: "docs/measurements.txt",
+      bytes: Buffer.byteLength(measurements),
+      sha256: digest(measurements),
+      proposedDestination: "imported/measurements.txt",
+      disposition: "document-not-selected",
+    },
+  );
   for (const name of reviewable) {
     const row = report.files.find((f) => f.path === `docs/${name}`);
     assert.equal(row?.proposedDestination, `imported/${name}`);
@@ -321,6 +334,14 @@ async function verifyGatewayWorkspace({ root, verifierPath, inventory }) {
     table.stdout.includes("bootstrap-omitted") && table.stdout.includes(digest(instruction)),
   );
   assert.deepEqual(await inventory(), before);
+
+  // A directory with a document suffix counts as an entry, not as a file
+  // or a collision. Adding it alone must leave the inventory unchanged.
+  await mkdir(join(workspace, "docs", "Private notes.md"));
+  const withDirectory = await review(await capture("document-directory"));
+  assert.equal(withDirectory.stderr, "");
+  checkPrivateOutput(withDirectory.stdout);
+  assert.deepEqual(JSON.parse(withDirectory.stdout), report);
 
   // Documents with the same relative path in the two roots must not overwrite
   // each other. A separately configured workspace must not be mistaken for main.

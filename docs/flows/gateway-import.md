@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/aa25e290-7b85-4b18-8727-a58b8f5ec525
+last_updated_session: authoring-run/bf52316d-35bd-43bf-810a-69d7afe3c606
 ---
 
 # Gateway backup check and credential preparation flow
@@ -175,7 +175,8 @@ checks provider-side validity or compares runtime image versions.
 archive index before verification. After verification, it reads the manifest
 and declared configuration from the same copy. The default workspace must
 belong to the state asset for one main Agent. Entry and size limits include
-omitted files. The CLI checks the workspace and Agent paths before review.
+omitted files and directories. A directory with a document suffix is not a
+file candidate. The CLI checks the workspace and Agent paths before review.
 
 `classifyWorkspaceFile` separates inactive bootstrap files from ordinary
 [document candidates](../guides/cli.md#review-workspace-files-locally).
@@ -190,7 +191,8 @@ Cleanup precedes output. Review does not select or restore any file.
   Each file must fit in 1 MiB. Candidates require UTF-8 without NUL. The root
   files `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` have a 16 KiB limit
   each. They remain inactive.
-- Under `docs/` and `memory/`, review considers Markdown and text files. Names
+- Under `docs/` and `memory/`, review considers regular Markdown and text files,
+  including numeric data. Names
   must start with a letter or digit. Use letters, digits, spaces, underscores
   or hyphens before the `.md` or `.txt` suffix. Review excludes nested
   instructions, executable files, markup with angle brackets, fenced code and
@@ -219,6 +221,8 @@ Cleanup precedes output. Review does not select or restore any file.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 09:54: Check document eligibility on regular files and admit numeric text (authoring-run/bf52316d-35bd-43bf-810a-69d7afe3c606 - 5e0beff06ca600d9d90f8277af8953d831afa66c)
 
 - 2026-12-27 09:25: Record confirmed admission failures and list candidate names without guessing sensitivity (authoring-run/aa25e290-7b85-4b18-8727-a58b8f5ec525 - a3a8979de0ea1c6eff2a9ae815d7e468ef99d643)
 
