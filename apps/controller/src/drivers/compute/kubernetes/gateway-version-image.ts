@@ -13,7 +13,7 @@ const CONFIG_TYPES = new Set([
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const unavailable = () =>
   new ConfigurationFailure(
-    "Gateway version inspection needs verifiable platform-manifest metadata from its configured registry.",
+    "Gateway version inspection requires a verified platform manifest for the configured image.",
   );
 
 async function bytes(response: Response, limit: number): Promise<Buffer> {
@@ -42,11 +42,11 @@ async function bytes(response: Response, limit: number): Promise<Buffer> {
 }
 
 /** Anonymous metadata only; never read pull secrets or send credentials to a challenge host. */
-export async function gatewayPlatformManifest(
+async function registryManifest(
   image: string,
   digest: string,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<Buffer> {
   const match =
     /^([a-z0-9.-]+(?::[0-9]+)?)\/([a-z0-9_./-]+)(?::[A-Za-z0-9_.-]+)?@(sha256:[a-f0-9]{64})$/u.exec(
       image,
@@ -117,11 +117,49 @@ export async function gatewayPlatformManifest(
     headers.authorization = "Bearer " + token;
     response = await fetch(url, { headers, redirect: "error", credentials: "omit", signal: bound });
   }
-  const blob = await bytes(response, 4 * 1024 * 1024);
+  return bytes(response, 4 * 1024 * 1024);
+}
+
+const INLINE_BYTES = 64 * 1024;
+export const GATEWAY_MANIFEST_BASE64_LIMIT = Math.ceil(INLINE_BYTES / 3) * 4;
+
+function inlineManifest(value: string): Buffer {
+  if (typeof value !== "string" || !value || value.length > GATEWAY_MANIFEST_BASE64_LIMIT) {
+    throw unavailable();
+  }
+  const blob = Buffer.from(value, "base64");
+  if (blob.length > INLINE_BYTES || blob.toString("base64") !== value) {
+    throw unavailable();
+  }
+  return blob;
+}
+
+/** The node may have imported an alias with no reachable registry. Never replace
+ * supplied evidence with a registry read if it is stale or malformed. */
+export async function gatewayPlatformManifest(
+  image: string,
+  digest: string,
+  signal: AbortSignal,
+  manifestBase64?: string,
+): Promise<string> {
+  signal.throwIfAborted();
+  if (!DIGEST.test(digest) || !image.endsWith("@" + digest)) {
+    throw unavailable();
+  }
+  const blob =
+    manifestBase64 === undefined
+      ? await registryManifest(image, digest, signal)
+      : inlineManifest(manifestBase64);
   if ("sha256:" + createHash("sha256").update(blob).digest("hex") !== digest) {
     throw unavailable();
   }
-  const manifest = asRecord(JSON.parse(blob.toString("utf8")));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(blob));
+  } catch {
+    throw unavailable();
+  }
+  const manifest = asRecord(parsed);
   const config = asRecord(manifest?.config);
   if (
     manifest?.schemaVersion !== 2 ||

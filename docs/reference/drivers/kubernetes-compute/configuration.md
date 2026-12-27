@@ -56,30 +56,29 @@ workloads. This setting does not select the identity of provider-owned Sandboxes
 | Setting                                 | Type       | Requirement | Value, default, and constraints                                                                                         |
 | --------------------------------------- | ---------- | ----------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `images.gateway`, `images.agent`        | string     | Required    | Approved image references with lowercase repository paths.                                                              |
+| `images.gatewayManifestBase64`          | string     | Optional    | Exact Gateway platform manifest in standard Base64. Up to 64 KiB before encoding.                                       |
 | `images.requireImmutableDigest`         | boolean    | Required    | Must be `true` in production, requiring lowercase `@sha256:` digests.                                                   |
 | `resources.gateway`, `resources.agent`  | object     | Required    | Each has `requests` and `limits`, both with non-negative `cpu` and `memory` quantity strings. Requests must fit limits. |
 | `resources.namespace.quota`             | string map | Required    | Nonempty Kubernetes resource quota; non-negative quantity strings.                                                      |
 | `resources.namespace.containerDefaults` | object     | Required    | Namespace default `requests` and `limits`, each with non-negative `cpu` and `memory` quantities.                        |
 
-Quotas and defaults cover both roles in a shared tenant namespace; the two-cluster
-profile applies them to each physical target. Quote quantities such as `cpu: "4"`.
-The [installation profiles](../../../guides/deploy/installation-profiles.md) explain
-the measured memory defaults. Invalid resource pairs, quotas, and selector labels
-fail before resource creation.
+[Version checks](../../../flows/gateway-import.md#6-measure-the-target-without-uploading)
+require a platform manifest matching the Gateway digest. Supply it inline or
+allow anonymous HTTPS registry access. Invalid inline data stops inspection.
 
-Size `pods` by the Agents in one tenant namespace. An embedded OpenClaw Agent
-uses one Pod and a dedicated Codex Agent two; with a Strands Box Sandbox, a
-dedicated Agent uses two, and with an OpenShell Sandbox three, plus one
-short-lived workspace preparation Pod while a native OpenClaw Agent deploys.
-The example `"20"` fits six OpenShell Agents with one deploy in flight.
+Quotas and defaults cover both roles per tenant namespace, separately on each
+cluster. Quote quantities such as `cpu: "4"`. See [profile memory defaults](../../../guides/deploy/installation-profiles.md).
+Invalid resource pairs, quotas and selector labels prevent resource creation.
 
-Object-count quotas, such as `pods`, `services`, and `count/deployments.apps`,
-must satisfy Kubernetes integer precision. Use whole counts such as `"4"`;
-quantity suffixes that represent a whole count, such as `"1000m"` or `"1.5Ki"`,
-remain valid. Fractional CPU and storage quotas retain their existing rules.
-Previously accepted counted quotas that Kubernetes refuses now stop API and
-worker startup with a diagnostic naming `resources.namespace.quota` and the
-resource. Correct that entry before restarting either process.
+Budget one Pod per Embedded OpenClaw Agent, two for Dedicated Codex or
+Strands Box, and three for OpenShell. Native OpenClaw deployment temporarily
+needs another Pod for workspace preparation. The example `"20"` fits six
+OpenShell Agents with one deployment in progress.
+
+Object quotas (`pods`, `services`, `count/deployments.apps`) require whole
+counts such as `"4"`, `"1000m"` or `"1.5Ki"`. Fractional CPU and storage
+rules are unchanged. Invalid counts stop API and worker startup. Correct the
+named resource in `resources.namespace.quota` before restarting either.
 
 ## Network
 

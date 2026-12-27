@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
 import { measureGatewayVersion } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version.ts";
-
+import { gatewayPlatformManifest } from "../../apps/controller/src/drivers/compute/kubernetes/gateway-version-image.ts";
 import {
   readPrivateStatusProxy,
   RUNTIME_STATUS_PATH,
@@ -203,8 +203,7 @@ const requestFailures = {
   deadlineElapsed: () => new Error("request lifetime elapsed before dispatch"),
 } satisfies KubernetesRequestFailures;
 
-test("Gateway version inspection records non-creation only for definitive Job rejections", async (t) => {
-  const directory = await temporaryDirectory(t, "occ-inspection-");
+function inspectionManifest() {
   const manifest = JSON.stringify({
     schemaVersion: 2,
     mediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -216,6 +215,35 @@ test("Gateway version inspection records non-creation only for definitive Job re
     layers: [],
   });
   const digest = "sha256:" + createHash("sha256").update(manifest).digest("hex");
+  return { manifest, digest };
+}
+
+test("Gateway version inspection verifies offline manifest bytes without registry fallback", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-manifest-");
+  const { manifest, digest } = inspectionManifest();
+  // A working registry must not conceal stale evidence or receive the lookup.
+  const api = await recordingApiServer(t, directory, (_request, response) =>
+    response.end(manifest),
+  );
+  const original = getCACertificates();
+  t.after(() => setDefaultCACertificates(original));
+  setDefaultCACertificates([...original, await readFile(api.caPath, "utf8")]);
+  const image = new URL(api.url).host + "/runtime@" + digest;
+  const inspect = (encoded: string) =>
+    gatewayPlatformManifest(image, digest, AbortSignal.timeout(5_000), encoded);
+  const encoded = Buffer.from(manifest).toString("base64");
+  assert.equal(await inspect(encoded), "sha256:" + createHash("sha256").update("{}").digest("hex"));
+  await assert.rejects(
+    inspect(Buffer.from(manifest + " ").toString("base64")),
+    /platform manifest/u,
+  );
+  await assert.rejects(inspect(encoded + "\n"), /platform manifest/u);
+  assert.equal(api.requests.length, 0);
+});
+
+test("Gateway version inspection records non-creation only for definitive Job rejections", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-inspection-");
+  const { manifest, digest } = inspectionManifest();
   const failure = (code: number, reason?: string) =>
     JSON.stringify({ apiVersion: "v1", kind: "Status", status: "Failure", code, reason });
   const jobs = "/apis/batch/v1/namespaces/tenant/jobs";

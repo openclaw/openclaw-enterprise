@@ -21,6 +21,7 @@ interface InspectionContext {
   readonly checkId: string;
   readonly signal: AbortSignal;
   readonly creationReceipt?: string;
+  readonly gatewayManifestBase64?: string;
   readonly recordCreation: (receipt: string | null) => Promise<void>;
   readonly beginCreation: () => Promise<void>;
   readonly releaseGate: (pod: V1Pod) => Promise<void>;
@@ -291,7 +292,12 @@ export async function measureGatewayVersion(
   let creationAttempted = false;
   try {
     const { name, labels, annotations } = identity(ctx);
-    const configDigest = await gatewayPlatformManifest(image, imageDigest, ctx.signal);
+    const configDigest = await gatewayPlatformManifest(
+      image,
+      imageDigest,
+      ctx.signal,
+      ctx.gatewayManifestBase64,
+    );
     await requireIsolation(ctx, labels);
     let job = await find(ctx);
     if (!job) {

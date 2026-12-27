@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/9759cc83-2306-4e64-9b70-29cbbfc39592
+last_updated_session: authoring-run/38b218b2-1e1d-411b-91b3-6dc3f2837507
 ---
 
 # Gateway backup check and credential preparation flow
@@ -229,10 +229,15 @@ requires deny-all policy for the Pod, a fixed command and an immutable image.
 It gates Pod scheduling until it checks the admitted labels, container specification
 and deny-all policy. It releases the gate with UID and resource-version
 preconditions. It checks the Job UID, Pod owner, successful exit and observed
-image digest. Before creating a Job, Compute fetches up to 4 MiB of anonymous
-HTTPS registry manifest metadata within 15 seconds and verifies its SHA-256
-against the selected digest. It accepts only OCI or Docker platform manifests,
-not indexes. A same-origin anonymous token challenge is allowed; pull secrets,
+image digest. Before creating a Job, Compute verifies the platform manifest's
+SHA-256 against the selected digest. It accepts OCI or Docker manifests, not indexes.
+
+For local k3d, `internal/occdev/kubernetes.go:importRuntime` reads the exact
+manifest from containerd after image import. It checks the digest and includes
+up to 64 KiB in the [Installation](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources).
+Compute checks the bytes again. Invalid supplied evidence stops the check.
+Only if the field is absent can Compute fetch up to 4 MiB of anonymous HTTPS
+registry metadata within 15 seconds. A same-origin token challenge is allowed; pull secrets,
 redirects and cross-origin authentication are not. The Pod must report that
 manifest digest or its verified config digest. Missing evidence refuses dispatch.
 The Job has a 120-second active deadline, no retries, no service-account token
@@ -280,6 +285,8 @@ can produce a CLI match. No Agent, Configuration or Source is created.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 11:28: Verify the local k3d manifest before dispatch (authoring-run/38b218b2-1e1d-411b-91b3-6dc3f2837507 - 2bcdce527aad57ef8714c278c0e675f4d3e629d0)
 
 - 2026-12-27 11:23: Distinguish Kubernetes rejection from uncertain Job creation (authoring-run/9759cc83-2306-4e64-9b70-29cbbfc39592 - 70daada9eb059092abd688e625b751787f77c737)
 
