@@ -25,7 +25,10 @@ no symbolic links and a recognized release version. Run `openclaw backup create
 --verify` without `--only-config`. Do not use a local-companion checkpoint.
 Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
 and verifier scratch. Before verification, the CLI rejects archives that
-expand beyond 4 GiB. If the Installation read rejects a Namespace key, use
+expand beyond 4 GiB or contain more than 16,384 tar entries. The count includes
+directories and entries outside the manifest because the verifier indexes every
+member. A writable relative `TMPDIR` resolves from the directory where you run
+`occ`. If the Installation read rejects a Namespace key, use
 an Installation-scoped key. Changing `--namespace` does not fix that error.
 The manifest and verification report must each fit in 1 MiB. Increase
 `--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
@@ -48,8 +51,9 @@ occ agent import --preview-settings --archive "$ARCHIVE" \
 ```
 
 Use a full gzip backup from Linux or macOS with one default Agent and a single
-JSON configuration without includes. Preview limits the archive to 1 GiB, the
-expanded stream to 4 GiB, and the manifest and configuration to 1 MiB each.
+JSON configuration without includes. Preview accepts up to 16,384 tar entries,
+1 GiB compressed and 4 GiB expanded. The manifest and configuration must each
+fit in 1 MiB.
 Use a protected local temporary directory with space for a private copy and
 uncompressed database snapshots. Check it after an interruption.
 

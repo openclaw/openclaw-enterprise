@@ -14,10 +14,19 @@ import (
 	"strings"
 )
 
+// The verifier retains a record per tar member and indexes their paths. Bound the
+// entire inventory, not just the manifest or files an operator might select.
+const maxGatewayArchiveEntries = 16_384
+
 // The verifier reopens a pathname. Stage once so a replacement at the original
 // path cannot change the settings between verification and projection.
 func verifyImportSnapshot(ctx context.Context, archive string, readConfig bool) (version string, config map[string]any, err error) {
-	dir, err := os.MkdirTemp("", "occ-import-*")
+	// A relative TMPDIR is relative to OCC, not to the verifier's private cwd.
+	tempRoot, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", nil, errors.New("cannot resolve the local temporary directory for backup staging")
+	}
+	dir, err := os.MkdirTemp(tempRoot, "occ-import-*")
 	if err != nil {
 		return "", nil, errors.New("cannot create private backup staging")
 	}
@@ -145,6 +154,7 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 	reader := tar.NewReader(scan)
 	var found string
 	var data []byte
+	entries := 0
 	for {
 		header, err := reader.Next()
 		if ctx.Err() != nil {
@@ -158,6 +168,10 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 		}
 		if err != nil {
 			return "", nil, errors.New("cannot scan the backup archive")
+		}
+		entries++
+		if entries > maxGatewayArchiveEntries {
+			return "", nil, fmt.Errorf("backup exceeds the archive limit of %d entries; select a smaller full backup", maxGatewayArchiveEntries)
 		}
 		if !matches(header.Name) {
 			continue

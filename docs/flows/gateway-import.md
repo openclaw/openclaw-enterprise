@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/9e9b9121-774b-4470-a0f9-b12a95e4b023
+last_updated_session: authoring-run/28cb12b4-2118-442f-ad11-bd2b89d15087
 ---
 
 # Gateway backup check flow
@@ -64,8 +64,11 @@ The check does not establish permission to create resources.
 ### 2. Verify without uploading
 
 `internal/occcli/agent_import_archive.go:verifyImportSnapshot` copies the
-archive to a private directory. The CLI scans the expanded archive, including
-data after the tar terminator, before the verifier can write SQLite scratch.
+archive to a private directory. It resolves a relative temporary root from the
+operator's working directory before setting verifier paths. Each scan counts
+every tar entry, including directories, before filtering. Above 16,384 entries,
+the CLI stops before OpenClaw can index the inventory. The 4 GiB expanded-byte
+limit includes data after the tar terminator.
 It does not interpret the manifest until verification succeeds.
 `internal/occcli/agent_import.go:verifyGatewayBackupIn`
 runs OpenClaw there without an OCC service key. It discards diagnostics and
@@ -124,6 +127,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 18:33: Preserve archive preflight limits and absolute paths for settings preview (authoring-run/28cb12b4-2118-442f-ad11-bd2b89d15087 - e2264ffe27ef8e100e44248258262c6800f76507)
 
 - 2026-12-27 18:01: Report the configured Harness routing scopes without model keys (authoring-run/9e9b9121-774b-4470-a0f9-b12a95e4b023 - 647260192d29fd34778152c2281eaa80fc27026c)
 

@@ -7,6 +7,7 @@ import { createServer, request as httpRequest } from "node:http";
 import {
   access,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -16,7 +17,7 @@ import {
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -655,11 +656,14 @@ test(
     await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
     const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
     const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
+    // Both check and preview stage a private snapshot before changing the verifier's cwd.
+    const scratch = await mkdtemp(join(root, "import-scratch-"));
     const importBackup = (url, ...args) =>
       execute(occ, ["agent", "import", ...args, "-o", "json"], {
-        cwd: repository,
+        cwd: root,
         env: {
           PATH: verifierPath,
+          TMPDIR: basename(scratch),
           OCC_NAMESPACE: namespaceId,
           OCC_URL: url,
           OCC_SERVICE_KEY_FILE: state.keyPath,
@@ -677,6 +681,7 @@ test(
       imported: false,
     });
     assert.equal(report.stderr, "");
+    assert.deepEqual(await readdir(scratch), []);
     const preview = (url, file, ...extra) =>
       importBackup(
         url,
@@ -863,6 +868,7 @@ test(
       assert.equal(error.stdout, "");
       return true;
     });
+    assert.deepEqual(await readdir(scratch), []);
     assert.deepEqual(await inventory(), resourcesBefore);
   },
 );
