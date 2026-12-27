@@ -12461,6 +12461,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly placementReceipt?: string;
     readonly creationReceipt?: string;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
+    readonly observeOnce?: true;
     readonly beginCreation?: (placementReceipt: string) => Promise<void>;
   }) {
     const { name, external } = await this.resolveNamespace(input.namespaceId);
@@ -12558,17 +12559,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly signal: AbortSignal;
     readonly placementReceipt?: string;
     readonly creationReceipt?: string;
+    readonly observeOnce?: true;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
-  }): Promise<void> {
-    await withComputeAbortSignal(input.signal, async () => {
+  }): Promise<void | "pending"> {
+    return withComputeAbortSignal(input.signal, async () => {
       const context = await this.gatewayVersionContext(input);
       if (!context) {
         throw new OwnershipFailure("Cannot verify the original Gateway inspection placement.");
       }
       await context.requirePlacement(input.placementReceipt);
-      await cleanupGatewayVersion(context);
-      // Namespace disappearance or replacement during deletion must not establish absence.
+      const observation = await cleanupGatewayVersion(context);
+      // A pending observation cannot discharge custody either.
       await context.requirePlacement(input.placementReceipt);
+      return observation;
     });
   }
 

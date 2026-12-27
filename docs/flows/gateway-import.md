@@ -249,19 +249,17 @@ to 4 MiB and 15 seconds. A same-origin token challenge is allowed, not redirects
 pull secrets or cross-origin authentication. Compute checks the OCI or Docker
 platform manifest against the configured digest. Reject indexes and missing
 evidence. The Pod must report the manifest or its verified config digest.
-After read-only preflight, the worker reauthorizes and records intent immediately
-before CREATE. HTTP 401 establishes non-creation. For HTTP 403 or 422, Compute
-requires a Kubernetes failure Status with the same code and the corresponding
-reason (`Forbidden` or `Invalid`). It parses at most 64 KiB of response text.
-Malformed or conflicting responses do not establish non-creation. Compute records
-confirmed non-creation or the created Job's UID under the lease. A known pre-create refusal
-releases the slot. An uncertain CREATE retains reconciliation responsibility:
-one absent read cannot establish its outcome. There is no automatic Job TTL
-that could remove this evidence before the worker observes it. Recovery of
-a started attempt is cleanup-only, including after its last permitted attempt.
-The worker deletes the Job by UID and waits for its Pods to disappear before
-saving the version. A lost claim leaves cleanup for recovery. Expiry or a
-revoked grant prevents measurement but does not cancel cleanup responsibility.
+Before CREATE, the worker reauthorizes and records intent with [original placement](../../migrations/0167_gateway_version_placements.sql).
+HTTP 401 proves non-creation. For 403/422, require a matching Kubernetes failure
+Status and reason (`Forbidden`/`Invalid`), parsing at most 64 KiB. Under lease,
+record confirmed non-creation or the Job UID. Non-creation releases the slot;
+absence after an uncertain CREATE does not. No Job TTL removes late evidence.
+
+Started-claim recovery is cleanup-only, even after expiry, revocation or retry
+exhaustion. Compute rechecks placement, requests foreground deletion by UID and
+verifies Pod absence. If deletion is still visible, the worker defers the cleanup
+claim for one second, retaining its slot. Recovery cannot measure or release
+a gate. Initial measurement and its result-bearing cleanup still wait in-process.
 Only a completed, unexpired check with current authority and the same image
 can produce a CLI match. No Agent, Configuration or Source is created.
 
@@ -292,6 +290,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 21:01: Trace deferred recovery cleanup on the original placement (authoring-run/97cb2984-00fb-4956-8abc-188e877031f5 - fac1cbeda726c0ba6ebc51894e28eda063f35b03)
 
 - 2026-12-27 20:49: Separate version-check outages from denials (authoring-run/5a93c89f-cb89-4915-9c62-629802a13060 - 2b3149127eb1c704e292f8397b12097525bd0610)
 

@@ -22,6 +22,7 @@ interface InspectionContext {
   readonly checkId: string;
   readonly signal: AbortSignal;
   readonly creationReceipt?: string;
+  readonly observeOnce?: true;
   readonly gatewayManifestBase64?: string;
   readonly recordCreation: (receipt: string | null) => Promise<void>;
   readonly beginCreation: () => Promise<void>;
@@ -231,7 +232,7 @@ function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: strin
 }
 
 /** Cleanup is lease-owned and retryable, including after the result expires. */
-export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<void> {
+export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<void | "pending"> {
   const job = await find(ctx);
   let receipt = ctx.creationReceipt;
   if (job) {
@@ -275,6 +276,9 @@ export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<voi
         throw new Error("Gateway version creation outcome remains unknown.");
       }
       return;
+    }
+    if (ctx.observeOnce) {
+      return "pending";
     }
     if (Date.now() >= until) {
       throw new Error("Gateway version cleanup is pending.");

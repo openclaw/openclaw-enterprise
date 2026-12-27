@@ -4500,11 +4500,14 @@ export class ControllerWorker {
     const cleanup = (creationReceipt?: string) =>
       this.withClaimHeartbeat(claim, async (signal) => {
         const placementReceipt = await this.queue.gatewayVersionPlacement(claim);
-        await compute.cleanupGatewayVersion!({
+        return compute.cleanupGatewayVersion!({
           namespaceId: claim.namespaceId,
           checkId: claim.idempotencyKey,
           signal,
           recordCreation,
+          // A recovered claim has no authority to resume measurement and no
+          // unpublished result to carry. Its durable started marker suffices.
+          ...(claim.gatewayVersionStarted ? { observeOnce: true } : {}),
           ...(placementReceipt === undefined ? {} : { placementReceipt }),
           ...(creationReceipt === undefined ? {} : { creationReceipt }),
         });
@@ -4594,10 +4597,14 @@ export class ControllerWorker {
     }
     started = current.gatewayVersionStarted === true;
     if (started) {
+      let pending = false;
       try {
         const saved = current;
         if (saved?.gatewayVersionCreation !== null) {
-          await cleanup(saved?.gatewayVersionCreation);
+          pending = (await cleanup(saved?.gatewayVersionCreation)) === "pending";
+          if (pending && !claim.gatewayVersionStarted) {
+            throw new Error("Unexpected deferred cleanup without a durable result.");
+          }
         }
       } catch (error) {
         if (error instanceof WorkClaimLostError || this.stopping) {
@@ -4610,6 +4617,15 @@ export class ControllerWorker {
           "retry",
           version === undefined && !claim.gatewayVersionStarted ? failureCode : undefined,
         );
+        return;
+      }
+      if (pending) {
+        await this.queue.defer(
+          claim,
+          { code: "GATEWAY_VERSION_CLEANUP_DEFERRED" },
+          { delayMs: 1000 },
+        );
+        this.passOutcome = "pending";
         return;
       }
     }

@@ -342,8 +342,10 @@ export interface ComputeDriver extends Driver {
     /** Opaque physical placement recorded before submission, never inferred during cleanup. */
     readonly placementReceipt?: string;
     readonly creationReceipt?: string;
+    /** A cleanup-only owner can defer instead of waiting for foreground deletion. */
+    readonly observeOnce?: true;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
-  }): Promise<void>;
+  }): Promise<void | "pending">;
   /** Worker-only: measure the installed package. Cleanup must finish before publishing. */
   measureGatewayVersion?(input: {
     readonly namespaceId: string;
