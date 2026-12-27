@@ -258,7 +258,10 @@ export async function verifyGatewayVersionRefusals(options: VersionRefusalProof)
     // An empty Kubernetes inventory alone would not prove that CREATE never started.
     const readbackProgram = `let client;
 try {
-  const { default: pg } = await import("pg");
+  // The production image installs pg for the controller, not the workspace root.
+  const { createRequire } = await import("node:module");
+  const { resolve } = await import("node:path");
+  const pg = createRequire(resolve("apps/controller/package.json"))("pg");
   client = new pg.Client({ connectionString: process.env.OCC_DATABASE_URL });
   await client.connect();
   const result = await client.query(
