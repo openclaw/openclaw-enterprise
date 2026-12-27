@@ -348,6 +348,8 @@ export interface ComputeDriver extends Driver {
     readonly checkId: string;
     readonly imageDigest: string;
     readonly signal: AbortSignal;
+    /** Reauthorize and persist intent only after read-only preflight, immediately before CREATE. */
+    readonly beginCreation: () => Promise<void>;
     /** Persist before releasing execution. Null proves no creation request was sent. */
     readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<string>;

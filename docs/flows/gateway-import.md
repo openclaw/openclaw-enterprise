@@ -243,7 +243,9 @@ without the measurement and cleanup methods.
 The helper catches errors and validates release syntax before writing its
 termination message. It emits no exception diagnostics. Settlement authorizes
 against the Namespace and work record on its existing database transaction.
-The queue records dispatch intent before Job creation. Compute records confirmed
+After read-only preflight, the worker reauthorizes and records intent immediately
+before CREATE. Authentication rejection and canonical Kubernetes Forbidden or
+Invalid responses establish non-creation. Other lost replies do not. Compute records confirmed
 non-creation or the created Job's UID under the lease. A known pre-create refusal
 releases the slot. An uncertain CREATE retains reconciliation responsibility:
 one absent read cannot establish its outcome. There is no automatic Job TTL

@@ -1827,7 +1827,7 @@ export const controllerWork = occSchema.table(
       AND ${table.gatewayImageDigest} IS NOT NULL AND ${table.gatewayImageDigest} ~ '^sha256:[0-9a-f]{64}$'
       AND (${table.state} = 'succeeded') = (${table.gatewayPackageVersion} IS NOT NULL)
       AND (${table.state} <> 'succeeded' OR (${table.gatewayVersionStarted} AND ${table.gatewayCreationResolved} AND ${table.gatewayCreationReceipt} IS NOT NULL))
-      AND (NOT ${table.gatewayCreationResolved} OR ${table.gatewayVersionStarted})
+      AND (NOT ${table.gatewayCreationResolved} OR ${table.gatewayVersionStarted} OR ${table.gatewayCreationReceipt} IS NULL)
       AND (${table.gatewayCreationReceipt} IS NULL OR (${table.gatewayCreationResolved} AND ${table.gatewayCreationReceipt} ~ '^[A-Za-z0-9._:-]{1,128}$'))
       AND (${table.gatewayPackageVersion} IS NULL OR (char_length(${table.gatewayPackageVersion}) <= 64
         AND ${table.gatewayPackageVersion} ~ '^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$')))

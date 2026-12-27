@@ -16,7 +16,7 @@ ALTER TABLE occ.controller_work
       AND gateway_image_digest IS NOT NULL AND gateway_image_digest ~ '^sha256:[0-9a-f]{64}$'
       AND (state = 'succeeded') = (gateway_package_version IS NOT NULL)
       AND (state <> 'succeeded' OR (gateway_version_started AND gateway_creation_resolved AND gateway_creation_receipt IS NOT NULL))
-      AND (NOT gateway_creation_resolved OR gateway_version_started)
+      AND (NOT gateway_creation_resolved OR gateway_version_started OR gateway_creation_receipt IS NULL)
       AND (gateway_creation_receipt IS NULL OR (gateway_creation_resolved AND gateway_creation_receipt ~ '^[A-Za-z0-9._:-]{1,128}$'))
       AND (gateway_package_version IS NULL OR (char_length(gateway_package_version) <= 64
         AND gateway_package_version ~ '^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$')))

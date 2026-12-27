@@ -1497,8 +1497,13 @@ export class PostgresWorkQueue {
 
   async recordGatewayVersionCreation(claim: WorkClaim, receipt: string | null): Promise<void> {
     validateClaim(claim);
+    if (receipt !== null && typeof receipt !== "string") {
+      throw new ScopeViolationError(
+        "Gateway creation needs an explicit receipt or confirmed non-creation.",
+      );
+    }
     const result = await this.client.query(
-      "UPDATE occ.controller_work SET gateway_creation_resolved=true,gateway_creation_receipt=$3::text WHERE idempotency_key=$1 AND claim_token=$2::uuid AND state='claimed' AND lease_expires_at>clock_timestamp() AND work_kind='gateway_version' AND gateway_version_started AND (NOT gateway_creation_resolved OR gateway_creation_receipt IS NOT DISTINCT FROM $3::text) RETURNING idempotency_key",
+      "UPDATE occ.controller_work SET gateway_creation_resolved=true,gateway_creation_receipt=$3::text WHERE idempotency_key=$1 AND claim_token=$2::uuid AND state='claimed' AND lease_expires_at>clock_timestamp() AND work_kind='gateway_version' AND (gateway_version_started OR $3::text IS NULL) AND (NOT gateway_creation_resolved OR gateway_creation_receipt IS NOT DISTINCT FROM $3::text) RETURNING idempotency_key",
       [claim.idempotencyKey, claim.claimToken, receipt],
     );
     if (result.rows.length !== 1) {
@@ -1510,7 +1515,7 @@ export class PostgresWorkQueue {
   async startGatewayVersion(claim: WorkClaim): Promise<void> {
     validateClaim(claim);
     const result = await this.client.query(
-      "UPDATE occ.controller_work SET gateway_version_started = true WHERE idempotency_key = $1 AND claim_token = $2::uuid AND state = 'claimed' AND lease_expires_at > clock_timestamp() AND work_kind = 'gateway_version' AND NOT gateway_version_started RETURNING idempotency_key",
+      "UPDATE occ.controller_work SET gateway_version_started = true WHERE idempotency_key = $1 AND claim_token = $2::uuid AND state = 'claimed' AND lease_expires_at > clock_timestamp() AND work_kind = 'gateway_version' AND NOT gateway_version_started AND NOT gateway_creation_resolved RETURNING idempotency_key",
       [claim.idempotencyKey, claim.claimToken],
     );
     if (result.rows.length !== 1) {

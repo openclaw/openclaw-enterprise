@@ -7,7 +7,7 @@ import type {
   V1Pod,
 } from "@kubernetes/client-node";
 import { setTimeout as delay } from "node:timers/promises";
-import { numericErrorStatus } from "@openclaw-enterprise/utils";
+import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
 import { OwnershipFailure, ConfigurationFailure } from "./failures.ts";
 import { gatewayPlatformManifest } from "./gateway-version-image.ts";
 import { NETWORK_PROFILE_LABEL } from "./resources/network.ts";
@@ -22,6 +22,7 @@ interface InspectionContext {
   readonly signal: AbortSignal;
   readonly creationReceipt?: string;
   readonly recordCreation: (receipt: string | null) => Promise<void>;
+  readonly beginCreation: () => Promise<void>;
   readonly releaseGate: (pod: V1Pod) => Promise<void>;
   readonly request: <T>(
     operation: () => Promise<T>,
@@ -44,6 +45,27 @@ const COMMAND = [
     VERSION +
     '.test(p.version))process.exitCode=2;else writeFileSync("/dev/termination-log",p.version);}catch{process.exitCode=2;}',
 ];
+function rejectedCreate(error: unknown): boolean {
+  const status = numericErrorStatus(error);
+  // The SDK discards the body of a CREATE 401; authentication rejected the request.
+  if (status === 401) {
+    return true;
+  }
+  const body = asRecord(asRecord(error)?.body);
+  const reasons = new Map([
+    [403, "Forbidden"],
+    [422, "Invalid"],
+  ]);
+  return (
+    status !== undefined &&
+    body?.apiVersion === "v1" &&
+    body.kind === "Status" &&
+    body.status === "Failure" &&
+    body.code === status &&
+    reasons.get(status) === body.reason
+  );
+}
+
 function identity(ctx: InspectionContext) {
   if (!/^ivc_[0-9a-f]{64}$/u.test(ctx.checkId)) {
     throw new ConfigurationFailure("Invalid Gateway package check identity.");
@@ -262,55 +284,63 @@ export async function measureGatewayVersion(
     await requireIsolation(ctx, labels);
     let job = await find(ctx);
     if (!job) {
+      await ctx.beginCreation();
       creationAttempted = true;
-      job = await ctx.request(
-        () =>
-          ctx.batch.createNamespacedJob({
-            namespace: ctx.namespace,
-            body: {
-              apiVersion: "batch/v1",
-              kind: "Job",
-              metadata: { name, namespace: ctx.namespace, labels, annotations },
-              spec: {
-                backoffLimit: 0,
-                activeDeadlineSeconds: 120,
-                template: {
-                  metadata: { labels, annotations },
-                  spec: {
-                    schedulingGates: [{ name: GATE }],
-                    restartPolicy: "Never",
-                    automountServiceAccountToken: false,
-                    enableServiceLinks: false,
-                    nodeSelector: { ...nodeSelector },
-                    securityContext: { seccompProfile: { type: "RuntimeDefault" } },
-                    containers: [
-                      {
-                        name: "measure",
-                        image,
-                        imagePullPolicy: "IfNotPresent",
-                        command: COMMAND,
-                        terminationMessagePolicy: "File",
-                        terminationMessagePath: "/dev/termination-log",
-                        securityContext: {
-                          runAsNonRoot: true,
-                          runAsUser: 1000,
-                          readOnlyRootFilesystem: true,
-                          allowPrivilegeEscalation: false,
-                          capabilities: { drop: ["ALL"] },
+      try {
+        job = await ctx.request(
+          () =>
+            ctx.batch.createNamespacedJob({
+              namespace: ctx.namespace,
+              body: {
+                apiVersion: "batch/v1",
+                kind: "Job",
+                metadata: { name, namespace: ctx.namespace, labels, annotations },
+                spec: {
+                  backoffLimit: 0,
+                  activeDeadlineSeconds: 120,
+                  template: {
+                    metadata: { labels, annotations },
+                    spec: {
+                      schedulingGates: [{ name: GATE }],
+                      restartPolicy: "Never",
+                      automountServiceAccountToken: false,
+                      enableServiceLinks: false,
+                      nodeSelector: { ...nodeSelector },
+                      securityContext: { seccompProfile: { type: "RuntimeDefault" } },
+                      containers: [
+                        {
+                          name: "measure",
+                          image,
+                          imagePullPolicy: "IfNotPresent",
+                          command: COMMAND,
+                          terminationMessagePolicy: "File",
+                          terminationMessagePath: "/dev/termination-log",
+                          securityContext: {
+                            runAsNonRoot: true,
+                            runAsUser: 1000,
+                            readOnlyRootFilesystem: true,
+                            allowPrivilegeEscalation: false,
+                            capabilities: { drop: ["ALL"] },
+                          },
+                          resources: {
+                            requests: { cpu: "100m", memory: "64Mi" },
+                            limits: { cpu: "500m", memory: "128Mi" },
+                          },
                         },
-                        resources: {
-                          requests: { cpu: "100m", memory: "64Mi" },
-                          limits: { cpu: "500m", memory: "128Mi" },
-                        },
-                      },
-                    ],
+                      ],
+                    },
                   },
                 },
               },
-            },
-          }),
-        { mutating: true },
-      );
+            }),
+          { mutating: true },
+        );
+      } catch (error) {
+        if (rejectedCreate(error)) {
+          await ctx.recordCreation(null);
+        }
+        throw error;
+      }
     }
     const uid = owned(ctx, job);
     creationAttempted = true;

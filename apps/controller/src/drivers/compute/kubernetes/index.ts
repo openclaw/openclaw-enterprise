@@ -12453,6 +12453,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly signal: AbortSignal;
     readonly creationReceipt?: string;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
+    readonly beginCreation?: () => Promise<void>;
   }) {
     const { name, external } = await this.resolveNamespace(input.namespaceId);
     if (external || this.options.executionCluster !== undefined) {
@@ -12469,6 +12470,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return {
       ...input,
       ...clients,
+      beginCreation:
+        input.beginCreation ??
+        (() => Promise.reject(new ConfigurationFailure("Cleanup cannot create inspection Jobs."))),
       namespace: name.name,
       releaseGate: async (pod: import("@kubernetes/client-node").V1Pod) => {
         await this.request(
@@ -12521,6 +12525,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly imageDigest: string;
     readonly signal: AbortSignal;
     readonly recordCreation: (receipt: string | null) => Promise<void>;
+    readonly beginCreation: () => Promise<void>;
   }): Promise<string> {
     return withComputeAbortSignal(input.signal, async () => {
       let handedOff = false;

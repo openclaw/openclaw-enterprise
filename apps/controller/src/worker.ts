@@ -4507,12 +4507,15 @@ export class ControllerWorker {
     let version: string | undefined;
     try {
       // Recovery discharges cleanup; it must not start another execution.
-      if (!started && this.workAgeMs(claim) < 900_000 && claim.attemptCount <= this.maxAttempts) {
+      if (
+        !started &&
+        claim.gatewayVersionCreation !== null &&
+        this.workAgeMs(claim) < 900_000 &&
+        claim.attemptCount <= this.maxAttempts
+      ) {
         await this.state.transactWithQueue(async (unit, queue) => {
           await authorize(unit, queue);
-          await queue.startGatewayVersion(claim);
         }, this.queueOptions);
-        started = true;
         version = await this.withClaimHeartbeat(claim, (signal) => {
           if (!compute.measureGatewayVersion || !claim.gatewayImageDigest) {
             throw new Error("Gateway version inspection is unsupported.");
@@ -4523,6 +4526,13 @@ export class ControllerWorker {
             imageDigest: claim.gatewayImageDigest,
             signal,
             recordCreation,
+            beginCreation: async () => {
+              await this.state.transactWithQueue(async (unit, queue) => {
+                await authorize(unit, queue);
+                await queue.startGatewayVersion(claim);
+              }, this.queueOptions);
+              started = true;
+            },
           });
         });
       }
@@ -4533,9 +4543,14 @@ export class ControllerWorker {
       // Fixed outcome only. Kubernetes errors can contain workload or credential material.
       version = undefined;
     }
+    const current = await this.queue.findWork(claim.idempotencyKey);
+    if (!current) {
+      throw new WorkClaimLostError();
+    }
+    started = current.gatewayVersionStarted === true;
     if (started) {
       try {
-        const saved = await this.queue.findWork(claim.idempotencyKey);
+        const saved = current;
         if (saved?.gatewayVersionCreation !== null) {
           await cleanup(saved?.gatewayVersionCreation);
         }
