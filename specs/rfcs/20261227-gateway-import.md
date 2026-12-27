@@ -272,12 +272,13 @@ k3d may supply `images.gatewayManifestBase64`. Reject indexes, changed images
 and unverified results. Before CREATE, persist intent and opaque evidence pinning
 cluster and Namespace UIDs. Drift cannot prove cleanup.
 
-Recommend commissioning one managed Restricted tenant. Reserve Jobs for the
-authenticated worker's version checks. Enforce the fixed, gated template. Gate
-every Pod the verified, distinct Job controller creates there. Match request
-Namespace and authenticated creator, not labels or names. Leave Deployment Pods
-and other Namespaces unaffected. No new worker/API grants. Without independent
-commissioning evidence, refuse before CREATE. Exclude preview and restore Jobs.
+Recommend one managed Restricted tenant. Before enabling workers, independently
+[verify Pod denial](../plans/20261227-gateway-import.md#1-check-the-target-version-without-uploading)
+with an unschedulable commissioning Job. Then reserve Jobs for the authenticated
+worker's fixed, gated version checks. Gate every Pod the distinct Job controller
+creates there. Match request Namespace and verified creator, not labels or names.
+Leave Deployment Pods and other Namespaces unaffected. No new worker/API grants.
+Without evidence, refuse before CREATE. Exclude preview and restore Jobs.
 
 Protect updates, deletes and both binding endpoints. Only the worker releases a gate after
 lease-bound UID recording. Guard late submissions; name reuse never transfers

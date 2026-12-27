@@ -21,14 +21,11 @@ Attach is not part of this plan.
 
 ### 1. Check the target version without uploading
 
-- Implement [the version check](../rfcs/20261227-gateway-import.md#check-versions-without-uploading)
-  separately from the archive preview. Verify locally before dispatch. Let the
-  operator retain the request ID for retry. Reject extra fields and invalid
-  versions. Never send the archive, its path, a client-selected image or a command.
-- Register the Namespace POST and GET in [the API](../../packages/contracts/src/api/routes.ts).
-  Use existing IAM. Audit admission, dispatch, denials and outcomes without
-  contents. Restrict GET to the same Installation, Namespace and actor; recheck
-  both create grants and Namespace readiness without writes.
+- Verify locally before [checking the version](../rfcs/20261227-gateway-import.md#check-versions-without-uploading).
+  Send only request ID and version. Keep the ID for retry. Reject invalid versions
+  and extra fields. Register Namespace POST and GET in [the API](../../packages/contracts/src/api/routes.ts).
+  Audit admission, dispatch, denials and outcomes without contents. Read-only GET
+  rechecks Installation, Namespace readiness, actor and both IAM grants.
 - Extend [durable work](../../packages/occ/src/controller-work.ts) for pre-Agent checks.
   Under the Namespace lock, return the original handle on exact replay, conflict
   on changed input and enforce one execution and two unsettled checks in storage.
@@ -52,35 +49,37 @@ Attach is not part of this plan.
   cluster and Namespace UID. Recheck physical placement on every cleanup attempt;
   absence elsewhere proves nothing. Verify image identity at dispatch and before
   reporting; refuse missing, mutable or changed images. Never expose helper logs.
-- For commissioning, follow the [stock tenant precedent](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant),
-  not its Box setting or Baseline exception. An independent security administrator
-  pins the Installation, cluster, managed Namespace name and UID under Restricted.
-  Fence writers; drain Jobs, their Pods and controllers that recreate Jobs.
-  Reserve Jobs for version inspection. Verify the worker, scheduler and Job
-  controller identities. Reject a shared Job controller identity.
-- Match the request Namespace before checking its UID: reject drift rather than
-  skipping a replacement. Admit only the authenticated worker's fixed, gated
-  inspection Job template. Require a gate and no preassigned node on every Pod
-  the Job controller creates there. Do not select by labels or generated names.
-  Protect Job and Pod updates, subresources and deletion. Admission permits only
-  the worker to remove gates. The worker checks the lease when recording the UID
-  before release. Restrict `bindings` and `pods/binding` to the verified scheduler.
-  Protect the Namespace and last effective Deny policy and binding from OCE and
-  release writers.
-- Before dispatch, Compute requires trusted commissioning evidence from each
-  serving API server. Require audit records naming the policy and binding that
-  denied an ungated Pod CREATE from the real Job controller. Worker dry runs,
-  impersonation and generic RBAC denials cannot substitute. Verify gated inspection,
-  ordinary Deployment startup and unaffected Jobs outside the tenant. Refuse
-  missing or stale evidence. Protect replacements and unresolved CREATEs. Fence
-  new and in-flight writes. Keep UID-based cleanup available until verified
-  settlement. Only then decommission. Design preview and restore Jobs separately.
-- For registry-less k3d aliases, read the platform manifest from containerd
-  by digest before writing the Installation. Optionally supply at
-  most 64 KiB of raw bytes as canonical Base64 in `images.gatewayManifestBase64`,
-  never from the archive or API. Compute verifies SHA-256, format and observed
-  image as for anonymous HTTPS metadata. Test offline success and stale inline
-  evidence; refuse invalid evidence without registry fallback.
+- An independent security administrator pins the Installation, cluster and
+  [managed tenant](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+  name and UID under Restricted, without the Box exception. Fence ordinary
+  writers, including workers. Drain Jobs, their Pods and recreating controllers.
+  Verify worker and scheduler identities. Reject shared Job controller identities.
+- Install the final Pod guard first. Match request Namespace and authenticated
+  Job controller, not labels or generated names. Reject UID drift, missing gates
+  and preassigned nodes. Protect Job and Pod updates, subresources and deletion.
+  Prevent OCE and release writers from changing the Namespace identity or
+  disabling the last effective Deny policy or binding.
+- During commissioning only, independently block node assignment and both
+  binding endpoints. Admit only the administrator's fixed, credential-free,
+  ungated probe Job. The real Job controller requests its Pod. Require each
+  serving API server's audit record linking the probe Job UID to denial by the
+  named Pod gate policy and binding. Dry runs, impersonation and unrelated
+  denials do not count. If any probe Pod is admitted or any server lacks
+  evidence, keep writers and scheduling blocked. Never infer coverage from a
+  load balancer response.
+- Close probe admission, drain in-flight writes, delete probes by UID and verify
+  absence before enabling only the worker's fixed gated inspection Jobs. Keep
+  the Pod guard unchanged. Restrict `bindings` and `pods/binding` to the scheduler.
+  Only the worker removes gates after recording UID under lease. Verify gated
+  inspection, Deployment startup and unaffected Jobs elsewhere. Compute refuses
+  dispatch without current administrator evidence covering every server.
+  Protect replacements and late submissions. Before decommissioning, fence
+  writers, drain in-flight requests and maintain cleanup until verified.
+  Design preview and restore Jobs separately.
+- For offline k3d, fetch the platform manifest from containerd by digest.
+  Only the Installation supplies `images.gatewayManifestBase64` (canonical Base64,
+  64 KiB raw maximum). Compute verifies SHA-256, format and observed image as
+  for anonymous HTTPS. Test offline success and stale evidence without fallback.
 - Reconcile by identity on success, failure, expiry or restart. Absence alone
   cannot prove non-creation.
   Retire cleanup and publish a terminal comparison or refusal only after
@@ -271,6 +270,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27: Separate commissioning from worker admission after review of `68dc4b2078ce`.
 
 - 2026-12-27: Propose commissioning one managed tenant for version inspection; architecture and security review remain open.
 
