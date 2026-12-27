@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { open, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -275,9 +275,9 @@ export function registerOpenShellAdmissionCases() {
       });
       assert.equal(result.status, 1);
       assert.match(result.stdout + result.stderr, /invalid QA container engine/u);
-      const receipt = join(evidence, "upgrade-failure.json");
-      assert.equal((await stat(receipt)).mode & 0o777, 0o600);
-      return JSON.parse(await readFile(receipt, "utf8"));
+      await using receipt = await open(join(evidence, "upgrade-failure.json"), "r");
+      assert.equal((await receipt.stat()).mode & 0o777, 0o600);
+      return JSON.parse(await receipt.readFile("utf8"));
     }
 
     using setup = mkdtempDisposableSync(join(tmpdir(), "oce-upgrade-setup-"));
