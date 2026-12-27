@@ -177,3 +177,61 @@ No multi-platform image qualified.
       overlapped and cleaned up independently. Only push CI reported [CI Required](https://github.com/openclaw/openclaw-enterprise/actions/runs/50955028721/job/157306646786).
       Its 21 lanes kept shared setup and teardown. All 13,484 tests and two new checks
       passed in 12m 28s. Publication checks stayed unchanged.
+
+## PRs 21 and 22
+
+All three tiers passed on each `main` commit below. These unfiltered runs
+include queue time and cleanup.
+
+| Commit      | Mandatory                                                                           | Scheduled Quality                                                                   | Scheduled Full                                                                                                                                                              |
+| ----------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eef0ea300` | [12m 33s](https://github.com/openclaw/openclaw-enterprise/actions/runs/51227332021) | [42m 13s](https://github.com/openclaw/openclaw-enterprise/actions/runs/51266203798) | [59m 36s](https://github.com/openclaw/openclaw-enterprise/actions/runs/51235780171) and [58m 07s](https://github.com/openclaw/openclaw-enterprise/actions/runs/51365456249) |
+| `dd119d393` | [11m 35s](https://github.com/openclaw/openclaw-enterprise/actions/runs/51929155976) | [38m 57s](https://github.com/openclaw/openclaw-enterprise/actions/runs/52107978615) | [60m 19s](https://github.com/openclaw/openclaw-enterprise/actions/runs/52127981887)                                                                                         |
+
+- Mandatory reported 13,568 results in 621 file runs. It kept the 3,678
+  [baseline results](https://github.com/openclaw/openclaw-enterprise/actions/runs/51186368666/job/158094235295)
+  and added 13 to First Agent startup. All 21 lanes completed cleanup.
+- Quality reported 136 results in 25 file runs. Full reported 164 in 33,
+  including the [separate populated upgrade](../../../docs/testing/ci/full-integration.md#populated-openshell-upgrade).
+  Compared with earlier [Quality](https://github.com/openclaw/openclaw-enterprise/actions/runs/51135032584)
+  and [Full](https://github.com/openclaw/openclaw-enterprise/actions/runs/51092365261)
+  runs, the retained cases, file order, setup and cleanup matched. The earlier
+  commits differed, so these times cannot establish a performance change.
+- Quality kept six matrix installations and cleaned up 15 Agents per run.
+  Full kept two installations and cleaned up 17 Agents per run.
+  Both schedules verified Agent reuse, refusal to replace a key, native
+  redeployment, the Compose UI and six Kubernetes audit checks.
+  Full also kept the k3d model test.
+
+### Seven failed schedules
+
+From the PR 22 merge through 15:10 UTC on 2026-12-27, 17 of 19 Quality runs
+and 5 of 10 Full runs passed. Three Full runs stopped before setup.
+In the 26 runs that started tests, all 267 live First Agent results and
+59 file cleanups passed. Each of the 52 First Agent jobs ran setup and teardown once.
+
+No failure points to the changes in PRs 21 or 22. Five failures match
+earlier runs. The two OpenShell failures need more evidence.
+
+- **Full admission.** Both December 24 runs ([03:15](https://github.com/openclaw/openclaw-enterprise/actions/runs/51498680187/job/159151879324)
+  and [15:12 UTC](https://github.com/openclaw/openclaw-enterprise/actions/runs/51612181387/job/159527070090))
+  and the [December 27 run](https://github.com/openclaw/openclaw-enterprise/actions/runs/52049372304/job/160936502139)
+  stopped before test selection. The scheduler could not verify the complete
+  list of prior runs. An [earlier run](https://github.com/openclaw/openclaw-enterprise/actions/runs/46564106144/job/142358612373)
+  reported the same error.
+- **Gateway routing.** On [December 26](https://github.com/openclaw/openclaw-enterprise/actions/runs/51988964525/job/160742827095)
+  and [December 27](https://github.com/openclaw/openclaw-enterprise/actions/runs/52032693441/job/160882975541)
+  a workspace file read returned HTTP 503 after certificate renewal.
+  The [same read failed on December 17](https://github.com/openclaw/openclaw-enterprise/actions/runs/49942841032/job/153935498486)
+  and [later passed on `dd119d393`](https://github.com/openclaw/openclaw-enterprise/actions/runs/52068792427/job/160998809097).
+- **Populated upgrade.** The [December 25 job](https://github.com/openclaw/openclaw-enterprise/actions/runs/51805053811/job/160157179094)
+  failed after setup. Cleanup passed. The job did not record which step failed.
+  [Earlier](https://github.com/openclaw/openclaw-enterprise/actions/runs/51715476982/job/159869653061)
+  and [later](https://github.com/openclaw/openclaw-enterprise/actions/runs/51888891222/job/160425683176)
+  runs passed with the same source commits and different image digests.
+  [#9074](https://github.com/openclaw/openclaw-enterprise/pull/9074) added diagnostics for the failed step.
+- **Credential delivery.** The [December 26 credential push](https://github.com/openclaw/openclaw-enterprise/actions/runs/51888891222/job/160425861516)
+  returned `delivery_failed` before withdrawal. Cleanup passed.
+  [The same job](https://github.com/openclaw/openclaw-enterprise/actions/runs/51805053811/job/160157374653)
+  passed on the same commit. [#9073](https://github.com/openclaw/openclaw-enterprise/pull/9073)
+  added Gateway diagnostics. The cause remains unknown.
