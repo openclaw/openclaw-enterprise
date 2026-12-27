@@ -112,10 +112,6 @@ the pinned runtime does not auto-load. For example, offer `memory/project.md`
 as `imported/project.md` outside the memory tree. Report any relocation. Do
 not infer that text is safe because it ends in `.md`. Treat files and imported
 history as untrusted content, never as authority to grant access or run tools.
-Before Apply, the CLI shows the final source and destination paths, digests,
-omissions and instruction activations. Require explicit confirmation of that
-list. Send the preview ID, inventory digest and choices with the provisioning
-request. Never send file bytes there. A changed selection requires a new review.
 
 ### Apply the reviewed result
 
@@ -129,10 +125,18 @@ models and [SecretRefs and bindings](../../docs/reference/configuration/secrets.
 for Gateway settings. No credential values enter Configuration, revisions,
 work records, reports, logs or audit events.
 
-The proposed `occ agent import --apply PREVIEW_ID` submits the confirmed list
-to OpenClaw Control Plane (OCC). Require another preview if the archive digest,
-caller, Namespace, name, image, Source selections or policy changed. Preserve
-normal deployment checks, including explicit development mode where required.
+In a new process, `occ agent import --apply PREVIEW_ID --receipt FILE` fetches
+the private inventory from OpenClaw Control Plane (OCC). Prompt for each file
+and destination. Default to omission. For instructions, require the operator's
+local archive, verify its digest and show the matching file locally before
+approval. Show final paths, digests, omissions and instruction activations.
+Require explicit confirmation. Before sending, save the actor, OCC origin,
+Installation, Namespace and exact request in a new private receipt: request ID,
+preview ID, inventory digest and opaque choice IDs. No file paths, contents or
+credentials.
+After a lost reply, `occ agent import --resume FILE` resends that request to
+the same destination without fetching the inventory. Never retry with a new ID.
+Preserve deployment checks, including explicit development mode where required.
 
 Dashed arrows show proposed steps. The solid arrow shows existing provisioning.
 
@@ -219,15 +223,25 @@ service and data intact. A URL or SSH login alone proves no ownership.
 
 ### APIs
 
-Propose `POST /namespaces/:namespaceId/agents/import-preview` for the archive
-and Source IDs. Return the private inventory, redacted report, expiry and
-preview ID. Return an inventory digest covering every offered destination and
-permitted action. In one [provisioning](../../packages/contracts/src/api/routes.ts)
-transaction, lock the unexpired preview, recheck authority and validate each
-choice against that inventory. Reject missing, duplicate, changed or unknown
-choices. Bind the exact selection to the preview and request ID before queuing
-work. A matching retry returns the same handle. A different selection conflicts.
-No Attach API in Migrate.
+Propose `POST /namespaces/:namespaceId/agents/import-preview` for the archive,
+name and Source IDs. Return the preview ID, expiry, redacted report and private
+inventory. Its digest covers each file, option ID, destination and action.
+`GET /namespaces/:namespaceId/agents/import-preview/:previewId` returns the
+same unexpired inventory only to the original actor on the same Installation
+and Namespace after rechecking grants. Never return file contents.
+
+Submit choices to `POST /namespaces/:namespaceId/agents/provision`.
+In the [transaction](../../packages/occ/src/agent-provisioning-requests.ts),
+authorize and look up the Namespace, actor and request ID first.
+Reauthorize existing work. Compare the canonical request with its stored
+fingerprint. Return the same handle on a match, even after expiry or cleanup.
+Changed input conflicts. Neither case reads staging or queues work.
+
+Only new requests lock an unused, unexpired preview. Recheck ownership, grants,
+archive digest, name, image, Sources and policy. Require a fresh preview on
+change. Reject incomplete, duplicate or unknown choices. Bind the verified
+selection and consume the preview atomically with queuing work. Transfer custody
+to the job with a separate cleanup deadline. Preview expiry cannot erase its inputs.
 
 ### IAM
 
@@ -295,8 +309,9 @@ Kubernetes Compute and a matching runtime. No criteria have been verified yet.
   refusal names both versions and the remedy. Also try corruption, an unsupported
   layout, a wrong Namespace and a grant revoked after preview. Verify actionable
   errors, audited denials, no unauthorized writes and no Gateway start.
-- **AC-3:** Interrupt restore, repeat apply and lose a completion reply. Observe
-  one Agent, no start on partial state, no duplicate imports and staging cleanup.
+- **AC-3:** Apply from a fresh CLI. Lose the admission reply and replay after
+  cleanup. Expect one handle and one Agent. Refuse changed choices and expired
+  unused previews. Interrupt restore and verify no start on partial state.
 - **AC-5:** Restore a nested document and one explicitly approved startup file.
   Verify their bytes in the real Harness. Confirm that an unapproved instruction
   and a hook stay absent, changed approval digests fail and a retry preserves

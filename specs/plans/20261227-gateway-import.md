@@ -63,15 +63,28 @@ Attach is not part of this plan.
   `workspace_setups`. Import must skip both copies and the bootstrap Secret.
 - Keep the inventory and allowed destinations in protected staging. Bind its
   digest, expiry and opaque reference to the principal, Namespace, archive and
-  image. Show the final source paths, destinations, digests and actions in the
-  CLI before confirmation. Submit those choices, the inventory digest, preview
-  ID and request ID through [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts).
-  In one [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
-  lock the preview, recheck grants and expiry, validate the complete selection
-  against the displayed inventory and bind its digest before queuing. Save
-  only the protected reference and digests for file delivery. Reject stale,
-  duplicate, unknown or missing decisions. Return the existing handle for an
-  identical retry; reject a changed selection under the same request ID.
+  image. Implement the [preview read](../rfcs/20261227-gateway-import.md#apis)
+  for a new CLI process. Reauthorize the owner and destination. Resolve each
+  opaque option to one source digest, action and destination, including omission.
+  Show the final list before confirmation. For instruction activation, accept
+  the local archive again, verify its digest and the file digest, and escape
+  control characters when displaying the text. Do not send file contents.
+  Flush the private receipt and its directory before submitting. Refuse a reused
+  receipt path or failed write.
+  Resume only with the authenticated actor and selected OCC origin, Installation
+  and Namespace matching the receipt. Never take a connection or credential from it.
+- Extend [provisioning admission](../../packages/occ/src/agent-provisioning-requests.ts)
+  to fingerprint the preview ID, inventory digest and canonical option IDs with
+  the other request inputs. Under the Namespace lock in the [PostgreSQL transaction](../../packages/occ/src/state/postgres-provisioning.ts),
+  call `findByRequest` before checking preview expiry. Reauthorize a saved record.
+  Return its handle on an exact match or a conflict on changed input without
+  touching staging. Otherwise lock the unused preview, recheck owner, grants,
+  expiry and destination, and validate each choice against the displayed inventory.
+  Reject stale, duplicate, unknown or missing decisions. Consume the preview
+  and bind the selection before queuing in that transaction. Save only the
+  protected reference and digests for file delivery. Transfer cleanup to the
+  job with a fixed retention limit. Its expiry must stop restore and clean up,
+  not extend the preview or permit a second admission.
 
 ### 3. Restore once and start through normal provisioning
 
@@ -103,7 +116,10 @@ Attach is not part of this plan.
   instruction marker in the destination only. Check its absence from the work
   plan, setup rows, database backup, Secrets, audit and logs before and after
   cleanup. Verify that expiry or a failed transfer leaves no readable copy.
-- Recover a lost reply by reading the provisioning work handle. On worker
+- After a lost admission reply, resend the receipt to recover the work handle.
+  Check fresh-process Apply, denied inventory reads by another actor or Namespace,
+  revoked grants, an expired unused preview, and replay after cleanup with
+  matching and changed choices. Assert one queue entry. On worker
   restart, compare the durable receipt with the exact Agent, volume and digest.
   Never repeat a completed restore or overwrite an ambiguous volume. Prove
   AC-1 and AC-3, then enable apply. Verify ordinary provisioning still works.
@@ -155,6 +171,7 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27 05:45 UTC: Define authorized preview retrieval and recovery after expiry following review of `14c313ea2124`.
 - 2026-12-27 05:23 UTC: Bind confirmed file choices at admission and keep imported instructions out of ordinary setup storage after review of `979436a49773`.
 - 2026-12-27 04:31 UTC: Specify protected scratch, Sandbox handoff and native First Agent proof after review of `2d705977258a`.
 - 2026-12-27 04:24 UTC: Recorded the local prerequisite check against `2d705977258a`.
