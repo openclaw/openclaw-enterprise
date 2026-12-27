@@ -21,9 +21,9 @@ Attach is not part of this plan.
 
 ### 1. Check the target version without uploading
 
-The CLI, API, queue and Kubernetes worker path are implemented. Runtime
-qualification, including the older-backup refusal and interruption cases, remains
-pending. See the [source-backed flow](../../docs/flows/gateway-import.md#6-measure-the-target-without-uploading).
+The CLI, API, queue and Kubernetes worker now compare the locally verified
+backup version with the installed target package. Interruption, expiry and
+image-change tests remain open. See the [source-backed flow](../../docs/flows/gateway-import.md#6-measure-the-target-without-uploading).
 
 - Implement [the version check](../rfcs/20261227-gateway-import.md#check-versions-without-uploading)
   separately from the archive preview. Verify locally before dispatch. Let the
@@ -227,13 +227,19 @@ not a compilation error or skipped case.
 
 ## Delivery record
 
+[Target version check](../../docs/guides/cli.md#compare-the-target-package-before-uploading):
+[OpenShell k3d verification](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52116542803/job/161151346898)
+matched a 2026.12.14 archive and refused a 2026.12.6 archive against a measured
+2026.12.14 target. Both checks waited for Pod and Job completion. Agent and
+Source inventories stayed unchanged. No upload or restore occurred.
+
 [Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. The [check and settings preview](../../docs/flows/gateway-import.md) do not authorize upload, verify the target version or satisfy AC-1 through AC-3. Provisioning and restoration remain open.
 
 [Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
 
 [Prepare a Source](../../docs/guides/cli.md#prepare-one-openai-credential-source) with a fresh project key or check a ready OpenAI Source. Enrollment does not recover archived sign-ins, save a Configuration or bind the Source. Settings preview checks the operator’s permission to use a ready Source, not model compatibility.
 
-[Local workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports candidate digests and proposed destinations without uploading or activating files. The [OpenShell integration](../../tests/integration/dev-up-openshell-k3d-real.test.mjs) checks a nested document, inactive instructions, a destination collision and a custom workspace. Runtime proof, file approval and Sandbox delivery remain open.
+[Local workspace review](../../docs/guides/cli.md#review-workspace-files-locally) reports candidate digests and proposed destinations without uploading or activating files. The [OpenShell integration](../../tests/integration/dev-up-openshell-k3d-real.test.mjs) checks a nested document, inactive instructions, a destination collision and a custom workspace. [The read-only check passed on k3d](https://github.com/roboclaw-bot/openclaw-enterprise/actions/runs/52091852709/job/161072235358). File approval and Sandbox delivery remain open.
 
 No migration proof yet. With each implementation change, update the affected
 [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
