@@ -125,9 +125,12 @@ mode, the Driver also checks the implicit default account.
   three with a query. It requests up to 100 matches in total. An empty, null,
   or absent [Slack cursor](https://docs.slack.dev/apis/web-api/pagination/)
   ends the search. Exact-ID reads run in batches of five.
-- The Console waits 300 ms after typing. Enter searches immediately. Each
-  display page shows up to five matches. **Next** and **Previous** reuse fetched
-  matches before the Console requests another Slack page.
+- The Console waits 300 ms after typing. Each display page shows up to five
+  matches. **Next page** and **Previous page** reuse fetched matches before
+  the Console requests another Slack page. If that request fails temporarily,
+  **Next page** retries it. Enter selects the active option or adds exact IDs
+  first. Otherwise, Enter retries while that error is visible or starts a new
+  search immediately.
 - A user or channel whose Slack name contains control characters or is longer
   than 200 characters is shown with its ID as its name.
 - Entering an exact ID can help when browsing fails. The
