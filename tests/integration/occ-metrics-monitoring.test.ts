@@ -162,6 +162,35 @@ function httpPanelTests(panels: readonly unknown[]) {
     rates("20s", { "2xx": 2 / 60 }),
   ];
 
+  // Pod discovery assigns a new instance in the same deployment. If Prometheus
+  // was down during replacement, the old address has no stale marker.
+  const demo = (input: { series: string; values: string }) => ({
+    ...input,
+    series: input.series.replace("{", '{cluster="demonstration",installation="oce",'),
+  });
+  const retiredPod = [
+    up("retired", "1 1 _ _ _ _"),
+    responses("retired", "2xx", "0 3 _ _ _ _"),
+    responses("retired", "5xx", "0 1 _ _ _ _"),
+  ].map(demo);
+  const replacementUp = demo(up("replacement", "_ _ _ 1 1 1"));
+  const replacementPod = [
+    replacementUp,
+    demo(responses("replacement", "2xx", "_ _ _ 0 2 3")),
+    demo(responses("replacement", "5xx", "_ _ _ 0 0 0")),
+  ];
+  const failedUp = demo(up("retired", "1 1 0 _ _ _"));
+  const podExpiry = [
+    // At 15s the last scrape of the retired Pod is 10s old. Prometheus extends
+    // its rates by half a scrape interval. At 20s only the new Pod counts.
+    check("15s", 25),
+    rates("15s", { "2xx": 4.5 / 60, "5xx": 1.5 / 60 }),
+    check("20s", 0),
+    rates("20s", { "2xx": 2 / 60 }),
+    check("25s", 0),
+    rates("25s", { "2xx": 3 / 60 }),
+  ];
+
   return [
     {
       // A disappears, fails a scrape, then stops reporting without a stale marker.
@@ -184,7 +213,8 @@ function httpPanelTests(panels: readonly unknown[]) {
         check("15s", 0),
         check("20s"),
         check("25s", 0),
-        check("40s"),
+        // A's last scrape at 25s expires now. B still has two successes and no errors.
+        check("40s", 0),
         check("45s", 0),
         // Each replica serves one 5xx. A resets within the same run while B adds six successes.
         check("50s", 25),
@@ -353,6 +383,50 @@ function httpPanelTests(panels: readonly unknown[]) {
         responses("steady", "5xx", "0 0 _"),
       ],
       promql_expr_test: [check("10s", 0), rates("10s", { "2xx": 2 / 60 })],
+    },
+    {
+      interval: "5s",
+      input_series: [...retiredPod, ...replacementPod],
+      promql_expr_test: podExpiry,
+    },
+    {
+      interval: "5s",
+      input_series: [
+        ...retiredPod,
+        replacementUp,
+        demo(detail("replacement", "2xx", "_ _ _ 0 2 3")),
+      ],
+      promql_expr_test: podExpiry,
+    },
+    {
+      // An idle legacy Pod must not inherit the expired Pod's denominator.
+      interval: "5s",
+      input_series: [...retiredPod, replacementUp],
+      promql_expr_test: [check("20s"), rates("20s", {})],
+    },
+    {
+      // The failure at 10s blocks the percentage until 25s, not the healthy rate.
+      interval: "5s",
+      input_series: [failedUp, ...replacementPod],
+      promql_expr_test: [
+        {
+          expr: health,
+          eval_time: "20s",
+          exp_samples: [
+            { labels: failedUp.series, value: 0 },
+            { labels: replacementUp.series, value: 1 },
+          ],
+        },
+        check("20s"),
+        rates("20s", { "2xx": 2 / 60 }),
+        check("25s", 0),
+      ],
+    },
+    {
+      // A stale marker removes that failure before the age limit.
+      interval: "5s",
+      input_series: [demo(up("retired", "1 1 0 stale _ _")), ...replacementPod],
+      promql_expr_test: [check("20s", 0)],
     },
   ];
 }

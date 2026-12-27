@@ -121,12 +121,17 @@ Older controllers start each route, method and status counter with the first
 response, so rates can miss that response. Without a run ID, identical route
 series can span restarts at the same address.
 
-A value of 0% means Prometheus measured traffic but no increase in 5xx responses.
-The percentage stays blank without traffic or if a current API target fails a
-scrape. Check **Scrape health**: the demo scrapes every five seconds. Each
-current target’s latest `up` sample must equal 1 and be less than 15 seconds
-old. A retired target no longer contributes. A replacement can show a
-percentage as soon as scrapes establish a positive response rate.
+The demo scrapes every five seconds. Both HTTP panels use a target only while
+its latest `up` sample is less than 15 seconds old. A stale marker removes the
+target immediately. If a Pod changes address while Prometheus is down, the old
+address might have no marker. Until the cutoff, the panels cannot distinguish
+a retired target from a delayed scrape and can still count its traffic.
+
+**Scrape health** shows the raw `up` values. A fresh `up == 0` excludes that
+target from **Requests per second** and leaves **API 5xx percentage** blank.
+An expired failure no longer blocks healthy targets. The percentage stays blank
+without measured traffic from fresh targets. A value of 0% means Prometheus
+measured traffic but no increase in 5xx responses.
 
 Never sum Agent inventory, queue depth, or oldest work age across workers: each reports shared
 database state. Monitor `up` alongside inventory so no data is not mistaken for
