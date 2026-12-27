@@ -173,6 +173,7 @@ async function observeGatewayDraft(apiPort, namespaceId, marker, verbosity, run)
           observations.push(
             defaults.verboseDefault === verbosity &&
               defaults.model === "openai/gpt-5.1" &&
+              defaults.models[defaults.model].agentRuntime.id === "openclaw" &&
               !text.includes(marker) &&
               !text.includes("IMPORT_MARKER"),
           );
@@ -725,7 +726,12 @@ test(
       config,
       JSON.stringify({
         agents: {
-          defaults: { verboseDefault: "full", model: defaultModel, workspace: defaultWorkspace },
+          defaults: {
+            verboseDefault: "full",
+            model: defaultModel,
+            workspace: defaultWorkspace,
+            models: { [defaultModel]: { agentRuntime: { id: "codex" } } },
+          },
           entries: { main: { verboseDefault: "off", model: mainModel, workspace, agentDir } },
         },
         gateway: { mode: "local", bind: "loopback" },
@@ -744,6 +750,7 @@ test(
       JSON.parse((await authored("config", "get", name, "--json")).stdout);
     assert.equal(await setting("agents.defaults.verboseDefault"), "full");
     assert.equal(await setting("agents.defaults.model"), defaultModel);
+    assert.equal((await setting("agents.defaults.models"))[defaultModel].agentRuntime.id, "codex");
     assert.equal(await setting("agents.entries.main.verboseDefault"), "off");
     assert.deepEqual(await setting("agents.entries.main.model"), mainModel);
     assert.ok((await setting("agents.defaults.workspace")) === defaultWorkspace);
@@ -758,7 +765,9 @@ test(
     const effective = new Map(
       JSON.parse(changed.stdout).settings.map(({ path, disposition }) => [path, disposition]),
     );
+    // Keeping a model ID does not preserve its source Harness.
     assert.equal(effective.get("agents.defaults.model"), "kept");
+    assert.equal(effective.get("agents.defaults.models.*.agentRuntime.id"), "replaced");
     assert.equal(effective.get("agents.entries.main.model.fallbacks"), "omitted");
     assert.equal(effective.get("agents.defaults.verboseDefault"), "replaced");
     assert.equal(effective.get("agents.entries.main.verboseDefault"), "kept");

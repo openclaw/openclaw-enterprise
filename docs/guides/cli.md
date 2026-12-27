@@ -57,6 +57,8 @@ Preview needs Namespace read and Agent create access, not Installation read.
 It accepts a single native Agent ID that normalizes to `main`, such as `Main`.
 For an `unresolved` model, check the original alias or profile on the source.
 Preview uses your selected model. It cannot confirm that the two match.
+A kept model ID does not preserve its Harness. The draft replaces source
+routing with native OpenClaw.
 The report identifies replaced default and main workspaces and the main Agent
 directory by setting name. It does not print or send the source paths.
 Add `--source-id "$SOURCE_ID"` to check Source
