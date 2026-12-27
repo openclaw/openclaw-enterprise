@@ -5,7 +5,7 @@ rfc: ../rfcs/20261227-gateway-import.md
 # Implementation plan: Migrate a standalone Gateway
 
 - **ID:** RFC-20261227-gateway-import
-- **Delivery status:** Planned
+- **Delivery status:** In progress
 - **Owner:** roboclaw-bot
 - **Authority:** [Proposed Gateway import](../rfcs/20261227-gateway-import.md), [PR #9062](https://github.com/openclaw/openclaw-enterprise/pull/9062)
 - **Source baseline:** `dd119d393f5d8bbda5feb81c2704539bf9b2c86f`
@@ -104,6 +104,8 @@ not a compilation error or skipped case.
 
 ## Delivery record
 
+[Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. It does not authorize upload, verify the target version or satisfy AC-1 through AC-3. The [flow](../../docs/flows/gateway-import.md) stops before preview. Target verification, credential enrollment, provisioning and restoration remain open.
+
 No runtime proof yet. With each implementation change, update the affected
 [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
 [provisioning flow](../../docs/flows/agent-provisioning.md), operator guide,
@@ -115,4 +117,5 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27 04:24 UTC: Recorded the local prerequisite check against `2d705977258a`.
 - 2026-12-27 04:10 UTC: Planned Migrate against `dd119d393f5d` after RFC submission.

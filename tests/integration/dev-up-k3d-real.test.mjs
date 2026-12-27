@@ -191,6 +191,22 @@ test(
         );
         assert.ok(namespace);
 
+        // Without a Sandbox this Installation cannot provision Dedicated OpenClaw.
+        // An expected read refusal must not mark the launcher's cleanup as uncertain.
+        const checkArchive = promisify(execFile);
+        await assert.rejects(
+          checkArchive(
+            occ,
+            ["agent", "import", "--check", "--archive", join(root, "absent.tar.gz")],
+            {
+              env: { ...clientEnvironment, OCC_NAMESPACE: namespace.id },
+              signal,
+              timeout: 60_000,
+            },
+          ),
+          { stderr: /does not advertise Dedicated OpenClaw provisioning/u },
+        );
+
         // Defaults and discovery use the authenticated production API, so a saved
         // YAML value alone cannot masquerade as successful startup composition.
         const serviceKey = JSON.parse(

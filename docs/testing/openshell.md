@@ -183,6 +183,8 @@ OCC_TEST_DEV_UP_OPENSHELL_COMPOSE_REAL=1 \
   node --test tests/integration/dev-up-openshell-k3d-real.test.mjs
 ```
 
+Kubernetes: `OCC_TEST_GATEWAY_IMPORT_CHECK=1` checks valid and damaged backups with `openclaw` on `PATH`. It does not restore.
+
 Each command skips the other case. Both check setup, Workspace reconciliation,
 and cleanup. Kubernetes adds browser access and a real Agent reply using an OIDC
 fixture and `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`; PATs are excluded. Compose

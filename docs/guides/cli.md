@@ -9,6 +9,27 @@ see [Resume an installation in progress](deploy/production-handoff.md#resume-an-
 For all commands and flags, see the [CLI command reference](../reference/cli.md).
 To deploy through the browser, see [Create and deploy Agents in the console](../reference/console/create-and-deploy.md).
 
+## Check a Gateway backup
+
+Before you transfer a backup, use an Installation-scoped key with Installation
+and Namespace read access. Select a ready Namespace. Install a trusted
+`openclaw` CLI on the machine with the archive. Run:
+
+```sh
+occ agent import --check --archive "$ARCHIVE" --output json
+```
+
+The command checks Dedicated OpenClaw provisioning and runs
+`openclaw backup verify` locally. It requires a verified SQLite inventory,
+no symbolic links and a recognized release version. Use a full backup, not a
+local-companion checkpoint. Increase `--timeout-seconds` for large archives.
+Inspect reports over 1 MiB locally with OpenClaw.
+
+Success reports the backup version, `versionMatch: unchecked` and
+`imported: false`. The check does not compare the image version, inspect all
+settings, upload data or create an Agent. Keep the backup private. It can
+contain credentials. See the [check flow](../flows/gateway-import.md).
+
 ## Install the CLI and start a local stack
 
 `install.sh` installs a SHA-256-verified `occ` release binary along with pinned

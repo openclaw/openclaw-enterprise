@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: roboclaw-bot
 ---
 
@@ -20,8 +20,9 @@ uses the imported conversations and the settings that OCE admits. The source
 remains under the operator's control.
 
 **Attach** is a separate design for managing a Gateway on its current host,
-including macOS. Neither path is available today. The recommendations below
-are for review, not maintainer decisions.
+including macOS. Only the [read-only prerequisite check](../../docs/guides/cli.md#check-a-gateway-backup)
+is implemented. It neither uploads nor imports a backup. The recommendations
+below are for review, not maintainer decisions.
 
 ## Motivation
 

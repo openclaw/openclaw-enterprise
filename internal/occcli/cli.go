@@ -1013,6 +1013,7 @@ func (app *application) agentCommand() *cobra.Command {
 		deploymentStatus,
 		stop,
 		deleteAgent,
+		app.agentImportCommand(),
 		app.agentRuntimeCredentialsCommand(),
 		app.agentCredentialWithdrawalCommand(),
 		app.agentRuntimeCommand(),

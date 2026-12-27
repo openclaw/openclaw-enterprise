@@ -466,6 +466,51 @@ test(
     };
     const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
     const resourcesBefore = await inventory();
+    if (process.env.OCC_TEST_GATEWAY_IMPORT_CHECK === "1") {
+      // The operator's verifier must see only disposable state, not the credentials
+      // used by the subsequent browser and model workflow.
+      const home = await mkdtemp(join(root, "backup-source-"));
+      const source = {
+        cwd: home,
+        env: { PATH: process.env.PATH, HOME: home, OPENCLAW_HOME: home },
+      };
+      const archive = join(root, "private-source.tar.gz");
+      await execute("openclaw", ["setup", "--baseline"], source);
+      await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
+      const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
+      const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
+      const check = (file) =>
+        execute(occ, ["agent", "import", "--check", "--archive", file, "-o", "json"], {
+          cwd: repository,
+          env: {
+            PATH: process.env.PATH,
+            OCC_NAMESPACE: namespaceId,
+            OCC_URL: `http://127.0.0.1:${apiPort}`,
+            OCC_SERVICE_KEY_FILE: state.keyPath,
+          },
+        });
+      const report = await check(archive);
+      assert.deepEqual(JSON.parse(report.stdout), {
+        namespaceId,
+        archiveVerified: true,
+        backupRuntimeVersion: JSON.parse(verified.stdout).runtimeVersion,
+        dedicatedOpenClaw: true,
+        versionMatch: "unchecked",
+        imported: false,
+      });
+      assert.equal(report.stderr, "");
+      // Truncation must reach the real verifier, not disclose its archive path or
+      // leave a partial import behind.
+      const damaged = join(root, "damaged-private-source.tar.gz");
+      await writeFile(damaged, (await readFile(archive)).subarray(0, 32));
+      await assert.rejects(check(damaged), (error) => {
+        assert.match(error.stderr, /OpenClaw could not verify the backup/u);
+        assert.doesNotMatch(error.stderr, /damaged-private-source/u);
+        assert.equal(error.stdout, "");
+        return true;
+      });
+      assert.deepEqual(await inventory(), resourcesBefore);
+    }
     const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
     const controller = JSON.parse(
       (
