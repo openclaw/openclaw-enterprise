@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/fadae319-462a-4a05-8da0-3d9d7f315f39
+last_updated_session: authoring-run/499a3e1c-103d-436f-a733-1d7ec464e3d0
 ---
 
 # Gateway backup check flow
@@ -47,16 +47,19 @@ graph TD
 The CLI checks its ID and status. `internal/occclient/client.go:GetInstallation`
 reads the Installation. Both `openclaw` and `agentProvisioning` must advertise
 `dedicated` in `executionModes`. The server derives those lists from the selected
-Drivers. A read denial stops the command. The check does not establish permission
-to create resources.
+Drivers. If `openclaw.sandboxDriverUnavailable` is true, the CLI asks the
+operator to restore the selected Sandbox before retrying. A read denial stops
+the command. The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
 
-`internal/occcli/agent_import.go:verifyLocalGatewayBackup` gives the absolute
-archive path to the local OpenClaw executable. It uses a temporary home and
-passes no service key. The CLI discards verifier diagnostics and limits the
-JSON report to 1 MiB. It rejects a missing inventory, a checkpoint, symbolic
-links or an unrecognized version. It removes the temporary home on return.
+`internal/occcli/agent_import_archive.go:verifyImportSnapshot` copies the
+archive to a private directory. `internal/occcli/agent_import.go:verifyGatewayBackupIn`
+runs OpenClaw there without an OCC service key. It discards diagnostics and
+limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
+symbolic links or an unrecognized version. A verified SQLite inventory can be
+empty. The CLI checks `options.onlyConfig` in the same copy's manifest and
+requires `false`. Failure to remove the private directory stops the command.
 
 In check mode, `internal/occcli/output.go:printItems` prints the selected Namespace, backup
 version, verification and placement results. The Installation response does
@@ -65,20 +68,17 @@ unchecked. No provisioning request follows.
 
 ### 3. Validate an unsaved Agent
 
-`internal/occcli/agent_import_archive.go:readVerifiedGatewayConfig` stages a
-private copy. It checks the expanded stream limit, verifies the copy with
-scratch in the same directory and reads the declared configuration. It removes
-the directory before returning. A cleanup error stops validation.
+In preview mode, the same check reads the configuration declared in the verified manifest before it removes the private copy.
 
 `internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
-supported preferences into a new document. It uses the operator's model and
+the effective verbosity and thinking preferences into a new document. Each setting in `agents.entries.main` overrides only its own default. A fallback list alone does not replace the default primary. The draft uses the operator's model and
 the native OpenClaw Harness. No archived endpoint or credential is a draft input.
 
 `internal/occclient/client.go:ValidateAgentCreate` posts the draft to the
 Namespace's `agents/validate` route. In `packages/occ/src/agent-drafts.ts:validateAgentCreate`,
 OCC checks Agent create access, the name, Configuration and topology. With a
 Source ID, OCC also checks operate access and Source readiness. Only an empty
-HTTP 204 response permits the CLI to print the report. No deployment follows.
+HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` does not establish model compatibility. No deployment follows.
 
 ## Debugging and Verification
 
@@ -102,6 +102,8 @@ HTTP 204 response permits the CLI to print the report. No deployment follows.
 
 ## Changelog
 
+- 2026-12-27 05:55: Resolve main preferences and report Source access separately (authoring-run/499a3e1c-103d-436f-a733-1d7ec464e3d0 - 17d97477e9097849fae65b36581b0c6fda8dcecf)
+- 2026-12-27 05:49: Reject configuration-only archives and distinguish a Sandbox outage (authoring-run/3f5db25d-4e24-4e7e-adfc-c3f97bc442e3 - 177f4eccfdc2f2b3e069bd11aa0c04dd6e1852db)
 - 2026-12-27 05:16: Explain the same recovery for missing and hidden Sources (authoring-run/fadae319-462a-4a05-8da0-3d9d7f315f39 - 49e7f44df091f1e77f3f26cf1de8b7599c0e76f0)
 - 2026-12-27 04:59: Trace settings projection and draft validation (authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863 - d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84)
 - 2026-12-27 04:19: Trace the local backup check and target reads (authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8 - 2d705977258a58e11b8347e8bdc7e875e94e936a)

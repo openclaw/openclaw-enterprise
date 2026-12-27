@@ -9,10 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -53,6 +51,10 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			data, _ := installation.(map[string]any)
 			capabilities, _ := data["capabilities"].(map[string]any)
+			openclaw, _ := capabilities["openclaw"].(map[string]any)
+			if openclaw["sandboxDriverUnavailable"] == true {
+				return errors.New("the selected Sandbox Driver is temporarily unavailable; restore the Sandbox, check occ installation get and retry")
+			}
 			for _, name := range []string{"openclaw", "agentProvisioning"} {
 				capability, _ := capabilities[name].(map[string]any)
 				modes, _ := capability["executionModes"].([]any)
@@ -65,7 +67,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
 			defer cancel()
-			version, err := verifyLocalGatewayBackup(ctx, archive)
+			version, _, err := verifyImportSnapshot(ctx, archive, false)
 			if err != nil {
 				return err
 			}
@@ -101,28 +103,6 @@ func (r *backupReport) Write(p []byte) (int, error) {
 		return 0, io.ErrShortBuffer
 	}
 	return r.data.Write(p)
-}
-
-func verifyLocalGatewayBackup(ctx context.Context, archive string) (version string, err error) {
-	path, err := filepath.Abs(archive)
-	if err != nil || strings.TrimSpace(archive) == "" {
-		return "", errors.New("--archive must name a local backup file")
-	}
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("--archive must name a regular file")
-	}
-	// Do not read the operator's live OpenClaw configuration or pass OCC credentials.
-	home, err := os.MkdirTemp("", "occ-backup-check-*")
-	if err != nil {
-		return "", errors.New("cannot create a private directory for backup verification")
-	}
-	defer func() {
-		if os.RemoveAll(home) != nil {
-			version = ""
-			err = errors.New("cannot remove private backup scratch; check the local temporary directory")
-		}
-	}()
-	return verifyGatewayBackupIn(ctx, path, home)
 }
 
 func verifyGatewayBackupIn(ctx context.Context, path, home string) (string, error) {

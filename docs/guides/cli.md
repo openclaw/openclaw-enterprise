@@ -21,9 +21,13 @@ occ agent import --check --archive "$ARCHIVE" --output json
 
 The command checks Dedicated OpenClaw provisioning and runs
 `openclaw backup verify` locally. It requires a verified SQLite inventory,
-no symbolic links and a recognized release version. Use a full backup, not a
-local-companion checkpoint. Increase `--timeout-seconds` for large archives.
-Inspect reports over 1 MiB locally with OpenClaw.
+no symbolic links and a recognized release version. Run `openclaw backup create
+--verify` without `--only-config`. Do not use a local-companion checkpoint.
+Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
+and verifier scratch. The manifest scan reads up to 4 GiB of expanded data.
+The manifest and verification report must each fit in 1 MiB. Increase
+`--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
+restore it and check `occ installation get` before retrying.
 
 Success reports the backup version, `versionMatch: unchecked` and
 `imported: false`. The check does not compare the image version, inspect all
@@ -46,13 +50,15 @@ expanded stream to 4 GiB, and the manifest and configuration to 1 MiB each.
 Use a protected local temporary directory with space for a private copy and
 uncompressed database snapshots. Check it after an interruption.
 
-You need Agent create access. Add `--source-id "$SOURCE_ID"` to check a model
-Credential Source you can operate in this Namespace. Omit it to skip that check.
+You need Agent create access. Add `--source-id "$SOURCE_ID"` to check Source
+readiness and your permission to operate it in this Namespace. The JSON field
+`sourceAccessChecked` records this check, not compatibility with the model.
 OCC does not save the draft or reserve the name.
 
 Review the report before you proceed. The preview uses the selected model and
-the standard OpenAI Responses endpoint. It keeps supported thinking and
-verbosity preferences. It replaces Gateway access and listener settings and
+the standard OpenAI Responses endpoint. For thinking and verbosity, it uses
+each `main` override or the corresponding default. A fallback list alone does
+not replace the default primary model. It replaces Gateway listener settings and
 omits archived credentials, endpoints, plugins and other settings. The report
 lists decisions without copying values. Review unlisted settings locally.
 A valid draft does not prove deployment, version compatibility or state transfer.
