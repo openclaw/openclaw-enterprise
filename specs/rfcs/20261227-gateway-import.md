@@ -111,8 +111,10 @@ the pinned runtime does not auto-load. For example, offer `memory/project.md`
 as `imported/project.md` outside the memory tree. Report any relocation. Do
 not infer that text is safe because it ends in `.md`. Treat files and imported
 history as untrusted content, never as authority to grant access or run tools.
-Bind the reviewed paths, digests and decisions to the preview. A different
-selection or runtime requires a new review.
+Before Apply, the CLI shows the final source and destination paths, digests,
+omissions and instruction activations. Require explicit confirmation of that
+list. Send the preview ID, inventory digest and choices with the provisioning
+request. Never send file bytes there. A changed selection requires a new review.
 
 ### Apply the reviewed result
 
@@ -126,7 +128,7 @@ models and [SecretRefs and bindings](../../docs/reference/configuration/secrets.
 for Gateway settings. No credential values enter Configuration, revisions,
 work records, reports, logs or audit events.
 
-The proposed `occ agent import --apply PREVIEW_ID` submits the reviewed plan
+The proposed `occ agent import --apply PREVIEW_ID` submits the confirmed list
 to OpenClaw Control Plane (OCC). Require another preview if the archive digest,
 caller, Namespace, name, image, Source selections or policy changed. Preserve
 normal deployment checks, including explicit development mode where required.
@@ -218,9 +220,13 @@ service and data intact. A URL or SSH login alone proves no ownership.
 
 Propose `POST /namespaces/:namespaceId/agents/import-preview` for the archive
 and Source IDs. Return the private inventory, redacted report, expiry and
-preview ID. Accept that ID and the explicit file decisions in
-[Agent provisioning](../../packages/contracts/src/api/routes.ts). Return its
-existing work handle for status and retry. No Attach API in Migrate.
+preview ID. Return an inventory digest covering every offered destination and
+permitted action. In one [provisioning](../../packages/contracts/src/api/routes.ts)
+transaction, lock the unexpired preview, recheck authority and validate each
+choice against that inventory. Reject missing, duplicate, changed or unknown
+choices. Bind the exact selection to the preview and request ID before queuing
+work. A matching retry returns the same handle. A different selection conflicts.
+No Attach API in Migrate.
 
 ### IAM
 
@@ -232,10 +238,13 @@ before effects. Audit actor, destination, result and denials without content.
 
 ### Database entities
 
-Persist preview ownership, expiry, digest, reviewed choices and opaque staging
-reference. Bind consumption to one provisioning request in PostgreSQL. Replays
-return the same job. Keep restore status and volume identity with that job,
-not archive bytes. Retain the completion record after staging expires.
+Persist preview ownership, expiry and opaque staging references in PostgreSQL.
+Bind the confirmed selection digest to one request. Keep the manifest and all
+imported file contents, including approved instructions, in protected staging.
+Never populate `initialWorkspaceFiles`, `agent_provisioning_work.plan` file fields,
+`workspace_setups` or the bootstrap Secret with these bytes. The Sandbox reads
+approved files through the protected handoff. Only the live destination keeps
+the approved copy after cleanup. Retain restore status and volume identities.
 
 ### Driver contracts
 
@@ -290,7 +299,9 @@ Kubernetes Compute and a matching runtime. No criteria have been verified yet.
 - **AC-5:** Restore a nested document and one explicitly approved startup file.
   Verify their bytes in the real Harness. Confirm that an unapproved instruction
   and a hook stay absent, changed approval digests fail and a retry preserves
-  later edits. Refuse a Sandbox without import support before upload.
+  later edits. Refuse a Sandbox without import support before upload. Reject a
+  changed destination before queuing. Verify that a unique instruction marker
+  never enters PostgreSQL work or setup rows, database backups or Secrets.
 - **AC-6:** Verify actual scratch mounts and quotas during verification and
   extraction. Interrupt each stage and restart the worker. Confirm no surviving
   readable copies, including after timeout, and an audit record for failed cleanup.
