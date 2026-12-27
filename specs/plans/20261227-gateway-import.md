@@ -22,22 +22,24 @@ Attach is not part of this plan.
 ### 1. Check the target version without uploading
 
 - Verify locally before [checking the version](../rfcs/20261227-gateway-import.md#check-versions-without-uploading).
-  Send only request ID and version. Keep the ID for retry. Reject invalid versions
-  and extra fields. Register Namespace POST and GET in [the API](../../packages/contracts/src/api/routes.ts).
-  Audit admission, dispatch, denials and outcomes without contents. Read-only GET
-  rechecks Installation, Namespace readiness, actor and both IAM grants.
-- Extend [durable work](../../packages/occ/src/controller-work.ts) for pre-Agent checks.
-  Under the Namespace lock, return the original handle on exact replay, conflict
-  on changed input and enforce one execution and two unsettled checks in storage.
-  On first takeover of started work, atomically persist cleanup-only state and
-  permanent slot disposition and invalidate the old claim under lease and
-  Namespace lock. Release the slot only without a recorded UID; otherwise a
-  gate update may be in flight. Retain known-UID slots until verified cleanup.
-  A late UID or second crash cannot reclaim a freed slot. Never redispatch
-  or release gates during recovery. Results expire at 15 minutes; cleanup does
-  not. Two unsent CREATEs can block admission indefinitely. Advise private
-  investigation without disclosing other requests or recommending expiry.
-  Replay returns cleanup pending, interrupted after cleanup, or expiry.
+  POST only version and reusable request ID. Reject invalid versions and extra
+  fields. Register Namespace routes in [the API](../../packages/contracts/src/api/routes.ts).
+  Audit admission, dispatch, denials and outcomes without contents. Read-only
+  GET rechecks Installation, ready Namespace, actor and both grants.
+- Apply the [recovery rules](../rfcs/20261227-gateway-import.md#database-entities)
+  to [durable work](../../packages/occ/src/controller-work.ts). Under Namespace
+  lock, return the handle on exact replay, conflict on changes and enforce one
+  execution and two unsettled checks. Lease loss after dispatch intent means
+  cleanup only. Never free a known-UID slot before verified cleanup. Never
+  reclaim a released slot. Report pending cleanup, interruption or expiry.
+  Advise private investigation without disclosing other checks.
+- Let Compute return pending during measurement and cleanup. Under lease,
+  atomically save a private checkpoint and defer with a delay. Consume it once
+  on the next claim. Preserve placement, deadline, Job and observed Pod UIDs,
+  gate state and any unpublished result. Reauthorize before continuing measurement.
+  Never repeat CREATE or gate release. Test one worker completing an unrelated
+  Agent stop during a slow pull and delayed cleanup. Crash after resumption;
+  verify cleanup only.
 - Add optional [Compute](../../packages/contracts/src/drivers/compute/index.ts)
   measurement and cleanup. The [worker](../../apps/controller/src/worker.ts)
   owns the lease. Kubernetes Compute uses the configured Dedicated Gateway digest,
@@ -89,15 +91,12 @@ Attach is not part of this plan.
   Absence alone cannot prove non-creation. Never retry CREATE. Retry fairly
   with delays. Publish terminal results only after verified cleanup or confirmed
   non-creation.
-- Interrupt before send; separately delay CREATE beyond takeover. Exercise
-  second-check progress, stale replay, the two-unsettled bound and a known UID
-  with a gate update in flight. Crash again after late UID recording while
-  another request holds the slot. Verify no slot reclamation or cleanup on
-  changed placement. Before creating an Agent, exercise the shipping CLI with
-  matching and older releases, both versions and remedy on mismatch, revoked
-  grant, wrong actor, changed image, lost reply, expiry and interrupted cleanup.
-  Check unchanged Agent and Source inventories. AC-2 still requires comparing
-  the verified staged backup at preview.
+- Run the [AC-2 interruption cases](../rfcs/20261227-gateway-import.md#acceptance-criteria),
+  including stale replay and a second crash while another check holds the slot.
+  Before Agent creation, test the shipping CLI with matching and older releases,
+  both versions and remedy on mismatch, revoked grant, IAM outage, wrong actor,
+  changed image, lost reply and expiry. Verify unchanged Agent and Source
+  inventories. Repeat comparison at preview against verified staged bytes.
 
 ### 2. Preview a backup without creating an Agent
 
@@ -277,6 +276,8 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27: Distinguish deferred inspection from lease loss after reviewing `2b3149127eb1`.
 
 - 2026-12-27: Require fresh preview after enrollment (review of `5bf674b71a01`).
 

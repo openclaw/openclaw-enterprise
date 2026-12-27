@@ -247,16 +247,16 @@ before effects. Audit actor, destination, result and denials without content.
 
 Key checks by Installation, Namespace, actor and request ID. Bind results to the
 image digest. Results expire after 15 minutes; cleanup does not. Allow one
-execution and two unsettled checks per Namespace. At first takeover of started
-work, atomically invalidate the claim and save cleanup-only state and permanent
-slot disposition under lease and Namespace lock.
+execution and two unsettled checks per Namespace. On first takeover after
+lease loss, atomically invalidate the claim and persist cleanup-only status
+and permanent slot disposition under lease and Namespace lock.
 
 Release early only without a recorded Job UID. Otherwise retain the slot through
 verified cleanup: gate updates may be in flight. Reconcile late CREATEs. Neither
 late UIDs nor takeovers reclaim freed slots. Recovery cannot dispatch or release
 gates. Replay returns cleanup pending, interrupted after cleanup, or expiry.
-Two unsent CREATEs can block admission indefinitely. Recommend private
-investigation, not expiry. Retry fairly with delays; never discard cleanup.
+Two unsent CREATEs can block admission indefinitely. Investigate privately.
+Retry fairly with delays; never discard cleanup.
 
 Persist preview owner, expiry and opaque staging references in PostgreSQL; bind
 the confirmed selection digest to one request. Keep manifests and imported
@@ -268,12 +268,15 @@ cleanup. Retain restore status and volume identities.
 
 ### Driver contracts
 
-For optional Compute version inspection, only the worker measures the installed
-package in an isolated, time-limited Job.
-Compute verifies platform manifest bytes against the configured digest; offline
-k3d may supply `images.gatewayManifestBase64`. Reject indexes, changed images
-and unverified results. Before CREATE, persist intent and opaque evidence pinning
-cluster and Namespace UIDs. Drift cannot prove cleanup.
+Only the worker measures the package in an isolated, time-limited Job.
+Compute verifies the platform manifest against its digest; offline k3d may
+supply `images.gatewayManifestBase64`. Refuse indexes, changed images and
+unverified results. Persist intent and evidence pinning cluster and Namespace
+UIDs before CREATE. Drift cannot prove cleanup.
+
+Compute returns pending observations instead of blocking lifecycle work.
+Under lease, atomically save progress and defer. Only deliberate deferral
+permits reauthorized continuation of the same Job, never another CREATE.
 
 Pre-upload checks require one managed Restricted tenant and one serving API
 server. Independently [verify Pod denial](../plans/20261227-gateway-import.md#1-check-the-target-version-without-uploading)
@@ -317,8 +320,8 @@ verify package versions.
 
 ## Acceptance Criteria
 
-Use disposable k3d with `occ dev up`, PostgreSQL, IAM, TokenService, Kubernetes
-Compute and a matching runtime. No acceptance criterion is complete.
+Use disposable k3d (`occ dev up`), PostgreSQL, IAM, TokenService, Kubernetes
+Compute and a matching runtime. All criteria remain open.
 
 - **AC-1:** Create several sessions, workspace files, a non-default setting
   and a disposable credential on a real Gateway. Run
@@ -329,7 +332,8 @@ Compute and a matching runtime. No acceptance criterion is complete.
   replacement. With a test credential, continue an imported conversation and
   verify the model reply. Record missing model proof separately.
 - **AC-2:** Before upload, verify a match and refuse an older backup with both
-  versions and a remedy. Verify Job cleanup; repeat comparison at preview.
+  versions and a remedy. Stop another Agent during inspection. Verify Job
+  cleanup; repeat comparison at preview.
   Interrupt before CREATE; separately delay CREATE past takeover. A second check
   must finish without redispatch. Verify foreground cleanup without gate release;
   crash after recording the late UID without reclaiming the slot. Verify the
