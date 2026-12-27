@@ -25,6 +25,7 @@ export type MigrationCommandResult =
       ok: false;
       code:
         | "MIGRATION_AGENT_INTERACT_INVALID"
+        | "MIGRATION_GATEWAY_INSPECTION_PENDING"
         | "MIGRATION_DATABASE_BUSY"
         | "MIGRATION_HISTORY_PENDING"
         | "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"
