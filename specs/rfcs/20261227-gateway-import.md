@@ -267,12 +267,12 @@ the approved copy after cleanup. Retain restore status and volume identities.
 
 ### Driver contracts
 
-Add optional Compute version inspection and cleanup. The worker verifies
-platform-manifest bytes against the configured digest, then measures the
-installed package in an isolated Job. Refuse unsupported placements, indexes,
-unverified results and changed images. Persist confirmed creation or non-creation.
-An unknown CREATE retains cleanup responsibility; a missing object alone is not
-proof. Verify cleanup before returning a result. No archive storage is needed.
+Only the worker measures the installed package in an isolated, time-limited Job.
+Verify the platform manifest against the configured digest. For offline k3d,
+Kubernetes Compute accepts optional `images.gatewayManifestBase64`. Reject indexes,
+unsupported placements, mismatches and unverified results. Persist creation or
+confirmed rejection. Absence cannot resolve uncertain creation. Reconcile and
+verify cleanup before reporting. No archive storage is needed.
 
 Extend [Compute](../../packages/contracts/src/drivers/compute/index.ts) with
 optional initial-state support: validate placement and capacity, accept an
