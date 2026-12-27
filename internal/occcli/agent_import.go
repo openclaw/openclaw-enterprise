@@ -45,7 +45,9 @@ func (app *application) agentImportCommand() *cobra.Command {
 			}
 			installation, err := client.GetInstallation()
 			if err != nil {
-				return err
+				// A Namespace key can pass the preceding read, but changing
+				// --namespace cannot authorize this Installation operation.
+				return app.withRefusalHint(cmd, "installation get", err)
 			}
 			data, _ := installation.(map[string]any)
 			capabilities, _ := data["capabilities"].(map[string]any)

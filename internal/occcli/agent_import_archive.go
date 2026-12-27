@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -13,8 +14,8 @@ import (
 	"strings"
 )
 
-// The verifier reopens a pathname. Read the manifest only from the private
-// copy it verified, even if the operator replaces the original during a check.
+// The verifier reopens a pathname. Bound and verify the same private copy,
+// even if the operator replaces the original during a check.
 func verifyLocalGatewayBackup(ctx context.Context, archive string) (version string, err error) {
 	dir, err := os.MkdirTemp("", "occ-import-*")
 	if err != nil {
@@ -30,18 +31,19 @@ func verifyLocalGatewayBackup(ctx context.Context, archive string) (version stri
 	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
 		return "", err
 	}
-	version, err = verifyGatewayBackupIn(ctx, staged, dir)
-	if err != nil {
-		return "", err
-	}
-	// A configuration-only backup has an empty but verified SQLite inventory.
-	// The pinned CLI does not include the backup kind in its JSON report.
+	// Bound the expanded stream before the verifier can spool SQLite files.
+	// Do not interpret the captured manifest until verification succeeds.
 	name, data, err := readGatewayEntry(ctx, staged, func(name string) bool {
 		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
 	})
 	if err != nil {
+		return "", fmt.Errorf("OpenClaw could not verify the backup: local archive check failed: %w", err)
+	}
+	version, err = verifyGatewayBackupIn(ctx, staged, dir)
+	if err != nil {
 		return "", err
 	}
+	// A configuration-only backup can have an empty but verified SQLite inventory.
 	var manifest struct {
 		Root    string `json:"archiveRoot"`
 		Options struct {
@@ -116,7 +118,7 @@ func readGatewayEntry(ctx context.Context, staged string, matches func(string) b
 			break
 		}
 		if err != nil {
-			return "", nil, errors.New("cannot scan the verified archive")
+			return "", nil, errors.New("cannot scan the backup archive")
 		}
 		if !matches(header.Name) {
 			continue

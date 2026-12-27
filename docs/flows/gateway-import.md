@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/5c36c466-54a6-4747-9937-fc84ca816112
+last_updated_session: authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d
 ---
 
 # Gateway backup check flow
@@ -46,13 +46,18 @@ Drivers. If `openclaw.sandboxDriverUnavailable` is true, the CLI asks the
 operator to restore the selected Sandbox before retrying. When Dedicated
 OpenClaw is missing, the CLI shows the printable, single-line reason from
 `openclaw.settingRefusals.dedicated`, if present. Otherwise it asks the
-operator to check both Drivers. A read denial stops
-the command. The check does not establish permission to create resources.
+operator to check both Drivers. A denied read stops the command.
+`internal/occcli/refusals.go:withRefusalHint` preserves the Installation read
+remedy. Changing the selected Namespace cannot fix that refusal.
+The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
 
 `internal/occcli/agent_import_archive.go:verifyLocalGatewayBackup` copies the
-archive to a private directory. `internal/occcli/agent_import.go:verifyGatewayBackupIn`
+archive to a private directory. The CLI scans the expanded archive, including
+data after the tar terminator, before the verifier can write SQLite scratch.
+It does not interpret the manifest until verification succeeds.
+`internal/occcli/agent_import.go:verifyGatewayBackupIn`
 runs OpenClaw there without an OCC service key. It discards diagnostics and
 limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
 symbolic links or an unrecognized version. A verified SQLite inventory can be
@@ -83,6 +88,8 @@ unchecked. No provisioning request follows.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 07:41: Preserve the Installation refusal and scan the expanded archive before verification (authoring-run/f8195301-d519-490f-acfc-b6b9d56cc97d - 394dd88e96f30a3d645bde9af2537573c2787d8b)
 
 - 2026-12-27 06:57: Show the Installation’s Dedicated OpenClaw refusal (authoring-run/5c36c466-54a6-4747-9937-fc84ca816112 - 6bb297a634908d807b8c26f6f6d2a091e439bc3b)
 
