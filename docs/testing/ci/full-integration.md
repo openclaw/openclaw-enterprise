@@ -109,7 +109,14 @@ The scheduled Production TUI job exercises the regular revision cutover.
 
 On an admitted scheduled run on `main`, **Populated OpenShell controller upgrade** installs the first-parent commit on disposable k3d with Helm 4 and PostgreSQL. The previous controller deploys a Dedicated OpenClaw Agent in the bundled OpenShell Sandbox. The Agent writes a unique marker to its workspace. The job runs `occ installation upgrade apply` with the candidate controller and keeps the runtime image fixed. It checks the Installation ID, saved Agent revision, and replacement API and Worker Pods. A fresh session with the same Agent must read the marker.
 
-Read `images.json` in the job artifact for the source commits and image digests. A successful `upgrade.json` records the upgrade duration and the workspace check. If apply fails, `upgrade-failure.json` lists the observed milestones. Check `lifecycle.json` for test counts and cleanup, and the job conclusion for the overall result. The rehearsal runs separately from the release aggregate while we collect timing and reliability data. [Lane manifest](../../../scripts/ci/test-suites/openshell-populated-upgrade.json)
+Check the job conclusion for the result and `lifecycle.json` for test counts and cleanup.
+The [rehearsal](../../../scripts/ci/test-suites/openshell-populated-upgrade.json) runs separately from the release aggregate.
+
+- `images.json` identifies the source commits and image digests.
+- `upgrade.json` records the upgrade duration and the successful workspace check.
+- If the test fails, check `phase` in `upgrade-failure.json` to locate the failed step.
+  For Helm failures, `observed` lists known milestone files that the helper found.
+  The receipt excludes file contents and error messages.
 
 `all` selects the workflow's supported lanes, not every lane registered in the
 repository. [Manually prepared lanes](../manual-tests.md)

@@ -209,32 +209,39 @@ async function upgradeInstalledRelease(inputs: UpgradeInputs, proxy: string) {
     }
     assert.equal(await installationId(), inputs.installationId);
   } catch (cause) {
-    // Native evidence contains live Secrets. Publish only which known files exist.
-    const files = new Set(
-      await readdir(evidence).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") {
-          throw error;
-        }
-        return [];
-      }),
-    );
-    const observed = [
-      "preflight-api.log",
-      "preflight-worker.log",
-      "preflight-migration.log",
-      "quiescence-worker-deployment.json",
-      "quiescence-api-deployment.json",
-      "helm-started",
-      "after-helm-status.json",
-      "after-workloads.json",
-    ].filter((file) => files.has(file));
-    await writeFile(
-      join(inputs.receiptDirectory, "upgrade-failure.json"),
-      JSON.stringify({ phase, observed }) + "\n",
-      { mode: 0o600, flag: "wx" },
-    );
+    await recordUpgradeFailure(inputs.receiptDirectory, phase, evidence);
     throw cause;
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+export async function recordUpgradeFailure(
+  receiptDirectory: string,
+  phase: string,
+  nativeEvidence?: string,
+) {
+  // Native evidence contains live Secrets. Publish only which known files exist.
+  const files = new Set(nativeEvidence ? await readdir(nativeEvidence).catch(() => []) : []);
+  const observed = [
+    "preflight-api.log",
+    "preflight-worker.log",
+    "preflight-migration.log",
+    "quiescence-worker-deployment.json",
+    "quiescence-api-deployment.json",
+    "helm-started",
+    "after-helm-status.json",
+    "after-workloads.json",
+  ].filter((file) => files.has(file));
+  // Keep the helper's more specific receipt if the test hook runs after it.
+  // A diagnostic write must never replace the original failure.
+  await writeFile(
+    join(receiptDirectory, "upgrade-failure.json"),
+    JSON.stringify({ phase, observed }) + "\n",
+    { mode: 0o600, flag: "wx" },
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") {
+      console.warn("Could not write the populated OpenShell upgrade failure receipt.");
+    }
+  });
 }
