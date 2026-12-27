@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed"
+updated: "2026-12-27"
+last_updated_session: "authoring-run/ad0e220c-836d-46ce-bda4-ac795908adf4"
 ---
 
 # Agent provisioning flow
@@ -136,8 +136,14 @@ Kubernetes Configuration requests.
 `packages/occ/src/agent-provisioning-worker.ts:observeProvisioningDeployment`
 
 Handoff records the first revision in its Read Committed admission transaction.
-Provisioning waits without using attempts. On success, PostgreSQL
-marks provisioning `succeeded`.
+The worker checks that revision's deployment in a separate transaction.
+Provisioning waits without using attempts while the deployment is pending.
+
+On deployment success, `packages/occ/src/state/postgres-provisioning.ts:postgresProvisioning`
+locks the claimed work row, then the provisioning row. It checks the lease again
+against the database clock after both locks. If the lease expired during either
+wait, OCC raises `WorkClaimLostError` and rolls back the transaction. Neither row
+changes and the worker records no success. Otherwise, both rows become `succeeded` together.
 If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
 for [delivery after commit](audit-ledger.md).
 
@@ -225,6 +231,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 - If a failed job's Credential Source or ServiceAccount was deleted, status and retry return `409`. Changed Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value. Other Compute refusals use fixed public text. A worker refusal fails that attempt with `PROVISIONING_REJECTED` after inspecting earlier unsettled writes. An unobservable write still retries. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
 - Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
+- Run `tests/integration/postgres-agent-provisioning-completion.test.ts` in a fresh disposable database to check lease expiry during a lock wait and recovery on the same revision.
 - Use Console browser coverage for channel Source selection before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves actual Driver handoff, not native enrollment, model execution or Slack replies.
 
 ## Related docs
@@ -242,6 +249,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-27 16:23: Trace the lease check after both provisioning checkpoint locks. (authoring-run/ad0e220c-836d-46ce-bda4-ac795908adf4 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 - 2026-12-14 16:56: Trace member admission and account checks (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

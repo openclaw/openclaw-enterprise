@@ -409,7 +409,15 @@ export function postgresProvisioning(
       }
       const updated = decodeQueryRows(
         await client.query(
-          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, updated_provisioning AS (
+          `WITH ${PROVISIONING_CLAIM_OWNER_CTE}, locked_job AS MATERIALIZED (
+               -- The job can block after we lock work. Check the lease outside this
+               -- step so even a wait on an unchanged row precedes the clock read.
+               SELECT provisioning.work_id, owner.lease_expires_at
+               FROM owner
+               JOIN occ.agent_provisioning_work AS provisioning
+                 ON provisioning.work_id = owner.idempotency_key
+               FOR UPDATE OF provisioning
+             ), updated_provisioning AS (
                UPDATE occ.agent_provisioning_work AS provisioning
                SET completed_phase = $3::text,
                    status = COALESCE($4::text, provisioning.status),
@@ -418,8 +426,9 @@ export function postgresProvisioning(
                    revision_id = COALESCE($7::text, provisioning.revision_id),
                    progress = COALESCE($8::jsonb, provisioning.progress),
                    updated_at = clock_timestamp()
-               FROM owner
-               WHERE provisioning.work_id = owner.idempotency_key
+               FROM locked_job
+               WHERE provisioning.work_id = locked_job.work_id
+                 AND locked_job.lease_expires_at > clock_timestamp()
                  AND provisioning.status NOT IN ('failed', 'succeeded', 'cancelled')
                  AND provisioning.progress = $9::jsonb
                RETURNING provisioning.*
