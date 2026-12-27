@@ -197,8 +197,8 @@
       },
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"],
       "expectedTests": [
-        "Gateway import checks full and config-only backups without creating resources",
         "dev-up installs the pinned OpenShell profile in its owned k3d cluster",
+        "Gateway import checks full and config-only backups without creating resources",
         "dev-up runs OCC in Compose with OpenShell and Kubernetes Compute in k3d"
       ]
     },
