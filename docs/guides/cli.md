@@ -21,9 +21,13 @@ occ agent import --check --archive "$ARCHIVE" --output json
 
 The command checks Dedicated OpenClaw provisioning and runs
 `openclaw backup verify` locally. It requires a verified SQLite inventory,
-no symbolic links and a recognized release version. Use a full backup, not a
-local-companion checkpoint. Increase `--timeout-seconds` for large archives.
-Inspect reports over 1 MiB locally with OpenClaw.
+no symbolic links and a recognized release version. Run `openclaw backup create
+--verify` without `--only-config`. Do not use a local-companion checkpoint.
+Use a regular gzip file up to 1 GiB. Allow private temporary space for the copy
+and verifier scratch. The manifest scan reads up to 4 GiB of expanded data.
+The manifest and verification report must each fit in 1 MiB. Increase
+`--timeout-seconds` for large archives. If the selected Sandbox is unavailable,
+restore it and check `occ installation get` before retrying.
 
 Success reports the backup version, `versionMatch: unchecked` and
 `imported: false`. The check does not compare the image version, inspect all

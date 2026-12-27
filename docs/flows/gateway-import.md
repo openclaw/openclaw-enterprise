@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8
+last_updated_session: authoring-run/3f5db25d-4e24-4e7e-adfc-c3f97bc442e3
 ---
 
 # Gateway backup check flow
@@ -42,16 +42,19 @@ graph TD
 The CLI checks its ID and status. `internal/occclient/client.go:GetInstallation`
 reads the Installation. Both `openclaw` and `agentProvisioning` must advertise
 `dedicated` in `executionModes`. The server derives those lists from the selected
-Drivers. A read denial stops the command. The check does not establish permission
-to create resources.
+Drivers. If `openclaw.sandboxDriverUnavailable` is true, the CLI asks the
+operator to restore the selected Sandbox before retrying. A read denial stops
+the command. The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
 
-`internal/occcli/agent_import.go:verifyLocalGatewayBackup` gives the absolute
-archive path to the local OpenClaw executable. It uses a temporary home and
-passes no service key. The CLI discards verifier diagnostics and limits the
-JSON report to 1 MiB. It rejects a missing inventory, a checkpoint, symbolic
-links or an unrecognized version. It removes the temporary home on return.
+`internal/occcli/agent_import_archive.go:verifyLocalGatewayBackup` copies the
+archive to a private directory. `internal/occcli/agent_import.go:verifyGatewayBackupIn`
+runs OpenClaw there without an OCC service key. It discards diagnostics and
+limits the JSON report to 1 MiB. It rejects a missing inventory, a checkpoint,
+symbolic links or an unrecognized version. A verified SQLite inventory can be
+empty. The CLI checks `options.onlyConfig` in the same copy's manifest and
+requires `false`. Failure to remove the private directory stops the command.
 
 `internal/occcli/output.go:printItems` prints the selected Namespace, backup
 version, verification and placement results. The Installation response does
@@ -77,5 +80,7 @@ unchecked. No provisioning request follows.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 05:49: Reject configuration-only archives and distinguish a Sandbox outage (authoring-run/3f5db25d-4e24-4e7e-adfc-c3f97bc442e3 - 177f4eccfdc2f2b3e069bd11aa0c04dd6e1852db)
 
 - 2026-12-27 04:19: Trace the local backup check and target reads (authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8 - 2d705977258a58e11b8347e8bdc7e875e94e936a)

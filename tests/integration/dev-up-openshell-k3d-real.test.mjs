@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -119,13 +128,7 @@ async function waitForNamespaceReady(environment, apiPort, keyPath, namespaceId)
   throw new Error(`OCC Namespace ${namespaceId} did not become ready.`);
 }
 
-async function verifyDevelopmentAgentSandbox(kubectl, environment, output, state) {
-  const imports = [
-    ...output.matchAll(
-      /^OpenShell agent-sandbox-controller image: source=(\S+) containerd=(\S+)$/gm,
-    ),
-  ];
-  assert.equal(imports.length, 1, "startup must report the exact Agent Sandbox import");
+function developmentEngineEnvironment(environment, state) {
   // Match the launcher's recorded endpoint, including Podman's selectors.
   const engineEnvironment = { ...environment, DOCKER_HOST: state.dockerHost };
   delete engineEnvironment.DOCKER_CONTEXT;
@@ -136,6 +139,65 @@ async function verifyDevelopmentAgentSandbox(kubectl, environment, output, state
     engineEnvironment.CONTAINER_CONNECTION = "";
     engineEnvironment.OCC_CONTAINER_ENGINE_SOCKET = state.dockerHost.replace(/^unix:\/\//, "");
   }
+  return engineEnvironment;
+}
+
+// Use the runtime already selected by dev up. A missing verifier must fail this
+// named case, not silently skip import coverage or use a different host CLI.
+async function gatewayVerifierPath(root, environment, state) {
+  const engine = (...args) =>
+    execute(state.containerEngine, args, {
+      env: developmentEngineEnvironment(environment, state),
+      timeout: 120_000,
+    });
+  const image =
+    environment.OCC_KUBERNETES_RUNTIME_IMAGE || "openclaw-enterprise-runtime:kubernetes-quickstart";
+  const { stdout } = await engine(
+    "image",
+    "inspect",
+    "--format",
+    '{{.Id}} {{index .Config.Labels "org.openclaw.image.revision"}}',
+    image,
+  );
+  const [id, revision] = stdout.trim().split(" ");
+  const pin = JSON.parse(
+    await readFile(join(repository, "deploy/runtime/openclaw-source.json"), "utf8"),
+  );
+  assert.equal(revision, pin.commit, "The backup verifier must match the pinned OpenClaw source");
+  assert.match(id, /^(?:sha256:)?[a-f0-9]{64}$/u);
+  const bin = await mkdtemp(join(root, "gateway-verifier-"));
+  const { stdout: created } = await engine(
+    "create",
+    "--pull=never",
+    "--network=none",
+    id,
+    "node",
+    "--version",
+  );
+  const container = created.trim();
+  assert.match(container, /^[a-f0-9]{64}$/u);
+  try {
+    await engine("cp", container + ":/app/node_modules/openclaw", join(bin, "package"));
+    await symlink(join(bin, "package/openclaw.mjs"), join(bin, "openclaw"));
+    await access(join(bin, "openclaw"), 1);
+  } catch {
+    throw new Error(
+      "The selected runtime does not provide an executable OpenClaw backup verifier.",
+    );
+  } finally {
+    await engine("rm", "-v", container);
+  }
+  return bin + ":" + process.env.PATH;
+}
+
+async function verifyDevelopmentAgentSandbox(kubectl, environment, output, state) {
+  const imports = [
+    ...output.matchAll(
+      /^OpenShell agent-sandbox-controller image: source=(\S+) containerd=(\S+)$/gm,
+    ),
+  ];
+  assert.equal(imports.length, 1, "startup must report the exact Agent Sandbox import");
+  const engineEnvironment = developmentEngineEnvironment(environment, state);
   await verifyPreloadedAgentSandbox({
     execFile: (file, args) =>
       execute(file, args, {
@@ -466,51 +528,69 @@ test(
     };
     const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
     const resourcesBefore = await inventory();
-    if (process.env.OCC_TEST_GATEWAY_IMPORT_CHECK === "1") {
-      // The operator's verifier must see only disposable state, not the credentials
-      // used by the subsequent browser and model workflow.
-      const home = await mkdtemp(join(root, "backup-source-"));
-      const source = {
-        cwd: home,
-        env: { PATH: process.env.PATH, HOME: home, OPENCLAW_HOME: home },
-      };
-      const archive = join(root, "private-source.tar.gz");
-      await execute("openclaw", ["setup", "--baseline"], source);
-      await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
-      const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
-      const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
-      const check = (file) =>
-        execute(occ, ["agent", "import", "--check", "--archive", file, "-o", "json"], {
-          cwd: repository,
-          env: {
-            PATH: process.env.PATH,
-            OCC_NAMESPACE: namespaceId,
-            OCC_URL: `http://127.0.0.1:${apiPort}`,
-            OCC_SERVICE_KEY_FILE: state.keyPath,
-          },
+    await t.test(
+      "Gateway import checks full and config-only backups without creating resources",
+      async () => {
+        const verifierPath = await gatewayVerifierPath(root, environment, state);
+        // The operator's verifier must see only disposable state, not the credentials
+        // used by the subsequent browser and model workflow.
+        const home = await mkdtemp(join(root, "backup-source-"));
+        const source = {
+          cwd: home,
+          env: { PATH: verifierPath, HOME: home, OPENCLAW_HOME: home },
+        };
+        const archive = join(root, "private-source.tar.gz");
+        await execute("openclaw", ["setup", "--baseline"], source);
+        await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
+        const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
+        const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
+        const check = (file) =>
+          execute(occ, ["agent", "import", "--check", "--archive", file, "-o", "json"], {
+            cwd: repository,
+            env: {
+              PATH: verifierPath,
+              OCC_NAMESPACE: namespaceId,
+              OCC_URL: `http://127.0.0.1:${apiPort}`,
+              OCC_SERVICE_KEY_FILE: state.keyPath,
+            },
+          });
+        const report = await check(archive);
+        assert.deepEqual(JSON.parse(report.stdout), {
+          namespaceId,
+          archiveVerified: true,
+          backupRuntimeVersion: JSON.parse(verified.stdout).runtimeVersion,
+          dedicatedOpenClaw: true,
+          versionMatch: "unchecked",
+          imported: false,
         });
-      const report = await check(archive);
-      assert.deepEqual(JSON.parse(report.stdout), {
-        namespaceId,
-        archiveVerified: true,
-        backupRuntimeVersion: JSON.parse(verified.stdout).runtimeVersion,
-        dedicatedOpenClaw: true,
-        versionMatch: "unchecked",
-        imported: false,
-      });
-      assert.equal(report.stderr, "");
-      // Truncation must reach the real verifier, not disclose its archive path or
-      // leave a partial import behind.
-      const damaged = join(root, "damaged-private-source.tar.gz");
-      await writeFile(damaged, (await readFile(archive)).subarray(0, 32));
-      await assert.rejects(check(damaged), (error) => {
-        assert.match(error.stderr, /OpenClaw could not verify the backup/u);
-        assert.doesNotMatch(error.stderr, /damaged-private-source/u);
-        assert.equal(error.stdout, "");
-        return true;
-      });
-      assert.deepEqual(await inventory(), resourcesBefore);
-    }
+        assert.equal(report.stderr, "");
+        // A verified config-only archive has an empty SQLite inventory. It cannot
+        // supply the Gateway state needed for migration.
+        const settings = join(root, "private-config-only.tar.gz");
+        await execute(
+          "openclaw",
+          ["backup", "create", "--only-config", "--verify", "--output", settings],
+          source,
+        );
+        await assert.rejects(check(settings), (error) => {
+          assert.match(error.stderr, /full OpenClaw backup/u);
+          assert.doesNotMatch(error.stderr, /private-config-only/u);
+          assert.equal(error.stdout, "");
+          return true;
+        });
+        // Truncation must reach the real verifier, not disclose its archive path or
+        // leave a partial import behind.
+        const damaged = join(root, "damaged-private-source.tar.gz");
+        await writeFile(damaged, (await readFile(archive)).subarray(0, 32));
+        await assert.rejects(check(damaged), (error) => {
+          assert.match(error.stderr, /OpenClaw could not verify the backup/u);
+          assert.doesNotMatch(error.stderr, /damaged-private-source/u);
+          assert.equal(error.stdout, "");
+          return true;
+        });
+        assert.deepEqual(await inventory(), resourcesBefore);
+      },
+    );
     const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
     const controller = JSON.parse(
       (
