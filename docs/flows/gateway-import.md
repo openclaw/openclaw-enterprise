@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/499a3e1c-103d-436f-a733-1d7ec464e3d0
+last_updated_session: authoring-run/5c36c466-54a6-4747-9937-fc84ca816112
 ---
 
 # Gateway backup check flow
@@ -48,7 +48,10 @@ The CLI checks its ID and status. `internal/occclient/client.go:GetInstallation`
 reads the Installation. Both `openclaw` and `agentProvisioning` must advertise
 `dedicated` in `executionModes`. The server derives those lists from the selected
 Drivers. If `openclaw.sandboxDriverUnavailable` is true, the CLI asks the
-operator to restore the selected Sandbox before retrying. A read denial stops
+operator to restore the selected Sandbox before retrying. When Dedicated
+OpenClaw is missing, the CLI shows the printable, single-line reason from
+`openclaw.settingRefusals.dedicated`, if present. Otherwise it asks the
+operator to check both Drivers. A read denial stops
 the command. The check does not establish permission to create resources.
 
 ### 2. Verify without uploading
@@ -101,6 +104,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 06:57: Show the Installation’s Dedicated OpenClaw refusal (authoring-run/5c36c466-54a6-4747-9937-fc84ca816112 - 6bb297a634908d807b8c26f6f6d2a091e439bc3b)
 
 - 2026-12-27 05:55: Resolve main preferences and report Source access separately (authoring-run/499a3e1c-103d-436f-a733-1d7ec464e3d0 - 17d97477e9097849fae65b36581b0c6fda8dcecf)
 - 2026-12-27 05:49: Reject configuration-only archives and distinguish a Sandbox outage (authoring-run/3f5db25d-4e24-4e7e-adfc-c3f97bc442e3 - 177f4eccfdc2f2b3e069bd11aa0c04dd6e1852db)
