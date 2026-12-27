@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import type {
+  CreateAgentBody,
+  CreateConfigurationBody,
+} from "../../packages/contracts/src/api/common.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
@@ -40,8 +44,11 @@ export async function verifyGatewayVersionStopProgress(
     fetch(base + path, {
       method,
       redirect: "error",
-      headers: { "content-type": "application/json", "x-api-key": key },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      headers: {
+        "x-api-key": key,
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(15000),
     });
   const create = async (path: string, body: object, prefix: RegExp) => {
@@ -53,14 +60,14 @@ export async function verifyGatewayVersionStopProgress(
   };
   const configurationId = await create(
     "/configurations",
-    { kind: "agent", values: {} },
+    { kind: "agent", values: {} } satisfies CreateConfigurationBody,
     /^cfg_[a-zA-Z0-9_-]+$/u,
   );
   try {
     const name = "version-stop-" + randomUUID();
     const id = await create(
       "/agents",
-      { name, executionMode: "dedicated", configurationId },
+      { name, executionMode: "dedicated", configurationId } satisfies CreateAgentBody,
       /^agt_[a-zA-Z0-9_-]+$/u,
     );
     try {
@@ -266,14 +273,24 @@ async function verifyVersionQueue(
   if (lifecycle) {
     // Both operations were admitted before restoring the same one-replica worker.
     // Require durable completion, not a Stop response or an assumed slow image.
+    // The stock dev profile disables optional claim audit. Non-revision defer
+    // still stages its explicit reconcile receipt after COMMIT. Its timestamp
+    // is the durable work update time, not when the background writer delivers it.
     const program = `const {createRequire}=await import("node:module");
 const {resolve}=await import("node:path");
+const {setTimeout:wait}=await import("node:timers/promises");
 const pg=createRequire(resolve("apps/controller/package.json"))("pg");
-const client=new pg.Client({connectionString:process.env.OCC_DATABASE_URL});
+const client=new pg.Client({connectionString:process.env.OCC_DATABASE_URL,connectionTimeoutMillis:5000,statement_timeout:2000,query_timeout:3000});
 try { await client.connect();
- const result=await client.query("SELECT EXISTS (SELECT FROM occ.controller_work v JOIN occ.controller_work s ON s.namespace_id=v.namespace_id JOIN occ.audit_events a ON a.namespace_id=v.namespace_id WHERE v.namespace_id=$1 AND v.idempotency_key=$2 AND v.state='succeeded' AND s.agent_id=$3 AND s.agent_target='stopped' AND s.state='succeeded' AND a.details->>'workId'=v.idempotency_key AND a.details->>'reasonCode'='GATEWAY_VERSION_OBSERVATION_DEFERRED' AND a.occurred_at<=s.completed_at AND s.completed_at<v.completed_at) AS proved", process.argv.slice(1));
- if(result.rows[0]?.proved===true) process.stdout.write("progress"); else process.exitCode=2;
-} catch {process.exitCode=1;} finally {await client.end();}`;
+ const sql="SELECT EXISTS (SELECT FROM occ.controller_work v JOIN occ.controller_work s ON s.namespace_id=v.namespace_id JOIN occ.audit_events a ON a.namespace_id=v.namespace_id WHERE v.namespace_id=$1 AND v.idempotency_key=$2 AND v.work_kind='gateway_version' AND v.state='succeeded' AND s.agent_id=$3 AND s.work_kind='lifecycle' AND s.agent_target='stopped' AND s.state='succeeded' AND a.kind='mutation' AND a.action='reconcile' AND a.outcome='success' AND a.details->>'workId'=v.idempotency_key AND a.details->>'reasonCode'='GATEWAY_VERSION_OBSERVATION_DEFERRED' AND a.occurred_at<=s.completed_at AND s.completed_at<v.completed_at) AS proved";
+ const until=Date.now()+15000;
+ for (;;) {
+   const result=await client.query(sql,process.argv.slice(1));
+   if(result.rows[0]?.proved===true) {process.stdout.write("progress"); break;}
+   if(Date.now()>=until) {process.exitCode=2; break;}
+   await wait(200);
+ }
+} catch {process.exitCode=1;} finally {await client.end().catch(()=>{process.exitCode=1;});}`;
     const observed = await kube(
       "exec",
       ...workerArgs,

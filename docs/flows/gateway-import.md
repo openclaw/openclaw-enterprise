@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/5a93c89f-cb89-4915-9c62-629802a13060
+last_updated_session: authoring-run/6f447aa4-ab91-417e-a418-a9cf9b75f2c6
 ---
 
 # Gateway backup check and credential preparation flow

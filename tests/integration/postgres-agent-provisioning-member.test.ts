@@ -16,7 +16,11 @@ import {
 } from "../../packages/contracts/src/api/resources.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { signInToControllerApp } from "../helpers/auth-session.ts";
-import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
+import {
+  controllerIAMConfiguration,
+  defaultUsersIAM,
+  retainedProvisioningRoles,
+} from "../helpers/default-users-iam.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import {
@@ -536,11 +540,7 @@ test(
       openShell,
       // Earlier cases share this Installation. Their Owner bindings still need
       // the configured Role at startup. This case adds no grants or memberships.
-      iam: {
-        roles: controllerIAMConfiguration(defaultUsersIAM()).roles,
-        defaultUserGroups: [],
-        roleBindings: [],
-      },
+      iam: retainedProvisioningRoles(),
       // Observe the exact leased work on its worker connection. Close that
       // connection at Native IAM's policy read. The real pg client then fails;
       // neither the decision nor the public/queue failure is supplied by the test.
@@ -625,6 +625,7 @@ test(
     const openShell = await openShellDelivery(context, true);
     const fixture = await createFixture(context, {
       openShell,
+      iam: retainedProvisioningRoles(),
       computeDriver: withProvisioningLifecycle(openShell.computeDriver),
     });
     const namespace = await fixture.bootstrapNamespace(
@@ -850,17 +851,34 @@ test(
         "INSERT INTO occ.iam_group_memberships(namespace_id,group_id,principal_id) VALUES($1,$2,$3)",
         [m.namespace_id, m.group_id, m.principal_id],
       );
-      // No real Job exists in this database-only setup. Dispose solely of its
-      // synthetic row; never substitute this for a successful Compute cleanup.
-      await fixture.pool.query(
-        "DELETE FROM occ.controller_work WHERE idempotency_key=$1 AND namespace_id=$2 AND work_kind='gateway_version'",
-        [target, ns.id],
-      );
+      try {
+        const receipts = await fixture.pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE kind='authorization_denial' AND details->>'workId'=$1",
+          [target],
+        );
+        assert.equal(receipts.rowCount, 0, "no terminal denial receipt before confirmed cleanup");
+      } finally {
+        // This SQL-only setup created no Job. As in the placement fixture,
+        // claim only its own queued row, then use the lease-fenced queue
+        // failure, not DELETE or a simulated Compute cleanup/success.
+        const claimToken = randomUUID();
+        await waitFor("synthetic check lease for disposal", async () => {
+          const { rowCount } = await fixture.pool.query(
+            `UPDATE occ.controller_work SET state='claimed', attempt_count=attempt_count+1,
+               claim_token=$3::uuid, lease_expires_at=clock_timestamp()+interval '1 minute'
+             WHERE namespace_id=$1 AND idempotency_key=$2 AND work_kind='gateway_version'
+               AND state='queued' AND available_at<=clock_timestamp()`,
+            [ns.id, target, claimToken],
+          );
+          return rowCount === 1 ? true : undefined;
+        });
+        await fixture.state.transactWithQueue((_unit, queue) =>
+          queue.fail(
+            { idempotencyKey: target, claimToken },
+            { code: "GATEWAY_VERSION_CLEANUP_RECOVERY" },
+          ),
+        );
+      }
     }
-    const receipts = await fixture.pool.query(
-      "SELECT 1 FROM occ.audit_events WHERE kind='authorization_denial' AND details->>'workId'=$1",
-      [target],
-    );
-    assert.equal(receipts.rowCount, 0, "no terminal denial receipt before confirmed cleanup");
   },
 );
