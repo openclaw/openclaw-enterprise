@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/706d0a60-d7f4-4342-9879-9473efa95969
+last_updated_session: authoring-run/9e9b9121-774b-4470-a0f9-b12a95e4b023
 ---
 
 # Gateway backup check flow
@@ -90,8 +90,10 @@ the native OpenClaw Harness. No archived endpoint or credential is a draft input
 Preview refuses an ACP main Agent before it sends a native draft. It compares
 literal OpenAI model IDs. It marks aliases and other indirect model references
 as unresolved without loading source plugins or looking up a provider.
-It reports the replacement of Harness routing separately. The draft always
-sets the selected model’s `agentRuntime.id` to `openclaw`.
+It reports each scope with a configured per-model `agentRuntime.id`: defaults,
+main or both. Without either, it reports `agentRuntime.id` without a source path.
+It does not print model keys, resolve routing precedence or copy runtime IDs.
+The draft always uses `openclaw` for the selected model.
 The report marks each configured workspace and the main Agent directory as
 replaced. Neither the report nor the draft contains the source paths.
 
@@ -122,6 +124,8 @@ HTTP 204 response permits the CLI to print the report. `sourceAccessChecked` doe
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 18:01: Report the configured Harness routing scopes without model keys (authoring-run/9e9b9121-774b-4470-a0f9-b12a95e4b023 - 647260192d29fd34778152c2281eaa80fc27026c)
 
 - 2026-12-27 09:23: Distinguish a retained model ID from replaced Harness routing (authoring-run/706d0a60-d7f4-4342-9879-9473efa95969 - a7dd856fa61816702c64ab0d8b7ecb9e01d63ca0)
 

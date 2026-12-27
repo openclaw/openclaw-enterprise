@@ -126,6 +126,35 @@ func TestGatewaySettingsModelReferences(t *testing.T) {
 	}
 }
 
+// Report both configured scopes even if the model keys differ. A report must
+// not expose the private model catalog or identify the winning source policy.
+func TestGatewaySettingsRoutingScopes(t *testing.T) {
+	policy := func(model string) map[string]any {
+		return map[string]any{"models": map[string]any{model: map[string]any{"agentRuntime": map[string]any{"id": "codex"}}}}
+	}
+	config := map[string]any{"agents": map[string]any{
+		"defaults": policy("openai/private-default"),
+		"entries":  map[string]any{"Main": policy("openai/private-main")},
+	}}
+	_, rows, err := projectGatewaySettings(config, "openai/gpt-5.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, row := range rows {
+		decision := row.(map[string]any)
+		if strings.Contains(fmt.Sprint(decision), "private-") || strings.Contains(fmt.Sprint(decision), "codex") {
+			t.Fatal("archived model or runtime exposed in report")
+		}
+		if path := decision["path"].(string); strings.HasSuffix(path, "agentRuntime.id") && decision["disposition"] == "replaced" {
+			paths = append(paths, path)
+		}
+	}
+	if strings.Join(paths, ",") != "agents.defaults.models.*.agentRuntime.id,agents.entries.main.models.*.agentRuntime.id" {
+		t.Fatal("expected separate default and main routing replacements")
+	}
+}
+
 // A verified standalone roster can spell the main ID with different casing.
 // Do not merge multiple entries or turn another valid ID into main.
 func TestGatewaySettingsMainIdentity(t *testing.T) {

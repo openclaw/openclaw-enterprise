@@ -768,6 +768,7 @@ test(
     // Keeping a model ID does not preserve its source Harness.
     assert.equal(effective.get("agents.defaults.model"), "kept");
     assert.equal(effective.get("agents.defaults.models.*.agentRuntime.id"), "replaced");
+    assert.equal(effective.has("agents.entries.main.models.*.agentRuntime.id"), false);
     assert.equal(effective.get("agents.entries.main.model.fallbacks"), "omitted");
     assert.equal(effective.get("agents.defaults.verboseDefault"), "replaced");
     assert.equal(effective.get("agents.entries.main.verboseDefault"), "kept");
@@ -775,8 +776,6 @@ test(
     assert.equal(effective.get("agents.entries.main.workspace"), "replaced");
     assert.equal(effective.get("agents.entries.main.agentDir"), "replaced");
 
-    // The source can resolve an alias to the chosen model. The preview
-    // cannot make that comparison without the source catalog and plugins.
     const settingsConfig = JSON.parse(await readFile(config, "utf8"));
     const captureSettings = async (name) => {
       await writeFile(config, JSON.stringify(settingsConfig), { mode: 0o600 });
@@ -785,6 +784,29 @@ test(
       await authored("backup", "create", "--verify", "--output", file);
       return file;
     };
+    // A main-only policy must not point the operator at an absent defaults policy.
+    settingsConfig.agents.entries.main.models = settingsConfig.agents.defaults.models;
+    delete settingsConfig.agents.defaults.models;
+    const mainRouting = await captureSettings("main-routing");
+    assert.equal(
+      (await setting("agents.entries.main.models"))[defaultModel].agentRuntime.id,
+      "codex",
+    );
+    const routed = await observeGatewayDraft(apiPort, namespaceId, privateMarker, "off", (url) =>
+      preview(url, mainRouting),
+    );
+    assert.ok(!routed.stdout.includes(privateMarker) && !routed.stdout.includes("codex"));
+    assert.equal(routed.stderr, "");
+    const routes = new Map(
+      JSON.parse(routed.stdout).settings.map(({ path, disposition }) => [path, disposition]),
+    );
+    assert.equal(routes.get("agents.defaults.model"), "kept");
+    assert.equal(routes.get("agents.entries.main.models.*.agentRuntime.id"), "replaced");
+    assert.equal(routes.has("agents.defaults.models.*.agentRuntime.id"), false);
+    delete settingsConfig.agents.entries.main.models;
+
+    // The source can resolve an alias to the chosen model. The preview
+    // cannot make that comparison without the source catalog and plugins.
     settingsConfig.agents.defaults.model = "fast";
     settingsConfig.agents.defaults.models = { [defaultModel]: { alias: "fast" } };
     const aliasBackup = await captureSettings("alias");
@@ -797,6 +819,13 @@ test(
       "unresolved",
     );
     assert.ok(!alias.stdout.includes(privateMarker) && alias.stderr === "");
+    // An alias alone does not configure a per-model Harness policy.
+    assert.deepEqual(
+      JSON.parse(alias.stdout)
+        .settings.filter((s) => s.path.endsWith("agentRuntime.id"))
+        .map((s) => s.path),
+      ["agentRuntime.id"],
+    );
 
     // A native draft must not claim to preserve the ACP primary.
     settingsConfig.agents.defaults.model = defaultModel;
