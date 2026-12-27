@@ -621,6 +621,8 @@ export function renderAgentLogs(
   let deferredTailTop: number | undefined;
   let statusTimer: number | undefined;
   let reading = false;
+  // A newer pane read owns feedback, even for the same query. It does not revoke a download.
+  let logReadGeneration = 0;
   // Counts status reads. A newer read supersedes one in flight: its answer, success or
   // failure, may predate a revocation the newer one sees.
   let statusRead = 0;
@@ -1283,6 +1285,7 @@ export function renderAgentLogs(
     const query = logQuery(source, pod);
     query.set("download", "true");
     const accessGeneration = downloadAccessGeneration;
+    const readGeneration = logReadGeneration;
     downloadPending = true;
     unavailable.set(downloadButton, true);
     describeDeniedControls();
@@ -1295,7 +1298,9 @@ export function renderAgentLogs(
         // Never save a JSON envelope (or "[object Object]") as the log file.
         throw new Error("The log download did not return text.");
       }
-      showLogError(null);
+      if (readGeneration === logReadGeneration) {
+        showLogError(null);
+      }
       logsAllowed = true;
       const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
       const link = element("a", {
@@ -1322,7 +1327,10 @@ export function renderAgentLogs(
         context.onExpired();
         return;
       }
-      if (accessGeneration === downloadAccessGeneration) {
+      if (
+        accessGeneration === downloadAccessGeneration &&
+        (error.status === 403 || readGeneration === logReadGeneration)
+      ) {
         showLogReadError(error, source, { manualRead: true });
       }
     } finally {
@@ -1379,6 +1387,10 @@ export function renderAgentLogs(
   async function readLogs({ restart }: { restart: boolean }) {
     if (runtimeOnly()) {
       return;
+    }
+    // A queued restart counts immediately. A skipped Follow tick is not a new read.
+    if (restart || !reading) {
+      logReadGeneration += 1;
     }
     const source = selectedSource();
     const pod = selectedPod();

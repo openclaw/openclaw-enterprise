@@ -225,13 +225,13 @@ version cannot tell the two apart.
 After startup authentication fails, the Console tells readers without Agent update
 which grants they need and who grants them. Choosing another authentication source
 requires Agent update. Replacing a static Source value requires `update` on that Source.
-A refusal the API explains, such as an invalid field, a name already in use or a
-lifecycle change, shows the API's sentence; a rate limit says how long to wait.
-The console also shows named dependency refusals, recorded deployment and policy
-outcomes, and field errors, with each setting as a dotted path. A generic answer,
-such as an unnamed outage, gets the console's own sentence: what failed, and who to
-ask if it continues. Include the displayed **Request ID** when you report an API
-failure. A current protected `401` clears private
+The Console shows the API's explanation for refusals such as invalid fields,
+duplicate names or lifecycle changes. Rate limits say when to retry. An older
+Agent log download cannot dismiss that message or its Request ID.
+The Console also shows named dependency refusals, recorded deployment and policy
+outcomes, and field errors with dotted paths. For generic errors it says what
+failed and whom to ask. Include the displayed **Request ID** in API failure
+reports. A current protected `401` clears private
 content and closes open channel editors and harness authentication controls.
 Interrupted response bodies and request deadlines keep the interrupted-read
 recovery path. View cancellation does not show a new failure, and a failed

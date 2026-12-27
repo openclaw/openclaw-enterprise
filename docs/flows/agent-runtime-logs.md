@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-27"
+last_updated_session: "authoring-run/83534fce-2836-402c-8d05-00bad0a0ff92"
 ---
 
 # Agent runtime logs flow
@@ -208,8 +208,13 @@ Replacing the rows cancels the pending scroll.
 `apps/controller/src/http/runtime-logs.ts:runtimeLogPageBody` and `runtimeLogDownloadBody`
 reject reserved `content`. Container headers label `instance` without Pods. Console and `runtimeLogDownloadFileName`
 take `-previous.log` from the request.
-Console saves a file only for HTTP 200 plain text; other successful formats show retry feedback without saving a file, and JSON error envelopes retain applicable guidance.
 `runtimeLogPageAtLevel` filters after signing, preserving unknown levels, gaps and withheld counts.
+
+`apps/controller/src/console/agents/logs.mts:download` saves only HTTP 200 plain
+text for the original selection. Other success formats suggest retry. JSON errors
+retain their guidance. Once `readLogs` starts or queues another read, even for
+the same selection, the download cannot change its message or retry timer.
+`403` disables log text. `401` ends the session. Both prevent file delivery.
 
 `console/agents/logs.mts` clears output on source, Pod or instance changes;
 only readable replacements start fresh tails. Status denial preserves log access;
@@ -275,6 +280,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 13:59: Explain retry messages during downloads. (authoring-run/83534fce-2836-402c-8d05-00bad0a0ff92 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 

@@ -3753,41 +3753,124 @@ test("switching log sources clears settled rate-limit feedback while the next so
   await waitForIdleFetches(page);
 });
 
+async function rateLimitDuringDownload(page: Page, logs: LogsFixture, read: () => Promise<void>) {
+  const path = revisionLogsPath(logs);
+  const matches = (url: URL) =>
+    url.origin === logs.fixture.origin &&
+    url.pathname === path &&
+    url.searchParams.has("tailLines");
+  await page.route(matches, (route) => route.fulfill(rateLimitedResponse(7)), { times: 1 });
+  await Promise.all([expectGetStatus(page, matches, 429), read()]);
+  // The download is still outstanding. Wait for the pane to show the refusal, not for idle.
+  const logError = page.locator(".log-error");
+  const waiting = `Too many requests. Try again in 7 seconds. Request ID: ${rateLimitRequestId}`;
+  await logError.filter({ hasText: waiting }).waitFor();
+  return { logError, waiting };
+}
+
 test("a status refresh keeps Download disabled while a download is pending", async (t) => {
   const logs = await logsFixture(t);
   logs.computeDriver.state.lines = [line(1, "download stays pending")];
-  const { page, requests, statusReads } = await openRetainedLogs(t, logs);
+  const { page, requests, statusReads, logReads } = await openRetainedLogs(t, logs);
   const log = runtimeLogOutput(page);
   await log.getByText("download stays pending").waitFor();
   await waitForIdleFetches(page);
   const download = page.getByRole("button", { name: "Download", exact: true });
-  const held = await holdRequests(
-    t,
-    page,
-    `**/deployments/${logs.revisionId}/runtime/logs?*download=true*`,
-    { once: true },
-  );
+  let files = 0;
+  page.on("download", () => {
+    files += 1;
+  });
   const before = statusReads();
-  await download.click();
-  try {
-    await held.requested;
-    assert.equal(await download.isDisabled(), true);
-    await page.clock.runFor(10_000);
-    await waitForCondition(() => statusReads() > before, "the runtime status refreshes");
-    assert.equal(await download.isDisabled(), true);
-    assert.equal(
-      requests.filter(({ path }) => path.includes("download=true")).length,
-      1,
-      "a second click must not start while the first download is pending",
-    );
-    await download.click({ force: true });
-    assert.equal(requests.filter(({ path }) => path.includes("download=true")).length, 1);
-  } finally {
-    held.release();
-  }
+  const reads = logReads();
+  const release = await holdGet(t, page, revisionLogRead(logs, "download"), () => download.click());
+  assert.equal(await download.isDisabled(), true);
+  await page.clock.runFor(10_000);
+  await waitForCondition(() => statusReads() > before, "the runtime status refreshes");
+  await waitForIdleFetches(page, { except: revisionLogsPath(logs) });
+  assert.equal(await download.isDisabled(), true);
+  assert.equal(logReads(), reads + 1, "the status poll must not repeat the download");
+  await download.click({ force: true });
+  assert.equal(requests.filter(({ path }) => path.includes("download=true")).length, 1);
+
+  // Another selection has no rows to fall back on. Its only feedback belongs to its own read.
+  const { logError, waiting } = await rateLimitDuringDownload(page, logs, () =>
+    page.getByLabel("Include debug").check(),
+  );
+  assert.equal(await log.locator(".log-row").count(), 0);
+  await page.clock.runFor(2_000);
+  const [file, { answer }] = await Promise.all([page.waitForEvent("download"), release()]);
   await waitForEnabled(download);
   await waitForIdleFetches(page);
+  assert.ok(answer);
+  assert.equal(new URL(answer.url()).searchParams.get("minLevel"), "info");
+  const pod = logs.computeDriver.podName({ id: logs.revisionId });
+  assert.equal(file.suggestedFilename(), `${logs.agent.id}-${logs.revisionId}-gateway-${pod}.log`);
+  assert.match(await answer.text(), /download stays pending/);
+  assert.deepEqual(await readFile(await file.path()), await answer.body());
+  assert.equal(await logError.isVisible(), true);
+  assert.equal(await logError.textContent(), waiting);
+
+  // The seven seconds start at the 429, not when the file arrived two seconds later.
+  await page.clock.runFor(4_999);
+  assert.equal(await logError.textContent(), waiting);
+  await page.clock.runFor(1);
+  await waitForIdleFetches(page);
+  assert.equal(await logError.isVisible(), true);
+  assert.equal(
+    await logError.textContent(),
+    `Too many requests. You can try again now. Request ID: ${rateLimitRequestId}`,
+  );
+  assert.equal(logReads(), reads + 2, "only the download and the new selection read logs");
+  assert.equal(files, 1);
 });
+
+for (const [status, code] of [
+  [504, "RUNTIME_LOGS_TIMEOUT"],
+  [403, "FORBIDDEN"],
+  [401, "UNAUTHENTICATED"],
+] as const) {
+  test(`a pending log download returns ${status} after a same-selection refresh`, async (t) => {
+    const { page, logs, pane } = await openAuthorizedRuntimeLogs(
+      t,
+      `download-${status}`,
+      "kept line",
+    );
+    const download = page.getByRole("button", { name: "Download", exact: true });
+    const release = await holdGet(
+      t,
+      page,
+      revisionLogRead(logs, "download"),
+      () => download.click(),
+      apiErrorResponse(status, code, "The log download failed."),
+    );
+    const { logError, waiting } = await rateLimitDuringDownload(page, logs, () =>
+      page.getByRole("button", { name: "Refresh logs" }).click(),
+    );
+    assert.equal((await release()).response.status(), status);
+    // Request order decides which error to show, never whether access still applies.
+    if (status === 401) {
+      await page.getByText("Your session has expired.", { exact: true }).waitFor();
+      assert.equal(await pane.count(), 0);
+      return;
+    }
+    await waitForIdleFetches(page);
+    if (status === 403) {
+      await page.getByText(LOGS_CHANGED).waitFor();
+      assert.equal(await pane.locator(".log-row").count(), 0);
+      assert.equal(await download.isDisabled(), true);
+      return;
+    }
+    assert.equal(await logError.textContent(), waiting);
+    assert.equal(await pane.getByText("kept line").isVisible(), true);
+    assert.equal(await download.isEnabled(), true);
+
+    // A new download for this view can still clear the notice on success.
+    await page.clock.runFor(7_000);
+    await Promise.all([page.waitForEvent("download"), download.click()]);
+    await waitForIdleFetches(page);
+    assert.equal(await logError.isHidden(), true);
+  });
+}
 
 async function sandboxLogsFixture(t: TestContext) {
   const computeDriver = createRuntimeLogComputeDriver({
