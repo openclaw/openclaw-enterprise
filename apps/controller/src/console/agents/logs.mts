@@ -621,8 +621,6 @@ export function renderAgentLogs(
   let deferredTailTop: number | undefined;
   let statusTimer: number | undefined;
   let reading = false;
-  // Protect a newer pane error, even for the same query, without revoking a download.
-  let logReadGeneration = 0;
   // Counts status reads. A newer read supersedes one in flight: its answer, success or
   // failure, may predate a revocation the newer one sees.
   let statusRead = 0;
@@ -635,6 +633,8 @@ export function renderAgentLogs(
   // status line its first page set.
   let shownSelection: string | null = null;
   let shownStatus = "";
+  // Only a newly reported error counts, not a pending read or an update to its retry hint.
+  let logErrorGeneration = 0;
   // Updates a manual read's "Try again in N seconds" once that wait has passed.
   let retryHintTimer: number | undefined;
   // Set when a read is refused after this view showed output; Back rebuilds such a view.
@@ -769,6 +769,7 @@ export function renderAgentLogs(
         logRefusals.set(deniedKey, "refused");
       }
     }
+    logErrorGeneration += 1;
     showLogError(
       error.status === 403 && logRefusals.get(deniedKey) === "revoked"
         ? LOGS_ACCESS_CHANGED
@@ -1285,7 +1286,8 @@ export function renderAgentLogs(
     const query = logQuery(source, pod);
     query.set("download", "true");
     const accessGeneration = downloadAccessGeneration;
-    const readGeneration = logReadGeneration;
+    const errorGeneration = logErrorGeneration;
+    const canUpdateError = () => logError.hidden || errorGeneration === logErrorGeneration;
     downloadPending = true;
     unavailable.set(downloadButton, true);
     describeDeniedControls();
@@ -1298,7 +1300,7 @@ export function renderAgentLogs(
         // Never save a JSON envelope (or "[object Object]") as the log file.
         throw new Error("The log download did not return text.");
       }
-      if (readGeneration === logReadGeneration) {
+      if (canUpdateError()) {
         showLogError(null);
       }
       logsAllowed = true;
@@ -1327,10 +1329,9 @@ export function renderAgentLogs(
         context.onExpired();
         return;
       }
-      // A successful refresh leaves no error to protect. The failed download still needs a reason.
       if (
         accessGeneration === downloadAccessGeneration &&
-        (error.status === 403 || readGeneration === logReadGeneration || logError.hidden)
+        (error.status === 403 || canUpdateError())
       ) {
         showLogReadError(error, source, { manualRead: true });
       }
@@ -1388,10 +1389,6 @@ export function renderAgentLogs(
   async function readLogs({ restart }: { restart: boolean }) {
     if (runtimeOnly()) {
       return;
-    }
-    // A queued restart counts immediately. A skipped Follow tick is not a new read.
-    if (restart || !reading) {
-      logReadGeneration += 1;
     }
     const source = selectedSource();
     const pod = selectedPod();

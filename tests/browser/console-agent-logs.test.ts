@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Route } from "playwright";
+import type { Locator, Page, Response, Route } from "playwright";
 
 import {
   AgentResponse,
@@ -2909,7 +2909,7 @@ test("Previous instance names why it is unavailable until the container restarts
 
 const rateLimitRequestId = "req_12345678-1234-1234-1234-123456789abc";
 
-function rateLimitedResponse(retryAfter?: number) {
+function rateLimitedResponse(retryAfter?: number, requestId = rateLimitRequestId) {
   return {
     status: 429,
     contentType: "application/json",
@@ -2919,7 +2919,7 @@ function rateLimitedResponse(retryAfter?: number) {
         code: "RUNTIME_LOGS_RATE_LIMITED",
         message: "Too many runtime log requests. Wait for Retry-After and try again.",
       },
-      meta: { requestId: rateLimitRequestId },
+      meta: { requestId },
     }),
   };
 }
@@ -3912,7 +3912,7 @@ test("a successful log refresh does not hide a pending download failure", async 
     // The exact same query must commit its new rows before the older download fails.
     const output = `refreshed before HTTP ${failure.status}`;
     logs.computeDriver.state.lines = [line(2, output)];
-    const [refresh] = await Promise.all([
+    const [refresh]: [Response, void] = await Promise.all([
       responseTo(page, "GET", `${logs.fixture.origin}${first.path}`),
       page.getByRole("button", { name: "Refresh logs" }).click(),
     ]);
@@ -3938,6 +3938,69 @@ test("a successful log refresh does not hide a pending download failure", async 
     assert.equal(await row.isVisible(), true);
     assert.equal(await download.isEnabled(), true);
     assert.equal(logReads(), before + 2, "no automatic retry of either manual read");
+    assert.equal(files, 0);
+  }
+});
+
+test("a pending refresh lets a download replace an older log retry hint", async (t) => {
+  const { page, logs, requests, logReads } = await openAuthorizedRuntimeLogs(
+    t,
+    "download-older-hint",
+    "loaded output",
+  );
+  const [first] = logRequests(requests, logs.revisionId);
+  assert.ok(first);
+  const sameRead = (url: URL) => url.href === `${logs.fixture.origin}${first.path}`;
+  const refresh = page.getByRole("button", { name: "Refresh logs" });
+  const download = page.getByRole("button", { name: "Download", exact: true });
+  const logError = page.locator(".log-error");
+  let files = 0;
+  page.on("download", () => {
+    files += 1;
+  });
+
+  for (const expireOldHint of [false, true]) {
+    await page.route(sameRead, (route) => route.fulfill(rateLimitedResponse(2)), { times: 1 });
+    await Promise.all([expectGetStatus(page, sameRead, 429), refresh.click()]);
+    await waitForIdleFetches(page);
+    const before = logReads();
+    const downloadId = `req_${randomUUID()}`;
+    const releaseDownload = await holdGet(
+      t,
+      page,
+      revisionLogRead(logs, "download"),
+      () => download.click(),
+      rateLimitedResponse(3, downloadId),
+    );
+    const releaseRefresh = await holdGet(t, page, sameRead, () => refresh.click());
+
+    // A change to the old hint is not a response from the held refresh.
+    if (expireOldHint) {
+      await page.clock.runFor(2_000);
+    }
+    const oldHint = expireOldHint ? "You can try again now." : "Try again in 2 seconds.";
+    assert.equal(
+      await logError.textContent(),
+      `Too many requests. ${oldHint} Request ID: ${rateLimitRequestId}`,
+    );
+    assert.equal((await releaseDownload()).response.status(), 429);
+    await waitForEnabled(download);
+    const waiting = `Too many requests. Try again in 3 seconds. Request ID: ${downloadId}`;
+    assert.equal(await logError.isVisible(), true);
+    assert.equal(await logError.textContent(), waiting);
+
+    // The old two-second timer, if still armed, must not overwrite the download's wait.
+    await page.clock.runFor(2_999);
+    assert.equal(await logError.textContent(), waiting);
+    await page.clock.runFor(1);
+    assert.equal(
+      await logError.textContent(),
+      `Too many requests. You can try again now. Request ID: ${downloadId}`,
+    );
+    assert.equal((await releaseRefresh()).response.status(), 200);
+    await waitForIdleFetches(page);
+    assert.equal(await logError.isHidden(), true);
+    assert.equal(logReads(), before + 2, "neither manual request retried");
     assert.equal(files, 0);
   }
 });
