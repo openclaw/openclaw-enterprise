@@ -11,6 +11,7 @@ import {
   repositoryAccessSelections,
   validPluginDriverIdentity,
   type Agent,
+  type Namespace,
   type AgentNetworkProxy,
   type ComputeDriver,
   type AuditEvent,
@@ -166,9 +167,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     resourceValues,
   } = dependencies;
 
-  function gatewayVersionTarget(): string {
+  function gatewayVersionTarget(namespace: Readonly<Namespace>): string {
     const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    const digest = compute.gatewayVersionImageDigest?.();
+    const digest = compute.gatewayVersionImageDigest?.(namespace);
     if (
       !digest ||
       !/^sha256:[0-9a-f]{64}$/u.test(digest) ||
@@ -247,7 +248,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         throw new NamespaceNotReadyError();
       }
       await authorizeProvisioningRequest(principalId, namespaceId);
-      const digest = gatewayVersionTarget();
+      const digest = gatewayVersionTarget(namespace);
       const saved = await state.operations.findWork(idempotencyKey);
       if (saved === undefined) {
         await state.operations.enqueueGatewayVersionCheck(
@@ -277,6 +278,25 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     });
   }
 
+  async function authorizeGatewayVersionCheck(
+    principalId: string,
+    namespace: Readonly<Namespace>,
+    work: Readonly<ControllerWork>,
+  ) {
+    await authorizeProvisioningRequest(principalId, namespace.id);
+    if (
+      namespace.status !== "ready" ||
+      work.kind !== "gateway_version" ||
+      work.actorId !== principalId ||
+      work.namespaceId !== namespace.id
+    ) {
+      throw new CallerStateDeniedError(
+        "The Gateway version check is not authorized in this Namespace.",
+      );
+    }
+    return versionResult(work, gatewayVersionTarget(namespace));
+  }
+
   async function getGatewayImportVersion(
     principalId: string,
     namespaceId: string,
@@ -298,7 +318,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           "Only the initiating actor can read this Gateway version check in its Namespace.",
         );
       }
-      return versionResult(work, gatewayVersionTarget());
+      return authorizeGatewayVersionCheck(principalId, namespace, work);
     });
   }
 
@@ -1207,6 +1227,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   return {
     checkGatewayImportVersion,
     getGatewayImportVersion,
+    authorizeGatewayVersionCheck,
     provisionAgent,
     getAgentProvisioning,
     retryAgentProvisioning,

@@ -4467,10 +4467,15 @@ export class ControllerWorker {
   private async processGatewayVersion(claim: ClaimedWork): Promise<void> {
     const controller = this.provisioningController;
     const compute = this.compute;
+    let started = claim.gatewayVersionStarted === true;
     if (!controller || !compute.cleanupGatewayVersion) {
-      // A retired Driver must return to discharge its cleanup duty; do not abandon the work.
-      await this.queue.retry(claim, { code: "GATEWAY_VERSION_DRIVER_UNAVAILABLE" });
-      this.passOutcome = "retry";
+      if (started) {
+        await this.queue.retry(claim, { code: "GATEWAY_VERSION_DRIVER_UNAVAILABLE" });
+        this.passOutcome = "retry";
+      } else {
+        await this.queue.fail(claim, { code: "GATEWAY_VERSION_UNSUPPORTED" });
+        this.passOutcome = "permanent";
+      }
       return;
     }
     const cleanup = () =>
@@ -4481,16 +4486,29 @@ export class ControllerWorker {
           signal,
         }),
       );
+    const authorize = async (
+      unit: PlatformUnitOfWork,
+      queue: Pick<PostgresWorkQueue, keyof PostgresWorkQueue>,
+    ) => {
+      requireClaimRenewal(await queue.heartbeat(claim));
+      const namespace = await unit.namespaces.lockNamespace(claim.namespaceId, {
+        includeDeleted: true,
+      });
+      const work = await queue.findWork(claim.idempotencyKey);
+      if (!namespace || !work) {
+        throw new Error("The Gateway version owner is unavailable.");
+      }
+      await controller.authorizeGatewayVersionCheck(claim.actorId, namespace, work);
+    };
     let version: string | undefined;
     try {
-      // A prior worker may have lost its lease after creating the Job.
-      await cleanup();
-      if (this.workAgeMs(claim) < 900_000 && claim.attemptCount < this.maxAttempts) {
-        await controller.getGatewayImportVersion(
-          claim.actorId,
-          claim.namespaceId,
-          claim.idempotencyKey,
-        );
+      // Recovery discharges cleanup; it must not start another execution.
+      if (!started && this.workAgeMs(claim) < 900_000 && claim.attemptCount <= this.maxAttempts) {
+        await this.state.transactWithQueue(async (unit, queue) => {
+          await authorize(unit, queue);
+          await queue.startGatewayVersion(claim);
+        }, this.queueOptions);
+        started = true;
         version = await this.withClaimHeartbeat(claim, (signal) => {
           if (!compute.measureGatewayVersion || !claim.gatewayImageDigest) {
             throw new Error("Gateway version inspection is unsupported.");
@@ -4510,26 +4528,23 @@ export class ControllerWorker {
       // Fixed outcome only. Kubernetes errors can contain workload or credential material.
       version = undefined;
     }
-    try {
-      await cleanup();
-    } catch (error) {
-      if (error instanceof WorkClaimLostError || this.stopping) {
-        throw error;
+    if (started) {
+      try {
+        await cleanup();
+      } catch (error) {
+        if (error instanceof WorkClaimLostError || this.stopping) {
+          throw error;
+        }
+        await this.queue.retry(claim, { code: "GATEWAY_VERSION_CLEANUP_PENDING" });
+        this.passOutcome = "retry";
+        return;
       }
-      await this.queue.retry(claim, { code: "GATEWAY_VERSION_CLEANUP_PENDING" });
-      this.passOutcome = "retry";
-      return;
     }
     await this.state.transactWithQueue(async (unit, queue) => {
       requireClaimRenewal(await queue.heartbeat(claim));
-      await unit.namespaces.lockNamespace(claim.namespaceId, { includeDeleted: true });
       if (version !== undefined) {
         try {
-          await controller.getGatewayImportVersion(
-            claim.actorId,
-            claim.namespaceId,
-            claim.idempotencyKey,
-          );
+          await authorize(unit, queue);
         } catch {
           version = undefined;
         }

@@ -27,6 +27,7 @@ export interface ControllerWork {
   readonly backupVersion?: string;
   readonly gatewayImageDigest?: string;
   readonly gatewayPackageVersion?: string;
+  readonly gatewayVersionStarted?: boolean;
   readonly versionCheckAgeMs?: number;
   readonly idempotencyKey: string;
   readonly namespaceId: string;

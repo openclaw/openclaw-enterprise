@@ -73,7 +73,7 @@ func (app *application) checkGatewayTargetVersion(cmd *cobra.Command, archive, r
 				{title: "CHECK", key: "checkId"}, {title: "BACKUP VERSION", key: "backupRuntimeVersion"}, {title: "TARGET VERSION", key: "targetRuntimeVersion"}, {title: "VERSION MATCH", key: "versionMatch"}, {title: "IMPORTED", key: "imported"},
 			})
 		case "failed":
-			return errors.New("the worker could not verify the target Gateway package; inspect the check's audit outcome and target image before retrying. No archive was uploaded or imported")
+			return errors.New("the worker could not verify the target Gateway package; use a platform-manifest image pin, not a multi-platform index, and inspect the check's audit outcome before retrying. No archive was uploaded or imported")
 		case "pending":
 		default:
 			return errors.New("OCC returned an unknown Gateway version check status")

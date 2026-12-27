@@ -726,6 +726,7 @@ Queues and tracks controller work for Namespace and Agent lifecycle changes, Age
 - `backup_version`
 - `gateway_image_digest`
 - `gateway_package_version`
+- `gateway_version_started`
 - `idempotency_key`
 - `namespace_id`
 - `agent_id`

@@ -19,19 +19,28 @@ interface InspectionContext {
   readonly namespaceId: string;
   readonly checkId: string;
   readonly signal: AbortSignal;
+  readonly releaseGate: (pod: V1Pod) => Promise<void>;
   readonly request: <T>(
     operation: () => Promise<T>,
     options?: { readonly mutating?: boolean },
   ) => Promise<T>;
 }
 const CHECK = "openclaw.dev/version-check";
+const GATE = "openclaw.dev/version-isolation";
+
+function observedManifestDigest(imageID: string): string | undefined {
+  const normalized = imageID.replace(/^(?:docker-pullable|containerd|docker):\/\//u, "");
+  return /^(?:[^\s@]+@)?(sha256:[0-9a-f]{64})$/u.exec(normalized)?.[1];
+}
+const VERSION = /^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$/u;
 const COMMAND = [
   "node",
   "--input-type=module",
   "-e",
-  'import{readFileSync,writeFileSync}from"node:fs";const p=JSON.parse(readFileSync("/app/node_modules/openclaw/package.json","utf8"));if(p.name!=="openclaw"||typeof p.version!=="string"||p.version.length>64)process.exit(2);writeFileSync("/dev/termination-log",p.version);',
+  'try{const{readFileSync,writeFileSync}=await import("node:fs");const p=JSON.parse(readFileSync("/app/node_modules/openclaw/package.json","utf8"));if(p.name!=="openclaw"||typeof p.version!=="string"||p.version.length>64||!' +
+    VERSION +
+    '.test(p.version))process.exitCode=2;else writeFileSync("/dev/termination-log",p.version);}catch{process.exitCode=2;}',
 ];
-const VERSION = /^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$/u;
 function identity(ctx: InspectionContext) {
   if (!/^ivc_[0-9a-f]{64}$/u.test(ctx.checkId)) {
     throw new ConfigurationFailure("Invalid Gateway package check identity.");
@@ -111,7 +120,10 @@ function selected(selector: V1LabelSelector | undefined, labels: Record<string, 
     }
   });
 }
-async function requireIsolation(ctx: InspectionContext): Promise<void> {
+async function requireIsolation(
+  ctx: InspectionContext,
+  labels: Record<string, string>,
+): Promise<void> {
   const list = await ctx.request(() =>
     ctx.networking.listNamespacedNetworkPolicy({ namespace: ctx.namespace }),
   );
@@ -121,7 +133,7 @@ async function requireIsolation(ctx: InspectionContext): Promise<void> {
   let ingress = false;
   let egress = false;
   for (const policy of list.items) {
-    if (!selected(policy.spec?.podSelector, identity(ctx).labels)) {
+    if (!selected(policy.spec?.podSelector, labels)) {
       continue;
     }
     if ((policy.spec?.ingress?.length ?? 0) > 0 || (policy.spec?.egress?.length ?? 0) > 0) {
@@ -154,6 +166,9 @@ function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: strin
     spec.hostNetwork === true ||
     spec.hostPID === true ||
     spec.hostIPC === true ||
+    spec.securityContext?.seccompProfile?.type !== "RuntimeDefault" ||
+    (container?.securityContext?.seccompProfile !== undefined &&
+      container.securityContext.seccompProfile.type !== "RuntimeDefault") ||
     (spec.volumes?.length ?? 0) !== 0 ||
     container?.image !== image ||
     JSON.stringify(container.command) !== JSON.stringify(COMMAND) ||
@@ -225,7 +240,7 @@ export async function measureGatewayVersion(
   nodeSelector: Readonly<Record<string, string>>,
 ): Promise<string> {
   const { name, labels, annotations } = identity(ctx);
-  await requireIsolation(ctx);
+  await requireIsolation(ctx, labels);
   let job = await find(ctx);
   if (!job) {
     job = await ctx.request(
@@ -243,6 +258,7 @@ export async function measureGatewayVersion(
               template: {
                 metadata: { labels, annotations },
                 spec: {
+                  schedulingGates: [{ name: GATE }],
                   restartPolicy: "Never",
                   automountServiceAccountToken: false,
                   enableServiceLinks: false,
@@ -279,6 +295,7 @@ export async function measureGatewayVersion(
   }
   const uid = owned(ctx, job);
   const until = Date.now() + 150_000;
+  let releasedUID: string | undefined;
   for (;;) {
     ctx.signal.throwIfAborted();
     const current = await find(ctx);
@@ -292,6 +309,27 @@ export async function measureGatewayVersion(
     const pod = children[0];
     if (pod) {
       verifyPod(ctx, pod, uid, image);
+      const labels = pod.metadata?.labels;
+      if (!labels) {
+        throw new OwnershipFailure("The admitted Pod labels are missing.");
+      }
+      if (releasedUID === undefined) {
+        if (
+          pod.spec?.schedulingGates?.length !== 1 ||
+          pod.spec.schedulingGates[0]?.name !== GATE ||
+          (pod.spec.nodeName ?? "") !== "" ||
+          pod.status?.containerStatuses?.length
+        ) {
+          throw new OwnershipFailure("Gateway inspection was not gated before execution.");
+        }
+        await requireIsolation(ctx, labels);
+        await ctx.releaseGate(pod);
+        releasedUID = pod.metadata!.uid;
+        continue;
+      }
+      if (pod.metadata!.uid !== releasedUID || (pod.spec?.schedulingGates?.length ?? 0) !== 0) {
+        throw new OwnershipFailure("Gateway inspection identity changed after admission.");
+      }
       const status = pod.status?.containerStatuses;
       const terminated = status?.[0]?.state?.terminated;
       if (terminated) {
@@ -303,7 +341,7 @@ export async function measureGatewayVersion(
           status[0]?.restartCount !== 0 ||
           terminated.exitCode !== 0 ||
           pod.status?.phase !== "Succeeded" ||
-          !imageID.endsWith("@" + imageDigest) ||
+          observedManifestDigest(imageID) !== imageDigest ||
           typeof version !== "string" ||
           version.length > 64 ||
           !VERSION.test(version)
@@ -311,7 +349,7 @@ export async function measureGatewayVersion(
           throw new OwnershipFailure("Gateway package measurement was not verified.");
         }
         if (current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")) {
-          await requireIsolation(ctx);
+          await requireIsolation(ctx, labels);
           return version;
         }
       }

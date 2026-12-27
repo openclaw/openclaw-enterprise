@@ -333,7 +333,7 @@ export interface ComputeDriver extends Driver {
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;
   /** Immutable Dedicated Gateway target. Reading it must never start work. */
-  gatewayVersionImageDigest?(): string | undefined;
+  gatewayVersionImageDigest?(namespace: Readonly<Namespace>): string | undefined;
   /** Worker-only: remove only this check's workloads, including after expiry or revocation. */
   cleanupGatewayVersion?(input: {
     readonly namespaceId: string;

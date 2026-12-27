@@ -838,6 +838,11 @@ test(
     });
     assert.equal(report.stderr, "");
     const versionProfile = await kubernetesProfile();
+    // Read the installed package copied from the selected immutable runtime, not the manifest.
+    const targetPackage = JSON.parse(
+      await readFile(join(verifierPath.split(":")[0], "package/package.json"), "utf8"),
+    );
+    assert.equal(targetPackage.name, "openclaw");
     await verifyGatewayTargetVersion({
       occ,
       root,
@@ -847,7 +852,7 @@ test(
       keyPath: state.keyPath,
       verifierPath,
       sourceVersion: JSON.parse(verified.stdout).runtimeVersion,
-      targetVersion: JSON.parse(verified.stdout).runtimeVersion,
+      targetVersion: targetPackage.version,
       inventory,
       assertCleanup: async () => {
         const jobs = JSON.parse(

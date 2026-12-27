@@ -226,12 +226,23 @@ expiry without starting work.
 attempt, reauthorizes and invokes Compute under a renewable claim.
 `apps/controller/src/drivers/compute/kubernetes/gateway-version.ts:measureGatewayVersion`
 requires deny-all policy for the Pod, a fixed command and an immutable image.
-It checks the Job UID, Pod owner, successful exit and observed image digest.
+It gates Pod scheduling until it checks the admitted labels, container specification
+and deny-all policy. It releases the gate with UID and resource-version
+preconditions. It checks the Job UID, Pod owner, successful exit and observed
+image digest. Inspection supports platform-manifest pins whose reported image
+digest matches exactly. Multi-platform indexes with different selected-platform
+digests are refused; this path does not resolve registry index contents.
 The Job has a 120-second active deadline, no retries, no service-account token
 or credential mounts and a read-only root. The fixed package read returns at
 most 64 characters, not helper logs. Only managed single-cluster placement is
 supported. One check can be active per Namespace. Other Compute Drivers refuse
 without the measurement and cleanup methods.
+The helper catches errors and validates release syntax before writing its
+termination message. It emits no exception diagnostics. Settlement authorizes
+against the Namespace and work record on its existing database transaction.
+The queue records dispatch intent before Job creation. An unsupported request
+that never dispatched fails without reserving cleanup indefinitely. Recovery of
+a started attempt is cleanup-only, including after its last permitted attempt.
 The worker deletes the Job by UID and waits for its Pods to disappear before
 saving the version. A lost claim leaves cleanup for recovery. Expiry or a
 revoked grant prevents measurement but does not cancel cleanup responsibility.

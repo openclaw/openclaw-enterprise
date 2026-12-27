@@ -12434,9 +12434,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
       : { name: kubernetesGatewayNamespaceName(namespaceId), plane: "control" };
   }
 
-  gatewayVersionImageDigest(): string | undefined {
+  gatewayVersionImageDigest(namespace?: Readonly<Namespace>): string | undefined {
     const image = this.options.images.gateway;
     if (
+      namespace?.existingNamespace !== undefined ||
       this.options.executionCluster !== undefined ||
       this.options.runtime === undefined ||
       !IMMUTABLE_IMAGE_DIGEST.test(image)
@@ -12467,6 +12468,29 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ...input,
       ...clients,
       namespace: name.name,
+      releaseGate: async (pod: import("@kubernetes/client-node").V1Pod) => {
+        await this.request(
+          () =>
+            clients.core.patchNamespacedPod(
+              {
+                name: required(pod.metadata?.name, "Inspection Pod name"),
+                namespace: name.name,
+                body: {
+                  metadata: {
+                    uid: required(pod.metadata?.uid, "Inspection Pod UID"),
+                    resourceVersion: required(
+                      pod.metadata?.resourceVersion,
+                      "Inspection Pod version",
+                    ),
+                  },
+                  spec: { schedulingGates: [] },
+                },
+              },
+              this.mergePatchOptions,
+            ),
+          { mutating: true },
+        );
+      },
       request: <T>(operation: () => Promise<T>, options?: { readonly mutating?: boolean }) =>
         this.request(operation, options),
     };

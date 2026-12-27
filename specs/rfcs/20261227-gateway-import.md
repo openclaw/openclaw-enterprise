@@ -271,7 +271,8 @@ Add optional Compute support for measuring the selected Gateway package before
 provisioning. Only the worker starts a bounded, isolated Kubernetes Job. Read
 the installed package in the immutable image. Refuse unsupported placements,
 unverified results and changed images. Delete the Job on every outcome and
-reconcile interrupted cleanup. Version inspection needs no archive storage.
+reconcile interrupted cleanup. Version inspection needs no archive storage. Initially require platform-manifest
+pins; OCI indexes are unsupported.
 
 Extend [Compute](../../packages/contracts/src/drivers/compute/index.ts) with
 optional initial-state support: validate placement and capacity, accept an
