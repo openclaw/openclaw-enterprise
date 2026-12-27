@@ -412,7 +412,10 @@ export async function measureGatewayVersion(
           ) {
             throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_EXIT");
           }
-          if (pod.status?.phase !== "Succeeded") {
+          // Kubelet can publish termination while the Pod is still Running.
+          // Keep polling the same Pod and Job; exit zero alone is not success.
+          const phase = pod.status?.phase;
+          if (phase !== "Succeeded" && phase !== "Running" && phase !== "Pending") {
             throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_POD_PHASE");
           }
           const observed = observedManifestDigest(imageID);
@@ -423,9 +426,14 @@ export async function measureGatewayVersion(
             throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_TERMINATION_MESSAGE");
           }
           if (
+            phase === "Succeeded" &&
+            !current.status?.failed &&
             current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")
           ) {
             await requireIsolation(ctx, labels);
+            if (Date.now() >= until) {
+              throw new GatewayVersionEvidenceFailure("GATEWAY_VERSION_JOB_COMPLETION");
+            }
             return version;
           }
         }

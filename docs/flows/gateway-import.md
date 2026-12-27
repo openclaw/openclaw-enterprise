@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/dbe71132-1c37-4fed-9ce9-bf3ef2746d4e
+last_updated_session: authoring-run/db7e4497-50da-4cd6-bd39-e769ddd395e6
 ---
 
 # Gateway backup check and credential preparation flow
@@ -229,11 +229,11 @@ expiry without starting work.
 attempt, reauthorizes and invokes Compute under a renewable claim.
 `apps/controller/src/drivers/compute/kubernetes/gateway-version.ts:measureGatewayVersion`
 requires deny-all policy for the Pod, a fixed command and an immutable image.
-It gates Pod scheduling until it checks the admitted labels, container specification
-and deny-all policy. It releases the gate with UID and resource-version
-preconditions. It checks the Job UID, Pod owner, successful exit and observed
-image digest. Before creating a Job, Compute verifies the platform manifest's
-SHA-256 against the selected digest. It accepts OCI or Docker manifests, not indexes.
+Compute checks admitted labels, container settings and policy before releasing
+the scheduling gate with UID and resource-version preconditions. Exit zero can
+precede Pod success. Compute waits for the same Pod to succeed and its Job to
+complete within 150 seconds. It verifies the image against an OCI or Docker
+platform manifest, never an index.
 
 For local k3d, `internal/occdev/kubernetes.go:importRuntime` reads the exact
 manifest from containerd after image import. It checks the digest and includes
@@ -294,6 +294,8 @@ retains the initial refusal in `reasonCode` if measurement failed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 13:29: Wait for Pod and Job completion (authoring-run/db7e4497-50da-4cd6-bd39-e769ddd395e6 - 9fc973d7de46cd0adf8c01cd3366ee5e69ac580c)
 
 - 2026-12-27 13:06: Distinguish target measurement and settlement refusals (authoring-run/dbe71132-1c37-4fed-9ce9-bf3ef2746d4e - 605eecef23f0bc878805a1beadb522f21e2e65b7)
 
