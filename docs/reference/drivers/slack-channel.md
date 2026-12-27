@@ -124,9 +124,12 @@ mode, the Driver also checks the implicit default account.
   archived channels. A lookup reads one Slack page without a query or up to
   three with a query. It requests up to 100 matches in total. An empty, null,
   or absent [Slack cursor](https://docs.slack.dev/apis/web-api/pagination/)
-  ends the search. If Slack rejects a cursor with `invalid_cursor`, OCC returns
-  `400 INVALID_REQUEST` with `INVALID_VALUE` at `/cursor`. Start a new search
-  without the cursor. Exact-ID reads run in batches of five.
+  ends the search. Exact-ID reads run in batches of five.
+- If Slack rejects your cursor with `invalid_cursor` on the first list call,
+  OCC returns `400 INVALID_REQUEST` with `INVALID_VALUE` at `/cursor`. Restart
+  without the cursor. If Slack rejects a `next_cursor` that the Driver follows
+  within the same lookup, OCC returns `503 CHANNEL_DIRECTORY_UNAVAILABLE`,
+  even if Slack repeated your cursor value.
 - The Console waits 300 ms after typing. Each display page shows up to five
   matches. **Next page** and **Previous page** reuse fetched matches before
   the Console requests another Slack page. If that request fails temporarily,

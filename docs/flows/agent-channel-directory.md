@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-27
-last_updated_session: authoring-run/b0242ec5-73b4-488a-bb2b-558bc544cd6d
+last_updated_session: authoring-run/54bbd41a-975c-4b60-babf-79adc13a29f3
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -93,13 +93,15 @@ the API uses the shared operator identity for `GetProviderCredentials`.
 If the read fails, OCC skips the Channel Driver call.
 
 The Slack Driver requires the `xoxb-` bot-token prefix before provider I/O.
-It verifies bot identity with `auth.test` and pages through `users.list` or
-`conversations.list`. Exact-ID searches and saved IDs use `users.info` or
-`conversations.info`. Responses include up to 100 candidates and pagination
-state, never the token. An incomplete page cannot prove absence or uniqueness.
-If Slack returns `invalid_cursor` for a list request with a cursor,
-`SlackChannelDriver.call` reports `invalid_request`. OCC returns
-`400 INVALID_REQUEST` with `INVALID_VALUE` at `/cursor`, not a temporary 503.
+`auth.test` verifies bot identity. `users.list` and `conversations.list` page
+through results. `users.info` and `conversations.info` resolve exact and saved
+IDs. Responses include pagination state and up to 100 candidates, never the
+token. Partial pages cannot prove absence or uniqueness.
+
+`SlackChannelDriver.call` maps `invalid_cursor` to `invalid_request`
+(`400 INVALID_REQUEST`, `INVALID_VALUE` at `/cursor`) only for the caller's
+cursor on the first list call. Rejected internal `next_cursor` values return
+503, even for identical text.
 
 `apps/controller/src/drivers/channel/teams.ts:TeamsChannelDriver.lookupDirectory`
 exchanges the app password for a Graph token, resolves the native Team ID with
@@ -250,6 +252,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 18:34: Clarify Slack cursor ownership. (authoring-run/54bbd41a-975c-4b60-babf-79adc13a29f3 - c565d3ebce3ba7e511fcde46449f077b379c64ae)
 
 - 2026-12-27 18:12: Tighten directory lookup and verification guidance. (authoring-run/b0242ec5-73b4-488a-bb2b-558bc544cd6d - 460610e32a5218691a610055ceb51091d5768124)
 
