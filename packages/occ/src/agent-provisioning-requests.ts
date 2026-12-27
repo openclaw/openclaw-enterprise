@@ -196,6 +196,15 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       throw new ResourceStateConflictError("The Gateway image changed. Start a new version check.");
     }
     if (work.versionCheckAgeMs === undefined || work.versionCheckAgeMs >= 900_000) {
+      if (
+        (work.state === "queued" || work.state === "claimed") &&
+        work.gatewayVersionStarted &&
+        work.gatewayVersionCreation !== null
+      ) {
+        throw new ResourceStateConflictError(
+          "The version check expired with cleanup pending. Inspect worker cleanup and the Kubernetes creation outcome before starting a new check.",
+        );
+      }
       throw new ResourceStateConflictError("The Gateway version check expired. Start a new check.");
     }
     const response = {

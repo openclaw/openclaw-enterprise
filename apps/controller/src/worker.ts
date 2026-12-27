@@ -4469,7 +4469,7 @@ export class ControllerWorker {
     const compute = this.compute;
     let started = claim.gatewayVersionStarted === true;
     if (!controller || !compute.cleanupGatewayVersion) {
-      if (started) {
+      if (started && claim.gatewayVersionCreation !== null) {
         await this.queue.retry(claim, { code: "GATEWAY_VERSION_DRIVER_UNAVAILABLE" });
         this.passOutcome = "retry";
       } else {
@@ -4478,12 +4478,16 @@ export class ControllerWorker {
       }
       return;
     }
-    const cleanup = () =>
+    const recordCreation = (receipt: string | null) =>
+      this.queue.recordGatewayVersionCreation(claim, receipt);
+    const cleanup = (creationReceipt?: string) =>
       this.withClaimHeartbeat(claim, (signal) =>
         compute.cleanupGatewayVersion!({
           namespaceId: claim.namespaceId,
           checkId: claim.idempotencyKey,
           signal,
+          recordCreation,
+          ...(creationReceipt === undefined ? {} : { creationReceipt }),
         }),
       );
     const authorize = async (
@@ -4518,6 +4522,7 @@ export class ControllerWorker {
             checkId: claim.idempotencyKey,
             imageDigest: claim.gatewayImageDigest,
             signal,
+            recordCreation,
           });
         });
       }
@@ -4530,7 +4535,10 @@ export class ControllerWorker {
     }
     if (started) {
       try {
-        await cleanup();
+        const saved = await this.queue.findWork(claim.idempotencyKey);
+        if (saved?.gatewayVersionCreation !== null) {
+          await cleanup(saved?.gatewayVersionCreation);
+        }
       } catch (error) {
         if (error instanceof WorkClaimLostError || this.stopping) {
           throw error;

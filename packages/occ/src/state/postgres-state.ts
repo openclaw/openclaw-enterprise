@@ -1182,6 +1182,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         "pending",
         "claimableWorkWaiting",
         "startGatewayVersion",
+        "recordGatewayVersionCreation",
         "complete",
         "completeAgentDeletion",
         "defer",

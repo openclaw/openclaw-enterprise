@@ -229,9 +229,12 @@ requires deny-all policy for the Pod, a fixed command and an immutable image.
 It gates Pod scheduling until it checks the admitted labels, container specification
 and deny-all policy. It releases the gate with UID and resource-version
 preconditions. It checks the Job UID, Pod owner, successful exit and observed
-image digest. Inspection supports platform-manifest pins whose reported image
-digest matches exactly. Multi-platform indexes with different selected-platform
-digests are refused; this path does not resolve registry index contents.
+image digest. Before creating a Job, Compute fetches up to 4 MiB of anonymous
+HTTPS registry manifest metadata within 15 seconds and verifies its SHA-256
+against the selected digest. It accepts only OCI or Docker platform manifests,
+not indexes. A same-origin anonymous token challenge is allowed; pull secrets,
+redirects and cross-origin authentication are not. The Pod must report that
+manifest digest or its verified config digest. Missing evidence refuses dispatch.
 The Job has a 120-second active deadline, no retries, no service-account token
 or credential mounts and a read-only root. The fixed package read returns at
 most 64 characters, not helper logs. Only managed single-cluster placement is
@@ -240,8 +243,11 @@ without the measurement and cleanup methods.
 The helper catches errors and validates release syntax before writing its
 termination message. It emits no exception diagnostics. Settlement authorizes
 against the Namespace and work record on its existing database transaction.
-The queue records dispatch intent before Job creation. An unsupported request
-that never dispatched fails without reserving cleanup indefinitely. Recovery of
+The queue records dispatch intent before Job creation. Compute records confirmed
+non-creation or the created Job's UID under the lease. A known pre-create refusal
+releases the slot. An uncertain CREATE retains reconciliation responsibility:
+one absent read cannot establish its outcome. There is no automatic Job TTL
+that could remove this evidence before the worker observes it. Recovery of
 a started attempt is cleanup-only, including after its last permitted attempt.
 The worker deletes the Job by UID and waits for its Pods to disappear before
 saving the version. A lost claim leaves cleanup for recovery. Expiry or a

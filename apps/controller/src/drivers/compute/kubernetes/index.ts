@@ -12451,6 +12451,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly signal: AbortSignal;
+    readonly creationReceipt?: string;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
   }) {
     const { name, external } = await this.resolveNamespace(input.namespaceId);
     if (external || this.options.executionCluster !== undefined) {
@@ -12500,11 +12502,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly signal: AbortSignal;
+    readonly creationReceipt?: string;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<void> {
     await withComputeAbortSignal(input.signal, async () => {
       const context = await this.gatewayVersionContext(input);
       if (context) {
         await cleanupGatewayVersion(context);
+      } else if (input.creationReceipt === undefined) {
+        throw new DependencyUnavailableError("The Gateway version creation outcome is unknown.");
       }
     });
   }
@@ -12514,25 +12520,35 @@ export class KubernetesComputeDriver implements ComputeDriver {
     readonly checkId: string;
     readonly imageDigest: string;
     readonly signal: AbortSignal;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<string> {
     return withComputeAbortSignal(input.signal, async () => {
-      if (this.gatewayVersionImageDigest() !== input.imageDigest) {
-        throw new ConfigurationFailure("The immutable Gateway image changed or is unavailable.");
+      let handedOff = false;
+      try {
+        if (this.gatewayVersionImageDigest() !== input.imageDigest) {
+          throw new ConfigurationFailure("The immutable Gateway image changed or is unavailable.");
+        }
+        const context = await this.gatewayVersionContext(input);
+        if (!context) {
+          throw new ConfigurationFailure("The Gateway namespace is unavailable.");
+        }
+        handedOff = true;
+        const version = await measureGatewayVersion(
+          context,
+          this.options.images.gateway,
+          input.imageDigest,
+          this.options.runtime?.gatewayNodeSelector ?? {},
+        );
+        if (this.gatewayVersionImageDigest() !== input.imageDigest) {
+          throw new ConfigurationFailure("The Gateway image changed during inspection.");
+        }
+        return version;
+      } catch (error) {
+        if (!handedOff) {
+          await input.recordCreation(null);
+        }
+        throw error;
       }
-      const context = await this.gatewayVersionContext(input);
-      if (!context) {
-        throw new ConfigurationFailure("The Gateway namespace is unavailable.");
-      }
-      const version = await measureGatewayVersion(
-        context,
-        this.options.images.gateway,
-        input.imageDigest,
-        this.options.runtime?.gatewayNodeSelector ?? {},
-      );
-      if (this.gatewayVersionImageDigest() !== input.imageDigest) {
-        throw new ConfigurationFailure("The Gateway image changed during inspection.");
-      }
-      return version;
     });
   }
 

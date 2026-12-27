@@ -339,6 +339,8 @@ export interface ComputeDriver extends Driver {
     readonly namespaceId: string;
     readonly checkId: string;
     readonly signal: AbortSignal;
+    readonly creationReceipt?: string;
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<void>;
   /** Worker-only: measure the installed package. Cleanup must finish before publishing. */
   measureGatewayVersion?(input: {
@@ -346,6 +348,8 @@ export interface ComputeDriver extends Driver {
     readonly checkId: string;
     readonly imageDigest: string;
     readonly signal: AbortSignal;
+    /** Persist before releasing execution. Null proves no creation request was sent. */
+    readonly recordCreation: (receipt: string | null) => Promise<void>;
   }): Promise<string>;
   validateAgentProvisioning?(input: ComputeAgentProvisioningInput): void;
   /**

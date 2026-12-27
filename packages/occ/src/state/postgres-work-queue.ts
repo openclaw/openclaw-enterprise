@@ -153,6 +153,8 @@ interface WorkRow {
   readonly gateway_image_digest: string | null;
   readonly gateway_package_version: string | null;
   readonly gateway_version_started: boolean;
+  readonly gateway_creation_resolved: boolean;
+  readonly gateway_creation_receipt: string | null;
   readonly idempotency_key: string;
   readonly namespace_id: string;
   readonly agent_id: string | null;
@@ -266,7 +268,8 @@ function withdrawnStandingMaintenanceSql(source: string): string {
 
 // Release-only work must remain claimable even if the final attempt crashes.
 function durableCleanupSql(alias: string): string {
-  return `((${alias}.work_kind = 'gateway_version' AND ${alias}.gateway_version_started) OR ${repositoryCleanupSql(alias)} OR
+  return `((${alias}.work_kind = 'gateway_version' AND ${alias}.gateway_version_started
+      AND NOT (${alias}.gateway_creation_resolved AND ${alias}.gateway_creation_receipt IS NULL)) OR ${repositoryCleanupSql(alias)} OR
     (${alias}.agent_target IS NOT DISTINCT FROM '${CREDENTIAL_WITHDRAWAL_TARGET}'
       AND starts_with(${alias}.idempotency_key, 'agent_revision:' || ${alias}.revision_id ||
         ':reconcile:${CREDENTIAL_WITHDRAWAL_TARGET}:platform-')))`;
@@ -721,6 +724,9 @@ export function asWork(value: unknown): ControllerWork {
   const row = asRow(value);
   return Object.freeze({
     kind: row.work_kind ?? "lifecycle",
+    ...(row.gateway_creation_resolved
+      ? { gatewayVersionCreation: row.gateway_creation_receipt }
+      : {}),
     ...(row.work_kind === "gateway_version"
       ? { gatewayVersionStarted: row.gateway_version_started }
       : {}),
@@ -1487,6 +1493,17 @@ export class PostgresWorkQueue {
       }
     }
     return waits;
+  }
+
+  async recordGatewayVersionCreation(claim: WorkClaim, receipt: string | null): Promise<void> {
+    validateClaim(claim);
+    const result = await this.client.query(
+      "UPDATE occ.controller_work SET gateway_creation_resolved=true,gateway_creation_receipt=$3::text WHERE idempotency_key=$1 AND claim_token=$2::uuid AND state='claimed' AND lease_expires_at>clock_timestamp() AND work_kind='gateway_version' AND gateway_version_started AND (NOT gateway_creation_resolved OR gateway_creation_receipt IS NOT DISTINCT FROM $3::text) RETURNING idempotency_key",
+      [claim.idempotencyKey, claim.claimToken, receipt],
+    );
+    if (result.rows.length !== 1) {
+      throw new WorkClaimLostError();
+    }
   }
 
   /** Commit dispatch intent before Compute may create the Job. Recovery then owns cleanup. */

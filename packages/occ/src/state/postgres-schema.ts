@@ -1774,6 +1774,8 @@ export const controllerWork = occSchema.table(
     gatewayImageDigest: text("gateway_image_digest"),
     gatewayPackageVersion: text("gateway_package_version"),
     gatewayVersionStarted: boolean("gateway_version_started").notNull().default(false),
+    gatewayCreationResolved: boolean("gateway_creation_resolved").notNull().default(false),
+    gatewayCreationReceipt: text("gateway_creation_receipt"),
     idempotencyKey: text("idempotency_key").primaryKey(),
     namespaceId: text("namespace_id")
       .notNull()
@@ -1824,10 +1826,12 @@ export const controllerWork = occSchema.table(
       AND ${table.backupVersion} ~ '^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$'
       AND ${table.gatewayImageDigest} IS NOT NULL AND ${table.gatewayImageDigest} ~ '^sha256:[0-9a-f]{64}$'
       AND (${table.state} = 'succeeded') = (${table.gatewayPackageVersion} IS NOT NULL)
-      AND (${table.state} <> 'succeeded' OR ${table.gatewayVersionStarted})
+      AND (${table.state} <> 'succeeded' OR (${table.gatewayVersionStarted} AND ${table.gatewayCreationResolved} AND ${table.gatewayCreationReceipt} IS NOT NULL))
+      AND (NOT ${table.gatewayCreationResolved} OR ${table.gatewayVersionStarted})
+      AND (${table.gatewayCreationReceipt} IS NULL OR (${table.gatewayCreationResolved} AND ${table.gatewayCreationReceipt} ~ '^[A-Za-z0-9._:-]{1,128}$'))
       AND (${table.gatewayPackageVersion} IS NULL OR (char_length(${table.gatewayPackageVersion}) <= 64
         AND ${table.gatewayPackageVersion} ~ '^v?[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}(-[0-9]+|-(alpha|beta|rc)[.][0-9]+)?$')))
-    OR (${table.workKind} <> 'gateway_version' AND NOT ${table.gatewayVersionStarted} AND ${table.backupVersion} IS NULL
+    OR (${table.workKind} <> 'gateway_version' AND NOT ${table.gatewayVersionStarted} AND NOT ${table.gatewayCreationResolved} AND ${table.gatewayCreationReceipt} IS NULL AND ${table.backupVersion} IS NULL
       AND ${table.gatewayImageDigest} IS NULL AND ${table.gatewayPackageVersion} IS NULL)`,
     ),
     uniqueIndex("controller_work_active_version_check")

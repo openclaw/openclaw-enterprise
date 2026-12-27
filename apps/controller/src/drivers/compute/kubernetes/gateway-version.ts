@@ -9,6 +9,7 @@ import type {
 import { setTimeout as delay } from "node:timers/promises";
 import { numericErrorStatus } from "@openclaw-enterprise/utils";
 import { OwnershipFailure, ConfigurationFailure } from "./failures.ts";
+import { gatewayPlatformManifest } from "./gateway-version-image.ts";
 import { NETWORK_PROFILE_LABEL } from "./resources/network.ts";
 
 interface InspectionContext {
@@ -19,6 +20,8 @@ interface InspectionContext {
   readonly namespaceId: string;
   readonly checkId: string;
   readonly signal: AbortSignal;
+  readonly creationReceipt?: string;
+  readonly recordCreation: (receipt: string | null) => Promise<void>;
   readonly releaseGate: (pod: V1Pod) => Promise<void>;
   readonly request: <T>(
     operation: () => Promise<T>,
@@ -173,6 +176,10 @@ function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: strin
     container?.image !== image ||
     JSON.stringify(container.command) !== JSON.stringify(COMMAND) ||
     (container.args?.length ?? 0) !== 0 ||
+    container.lifecycle !== undefined ||
+    container.startupProbe !== undefined ||
+    container.readinessProbe !== undefined ||
+    container.livenessProbe !== undefined ||
     (container.env?.length ?? 0) !== 0 ||
     (container.envFrom?.length ?? 0) !== 0 ||
     (container.volumeMounts?.length ?? 0) !== 0 ||
@@ -191,8 +198,14 @@ function verifyPod(ctx: InspectionContext, pod: V1Pod, uid: string, image: strin
 /** Cleanup is lease-owned and retryable, including after the result expires. */
 export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<void> {
   const job = await find(ctx);
+  let receipt = ctx.creationReceipt;
   if (job) {
     const uid = owned(ctx, job);
+    if (receipt !== undefined && receipt !== uid) {
+      throw new OwnershipFailure("The version Job creation identity changed.");
+    }
+    await ctx.recordCreation(uid);
+    receipt = uid;
     await ctx.request(
       () =>
         ctx.batch.deleteNamespacedJob({
@@ -207,8 +220,8 @@ export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<voi
   for (;;) {
     ctx.signal.throwIfAborted();
     const remaining = await find(ctx);
-    if (remaining) {
-      owned(ctx, remaining);
+    if (remaining && owned(ctx, remaining) !== receipt) {
+      throw new OwnershipFailure("The version Job identity changed during cleanup.");
     }
     const children = await pods(ctx);
     for (const pod of children) {
@@ -216,13 +229,16 @@ export async function cleanupGatewayVersion(ctx: InspectionContext): Promise<voi
         pod.metadata?.annotations?.[CHECK] !== ctx.checkId ||
         pod.metadata.namespace !== ctx.namespace ||
         !pod.metadata.ownerReferences?.some(
-          (ref) => ref.kind === "Job" && ref.name === identity(ctx).name,
+          (ref) => ref.kind === "Job" && ref.name === identity(ctx).name && ref.uid === receipt,
         )
       ) {
         throw new OwnershipFailure("Refusing an ambiguous Gateway version Pod during cleanup.");
       }
     }
     if (!remaining && children.length === 0) {
+      if (receipt === undefined) {
+        throw new Error("Gateway version creation outcome remains unknown.");
+      }
       return;
     }
     if (Date.now() >= until) {
@@ -239,124 +255,138 @@ export async function measureGatewayVersion(
   imageDigest: string,
   nodeSelector: Readonly<Record<string, string>>,
 ): Promise<string> {
-  const { name, labels, annotations } = identity(ctx);
-  await requireIsolation(ctx, labels);
-  let job = await find(ctx);
-  if (!job) {
-    job = await ctx.request(
-      () =>
-        ctx.batch.createNamespacedJob({
-          namespace: ctx.namespace,
-          body: {
-            apiVersion: "batch/v1",
-            kind: "Job",
-            metadata: { name, namespace: ctx.namespace, labels, annotations },
-            spec: {
-              backoffLimit: 0,
-              activeDeadlineSeconds: 120,
-              ttlSecondsAfterFinished: 600,
-              template: {
-                metadata: { labels, annotations },
-                spec: {
-                  schedulingGates: [{ name: GATE }],
-                  restartPolicy: "Never",
-                  automountServiceAccountToken: false,
-                  enableServiceLinks: false,
-                  nodeSelector: { ...nodeSelector },
-                  securityContext: { seccompProfile: { type: "RuntimeDefault" } },
-                  containers: [
-                    {
-                      name: "measure",
-                      image,
-                      imagePullPolicy: "IfNotPresent",
-                      command: COMMAND,
-                      terminationMessagePolicy: "File",
-                      terminationMessagePath: "/dev/termination-log",
-                      securityContext: {
-                        runAsNonRoot: true,
-                        runAsUser: 1000,
-                        readOnlyRootFilesystem: true,
-                        allowPrivilegeEscalation: false,
-                        capabilities: { drop: ["ALL"] },
+  let creationAttempted = false;
+  try {
+    const { name, labels, annotations } = identity(ctx);
+    const configDigest = await gatewayPlatformManifest(image, imageDigest, ctx.signal);
+    await requireIsolation(ctx, labels);
+    let job = await find(ctx);
+    if (!job) {
+      creationAttempted = true;
+      job = await ctx.request(
+        () =>
+          ctx.batch.createNamespacedJob({
+            namespace: ctx.namespace,
+            body: {
+              apiVersion: "batch/v1",
+              kind: "Job",
+              metadata: { name, namespace: ctx.namespace, labels, annotations },
+              spec: {
+                backoffLimit: 0,
+                activeDeadlineSeconds: 120,
+                template: {
+                  metadata: { labels, annotations },
+                  spec: {
+                    schedulingGates: [{ name: GATE }],
+                    restartPolicy: "Never",
+                    automountServiceAccountToken: false,
+                    enableServiceLinks: false,
+                    nodeSelector: { ...nodeSelector },
+                    securityContext: { seccompProfile: { type: "RuntimeDefault" } },
+                    containers: [
+                      {
+                        name: "measure",
+                        image,
+                        imagePullPolicy: "IfNotPresent",
+                        command: COMMAND,
+                        terminationMessagePolicy: "File",
+                        terminationMessagePath: "/dev/termination-log",
+                        securityContext: {
+                          runAsNonRoot: true,
+                          runAsUser: 1000,
+                          readOnlyRootFilesystem: true,
+                          allowPrivilegeEscalation: false,
+                          capabilities: { drop: ["ALL"] },
+                        },
+                        resources: {
+                          requests: { cpu: "100m", memory: "64Mi" },
+                          limits: { cpu: "500m", memory: "128Mi" },
+                        },
                       },
-                      resources: {
-                        requests: { cpu: "100m", memory: "64Mi" },
-                        limits: { cpu: "500m", memory: "128Mi" },
-                      },
-                    },
-                  ],
+                    ],
+                  },
                 },
               },
             },
-          },
-        }),
-      { mutating: true },
-    );
-  }
-  const uid = owned(ctx, job);
-  const until = Date.now() + 150_000;
-  let releasedUID: string | undefined;
-  for (;;) {
-    ctx.signal.throwIfAborted();
-    const current = await find(ctx);
-    if (!current || owned(ctx, current) !== uid) {
-      throw new OwnershipFailure("Gateway version Job identity changed.");
+          }),
+        { mutating: true },
+      );
     }
-    const children = await pods(ctx);
-    if (children.length > 1) {
-      throw new OwnershipFailure("Ambiguous Gateway version Job result.");
-    }
-    const pod = children[0];
-    if (pod) {
-      verifyPod(ctx, pod, uid, image);
-      const labels = pod.metadata?.labels;
-      if (!labels) {
-        throw new OwnershipFailure("The admitted Pod labels are missing.");
+    const uid = owned(ctx, job);
+    creationAttempted = true;
+    await ctx.recordCreation(uid);
+    const until = Date.now() + 150_000;
+    let releasedUID: string | undefined;
+    for (;;) {
+      ctx.signal.throwIfAborted();
+      const current = await find(ctx);
+      if (!current || owned(ctx, current) !== uid) {
+        throw new OwnershipFailure("Gateway version Job identity changed.");
       }
-      if (releasedUID === undefined) {
-        if (
-          pod.spec?.schedulingGates?.length !== 1 ||
-          pod.spec.schedulingGates[0]?.name !== GATE ||
-          (pod.spec.nodeName ?? "") !== "" ||
-          pod.status?.containerStatuses?.length
-        ) {
-          throw new OwnershipFailure("Gateway inspection was not gated before execution.");
+      const children = await pods(ctx);
+      if (children.length > 1) {
+        throw new OwnershipFailure("Ambiguous Gateway version Job result.");
+      }
+      const pod = children[0];
+      if (pod) {
+        verifyPod(ctx, pod, uid, image);
+        const labels = pod.metadata?.labels;
+        if (!labels) {
+          throw new OwnershipFailure("The admitted Pod labels are missing.");
         }
-        await requireIsolation(ctx, labels);
-        await ctx.releaseGate(pod);
-        releasedUID = pod.metadata!.uid;
-        continue;
-      }
-      if (pod.metadata!.uid !== releasedUID || (pod.spec?.schedulingGates?.length ?? 0) !== 0) {
-        throw new OwnershipFailure("Gateway inspection identity changed after admission.");
-      }
-      const status = pod.status?.containerStatuses;
-      const terminated = status?.[0]?.state?.terminated;
-      if (terminated) {
-        const imageID = status?.[0]?.imageID ?? "";
-        const version = terminated.message;
-        if (
-          status?.length !== 1 ||
-          status[0]?.name !== "measure" ||
-          status[0]?.restartCount !== 0 ||
-          terminated.exitCode !== 0 ||
-          pod.status?.phase !== "Succeeded" ||
-          observedManifestDigest(imageID) !== imageDigest ||
-          typeof version !== "string" ||
-          version.length > 64 ||
-          !VERSION.test(version)
-        ) {
-          throw new OwnershipFailure("Gateway package measurement was not verified.");
-        }
-        if (current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")) {
+        if (releasedUID === undefined) {
+          if (
+            pod.spec?.schedulingGates?.length !== 1 ||
+            pod.spec.schedulingGates[0]?.name !== GATE ||
+            (pod.spec.nodeName ?? "") !== "" ||
+            pod.status?.containerStatuses?.length
+          ) {
+            throw new OwnershipFailure("Gateway inspection was not gated before execution.");
+          }
           await requireIsolation(ctx, labels);
-          return version;
+          await ctx.releaseGate(pod);
+          releasedUID = pod.metadata!.uid;
+          continue;
+        }
+        if (pod.metadata!.uid !== releasedUID || (pod.spec?.schedulingGates?.length ?? 0) !== 0) {
+          throw new OwnershipFailure("Gateway inspection identity changed after admission.");
+        }
+        const status = pod.status?.containerStatuses;
+        const terminated = status?.[0]?.state?.terminated;
+        if (terminated) {
+          const imageID = status?.[0]?.imageID ?? "";
+          const version = terminated.message;
+          if (
+            status?.length !== 1 ||
+            status[0]?.name !== "measure" ||
+            status[0]?.restartCount !== 0 ||
+            terminated.exitCode !== 0 ||
+            pod.status?.phase !== "Succeeded" ||
+            (observedManifestDigest(imageID) !== imageDigest &&
+              observedManifestDigest(imageID) !== configDigest) ||
+            typeof version !== "string" ||
+            version.length > 64 ||
+            !VERSION.test(version)
+          ) {
+            throw new OwnershipFailure("Gateway package measurement was not verified.");
+          }
+          if (
+            current.status?.conditions?.some((c) => c.type === "Complete" && c.status === "True")
+          ) {
+            await requireIsolation(ctx, labels);
+            return version;
+          }
         }
       }
+      if (current.status?.failed || Date.now() >= until) {
+        throw new Error("Gateway package measurement failed or timed out.");
+      }
+      await delay(500, undefined, { signal: ctx.signal });
     }
-    if (current.status?.failed || Date.now() >= until) {
-      throw new Error("Gateway package measurement failed or timed out.");
+  } catch (error) {
+    if (!creationAttempted) {
+      await ctx.recordCreation(null);
     }
-    await delay(500, undefined, { signal: ctx.signal });
+    throw error;
   }
 }
