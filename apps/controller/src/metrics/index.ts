@@ -171,7 +171,8 @@ export function createOccMetrics(
         return;
       }
       const labels = { route, method: methods.has(method) ? method : "OTHER" };
-      const status_class = status >= 100 && status < 600 ? `${Math.floor(status / 100)}xx` : "other";
+      const status_class =
+        status >= 100 && status < 600 ? `${Math.floor(status / 100)}xx` : "other";
       api?.requests.inc({ ...labels, status_class });
       api?.responses.inc({ status_class });
       api?.httpDuration.observe(labels, seconds);
