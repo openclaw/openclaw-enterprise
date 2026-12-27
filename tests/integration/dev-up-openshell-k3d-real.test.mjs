@@ -19,6 +19,10 @@ import { basename, join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import {
+  inspectVerifierImage,
+  withRegistryVerifierImage,
+} from "../helpers/gateway-verifier-image.mjs";
 import { verifyPreloadedAgentSandbox } from "../../scripts/ci/agent-sandbox.ts";
 import { failureSecrets, redactLogLine } from "../../scripts/ci/failure-redaction.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -153,42 +157,47 @@ async function gatewayVerifierPath(root, environment, state) {
     });
   const image =
     environment.OCC_KUBERNETES_RUNTIME_IMAGE || "openclaw-enterprise-runtime:kubernetes-quickstart";
-  const { stdout } = await engine(
-    "image",
-    "inspect",
-    "--format",
-    '{{.Id}} {{index .Config.Labels "org.openclaw.image.revision"}}',
-    image,
-  );
-  const [id, revision] = stdout.trim().split(" ");
   const pin = JSON.parse(
     await readFile(join(repository, "deploy/runtime/openclaw-source.json"), "utf8"),
   );
-  assert.equal(revision, pin.commit, "The backup verifier must match the pinned OpenClaw source");
-  assert.match(id, /^(?:sha256:)?[a-f0-9]{64}$/u);
-  const bin = await mkdtemp(join(root, "gateway-verifier-"));
-  const { stdout: created } = await engine(
-    "create",
-    "--pull=never",
-    "--network=none",
-    id,
-    "node",
-    "--version",
-  );
-  const container = created.trim();
-  assert.match(container, /^[a-f0-9]{64}$/u);
-  try {
-    await engine("cp", container + ":/app/node_modules/openclaw", join(bin, "package"));
-    await symlink(join(bin, "package/openclaw.mjs"), join(bin, "openclaw"));
-    await access(join(bin, "openclaw"), 1);
-  } catch {
-    throw new Error(
-      "The selected runtime does not provide an executable OpenClaw backup verifier.",
+  const local = await inspectVerifierImage(engine, image);
+  if (local) {
+    assert.equal(
+      local.revision,
+      pin.commit,
+      "The backup verifier must match the pinned OpenClaw source",
     );
-  } finally {
-    await engine("rm", "-v", container);
+    return extract(local.id);
   }
-  return bin + ":" + process.env.PATH;
+  return withRegistryVerifierImage(
+    { engine, root, environment, state, image, revision: pin.commit },
+    extract,
+  );
+  async function extract(id) {
+    const bin = await mkdtemp(join(root, "gateway-verifier-"));
+    const { stdout: created } = await engine(
+      "create",
+      "--pull=never",
+      "--network=none",
+      id,
+      "node",
+      "--version",
+    );
+    const container = created.trim();
+    assert.match(container, /^[a-f0-9]{64}$/u);
+    try {
+      await engine("cp", container + ":/app/node_modules/openclaw", join(bin, "package"));
+      await symlink(join(bin, "package/openclaw.mjs"), join(bin, "openclaw"));
+      await access(join(bin, "openclaw"), 1);
+    } catch {
+      throw new Error(
+        "The selected runtime does not provide an executable OpenClaw backup verifier.",
+      );
+    } finally {
+      await engine("rm", "-v", container);
+    }
+    return bin + ":" + process.env.PATH;
+  }
 }
 
 async function verifyDevelopmentAgentSandbox(kubectl, environment, output, state) {
