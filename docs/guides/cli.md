@@ -30,6 +30,33 @@ Success reports the backup version, `versionMatch: unchecked` and
 settings, upload data or create an Agent. Keep the backup private. It can
 contain credentials. See the [check flow](../flows/gateway-import.md).
 
+### Preview Agent settings
+
+To check a proposed Dedicated OpenClaw draft, select a destination name and
+an OpenAI model. This sends the proposed settings to OCC, not the backup:
+
+```sh
+occ agent import --preview-settings --archive "$ARCHIVE" \
+  --name "$NAME" --model openai/gpt-5.1 --output json
+```
+
+Use a full gzip backup from Linux or macOS with one default Agent and a single
+JSON configuration without includes. Preview limits the archive to 1 GiB, the
+expanded stream to 4 GiB, and the manifest and configuration to 1 MiB each.
+Use a protected local temporary directory with space for a private copy and
+uncompressed database snapshots. Check it after an interruption.
+
+You need Agent create access. Add `--source-id "$SOURCE_ID"` to check a model
+Credential Source you can operate in this Namespace. Omit it to skip that check.
+OCC does not save the draft or reserve the name.
+
+Review the report before you proceed. The preview uses the selected model and
+the standard OpenAI Responses endpoint. It keeps supported thinking and
+verbosity preferences. It replaces Gateway access and listener settings and
+omits archived credentials, endpoints, plugins and other settings. The report
+lists decisions without copying values. Review unlisted settings locally.
+A valid draft does not prove deployment, version compatibility or state transfer.
+
 ## Install the CLI and start a local stack
 
 `install.sh` installs a SHA-256-verified `occ` release binary along with pinned

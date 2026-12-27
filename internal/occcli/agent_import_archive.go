@@ -1,0 +1,180 @@
+package occcli
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// The verifier reopens a pathname. Stage once so a replacement at the original
+// path cannot change the settings between verification and projection.
+func readVerifiedGatewayConfig(ctx context.Context, archive string) (config map[string]any, err error) {
+	dir, err := os.MkdirTemp("", "occ-settings-*")
+	if err != nil {
+		return nil, errors.New("cannot create private backup staging")
+	}
+	defer func() {
+		if os.RemoveAll(dir) != nil {
+			config = nil
+			err = errors.New("private backup cleanup failed; inspect the local temporary directory before retrying")
+		}
+	}()
+	staged := filepath.Join(dir, "backup.tar.gz")
+	if err := stageGatewayArchive(ctx, archive, staged); err != nil {
+		return nil, err
+	}
+	// OpenClaw stores the manifest separately from its payload. Do not rely on
+	// their order, or select an unrelated workspace file also named openclaw.json.
+	var manifest struct {
+		Root  string `json:"archiveRoot"`
+		Paths struct {
+			Config string `json:"configPath"`
+			Source string `json:"configSourcePath"`
+		} `json:"paths"`
+		Options struct {
+			OnlyConfig bool `json:"onlyConfig"`
+		} `json:"options"`
+	}
+	manifestName, data, err := readGatewayEntry(ctx, staged, func(name string) bool {
+		return strings.Count(name, "/") == 1 && path.Base(name) == "manifest.json"
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Bound the entire expanded tar stream before the verifier can spool any
+	// SQLite snapshots. Interpret the manifest only after verification succeeds.
+	if _, err := verifyGatewayBackupIn(ctx, staged, dir); err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(data, &manifest) != nil || manifest.Options.OnlyConfig || manifest.Root == "" || manifest.Root+"/manifest.json" != manifestName {
+		return nil, errors.New("settings preview requires a full OpenClaw backup manifest")
+	}
+	source := manifest.Paths.Source
+	if source == "" {
+		source = manifest.Paths.Config
+	}
+	if !path.IsAbs(source) || path.Clean(source) != source || strings.Contains(source, "\\") {
+		return nil, errors.New("settings preview requires a backup with an absolute POSIX configuration path")
+	}
+	target := manifest.Root + "/payload/posix" + source
+	_, data, err = readGatewayEntry(ctx, staged, func(name string) bool { return name == target })
+	if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(data, &config) != nil || config == nil || hasConfigInclude(config) {
+		return nil, errors.New("settings preview requires one JSON object without includes; consolidate the configuration before capture")
+	}
+	return config, nil
+}
+
+func hasConfigInclude(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if key == "$include" || hasConfigInclude(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if hasConfigInclude(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stageGatewayArchive(ctx context.Context, archive, staged string) error {
+	const maxArchiveBytes = 1 << 30
+	info, err := os.Stat(archive)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchiveBytes {
+		return errors.New("settings preview requires a regular backup file of at most 1 GiB")
+	}
+	in, err := os.Open(archive)
+	if err != nil {
+		return errors.New("cannot open the local backup")
+	}
+	defer in.Close()
+	opened, err := in.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return errors.New("the local backup changed before staging")
+	}
+	stop := context.AfterFunc(ctx, func() { _ = in.Close() })
+	defer stop()
+	out, err := os.OpenFile(staged, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return errors.New("cannot create the private backup copy")
+	}
+	n, err := io.Copy(out, io.LimitReader(in, maxArchiveBytes+1))
+	closeErr := out.Close()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || closeErr != nil || n != info.Size() {
+		return errors.New("cannot stage the complete backup; check space and retry with a stable archive")
+	}
+	return nil
+}
+
+func readGatewayEntry(ctx context.Context, staged string, matches func(string) bool) (string, []byte, error) {
+	file, err := os.Open(staged)
+	if err != nil {
+		return "", nil, errors.New("cannot read the private backup copy")
+	}
+	defer file.Close()
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
+	stream, err := gzip.NewReader(file)
+	if err != nil {
+		return "", nil, errors.New("settings preview requires a gzip backup")
+	}
+	defer stream.Close()
+	const maxScanBytes = 4 << 30
+	scan := &io.LimitedReader{R: stream, N: maxScanBytes + 1}
+	reader := tar.NewReader(scan)
+	var found string
+	var data []byte
+	for {
+		header, err := reader.Next()
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+		if scan.N == 0 {
+			return "", nil, errors.New("settings preview exceeds the 4 GiB archive scan limit")
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", nil, errors.New("cannot scan the verified archive")
+		}
+		if !matches(header.Name) {
+			continue
+		}
+		if found != "" || header.Typeflag != tar.TypeReg || header.Size > 1<<20 {
+			return "", nil, errors.New("expected one regular manifest and one regular configuration, each at most 1 MiB")
+		}
+		found = header.Name
+		data, err = io.ReadAll(reader)
+		if err != nil {
+			return "", nil, errors.New("cannot read the archived manifest or configuration")
+		}
+	}
+	// A tar end marker can precede more compressed data. Charge that data too
+	// and let the gzip reader check its trailer before returning any contents.
+	if _, err := io.Copy(io.Discard, scan); err != nil || scan.N == 0 {
+		return "", nil, errors.New("invalid gzip stream or more than 4 GiB of expanded backup data")
+	}
+	if found == "" {
+		return "", nil, errors.New("backup lacks the declared configuration or manifest")
+	}
+	return found, data, nil
+}

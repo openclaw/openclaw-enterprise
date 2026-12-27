@@ -21,15 +21,19 @@ import (
 func (app *application) agentImportCommand() *cobra.Command {
 	var archive string
 	var check bool
+	var preview gatewaySettingsPreview
 	cmd := &cobra.Command{
-		Use:   "import --check --archive FILE",
+		Use:   "import --archive FILE (--check | --preview-settings --name NAME --model openai/MODEL [--source-id ID])",
 		Short: "Check a Gateway backup and the target's Dedicated OpenClaw support without uploading it",
-		Long:  "Run local OpenClaw backup verification and check the selected Namespace and Installation. This does not compare image versions, restore state or create an Agent.",
+		Long:  "Use --check to verify locally, or --preview-settings to send the selected model, preferences, name and optional Source ID to OCC for unsaved Agent validation. Neither mode uploads the archive, compares image versions, restores state or creates an Agent.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// TODO: Add the confirmed upload path when Compute supports initial Gateway state.
-			if !check {
-				return errors.New("only --check is available; this command cannot import or upload a backup")
+			if !check && !preview.enabled {
+				return errors.New("choose --check or --preview-settings; this command cannot import or upload a backup")
+			}
+			if !preview.enabled && cmd.Flags().Changed("source-id") {
+				return errors.New("--source-id requires --preview-settings")
 			}
 			namespace, client, err := app.namespaceClient()
 			if err != nil {
@@ -56,6 +60,9 @@ func (app *application) agentImportCommand() *cobra.Command {
 					return errors.New("the Installation does not advertise Dedicated OpenClaw provisioning; check the Sandbox and Compute Drivers")
 				}
 			}
+			if preview.enabled {
+				return app.previewGatewaySettings(cmd, preview, client, namespace, archive)
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
 			defer cancel()
 			version, err := verifyLocalGatewayBackup(ctx, archive)
@@ -75,7 +82,7 @@ func (app *application) agentImportCommand() *cobra.Command {
 	cmd.Flags().StringVar(&archive, "archive", "", "Local OpenClaw backup archive")
 	cmd.Flags().BoolVar(&check, "check", false, "Verify locally and check target prerequisites only")
 	_ = cmd.MarkFlagRequired("archive")
-	_ = cmd.MarkFlagRequired("check")
+	preview.flags(cmd)
 	return cmd
 }
 
@@ -96,7 +103,7 @@ func (r *backupReport) Write(p []byte) (int, error) {
 	return r.data.Write(p)
 }
 
-func verifyLocalGatewayBackup(ctx context.Context, archive string) (string, error) {
+func verifyLocalGatewayBackup(ctx context.Context, archive string) (version string, err error) {
 	path, err := filepath.Abs(archive)
 	if err != nil || strings.TrimSpace(archive) == "" {
 		return "", errors.New("--archive must name a local backup file")
@@ -109,14 +116,23 @@ func verifyLocalGatewayBackup(ctx context.Context, archive string) (string, erro
 	if err != nil {
 		return "", errors.New("cannot create a private directory for backup verification")
 	}
-	defer os.RemoveAll(home)
+	defer func() {
+		if os.RemoveAll(home) != nil {
+			version = ""
+			err = errors.New("cannot remove private backup scratch; check the local temporary directory")
+		}
+	}()
+	return verifyGatewayBackupIn(ctx, path, home)
+}
+
+func verifyGatewayBackupIn(ctx context.Context, path, home string) (string, error) {
 	verifier := exec.CommandContext(ctx, "openclaw", "backup", "verify", path, "--json")
 	verifier.Dir = home
-	verifier.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "OPENCLAW_HOME=" + home, "TMPDIR=" + home}
+	verifier.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "OPENCLAW_HOME=" + home, "TMPDIR=" + home, "TMP=" + home, "TEMP=" + home}
 	verifier.WaitDelay = 2 * time.Second
 	var report backupReport
 	verifier.Stdout = &report
-	err = verifier.Run()
+	err := verifier.Run()
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("backup verification: %w", ctx.Err())
 	}

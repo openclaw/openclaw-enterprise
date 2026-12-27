@@ -1,7 +1,7 @@
 ---
 created: "2026-12-27"
 updated: "2026-12-27"
-last_updated_session: authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8
+last_updated_session: authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863
 ---
 
 # Gateway backup check flow
@@ -9,15 +9,15 @@ last_updated_session: authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8
 ## Overview
 
 An operator checks a local Gateway archive against the selected Installation's
-provisioning prerequisites. OCC receives two reads and no archive data. The
-command ends at a local report. It cannot import a backup or approve a future
-restore.
+provisioning prerequisites. The local check makes two OCC reads. Settings
+preview also submits an unsaved draft to OCC. Neither uploads the archive,
+imports an Agent or approves a restore.
 
 ## Entry Points
 
 - `internal/occcli/cli.go:agentCommand` registers the command.
-- `internal/occcli/agent_import.go:agentImportCommand` requires `--check` and
-  `--archive`, the OCC connection, an authorized key and a Namespace ID.
+- `internal/occcli/agent_import.go:agentImportCommand` requires an archive,
+  a selected mode, the OCC connection, an authorized key and a Namespace ID.
 
 ## Flow
 
@@ -31,7 +31,12 @@ graph TD
   E -->|Yes| F["Run local backup verification"]
   F --> G{"Supported report?"}
   G -->|No| H["Refuse without printing archive details"]
-  G -->|Yes| I["Print backup version and check results"]
+  G -->|Yes| I{"Preview settings?"}
+  I -->|No| J["Print backup version and check results"]
+  I -->|Yes| K["Select preferences and construct a new draft"]
+  K --> L{"OCC accepts draft?"}
+  L -->|Yes| M["Report settings decisions without values"]
+  L -->|No| N["Return refusal without creating resources"]
 ```
 
 ## Execution Trace
@@ -53,10 +58,27 @@ passes no service key. The CLI discards verifier diagnostics and limits the
 JSON report to 1 MiB. It rejects a missing inventory, a checkpoint, symbolic
 links or an unrecognized version. It removes the temporary home on return.
 
-`internal/occcli/output.go:printItems` prints the selected Namespace, backup
+In check mode, `internal/occcli/output.go:printItems` prints the selected Namespace, backup
 version, verification and placement results. The Installation response does
 not establish the runtime image's OpenClaw version. Version matching remains
 unchecked. No provisioning request follows.
+
+### 3. Validate an unsaved Agent
+
+`internal/occcli/agent_import_archive.go:readVerifiedGatewayConfig` stages a
+private copy. It checks the expanded stream limit, verifies the copy with
+scratch in the same directory and reads the declared configuration. It removes
+the directory before returning. A cleanup error stops validation.
+
+`internal/occcli/agent_import_settings.go:projectGatewaySettings` copies
+supported preferences into a new document. It uses the operator's model and
+the native OpenClaw Harness. No archived endpoint or credential is a draft input.
+
+`internal/occclient/client.go:ValidateAgentCreate` posts the draft to the
+Namespace's `agents/validate` route. In `packages/occ/src/agent-drafts.ts:validateAgentCreate`,
+OCC checks Agent create access, the name, Configuration and topology. With a
+Source ID, OCC also checks operate access and Source readiness. Only an empty
+HTTP 204 response permits the CLI to print the report. No deployment follows.
 
 ## Debugging and Verification
 
@@ -78,4 +100,5 @@ unchecked. No provisioning request follows.
 
 ## Changelog
 
+- 2026-12-27 04:59: Trace settings projection and draft validation (authoring-run/f5a1d0ec-6fe7-43ca-9a89-9bdc91f63863 - d5b7e0dfaa1ed380d25ced475fb48e9de6e8ad84)
 - 2026-12-27 04:19: Trace the local backup check and target reads (authoring-run/05ee6c42-c6be-4c19-975c-8b8b0ce542d8 - 2d705977258a58e11b8347e8bdc7e875e94e936a)

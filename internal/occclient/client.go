@@ -295,6 +295,11 @@ func (client *Client) DeleteCredentialSource(namespaceID, sourceID string) error
 	)
 }
 
+// ValidateAgentCreate checks an unsaved draft, including any selected model Source.
+func (client *Client) ValidateAgentCreate(namespaceID string, body jsontext.Value) error {
+	return client.expectNoContent(http.MethodPost, []string{"namespaces", namespaceID, "agents", "validate"}, body)
+}
+
 // CreateAgent creates an Agent in a Namespace.
 func (client *Client) CreateAgent(namespaceID string, body jsontext.Value) (any, error) {
 	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents"}, body)

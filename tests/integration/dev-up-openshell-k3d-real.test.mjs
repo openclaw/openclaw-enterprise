@@ -476,11 +476,21 @@ test(
       };
       const archive = join(root, "private-source.tar.gz");
       await execute("openclaw", ["setup", "--baseline"], source);
+      // Use the standalone CLI to persist a non-default preference and a private
+      // environment value that must not become an Agent setting or report field.
+      const privateMarker = randomUUID();
+      await execute(
+        "openclaw",
+        ["config", "set", "agents.defaults.verboseDefault", "full"],
+        source,
+      );
+      await execute("openclaw", ["config", "set", "gateway.bind", "loopback"], source);
+      await execute("openclaw", ["config", "set", "env.vars.IMPORT_MARKER", privateMarker], source);
       await execute("openclaw", ["backup", "create", "--verify", "--output", archive], source);
       const verified = await execute("openclaw", ["backup", "verify", archive, "--json"], source);
       const namespaceId = namespaceList.items[0].metadata.labels["openclaw.dev/namespace"];
-      const check = (file) =>
-        execute(occ, ["agent", "import", "--check", "--archive", file, "-o", "json"], {
+      const importBackup = (...args) =>
+        execute(occ, ["agent", "import", ...args, "-o", "json"], {
           cwd: repository,
           env: {
             PATH: process.env.PATH,
@@ -489,6 +499,7 @@ test(
             OCC_SERVICE_KEY_FILE: state.keyPath,
           },
         });
+      const check = (file) => importBackup("--check", "--archive", file);
       const report = await check(archive);
       assert.deepEqual(JSON.parse(report.stdout), {
         namespaceId,
@@ -499,6 +510,39 @@ test(
         imported: false,
       });
       assert.equal(report.stderr, "");
+      const preview = (...extra) =>
+        importBackup(
+          "--preview-settings",
+          "--archive",
+          archive,
+          "--name",
+          "migration-preview",
+          "--model",
+          "openai/gpt-5.1",
+          ...extra,
+        );
+      const result = await preview();
+      assert.equal(result.stderr, "");
+      assert.ok(!result.stdout.includes(privateMarker) && !result.stdout.includes("IMPORT_MARKER"));
+      const draft = JSON.parse(result.stdout);
+      assert.equal(draft.draftValidated, true);
+      assert.equal(draft.imported, false);
+      assert.equal(draft.sourceChecked, false);
+      const decisions = new Map(draft.settings.map(({ path, disposition }) => [path, disposition]));
+      assert.equal(decisions.get("agents.defaults.verboseDefault"), "kept");
+      assert.equal(decisions.get("gateway.bind"), "replaced");
+      assert.equal(decisions.get("env"), "omitted");
+      // A well-formed but absent Source must reach OCC. A local-only projection
+      // cannot establish the caller's right to use it in this Namespace.
+      await assert.rejects(preview("--source-id", `cs_${randomUUID()}`), (error) => {
+        assert.equal(error.stdout, "");
+        assert.match(
+          error.stderr,
+          /not authorized|FORBIDDEN|requires a ready TokenService Source/u,
+        );
+        assert.ok(!error.stderr.includes(privateMarker));
+        return true;
+      });
       // Truncation must reach the real verifier, not disclose its archive path or
       // leave a partial import behind.
       const damaged = join(root, "damaged-private-source.tar.gz");

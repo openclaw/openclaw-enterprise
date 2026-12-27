@@ -130,7 +130,9 @@ not a compilation error or skipped case.
 
 [Read-only check](../../internal/occcli/agent_import.go): the [CLI](../../docs/guides/cli.md#check-a-gateway-backup) verifies a local archive and reads target capabilities. It does not authorize upload, verify the target version or satisfy AC-1 through AC-3. The [flow](../../docs/flows/gateway-import.md) stops before preview. Target verification, credential enrollment, provisioning and restoration remain open.
 
-No runtime proof yet. With each implementation change, update the affected
+[Settings preview](../../docs/guides/cli.md#preview-agent-settings) submits an unsaved draft for validation. It supports a single JSON configuration, not includes. It does not persist a preview or authorize apply. The target must still verify the archive and runtime before provisioning.
+
+No migration proof yet. With each implementation change, update the affected
 [CLI](../../docs/reference/cli.md), [Compute](../../docs/reference/drivers/compute.md),
 [provisioning flow](../../docs/flows/agent-provisioning.md), operator guide,
 OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
@@ -141,6 +143,7 @@ OpenAPI, cheat sheets and RFC status. Keep the decision status independent.
 
 ## Changelog
 
+- 2026-12-27 05:01 UTC: Record unsaved settings validation against `d5b7e0dfaa1e`.
 - 2026-12-27 04:31 UTC: Specify protected scratch, Sandbox handoff and native First Agent proof after review of `2d705977258a`.
 - 2026-12-27 04:24 UTC: Recorded the local prerequisite check against `2d705977258a`.
 - 2026-12-27 04:10 UTC: Planned Migrate against `dd119d393f5d` after RFC submission.

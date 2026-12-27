@@ -20,8 +20,8 @@ uses the imported conversations and the settings that OCE admits. The source
 remains under the operator's control.
 
 **Attach** is a separate design for managing a Gateway on its current host,
-including macOS. Only the [read-only prerequisite check](../../docs/guides/cli.md#check-a-gateway-backup)
-is implemented. It neither uploads nor imports a backup. The recommendations
+including macOS. The [local check and settings preview](../../docs/guides/cli.md#check-a-gateway-backup)
+validate prerequisites and an unsaved draft. Neither uploads nor imports a backup. The recommendations
 below are for review, not maintainer decisions.
 
 ## Motivation

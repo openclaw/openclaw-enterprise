@@ -1,0 +1,161 @@
+package occcli
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/openclaw/openclaw-enterprise/internal/occclient"
+	"github.com/spf13/cobra"
+)
+
+// Never use an archived provider endpoint or a model string taken from untrusted
+// input as the destination for a managed credential. The operator chooses both
+// the model and the Source. OCC checks the binding against the selected Drivers.
+var importModel = regexp.MustCompile(`^openai/[a-zA-Z0-9][a-zA-Z0-9._:-]*$`)
+
+type gatewaySettingsPreview struct {
+	enabled  bool
+	name     string
+	model    string
+	sourceID string
+}
+
+func (options *gatewaySettingsPreview) flags(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&options.enabled, "preview-settings", false, "Send only the proposed Agent settings to OCC for validation, without saving them")
+	cmd.Flags().StringVar(&options.name, "name", "", "Proposed Agent name for settings preview")
+	cmd.Flags().StringVar(&options.model, "model", "", "Destination OpenAI model, including the openai/ prefix")
+	cmd.Flags().StringVar(&options.sourceID, "source-id", "", "Validate this existing model Credential Source with the draft")
+	cmd.MarkFlagsRequiredTogether("preview-settings", "name", "model")
+	cmd.MarkFlagsMutuallyExclusive("preview-settings", "check")
+}
+
+func (app *application) previewGatewaySettings(cmd *cobra.Command, options gatewaySettingsPreview, client *occclient.Client, namespace, archive string) error {
+	if !importModel.MatchString(options.model) {
+		return errors.New("choose a native OpenAI model with --model openai/MODEL")
+	}
+	if strings.TrimSpace(options.name) == "" {
+		return errors.New("--name must identify the proposed Agent")
+	}
+	if cmd.Flags().Changed("source-id") {
+		if err := credentialSourceIDArg.check(options.sourceID, namespace); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), app.parsedTimeout)
+	defer cancel()
+	config, err := readVerifiedGatewayConfig(ctx, archive)
+	if err != nil {
+		return err
+	}
+	values, decisions, err := projectGatewaySettings(config, options.model)
+	if err != nil {
+		return err
+	}
+	proposed := map[string]any{
+		"name": options.name, "executionMode": "dedicated",
+		"configuration": map[string]any{"kind": "agent", "values": values, "secretBindings": map[string]any{}},
+	}
+	if options.sourceID != "" {
+		proposed["harnessAuth"] = map[string]string{"method": "credential_source", "sourceId": options.sourceID}
+	}
+	body, err := json.Marshal(proposed)
+	if err != nil {
+		return errors.New("cannot encode the proposed Agent settings")
+	}
+	if err := client.ValidateAgentCreate(namespace, body); err != nil {
+		return err
+	}
+	if app.output == "table" {
+		return app.printItems(decisions, true, []column{
+			{title: "SETTING", key: "path"}, {title: "DISPOSITION", key: "disposition"}, {title: "REASON AND NEXT STEP", key: "reason"},
+		})
+	}
+	return app.printStructured(map[string]any{
+		"namespaceId": namespace, "settings": decisions, "draftValidated": true, "sourceChecked": options.sourceID != "", "imported": false,
+	})
+}
+
+// Copy only finite, nonsecret preferences into a new document. Unknown keys can
+// themselves contain private data, so never interpolate them into diagnostics.
+func projectGatewaySettings(config map[string]any, model string) (map[string]any, []any, error) {
+	agents, _ := config["agents"].(map[string]any)
+	defaults, _ := agents["defaults"].(map[string]any)
+	entries, hasEntries := agents["entries"].(map[string]any)
+	main, hasMain := entries["main"].(map[string]any)
+	if agents["list"] != nil || (agents["entries"] != nil && !hasEntries) || len(entries) > 1 || (len(entries) == 1 && !hasMain) {
+		return nil, nil, errors.New("settings preview supports only the default Agent, main")
+	}
+	var decisions []any
+	report := func(path, disposition, reason string) {
+		decisions = append(decisions, map[string]any{"path": path, "disposition": disposition, "reason": reason})
+	}
+	primary := defaults["model"]
+	modelPath := "agents.defaults.model"
+	if override, ok := main["model"]; ok {
+		primary = override
+		modelPath = "agents.entries.main.model"
+		report("agents.defaults.model", "replaced", "Use the main Agent's primary model selection instead of its default.")
+	}
+	selected, _ := primary.(string)
+	if selection, ok := primary.(map[string]any); ok {
+		selected, _ = selection["primary"].(string)
+		if _, exists := selection["fallbacks"]; exists {
+			report(modelPath+".fallbacks", "omitted", "Review fallback models separately before deployment.")
+		}
+	}
+	if selected == model {
+		report(modelPath, "kept", "The primary model matches the operator selection.")
+	} else {
+		report(modelPath, "replaced", "Use the operator selection instead of an archived or missing primary model.")
+	}
+	target := map[string]any{
+		"model":  model,
+		"models": map[string]any{model: map[string]any{"agentRuntime": map[string]string{"id": "openclaw"}}},
+	}
+	for _, rule := range []struct {
+		key     string
+		allowed []string
+	}{
+		{"thinkingDefault", []string{"off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra", "persistent"}},
+		{"verboseDefault", []string{"off", "on", "full"}},
+	} {
+		raw, exists := defaults[rule.key]
+		if !exists {
+			continue
+		}
+		value, ok := raw.(string)
+		if !ok || !slices.Contains(rule.allowed, value) {
+			return nil, nil, errors.New("unsupported agents.defaults." + rule.key + "; choose a supported preference before preview")
+		}
+		target[rule.key] = value
+		report("agents.defaults."+rule.key, "kept", "Supported native Agent preference.")
+	}
+	gateway, _ := config["gateway"].(map[string]any)
+	for _, field := range []string{"auth", "bind", "mode", "port"} {
+		if _, ok := gateway[field]; ok {
+			report("gateway."+field, "replaced", "Use the destination Gateway's access and listener settings.")
+		}
+	}
+	if _, ok := defaults["workspace"]; ok {
+		report("agents.defaults.workspace", "replaced", "The Sandbox owns the workspace. Review files separately.")
+	}
+	for _, section := range []string{"auth", "channels", "env", "hooks", "models", "plugins", "secrets", "tools"} {
+		if _, ok := config[section]; ok {
+			report(section, "omitted", "Configure this section separately in OCE. Use Credential Sources for credentials.")
+		}
+	}
+	report("*", "omitted", "Review other settings locally. Only the listed preferences and selected primary model carry over.")
+	id := strings.TrimPrefix(model, "openai/")
+	provider := map[string]any{
+		"api": "openai-responses", "baseUrl": "https://api.openai.com/v1",
+		"models": []map[string]string{{"id": id, "name": id}},
+	}
+	return map[string]any{
+		"agents": map[string]any{"defaults": target},
+		"models": map[string]any{"providers": map[string]any{"openai": provider}},
+	}, decisions, nil
+}
