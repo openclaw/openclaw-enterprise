@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: "2026-12-22"
-last_updated_session: "authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32"
+updated: "2026-12-27"
+last_updated_session: "authoring-run/49068fad-0c45-4d16-b89b-ac3218d4f6b1"
 ---
 
 # Production image upgrade flow
@@ -265,6 +265,9 @@ on the Pod only; admission mode skips omitted `SCC_POD_FIELDS` and
 attempt before preflight and rollback, with both application identities before
 rollback. Accepted or uncertain recovery is read-only.
 
+After acknowledgement, `verify_recovery` and `verify_installation_consumers`
+ignore only Helm 4's live `.info.resources`. Admission and snapshots retain it.
+
 `pod_matches` and `verify_workload_changes` equate an omitted environment `value`
 with `""`, not a missing entry that could expose `envFrom`. The initializer
 requires the original order.
@@ -427,6 +430,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-27 13:12: Clarify rollback verification. (authoring-run/49068fad-0c45-4d16-b89b-ac3218d4f6b1 - dd119d393f5d8bbda5feb81c2704539bf9b2c86f)
 
 - 2026-12-22 22:14: Retain owner checks with managed retirement preflight. (authoring-run/05f3615f-a3eb-4424-9444-f79758d4ee32 - 71da6bf7c9fad7565a56f31b04a2b746a5d8c219)
 
