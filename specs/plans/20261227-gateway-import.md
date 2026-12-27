@@ -42,6 +42,14 @@ Attach is not part of this plan.
   output. Accept only a successful result from the owned Job and exact Pod.
   Verify the observed image identity. Reject missing, mutable or changed images
   at dispatch and before reporting. Never expose helper logs.
+- For a local k3d import, read the exact platform manifest from containerd by
+  digest before writing the Installation. The local image alias may have no
+  registry. Pass at most 64 KiB of raw bytes as canonical Base64 in the optional
+  Kubernetes Compute setting `images.gatewayManifestBase64`. Do not take this
+  field from the archive or API. Check its SHA-256 against the configured image
+  digest in Compute. Apply the same format and observed image checks as for
+  anonymous HTTPS registry metadata. Refuse invalid inline evidence without
+  a registry fallback. Verify the offline path and rejection of stale evidence.
 - Reconcile cleanup by identity on failure, success, expiry and worker restart.
   Do not publish a match before verified cleanup. Test the CLI on a disposable
   stack before creating an Agent. Use real equal and older releases. Check refusal

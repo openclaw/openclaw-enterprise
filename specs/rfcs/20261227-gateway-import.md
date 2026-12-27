@@ -265,11 +265,12 @@ the approved copy after cleanup. Retain restore status and volume identities.
 
 ### Driver contracts
 
-Add optional Compute support for measuring the selected Gateway package before
-provisioning. Only the worker starts a bounded, isolated Kubernetes Job. Read
-the installed package in the immutable image. Refuse unsupported placements,
-unverified results and changed images. Delete the Job on every outcome and
-reconcile interrupted cleanup. Version inspection needs no archive storage.
+Add optional Compute version inspection and cleanup. Only the worker measures
+the installed package in an isolated, time-limited Job. Verify platform manifest
+bytes against the configured digest. Kubernetes Compute can take optional
+`images.gatewayManifestBase64` from the Installation for offline k3d.
+Reject indexes, unverified results and changed images. Reconcile uncertain
+creation and verify cleanup before reporting. No archive storage is needed.
 
 Extend [Compute](../../packages/contracts/src/drivers/compute/index.ts) with
 optional initial-state support: validate placement and capacity, accept an
